@@ -7,6 +7,7 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -40,6 +41,7 @@ import {
   serverUpdateFailureText,
 } from "./server.ts";
 import { errorDisplayMessage, errorI18nMessage } from "../errors/translatable.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 import { runAtomCommand } from "./runtime.ts";
 
 const CONFIG = {
@@ -294,6 +296,7 @@ describe("projectHubLive capability transitions", () => {
 
   const makeProjectHubAtomHarness = Effect.fn("makeProjectHubAtomHarness")(function* (
     initialSession: RpcSession,
+    config = CONFIG,
   ) {
     const activeSession = yield* SubscriptionRef.make(Option.some(initialSession));
     const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
@@ -323,13 +326,108 @@ describe("projectHubLive capability transitions", () => {
       ),
     );
     const atoms = createServerEnvironmentAtoms(runtime, {
-      initialConfigValueAtom: () => Atom.make(CONFIG),
+      initialConfigValueAtom: () => Atom.make(config),
     });
     const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
       Effect.sync(() => value.dispose()),
     );
-    return { activeSession, atoms, registry };
+    return { activeSession, atoms, registry, runtime };
   });
+
+  const makeHome = Effect.fnUntraced(function* () {
+    const environmentId = TARGET.environmentId;
+    const projectId = ProjectId.make("home");
+    const config = {
+      ...CONFIG,
+      environment: {
+        ...CONFIG.environment,
+        capabilities: { repositoryIdentity: false, projectHub: true, projectHubHomeV1: true },
+      },
+    };
+    const summaries = yield* Queue.unbounded<{ summaries: [] }>();
+    const closed = vi.fn();
+    const read = vi.fn(() =>
+      Effect.succeed({
+        asOf: "2026-01-01T00:00:00.000Z",
+        hubs: [{ projectId, needs: [], motion: [], nextQ: null, nextT: { seq: 1, priority: 1 } }],
+      }),
+    );
+    const rpc = session({
+      [WS_METHODS.subscribeServerConfig]: () => Stream.never,
+      [WS_METHODS.projectHubHomePage]: read,
+      [WS_METHODS.projectHubSummariesSubscribe]: () =>
+        Stream.fromQueue(summaries).pipe(Stream.ensuring(Effect.sync(closed))),
+    } as unknown as WsRpcProtocolClient);
+    const { atoms, registry, runtime } = yield* makeProjectHubAtomHarness(
+      { ...rpc, initialConfig: Effect.succeed(config) },
+      config,
+    );
+    const sessionAtom = createEnvironmentSessionAtoms(runtime).sessionStateAtom(environmentId);
+    yield* AtomRegistry.mount(registry, sessionAtom);
+    registry.ensureNode(sessionAtom).setInitialValue(
+      AsyncResult.success({
+        authenticated: true,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "test",
+        },
+        scopes: ["orchestration:read"],
+      }),
+    );
+    yield* AtomRegistry.mount(registry, atoms.projectHubHome);
+    const home = registry.get(atoms.projectHubHome);
+    const ready = yield* Queue.unbounded<void>();
+    home.subscribe(() => {
+      if (home.page(environmentId).kind === "ready") Queue.offerUnsafe(ready, undefined);
+    });
+    const ref = { environmentId, projectId };
+    home.show([ref]);
+    yield* Queue.take(ready);
+    const live = atoms.projectHubSummariesLive({ environmentId, input: {} });
+    return { home, ref, live, registry, summaries, read, closed, ready };
+  });
+
+  it.effect("live summaries refresh Home and mark a deeper page stale", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const { home, ref, registry, live, summaries, read, ready } = yield* makeHome();
+      const emitted = yield* Queue.unbounded<void>();
+      registry.subscribe(live, (result) => {
+        if (AsyncResult.isSuccess(result)) Queue.offerUnsafe(emitted, undefined);
+      });
+      vi.advanceTimersByTime(2000);
+      yield* Queue.offer(summaries, { summaries: [] });
+      yield* Queue.take(emitted);
+      expect(read).toHaveBeenCalledTimes(2);
+      yield* Queue.take(ready);
+      home.more(ref, "motion");
+      yield* Queue.take(ready);
+      yield* Queue.offer(summaries, { summaries: [] });
+      yield* Queue.take(emitted);
+      expect(home.page(ref.environmentId)).toMatchObject({ kind: "stale", reason: "changed" });
+    }),
+  );
+
+  it.effect("closes the shared summary RPC as soon as Home is the last subscriber to leave", () =>
+    Effect.gen(function* () {
+      const { home, registry, live, summaries, closed } = yield* makeHome();
+      const unmount = registry.mount(live);
+      yield* Queue.offer(summaries, { summaries: [] });
+      yield* AtomRegistry.getResult(registry, live, { suspendOnWaiting: false });
+      const drain = Effect.callback<void>((resume) => {
+        registry.schedulerAsync.makeDispatcher().scheduleTask(() => resume(Effect.void), 0);
+      });
+      unmount();
+      yield* drain;
+      expect(closed).not.toHaveBeenCalled();
+      home.show([]);
+      yield* drain;
+      expect(closed).toHaveBeenCalledTimes(1);
+    }),
+  );
 
   it.effect(
     "recovers projectHubLive atom across unsupported -> supported upgrades without caching a failure",

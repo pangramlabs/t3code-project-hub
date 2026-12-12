@@ -21,7 +21,8 @@ type Ref = { environmentId: EnvironmentId; projectId: ProjectId };
 type Target = Ref & { messageId: string; answerRevision: number };
 type Lane = "needs" | "motion";
 type Page = ProjectHubHomePage;
-type Access = { epoch: string; online: boolean; operate: boolean };
+type Grant = { kind: "granted"; epoch: string; online: boolean; operate: boolean };
+export type ProjectHubHomeAccess = Grant | { kind: "unknown" } | { kind: "revoked" };
 type Draft = { revision: number; draft: string };
 type Answer = ProjectHubOutboxAnswerInput & { expectedRevision: number };
 type PageState =
@@ -37,7 +38,7 @@ type AnswerState =
   | { kind: "acknowledged"; receipt: ProjectOutboxMessage };
 
 interface Bindings {
-  watchAccess(id: EnvironmentId, update: (access: Access | null) => void): () => void;
+  watchAccess(id: EnvironmentId, update: (access: ProjectHubHomeAccess) => void): () => void;
   watchSummaries(id: EnvironmentId, invalidate: () => void): () => void;
   read(id: EnvironmentId, input: ProjectHubHomeInput): Promise<AtomCommandResult<Page, unknown>>;
   answer(
@@ -96,9 +97,9 @@ export function createProjectHubHome(bindings: Bindings) {
   }
 
   function mount(id: EnvironmentId, projects: ProjectId[]) {
-    const head = { hubs: projects.map((projectId) => ({ projectId })) };
+    const head = () => ({ hubs: projects.map((projectId) => ({ projectId })) });
     const answers = new Map<string, AnswerState>();
-    let access: Access | null = null;
+    let access: Grant | undefined;
     let state: PageState = idle;
     let depth: "head" | "more" = "head";
     let stopSummaries: (() => void) | undefined;
@@ -118,7 +119,7 @@ export function createProjectHubHome(bindings: Bindings) {
       cancel();
       stopSummaries?.();
       stopSummaries = undefined;
-      access = null;
+      access = undefined;
       answers.clear();
       update(idle);
     }
@@ -129,7 +130,7 @@ export function createProjectHubHome(bindings: Bindings) {
     }
 
     const sendingAnswer = () => Array.from(answers.values()).some((a) => a.kind === "sending");
-    function load(input: ProjectHubHomeInput = head, lane?: Lane) {
+    function load(input: ProjectHubHomeInput = head(), lane?: Lane) {
       if (!access?.online) return;
       cancel();
       if (sendingAnswer()) {
@@ -183,13 +184,15 @@ export function createProjectHubHome(bindings: Bindings) {
     }
 
     const stopAccess = bindings.watchAccess(id, (next) => {
-      if (!next) return reset();
-      if (access?.epoch !== next.epoch) reset();
-      const reconnect = !access?.online;
-      if (access?.operate && !next.operate) {
-        answers.clear();
-        if (trailing === "afterSend") trailing = undefined;
+      if (next.kind === "revoked") return reset();
+      if (next.kind === "unknown") {
+        if (access) access = { ...access, online: false };
+        cancel();
+        return stale("offline");
       }
+      if (access && access.epoch !== next.epoch) reset();
+      const reconnect = !access?.online;
+      if (access?.operate && !next.operate) answers.clear();
       access = next;
       if (!next.online) {
         cancel();
@@ -198,7 +201,8 @@ export function createProjectHubHome(bindings: Bindings) {
         stopSummaries ??= bindings.watchSummaries(id, invalidate);
         if (depth === "more" && page()) stale("changed");
         else load();
-      } else changed();
+      } else if (trailing === "afterSend" && !sendingAnswer()) load();
+      else changed();
     });
 
     function more(projectId: ProjectId, lane: Lane) {
@@ -209,16 +213,17 @@ export function createProjectHubHome(bindings: Bindings) {
     }
 
     function editable(target: Target) {
-      if (!access?.online || !access.operate || state.kind !== "ready") return;
+      if (!access?.operate || !projects.includes(target.projectId)) return;
       const current = answers.get(key(target));
-      if (current && current.kind !== "editing") return;
-      const question = state.page.hubs
-        .find((h) => h.projectId === target.projectId)
+      if (current && (current.kind !== "editing" || current.revision !== target.answerRevision))
+        return;
+      const question = page()
+        ?.hubs.find((h) => h.projectId === target.projectId)
         ?.needs.find((q) => q.id === target.messageId);
       if (question?.action.kind !== "inline" || question.answerRevision !== target.answerRevision)
         return;
       return {
-        revision: current?.revision ?? question.answerRevision,
+        revision: question.answerRevision,
         draft: current?.draft ?? "",
         options: question.action.options,
       };
@@ -230,8 +235,11 @@ export function createProjectHubHome(bindings: Bindings) {
       changed();
     }
 
+    function sendable(target: Target) {
+      if (access?.online && state.kind === "ready") return editable(target);
+    }
     async function send(target: Target, optionId: string) {
-      const row = editable(target);
+      const row = sendable(target);
       if (!row) return;
       const { revision, draft, options } = row;
       const k = key(target);
@@ -271,10 +279,15 @@ export function createProjectHubHome(bindings: Bindings) {
       changed();
     }
     return {
-      projects,
+      setProjects(next: ProjectId[]) {
+        if (JSON.stringify(next) === JSON.stringify(projects)) return;
+        projects = next;
+        depth = "head";
+        load();
+      },
       answers,
       state: () => state,
-      editable,
+      sendable,
       edit,
       send,
       more,
@@ -296,15 +309,18 @@ export function createProjectHubHome(bindings: Bindings) {
       groups.set(environmentId, ids);
     }
     for (const [id, host] of hosts) {
-      if (JSON.stringify(groups.get(id)) === JSON.stringify(host.projects)) continue;
+      if (groups.has(id)) continue;
       hosts.delete(id);
       host.dispose();
     }
-    for (const [id, ids] of groups)
-      if (!hosts.has(id)) {
+    for (const [id, ids] of groups) {
+      const host = hosts.get(id);
+      if (host) host.setProjects(ids);
+      else {
         hosts.set(id, mount(id, ids));
         changed();
       }
+    }
   }
 
   return {
@@ -318,7 +334,7 @@ export function createProjectHubHome(bindings: Bindings) {
     focus: () => hosts.forEach((host) => host.focus()),
     refresh: (id: EnvironmentId) => hosts.get(id)?.refresh(),
     more: (ref: Ref, lane: Lane) => hosts.get(ref.environmentId)?.more(ref.projectId, lane),
-    canAnswer: (target: Target) => hosts.get(target.environmentId)?.editable(target) !== undefined,
+    canAnswer: (target: Target) => hosts.get(target.environmentId)?.sendable(target) !== undefined,
     answer: (target: Target): AnswerState =>
       hosts.get(target.environmentId)?.answers.get(key(target)) ?? idle,
     edit: (target: Target, draft: string) => hosts.get(target.environmentId)?.edit(target, draft),

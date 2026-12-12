@@ -7,6 +7,7 @@ import {
   withI18nMessage,
 } from "../errors/translatable.ts";
 import {
+  AuthOrchestrationReadScope,
   type DesktopUpdateChannel,
   type EnvironmentId,
   type ProviderInstanceId,
@@ -72,8 +73,12 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
-import { createProjectHubHome, supportsProjectHubHome } from "../projectHubHome.ts";
-import { createEnvironmentSessionAtoms } from "./session.ts";
+import {
+  createProjectHubHome,
+  type ProjectHubHomeAccess,
+  supportsProjectHubHome,
+} from "../projectHubHome.ts";
+import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
 import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
 import {
@@ -1940,6 +1945,7 @@ export function createServerEnvironmentAtoms<R, E>(
   });
   const projectHubSummariesLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:project-hub:summaries",
+    idleTtlMs: 0,
     subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSummariesSubscribe>) =>
       subscribeProjectHubSummaries(input),
   });
@@ -1962,16 +1968,18 @@ export function createServerEnvironmentAtoms<R, E>(
   });
   const sessions = createEnvironmentSessionAtoms(runtime);
   const projectHubHomeAccess = Atom.family((id: EnvironmentId) =>
-    Atom.make((get) => {
-      const session = get(sessions.sessionStateValueAtom(id));
+    Atom.make((get): ProjectHubHomeAccess => {
+      const session = get(sessions.sessionStateAtom(id));
+      const config = get(configValueAtom(id));
       if (
-        !session?.authenticated ||
-        !get(projectHubHomePage.permissionAtom(id)) ||
-        !supportsProjectHubHome(get(configValueAtom(id))?.environment.capabilities)
+        sessionDeniesScope(session, AuthOrchestrationReadScope) ||
+        (config && !supportsProjectHubHome(config.environment.capabilities))
       )
-        return null;
+        return { kind: "revoked" };
+      if (!config || !AsyncResult.isSuccess(session) || session.waiting) return { kind: "unknown" };
       return {
-        epoch: session.sessionId ?? id,
+        kind: "granted",
+        epoch: session.value.sessionId ?? id,
         online: Option.isSome(
           AsyncResult.getOrElse(get(sessions.transportSessionAtom(id)), Option.none),
         ),
@@ -1986,7 +1994,7 @@ export function createServerEnvironmentAtoms<R, E>(
         registry.subscribe(projectHubHomeAccess(id), update, { immediate: true }),
       watchSummaries: (environmentId, invalidate) =>
         registry.subscribe(projectHubSummariesLive({ environmentId, input: {} }), (result) => {
-          if (AsyncResult.isSuccess(result) && !result.waiting) invalidate();
+          if (AsyncResult.isSuccess(result)) invalidate();
         }),
       read: (environmentId, input) =>
         runAtomCommand(
