@@ -12,7 +12,7 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
-## v0.1.15-nightly.20261212.38 — 2026-12-12
+## v0.1.15-nightly.20261212.39 — 2026-12-12
 
 Multi-repo Project Hubs across server, web, and mobile, inline `+` New Project Hub creation, reliable Codex dreaming with higher budgets and automatic multi-pass continuation, plus mobile Inbox keyboard and Board toolbar fixes.
 
