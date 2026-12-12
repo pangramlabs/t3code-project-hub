@@ -312,6 +312,7 @@ export function createProjectHubHome(bindings: Bindings) {
       },
       answers,
       state: () => state,
+      editable,
       sendable,
       edit,
       send,
@@ -359,6 +360,7 @@ export function createProjectHubHome(bindings: Bindings) {
     focus: () => hosts.forEach((host) => host.focus()),
     refresh: (id: EnvironmentId) => hosts.get(id)?.refresh(),
     more: (ref: Ref, lane: Lane) => hosts.get(ref.environmentId)?.more(ref.projectId, lane),
+    canEdit: (target: Target) => hosts.get(target.environmentId)?.editable(target) !== undefined,
     canAnswer: (target: Target) => hosts.get(target.environmentId)?.sendable(target) !== undefined,
     answer: (target: Target): AnswerState =>
       answerStores.get(target.environmentId)?.entries.get(key(target)) ?? idle,

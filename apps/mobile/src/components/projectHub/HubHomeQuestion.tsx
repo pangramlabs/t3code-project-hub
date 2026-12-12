@@ -31,19 +31,18 @@ export function HubHomeQuestion({
   home,
   projectRef,
   question,
-  refreshing = false,
   onOpen,
 }: {
   home: HomeStore;
   projectRef: ScopedProjectRef;
   question: ProjectHubHomeQuestion;
-  refreshing?: boolean;
   onOpen: () => void;
 }) {
   const gt = useGT();
   const target = { ...projectRef, messageId: question.id, answerRevision: question.answerRevision };
   const answer = useSyncExternalStore(home.subscribe, () => home.answer(target));
   const allowed = useSyncExternalStore(home.subscribe, () => home.canAnswer(target));
+  const editable = useSyncExternalStore(home.subscribe, () => home.canEdit(target));
   const stale =
     answer.kind === "stale" ||
     (answer.kind === "editing" && answer.revision !== question.answerRevision);
@@ -71,9 +70,7 @@ export function HubHomeQuestion({
       ) : null}
       {answer.kind === "acknowledged" ? (
         <Text textRole="footnote">{gt`Sent`}</Text>
-      ) : review ||
-        question.action.kind === "openHub" ||
-        (answer.kind === "idle" && !allowed && !refreshing) ? (
+      ) : review || question.action.kind === "openHub" || (answer.kind === "idle" && !editable) ? (
         <>
           {review ? (
             <Text textRole="footnote" className="text-warning">

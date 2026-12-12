@@ -338,7 +338,6 @@ function Triage({
                       home={home}
                       question={question}
                       projectRef={projectRef}
-                      refreshing={page.kind === "loading"}
                       onOpen={() => open()}
                     />
                   ))

@@ -61,7 +61,7 @@ const question: ProjectHubHomeQuestion = {
     ],
   },
 };
-async function setup(code: "conflict" | "invalid_request") {
+async function setup(code: "conflict" | "invalid_request", operate = true) {
   const answer = vi
     .fn<Parameters<typeof createProjectHubHome>[0]["answer"]>()
     .mockResolvedValue(
@@ -83,7 +83,7 @@ async function setup(code: "conflict" | "invalid_request") {
   );
   const home = createProjectHubHome({
     watchAccess: (_, update) => {
-      update({ kind: "granted", epoch: "session", online: true, operate: true });
+      update({ kind: "granted", epoch: "session", online: true, operate });
       return () => {};
     },
     watchSummaries: () => () => {},
@@ -119,6 +119,7 @@ async function setup(code: "conflict" | "invalid_request") {
     container,
     press,
     home,
+    read,
     mount,
     answer,
     open,
@@ -162,4 +163,33 @@ it("retains Other through a fold and rejected send, preserving whitespace only i
     expect.objectContaining({ optionId: "__other__", customText: "tomorrow", expectedRevision: 7 }),
   );
   expect(screen.container.querySelector("textarea")?.value).toBe("  tomorrow  ");
+});
+
+it("keeps Open in Hub stable for read-only sessions during background refreshes", async () => {
+  using screen = await setup("conflict", false);
+  expect(screen.container.textContent).toContain("Open in Hub");
+  expect(screen.container.textContent).not.toContain("Yes");
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof screen.read>>>();
+  screen.read.mockReturnValueOnce(pending.promise);
+  await act(async () => screen.home.refresh(projectRef.environmentId));
+  expect(screen.home.page(projectRef.environmentId).kind).toBe("loading");
+  expect(screen.container.textContent).toContain("Open in Hub");
+  expect(screen.container.textContent).not.toContain("Yes");
+  await act(async () =>
+    pending.resolve(
+      AsyncResult.success({
+        asOf: question.createdAt,
+        hubs: [
+          {
+            projectId: projectRef.projectId,
+            needs: [question],
+            motion: [],
+            nextQ: null,
+            nextT: null,
+          },
+        ],
+      }),
+    ),
+  );
+  expect(screen.container.textContent).toContain("Open in Hub");
 });
