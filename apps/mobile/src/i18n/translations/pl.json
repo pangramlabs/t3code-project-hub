@@ -16643,5 +16643,6 @@
   "1bf5fc932fa39b7c": "Nie udało się wczytać aktywności Huba.",
   "4ea3aba50dda3fbb": "Sprawdź w skrzynce odbiorczej, czy odpowiedź została wysłana.",
   "13c8de1c5ab380d3": "Brak oczekujących pytań w tych Hubach.",
-  "234b0b411d6d793e": "Brak zadań w toku w tych Hubach."
+  "234b0b411d6d793e": "Brak zadań w toku w tych Hubach.",
+  "af6b61c511995709": ["Projekt główny · ", ["name"], " (+", ["count"], ")"]
 }

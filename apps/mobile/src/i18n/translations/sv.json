@@ -15325,5 +15325,6 @@
   "1bf5fc932fa39b7c": "Det gick inte att läsa in hubbens aktivitet.",
   "4ea3aba50dda3fbb": "Kontrollera i inkorgen om ditt svar skickades.",
   "13c8de1c5ab380d3": "Inga väntande frågor i dessa hubbar.",
-  "234b0b411d6d793e": "Inga uppgifter pågår i dessa hubbar."
+  "234b0b411d6d793e": "Inga uppgifter pågår i dessa hubbar.",
+  "af6b61c511995709": ["Huvudprojekt · ", ["name"], " (+", ["count"], ")"]
 }

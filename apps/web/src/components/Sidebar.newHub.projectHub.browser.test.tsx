@@ -204,6 +204,31 @@ function renderShell() {
   );
 }
 
+it("shows total unread counts for both ordinary and urgent Hub messages", async () => {
+  await page.viewport(1140, 740);
+  using _setup = setup({
+    projects: [project("alpha"), project("beta")],
+    summaries: [
+      [
+        "local:alpha",
+        { enabled: true, unreadOutboxCount: 3, urgentUnreadCount: 0 } as ProjectHubSummary,
+      ],
+      [
+        "local:beta",
+        { enabled: true, unreadOutboxCount: 5, urgentUnreadCount: 1 } as ProjectHubSummary,
+      ],
+    ],
+  });
+  await using screen = await renderShell();
+  const unread = screen.getByTestId("sidebar-hub-row").getByText("3");
+  await expect.element(unread).toBeVisible();
+  await expect.element(unread).toHaveClass("text-warning-foreground");
+  expect(unread.element().parentElement?.getAttribute("aria-label")).toBe("Unread");
+  const urgent = screen.getByTestId("sidebar-hub-row").getByText("5");
+  await expect.element(urgent).toHaveClass("bg-destructive");
+  expect(urgent.element().parentElement?.getAttribute("aria-label")).toBe("Urgent unread");
+});
+
 it("recovers a corrupt drawer preference, persists toggles and restores focus on Escape", async () => {
   using _setup = setup({
     projects: [project("alpha")],

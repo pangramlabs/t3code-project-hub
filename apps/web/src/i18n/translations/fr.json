@@ -25879,5 +25879,9 @@
   "d33d28149a23333f": "Tâches plus anciennes",
   "33f8c8251415163c": "Aucune tâche en cours dans ces Hubs",
   "c266e11102b24935": "Questions plus anciennes",
-  "c9e8fb8243e0de07": "Aucune question en attente dans ces Hubs"
+  "c9e8fb8243e0de07": "Aucune question en attente dans ces Hubs",
+  "af6b61c511995709": ["Projet principal · ", ["name"], " (+", ["count"], ")"],
+  "33db9717f03232b4": "Non lus",
+  "73bbb2c24b1f14c2": "Projet existant",
+  "8d666f2c01cecc2c": ["Un projet peut couvrir jusqu’à ", ["max"], " dossiers."]
 }

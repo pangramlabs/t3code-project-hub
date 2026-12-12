@@ -165,10 +165,10 @@ const SidebarHubRow = memo(function SidebarHubRow(props: {
         ) : null}
         {props.hint ? (
           <span className="text-xs text-sidebar-muted-foreground">{props.hint}</span>
-        ) : entry.urgentCount > 0 ? (
-          <span aria-label={gt`Urgent unread`}>
-            <Badge variant="destructive" size="sm">
-              {entry.urgentCount}
+        ) : entry.unreadCount > 0 ? (
+          <span aria-label={entry.urgentCount > 0 ? gt`Urgent unread` : gt`Unread`}>
+            <Badge variant={entry.urgentCount > 0 ? "destructive" : "warning"} size="sm">
+              {entry.unreadCount}
             </Badge>
           </span>
         ) : null}

@@ -1,8 +1,14 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, PROJECT_TRACKED_FOLDERS_MAX } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
 import { boardTaskLinks } from "./projectHubBoardSearch.ts";
-import { editNewHubFolder, newHubFolderSummary, newHubTrackedFolders } from "./projectHubNewHub.ts";
+import {
+  resolveNewHubSelection,
+  newHubFolderAdditions,
+  editNewHubFolder,
+  newHubFolderSummary,
+  newHubTrackedFolders,
+} from "./projectHubNewHub.ts";
 
 it("summarizes only projects with extra folders and bounds the row", () => {
   const project = { workspaceRoot: "/work/main" };
@@ -53,4 +59,80 @@ it("removing an earlier folder preserves the next input and its path", () => {
   const removed = editNewHubFolder(second, 0, null);
   expect(removed.paths).toEqual([second.paths[1]]);
   expect(removed.paths[0]?.id).not.toBe(first.paths[0]?.id);
+});
+
+const local = EnvironmentId.make("local");
+const remote = EnvironmentId.make("remote");
+
+function candidate(key: string, environmentId = local) {
+  return {
+    key,
+    environmentId,
+    environmentLabel: null,
+    project: {
+      id: ProjectId.make(key),
+      environmentId,
+      title: key,
+      workspaceRoot: "/work/" + key,
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+  };
+}
+
+it("keeps selection order, promotes the next project, and starts over on another host", () => {
+  const api = candidate("api");
+  const web = candidate("web");
+  const mac = candidate("mac", remote);
+  const selection = (keys: readonly string[] | null) =>
+    resolveNewHubSelection([api, web, mac], keys, new Set([local, remote]));
+  const first = selection(null).toggle(web);
+  const both = selection(selection(first).toggle(api));
+  expect(both.primary).toBe(web);
+  expect(both.selectedKeys).toEqual(["web", "api"]);
+  expect(selection(both.toggle(web)).primary).toBe(api);
+  expect(resolveNewHubSelection([api], both.selectedKeys, new Set([local])).primary).toBeNull();
+  expect(resolveNewHubSelection([web, api], both.selectedKeys, new Set()).canSubmit).toBe(false);
+  expect(both.toggle(mac)).toEqual(["mac"]);
+  expect(selection(first).toggle(web)).toEqual([]);
+  expect(resolveNewHubSelection([api, web], first, new Set()).toggle(api)).toEqual(["api"]);
+});
+
+it("deduplicates all roots and tracked paths before counting the remaining folder slots", () => {
+  const primary = candidate("main");
+  const secondary = candidate("api");
+  const trackedFolders = Array.from({ length: PROJECT_TRACKED_FOLDERS_MAX - 2 }, (_, index) => ({
+    path: "/work/" + index,
+    name: "Existing " + index,
+  }));
+  const main = { ...primary, project: { ...primary.project, trackedFolders } };
+  const api = {
+    ...secondary,
+    project: {
+      ...secondary.project,
+      trackedFolders: [
+        { path: "/work/main/", name: "primary" },
+        { path: "/work/0/", name: "duplicate" },
+        { path: "/work/api", name: "duplicate root" },
+        { path: "/work/data", name: "Custom name", discovered: true },
+      ],
+    },
+  };
+  const selection = resolveNewHubSelection([main, api], ["main", "api"], new Set([local]));
+  expect(selection.additions).toEqual([
+    { path: "/work/api", name: "api" },
+    { path: "/work/data", name: "Custom name" },
+  ]);
+  expect(selection.toggle(candidate("extra"))).toBeNull();
+  expect(selection.toggle(candidate("other", remote))).toEqual(["other"]);
+  expect(selection.toggle(api)).toEqual(["main"]);
+  expect(
+    newHubFolderAdditions(main.project, [
+      ...selection.additions!,
+      { path: "/extra", name: "extra" },
+    ]),
+  ).toBeNull();
 });

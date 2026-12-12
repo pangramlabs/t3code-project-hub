@@ -25604,5 +25604,9 @@
   "d33d28149a23333f": "Äldre uppgifter",
   "33f8c8251415163c": "Inga aktiva uppgifter i dessa hubbar",
   "c266e11102b24935": "Äldre frågor",
-  "c9e8fb8243e0de07": "Inga obesvarade frågor i dessa hubbar"
+  "c9e8fb8243e0de07": "Inga obesvarade frågor i dessa hubbar",
+  "af6b61c511995709": ["Huvudprojekt · ", ["name"], " (+", ["count"], ")"],
+  "33db9717f03232b4": "Olästa",
+  "73bbb2c24b1f14c2": "Befintligt projekt",
+  "8d666f2c01cecc2c": ["Ett projekt kan omfatta upp till ", ["max"], " mappar."]
 }

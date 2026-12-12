@@ -16,8 +16,10 @@ import {
   INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE,
   isNewProjectHubBusy,
   NEW_PROJECT_HUB_FILTER_THRESHOLD,
+  newHubFolderAdditions,
   newHubFolderSummary,
   newHubTrackedFolders,
+  resolveNewHubSelection,
   type NewHubFolders,
   resolveEffectiveNewProjectHubMode,
   type CreatedProjectPendingHubEnable,
@@ -30,6 +32,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
   PROJECT_TRACKED_FOLDERS_MAX,
+  type ProjectTrackedFolder,
   CommandId,
   ProjectId,
   type EnvironmentId,
@@ -109,7 +112,7 @@ export function NewProjectHubSheet(props: {
 
   const [requestedMode, setRequestedMode] = useState<NewProjectHubMode | null>(null);
   const [filterQuery, setFilterQuery] = useState("");
-  const [selectedCandidateKey, setSelectedCandidateKey] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<readonly string[] | null>(null);
   const [selectedEnvIdOverride, setSelectedEnvIdOverride] = useState<EnvironmentId | null>(
     props.preferredEnvironmentId ?? null,
   );
@@ -120,6 +123,7 @@ export function NewProjectHubSheet(props: {
   );
 
   const enableHub = useAtomCommand(serverEnvironment.projectHubEnable, { reportFailure: false });
+  const updateProject = useAtomCommand(projectEnvironment.update, { reportFailure: false });
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
 
   const canEnableExisting = enablePermittedIds.size > 0;
@@ -136,10 +140,8 @@ export function NewProjectHubSheet(props: {
   const filteredCandidates = showFilter
     ? filterNewProjectHubCandidates(candidates, filterQuery)
     : candidates;
-  const selectedCandidate =
-    filteredCandidates.find((candidate) => candidate.key === selectedCandidateKey) ??
-    filteredCandidates[0] ??
-    null;
+  const selection = resolveNewHubSelection(candidates, selectedKeys, operatePermittedIds);
+  const selectedCandidate = selection.primary;
 
   const defaultCreateEnv =
     createAndEnableEnvironments.find((env) => env.environmentId === props.preferredEnvironmentId) ??
@@ -170,9 +172,7 @@ export function NewProjectHubSheet(props: {
         value,
       ),
     );
-    if (submissionState._tag === "create_project_failed") {
-      setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
-    }
+    setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
   };
 
   const canEnableSelectedExisting = useAtomValue(
@@ -198,7 +198,7 @@ export function NewProjectHubSheet(props: {
     selectedCandidate,
     selectedEnvironmentId: selectedEnv?.environmentId ?? null,
     workspacePath,
-    canEnableSelectedExisting,
+    canEnableSelectedExisting: canEnableSelectedExisting && selection.canSubmit,
     canCreateAndEnableSelectedEnv: canEnableSelectedEnv && canCreateInSelectedEnv,
     canEnablePendingCreated,
   });
@@ -225,6 +225,46 @@ export function NewProjectHubSheet(props: {
     });
   };
 
+  const enableExistingProject = async (
+    { environmentId, id: projectId }: EnvironmentProject,
+    trackFolders: readonly ProjectTrackedFolder[],
+  ) => {
+    setSubmissionState({ _tag: "enabling_existing", environmentId, projectId });
+    const retryEnable =
+      submissionState._tag === "enable_existing_failed" &&
+      submissionState.environmentId === environmentId &&
+      submissionState.projectId === projectId;
+    if (trackFolders.length > 0 && !retryEnable) {
+      const update = await updateProject({ environmentId, input: { projectId, trackFolders } });
+      if (update._tag === "Failure") {
+        setSubmissionState({
+          _tag: "update_project_failed",
+          message: formatEnvironmentQueryError(update.cause, resolveMessage),
+        });
+        return;
+      }
+    }
+    const trimmedGoal = goal.trim();
+    const result = await enableHub({
+      environmentId,
+      input: {
+        projectId,
+        ...(trimmedGoal.length > 0 ? { goal: trimmedGoal } : {}),
+        createCoordinatorThread: true,
+      },
+    });
+    if (result._tag === "Success") {
+      props.onOpenProjectHub(environmentId, projectId);
+      return;
+    }
+    setSubmissionState({
+      _tag: "enable_existing_failed",
+      environmentId,
+      projectId,
+      message: formatEnvironmentQueryError(result.cause, resolveMessage),
+    });
+  };
+
   const handleSubmit = async () => {
     if (!canSubmit) return;
 
@@ -234,31 +274,9 @@ export function NewProjectHubSheet(props: {
     }
 
     if (mode === "existing") {
-      if (selectedCandidate === null) return;
-      setSubmissionState({
-        _tag: "enabling_existing",
-        environmentId: selectedCandidate.environmentId,
-        projectId: selectedCandidate.project.id,
-      });
-      const trimmedGoal = goal.trim();
-      const result = await enableHub({
-        environmentId: selectedCandidate.environmentId,
-        input: {
-          projectId: selectedCandidate.project.id,
-          ...(trimmedGoal.length > 0 ? { goal: trimmedGoal } : {}),
-          createCoordinatorThread: true,
-        },
-      });
-      if (result._tag === "Success") {
-        props.onOpenProjectHub(selectedCandidate.environmentId, selectedCandidate.project.id);
-        return;
+      if (selectedCandidate && selection.additions) {
+        await enableExistingProject(selectedCandidate.project, selection.additions);
       }
-      setSubmissionState({
-        _tag: "enable_existing_failed",
-        environmentId: selectedCandidate.environmentId,
-        projectId: selectedCandidate.project.id,
-        message: formatEnvironmentQueryError(result.cause, resolveMessage),
-      });
       return;
     }
 
@@ -295,37 +313,18 @@ export function NewProjectHubSheet(props: {
         });
         return;
       }
-      if (trackedFolders.length > 0) {
+      const additions = newHubFolderAdditions(existing, trackedFolders);
+      if (!additions) {
         setSubmissionState({
           _tag: "create_project_failed",
-          message: gt`Choose a new project folder to include additional folders.`,
+          message:
+            existing.trackedFolders?.length === PROJECT_TRACKED_FOLDERS_MAX
+              ? gt`Choose a new project folder to include additional folders.`
+              : gt`A project can cover up to ${{ max: PROJECT_TRACKED_FOLDERS_MAX }} folders.`,
         });
         return;
       }
-      setSubmissionState({
-        _tag: "enabling_existing",
-        environmentId: existing.environmentId,
-        projectId: existing.id,
-      });
-      const trimmedGoal = goal.trim();
-      const enableResult = await enableHub({
-        environmentId: existing.environmentId,
-        input: {
-          projectId: existing.id,
-          ...(trimmedGoal.length > 0 ? { goal: trimmedGoal } : {}),
-          createCoordinatorThread: true,
-        },
-      });
-      if (enableResult._tag === "Success") {
-        props.onOpenProjectHub(existing.environmentId, existing.id);
-        return;
-      }
-      setSubmissionState({
-        _tag: "enable_existing_failed",
-        environmentId: existing.environmentId,
-        projectId: existing.id,
-        message: formatEnvironmentQueryError(enableResult.cause, resolveMessage),
-      });
+      await enableExistingProject(existing, additions);
       return;
     }
 
@@ -374,6 +373,7 @@ export function NewProjectHubSheet(props: {
       case "enabling_existing":
       case "enabling_created":
         return gt`Creating Hub…`;
+      case "enable_existing_failed":
       case "enable_created_failed":
         return gt`Retry enabling Hub`;
       default:
@@ -423,6 +423,19 @@ export function NewProjectHubSheet(props: {
               />
             ) : null}
 
+            {selectedCandidate &&
+            (selection.selectedKeys.length > 1 ||
+              !filteredCandidates.includes(selectedCandidate)) ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                textRole="footnote"
+                className="text-foreground-muted"
+              >
+                {selection.selectedKeys.length > 1
+                  ? gt`Primary project · ${{ name: selectedCandidate.project.title }} (+${{ count: selection.selectedKeys.length - 1 }})`
+                  : selectedCandidate.project.title}
+              </Text>
+            ) : null}
             {candidates.length === 0 ? (
               <View className="rounded-xl border border-border-subtle bg-card px-4 py-4">
                 <Text textRole="footnote" className="text-center text-foreground-muted">
@@ -445,28 +458,30 @@ export function NewProjectHubSheet(props: {
             ) : (
               <View className="overflow-hidden rounded-xl border border-border-subtle bg-card">
                 {filteredCandidates.map((candidate, index) => {
-                  const isSelected = selectedCandidate?.key === candidate.key;
+                  const isSelected = selection.selectedKeys.includes(candidate.key);
+                  const nextKeys = selection.toggle(candidate);
+                  const canSelectMultiple = operatePermittedIds.has(candidate.environmentId);
                   return (
                     <Pressable
                       key={candidate.key}
-                      accessibilityRole="radio"
+                      accessibilityRole={canSelectMultiple ? "checkbox" : "radio"}
                       accessibilityState={{ checked: isSelected }}
                       accessibilityLabel={
                         showEnvironmentLabels && candidate.environmentLabel
                           ? `${candidate.project.title}, ${candidate.environmentLabel}`
                           : candidate.project.title
                       }
-                      disabled={isBusy}
+                      disabled={isBusy || !nextKeys}
                       onPress={() => {
-                        setSelectedCandidateKey(candidate.key);
-                        if (submissionState._tag === "enable_existing_failed") {
-                          setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
-                        }
+                        if (!nextKeys) return;
+                        setSelectedKeys(nextKeys);
+                        setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
                       }}
                       className={cn(
                         "min-h-[48px] flex-row items-center gap-3 px-3 py-2.5 active:opacity-70",
                         index > 0 && "border-t border-border-subtle",
                         isSelected && "bg-subtle",
+                        !nextKeys && "opacity-50",
                       )}
                     >
                       <ProjectFavicon
@@ -498,13 +513,21 @@ export function NewProjectHubSheet(props: {
                           {newHubFolderSummary(candidate.project)}
                         </Text>
                       </View>
-                      {isSelected ? (
-                        <SymbolView
-                          name="checkmark"
-                          size={15}
-                          tintColorClassName="accent-primary-text"
-                        />
-                      ) : null}
+                      <View
+                        className={cn(
+                          "size-5 items-center justify-center",
+                          canSelectMultiple && "rounded border border-border",
+                          isSelected && "border-foreground",
+                        )}
+                      >
+                        {isSelected ? (
+                          <SymbolView
+                            name="checkmark"
+                            size={15}
+                            tintColorClassName="accent-foreground"
+                          />
+                        ) : null}
+                      </View>
                     </Pressable>
                   );
                 })}
@@ -531,9 +554,7 @@ export function NewProjectHubSheet(props: {
                         onPress={() => {
                           setSelectedEnvIdOverride(env.environmentId);
                           setFolderDraft(null);
-                          if (submissionState._tag === "create_project_failed") {
-                            setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
-                          }
+                          setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
                         }}
                         className={cn(
                           "min-h-[44px] flex-row items-center justify-between gap-2 px-3 py-2 active:opacity-70",
@@ -612,9 +633,11 @@ export function NewProjectHubSheet(props: {
                     <Pressable
                       accessibilityRole="button"
                       disabled={isBusy}
-                      className="min-h-[44px] justify-center self-start active:opacity-70"
+                      accessibilityLabel={gt`Add another folder`}
+                      className="min-h-[44px] flex-row items-center gap-1.5 self-start active:opacity-70"
                       onPress={() => editFolder(paths.length, "")}
                     >
+                      <SymbolView name="plus" size={16} tintColorClassName="accent-foreground" />
                       <Text
                         textRole="footnote"
                         className="font-t3-medium text-foreground"

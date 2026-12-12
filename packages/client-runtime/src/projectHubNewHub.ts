@@ -1,8 +1,9 @@
-import type {
-  EnvironmentId,
-  ProjectHubSummary,
-  ProjectId,
-  ProjectTrackedFolder,
+import {
+  PROJECT_TRACKED_FOLDERS_MAX,
+  type EnvironmentId,
+  type ProjectHubSummary,
+  type ProjectId,
+  type ProjectTrackedFolder,
 } from "@t3tools/contracts";
 
 import { isAbsolutePath } from "@t3tools/shared/path";
@@ -24,6 +25,86 @@ export interface NewProjectHubCandidate {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string | null;
   readonly project: EnvironmentProject;
+}
+
+// Send just the additions via trackFolders so an edit from another client isn't overwritten.
+export function newHubFolderAdditions(
+  primary: Pick<EnvironmentProject, "workspaceRoot" | "trackedFolders">,
+  folders: ReadonlyArray<ProjectTrackedFolder>,
+) {
+  const tracked = primary.trackedFolders ?? [];
+  const seen = new Set([normalizeProjectPathForComparison(primary.workspaceRoot)]);
+  for (const folder of tracked) seen.add(normalizeProjectPathForComparison(folder.path));
+  const additions: ProjectTrackedFolder[] = [];
+  const remaining =
+    PROJECT_TRACKED_FOLDERS_MAX - tracked.filter((folder) => !folder.discovered).length;
+  for (const { path, name } of folders) {
+    const key = normalizeProjectPathForComparison(path);
+    if (seen.has(key)) continue;
+    if (additions.length >= remaining) return null;
+    seen.add(key);
+    additions.push({ path, name });
+  }
+  return additions;
+}
+
+function candidateFolders({ project }: NewProjectHubCandidate) {
+  return [
+    { path: project.workspaceRoot, name: project.title.slice(0, 128).trim() },
+    ...(project.trackedFolders ?? []),
+  ];
+}
+
+export function resolveNewHubSelection(
+  candidates: ReadonlyArray<NewProjectHubCandidate>,
+  keys: readonly string[] | null,
+  operatePermittedIds: ReadonlySet<EnvironmentId>,
+) {
+  const byKey = new Map(candidates.map((candidate) => [candidate.key, candidate]));
+  const requested = keys ?? (candidates.length === 1 ? [candidates[0]!.key] : []);
+  const primary = requested.length ? (byKey.get(requested[0]!) ?? null) : null;
+  const selected = requested.flatMap((key) => {
+    const candidate = byKey.get(key);
+    return candidate && candidate.environmentId === primary?.environmentId ? [candidate] : [];
+  });
+  const selectedKeys = selected.map((candidate) => candidate.key);
+  const additions =
+    primary && selected.length > 1
+      ? newHubFolderAdditions(primary.project, selected.slice(1).flatMap(candidateFolders))
+      : [];
+  const canSubmit =
+    primary !== null &&
+    selected.length === requested.length &&
+    additions !== null &&
+    (selected.length === 1 || operatePermittedIds.has(primary.environmentId));
+
+  function toggle(candidate: NewProjectHubCandidate) {
+    if (
+      candidate.environmentId !== primary?.environmentId ||
+      !operatePermittedIds.has(candidate.environmentId)
+    ) {
+      return [candidate.key];
+    }
+    if (selectedKeys.includes(candidate.key)) {
+      return selectedKeys.filter((key) => key !== candidate.key);
+    }
+    if (!additions) return null;
+    // Only normalize every path for a row when its folders could push us over the limit.
+    const upperBound =
+      (primary.project.trackedFolders?.length ?? 0) +
+      additions.length +
+      1 +
+      (candidate.project.trackedFolders?.length ?? 0);
+    if (
+      upperBound > PROJECT_TRACKED_FOLDERS_MAX &&
+      !newHubFolderAdditions(primary.project, [...additions, ...candidateFolders(candidate)])
+    ) {
+      return null;
+    }
+    return [...selectedKeys, candidate.key];
+  }
+
+  return { primary, selectedKeys, additions, canSubmit, toggle };
 }
 
 export interface NewHubFolders {
@@ -106,7 +187,7 @@ export type NewProjectHubSubmissionState =
       readonly message: string;
     }
   | {
-      readonly _tag: "create_project_failed";
+      readonly _tag: "create_project_failed" | "update_project_failed";
       readonly message: string;
     }
   | {
@@ -131,6 +212,7 @@ export function getNewProjectHubErrorMessage(state: NewProjectHubSubmissionState
   switch (state._tag) {
     case "enable_existing_failed":
     case "create_project_failed":
+    case "update_project_failed":
     case "enable_created_failed":
       return state.message;
     default:

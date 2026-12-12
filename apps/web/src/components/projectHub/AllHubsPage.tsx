@@ -15,6 +15,7 @@ import { useServerConfigs } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { useHubDiscovery, useRetryHubDiscovery } from "./hubDiscovery";
@@ -96,34 +97,43 @@ export function AllHubsPage() {
               <T>Hubs</T>
             </h2>
             <ul className="divide-y">
-              {entries.map(({ key, member, group, environmentLabel, projectRef, urgentCount }) => (
-                <li key={key} className="h-8">
-                  <Link
-                    to="/project-hub/$environmentId/$projectId"
-                    params={projectRef}
-                    search={{ tab: "inbox" }}
-                    className="flex h-full items-center gap-3 px-2 text-sm hover:bg-muted focus-visible:outline-ring"
-                  >
-                    <ProjectFavicon project={member} className="size-4 shrink-0" />
-                    <span className="truncate font-medium">{group.displayName}</span>
-                    {environmentLabel && environmentLabel !== member.workspaceRoot ? (
-                      <span className="truncate text-muted-foreground">{environmentLabel}</span>
-                    ) : null}
-                    <span className="min-w-0 flex-1 truncate text-end text-xs text-muted-foreground">
-                      {member.workspaceRoot}
-                    </span>
-                    {urgentCount > 0 ? (
-                      <span
-                        aria-label={gt`Urgent unread`}
-                        className="text-destructive tabular-nums"
-                      >
-                        {urgentCount}
+              {entries.map(
+                ({
+                  key,
+                  member,
+                  group,
+                  environmentLabel,
+                  projectRef,
+                  unreadCount,
+                  urgentCount,
+                }) => (
+                  <li key={key} className="h-8">
+                    <Link
+                      to="/project-hub/$environmentId/$projectId"
+                      params={projectRef}
+                      search={{ tab: "inbox" }}
+                      className="flex h-full items-center gap-3 px-2 text-sm hover:bg-muted focus-visible:outline-ring"
+                    >
+                      <ProjectFavicon project={member} className="size-4 shrink-0" />
+                      <span className="truncate font-medium">{group.displayName}</span>
+                      {environmentLabel && environmentLabel !== member.workspaceRoot ? (
+                        <span className="truncate text-muted-foreground">{environmentLabel}</span>
+                      ) : null}
+                      <span className="min-w-0 flex-1 truncate text-end text-xs text-muted-foreground">
+                        {member.workspaceRoot}
                       </span>
-                    ) : null}
-                    <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                  </Link>
-                </li>
-              ))}
+                      {unreadCount > 0 ? (
+                        <span aria-label={urgentCount > 0 ? gt`Urgent unread` : gt`Unread`}>
+                          <Badge variant={urgentCount > 0 ? "destructive" : "warning"} size="sm">
+                            {unreadCount}
+                          </Badge>
+                        </span>
+                      ) : null}
+                      <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                    </Link>
+                  </li>
+                ),
+              )}
             </ul>
           </div>
         ) : shell.kind === "none" ? (

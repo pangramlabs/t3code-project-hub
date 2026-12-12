@@ -25470,5 +25470,9 @@
   "d33d28149a23333f": "Older tasks",
   "33f8c8251415163c": "No active tasks in these Hubs",
   "c266e11102b24935": "Older questions",
-  "c9e8fb8243e0de07": "No open questions in these Hubs"
+  "c9e8fb8243e0de07": "No open questions in these Hubs",
+  "af6b61c511995709": ["Primary project · ", ["name"], " (+", ["count"], ")"],
+  "33db9717f03232b4": "Unread",
+  "73bbb2c24b1f14c2": "Existing project",
+  "8d666f2c01cecc2c": ["A project can cover up to ", ["max"], " folders."]
 }

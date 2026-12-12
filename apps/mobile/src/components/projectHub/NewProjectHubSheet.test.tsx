@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   operatePermitted: new Set<EnvironmentId>(),
   enableHub: vi.fn(),
   createProject: vi.fn(),
+  updateProject: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -192,6 +193,7 @@ vi.mock("../../state/server", () => ({
 
 vi.mock("../../state/projects", () => ({
   projectEnvironment: {
+    update: { label: "environment-data:commands:project:update" },
     create: {
       label: "environment-data:commands:project:create",
     },
@@ -207,7 +209,11 @@ vi.mock("./projectHubAtoms", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { readonly label?: string }) =>
-    command?.label?.includes("project-hub:enable") ? mocks.enableHub : mocks.createProject,
+    command?.label?.includes("project-hub:enable")
+      ? mocks.enableHub
+      : command?.label?.includes("project:update")
+        ? mocks.updateProject
+        : mocks.createProject,
 }));
 
 import { NewProjectHubSheet } from "./NewProjectHubSheet";
@@ -261,6 +267,7 @@ function resetMocks() {
   mocks.enablePermitted = new Set([envPrimary]);
   mocks.operatePermitted = new Set([envPrimary]);
   mocks.enableHub.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mocks.updateProject.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   mocks.createProject.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
 }
 
@@ -311,9 +318,9 @@ describe("NewProjectHubSheet", () => {
       });
 
       expect(container.textContent).not.toContain("Already Hub");
-      const betaRadio = container.querySelector<HTMLButtonElement>('[aria-label="Beta"]')!;
+      const betaRow = container.querySelector<HTMLButtonElement>('[aria-label="Beta"]')!;
       await act(async () => {
-        betaRadio.click();
+        betaRow.click();
       });
 
       const goalInput = container.querySelector<HTMLInputElement>(
@@ -340,6 +347,53 @@ describe("NewProjectHubSheet", () => {
       });
       expect(mocks.createProject).not.toHaveBeenCalled();
       expect(onOpenProjectHub).toHaveBeenCalledWith(envPrimary, ProjectId.make("beta"));
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("updates the first selected repo with the second repo before enabling its Hub", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    resetMocks();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const onOpenProjectHub = vi.fn();
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={AtomRegistry.make()}>
+            <NewProjectHubSheet
+              projects={[makeProject("alpha", "Alpha"), makeProject("beta", "Beta")]}
+              summaries={new Map()}
+              onClose={vi.fn()}
+              onOpenProjectHub={onOpenProjectHub}
+            />
+          </RegistryContext.Provider>,
+        );
+      });
+      for (const name of ["Beta", "Alpha"]) {
+        const row = container.querySelector<HTMLButtonElement>(
+          `[role="checkbox"][aria-label="${name}"]`,
+        )!;
+        await act(async () => row.click());
+      }
+      expect(container.querySelectorAll('[aria-checked="true"]')).toHaveLength(2);
+      expect(container.textContent).toContain("Primary project · Beta (+1)");
+      const submit = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent === "Create Hub",
+      )!;
+      await act(async () => submit.click());
+      expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith({
+        environmentId: envPrimary,
+        input: { projectId: "beta", trackFolders: [{ name: "Alpha", path: "/home/ben/alpha" }] },
+      });
+      expect(mocks.updateProject).toHaveBeenCalledBefore(mocks.enableHub);
+      expect(mocks.enableHub).toHaveBeenCalledExactlyOnceWith({
+        environmentId: envPrimary,
+        input: { projectId: "beta", createCoordinatorThread: true },
+      });
+      expect(onOpenProjectHub).toHaveBeenCalledWith(envPrimary, "beta");
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();
@@ -391,6 +445,11 @@ describe("NewProjectHubSheet", () => {
         setInputValue(pathInput, "/Users/ben/mobile-hub");
       });
 
+      const add = container.querySelector<HTMLButtonElement>('[aria-label="Add another folder"]')!;
+      await act(async () => add.click());
+      const extra = container.querySelector<HTMLInputElement>('input[aria-label="Folder path"]')!;
+      await act(async () => setInputValue(extra, "/Users/ben/shared"));
+
       const submitBtn = Array.from(container.querySelectorAll("button")).find(
         (b) => b.textContent === "Create Hub",
       )!;
@@ -398,6 +457,9 @@ describe("NewProjectHubSheet", () => {
         submitBtn.click();
       });
 
+      expect(mocks.createProject.mock.calls[0]?.[0].input.trackedFolders).toEqual([
+        { name: "shared", path: "/Users/ben/shared" },
+      ]);
       expect(mocks.createProject).toHaveBeenCalledTimes(1);
       expect(mocks.enableHub).toHaveBeenCalledTimes(1);
       expect(container.textContent).toContain("Retry enabling Hub");

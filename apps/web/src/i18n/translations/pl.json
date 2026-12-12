@@ -27484,5 +27484,9 @@
   "d33d28149a23333f": "Starsze zadania",
   "33f8c8251415163c": "Brak aktywnych zadań w tych Hubach",
   "c266e11102b24935": "Starsze pytania",
-  "c9e8fb8243e0de07": "Brak pytań bez odpowiedzi w tych Hubach"
+  "c9e8fb8243e0de07": "Brak pytań bez odpowiedzi w tych Hubach",
+  "af6b61c511995709": ["Projekt główny · ", ["name"], " (+", ["count"], ")"],
+  "33db9717f03232b4": "Nieprzeczytane",
+  "73bbb2c24b1f14c2": "Istniejący projekt",
+  "8d666f2c01cecc2c": ["Projekt może obejmować do ", ["max"], " folderów."]
 }

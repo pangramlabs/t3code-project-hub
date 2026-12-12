@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   operatePermitted: new Set<EnvironmentId>(),
   enableHub: vi.fn(),
   createProject: vi.fn(),
+  updateProject: vi.fn(),
   pickFolder: vi.fn(),
 }));
 
@@ -110,7 +111,11 @@ vi.mock("./projectHubUtils", async (original) => {
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { readonly label?: string }) =>
-    command?.label?.includes("project-hub:enable") ? mocks.enableHub : mocks.createProject,
+    command?.label?.includes("project-hub:enable")
+      ? mocks.enableHub
+      : command?.label?.includes("project:update")
+        ? mocks.updateProject
+        : mocks.createProject,
 }));
 
 vi.mock("../../localApi", () => ({
@@ -166,6 +171,7 @@ function resetMocks() {
   mocks.enablePermitted = new Set([envLocal]);
   mocks.operatePermitted = new Set([envLocal]);
   mocks.enableHub.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mocks.updateProject.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   mocks.createProject.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   mocks.pickFolder.mockReset().mockResolvedValue(null);
 }
@@ -206,11 +212,11 @@ describe("NewProjectHubDialog", () => {
     );
 
     // Already-enabled Hub is excluded; Alpha & Beta are listed.
-    await expect.element(page.getByRole("radio", { name: /Alpha/ })).toBeVisible();
-    await expect.element(page.getByRole("radio", { name: /Beta/ })).toBeVisible();
+    await expect.element(page.getByRole("checkbox", { name: /Alpha/ })).toBeVisible();
+    await expect.element(page.getByRole("checkbox", { name: /Beta/ })).toBeVisible();
     expect(screen.container.textContent).not.toContain("Already Hub");
 
-    await userEvent.click(page.getByRole("radio", { name: /Beta/ }));
+    await userEvent.click(page.getByRole("checkbox", { name: /Beta/ }));
     await page.getByLabelText("Goal (optional)").fill("Ship inline Hub creation");
     await userEvent.click(page.getByRole("button", { name: "Create Hub" }));
 
@@ -226,6 +232,76 @@ describe("NewProjectHubDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe(`/project-hub/${envLocal}/beta`);
+    });
+  });
+
+  it("attaches filtered projects in selection order and retries only Hub enable", async () => {
+    resetMocks();
+    mocks.projects = ["Alpha", "Beta", "Gamma", "Delta", "Echo", "Foxtrot"].map((name) =>
+      makeProject(name.toLowerCase(), name),
+    );
+    mocks.enableHub.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Enable failed")),
+    });
+    const onOpenedHub = vi.fn();
+    await using _screen = await render(
+      <NewProjectHubDialog open onClose={vi.fn()} onOpenedHub={onOpenedHub} />,
+    );
+    const filter = page.getByLabelText("Filter projects");
+    await userEvent.click(page.getByRole("checkbox", { name: /Beta/ }));
+    await filter.fill("alpha");
+    await userEvent.click(page.getByRole("checkbox", { name: /Alpha/ }));
+    await filter.fill("");
+    await expect.element(page.getByRole("checkbox", { name: /Beta/ })).toBeChecked();
+    await expect.element(page.getByRole("checkbox", { name: /Alpha/ })).toBeChecked();
+    await expect.element(page.getByText("Primary project · Beta (+1)")).toBeVisible();
+    await page.getByLabelText("Goal (optional)").fill("Ship both");
+    await userEvent.click(page.getByRole("button", { name: "Create Hub" }));
+    await userEvent.click(page.getByRole("button", { name: "Retry enabling Hub" }));
+    expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith({
+      environmentId: envLocal,
+      input: { projectId: "beta", trackFolders: [{ name: "Alpha", path: "/workspace/alpha" }] },
+    });
+    expect(mocks.updateProject).toHaveBeenCalledBefore(mocks.enableHub);
+    expect(mocks.enableHub).toHaveBeenNthCalledWith(2, {
+      environmentId: envLocal,
+      input: { projectId: "beta", goal: "Ship both", createCoordinatorThread: true },
+    });
+    expect(onOpenedHub).toHaveBeenCalledExactlyOnceWith({
+      environmentId: envLocal,
+      projectId: "beta",
+    });
+  });
+
+  it("adds folders to a matching existing project before enabling its Hub on the New project tab", async () => {
+    resetMocks();
+    mocks.projects = [makeProject("alpha", "Alpha")];
+    mocks.updateProject.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Folder missing")),
+    });
+    await using _screen = await render(
+      <NewProjectHubDialog open onClose={vi.fn()} onOpenedHub={vi.fn()} />,
+    );
+    await userEvent.click(page.getByText("New project", { exact: true }));
+    await page.getByLabelText("Project folder").fill("/workspace/alpha");
+    const add = page.getByRole("button", { name: "Add another folder" });
+    await expect.element(add).toBeVisible();
+    await userEvent.click(add);
+    await page.getByLabelText("Folder path").fill("/workspace/beta");
+    const submit = page.getByRole("button", { name: "Create Hub" });
+    await userEvent.click(submit);
+    expect(mocks.enableHub).not.toHaveBeenCalled();
+    await userEvent.click(submit);
+    expect(mocks.updateProject).toHaveBeenNthCalledWith(2, {
+      environmentId: envLocal,
+      input: { projectId: "alpha", trackFolders: [{ name: "beta", path: "/workspace/beta" }] },
+    });
+    expect(mocks.createProject).not.toHaveBeenCalled();
+    expect(mocks.enableHub).toHaveBeenCalledExactlyOnceWith({
+      environmentId: envLocal,
+      input: { projectId: "alpha", createCoordinatorThread: true },
     });
   });
 
@@ -246,8 +322,8 @@ describe("NewProjectHubDialog", () => {
     await expect.element(filterInput).toBeVisible();
     await filterInput.fill("Six");
 
-    await expect.element(page.getByRole("radio", { name: /Six/ })).toBeVisible();
-    await expect.element(page.getByRole("radio", { name: /One/ })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("checkbox", { name: /Six/ })).toBeVisible();
+    await expect.element(page.getByRole("checkbox", { name: /One/ })).not.toBeInTheDocument();
   });
 
   it("creates a new project and enables its Hub in one submit", async () => {
