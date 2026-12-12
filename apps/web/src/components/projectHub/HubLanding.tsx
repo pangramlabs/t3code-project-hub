@@ -67,7 +67,7 @@ export function HubLandingGate({
   }, [fresh, router, shell, threads]);
 
   if (threads) return children;
-  if (shell.kind === "resolving" || shell.kind === "unavailable") {
+  if (fresh && (shell.kind === "resolving" || shell.kind === "unavailable")) {
     return (
       <HubDiscoveryStatus kind={shell.kind} onRetry={onRetry} onThreads={() => setThreads(true)} />
     );

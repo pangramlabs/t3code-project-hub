@@ -50,7 +50,7 @@ export function AllHubsPage() {
   const { entries, canCreateNewHub, shell } = useHubNavigation();
   const router = useRouter();
   const retry = useRetryHubDiscovery();
-  if (shell.kind === "resolving" || shell.kind === "unavailable") {
+  if (entries.length === 0 && (shell.kind === "resolving" || shell.kind === "unavailable")) {
     return (
       <HubDiscoveryStatus
         kind={shell.kind}

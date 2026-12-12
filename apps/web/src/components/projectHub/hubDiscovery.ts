@@ -18,6 +18,28 @@ import { environmentShell, expectsPrimaryEnvironment } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { projectHubSummaryKey } from "./projectHubUtils";
 
+const HUB_FIRST_STORAGE_KEY = "t3code:project-hub:hub-first:v1";
+
+function readSavedHubFirst(): boolean {
+  try {
+    return (
+      typeof window !== "undefined" && window.localStorage.getItem(HUB_FIRST_STORAGE_KEY) === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function writeSavedHubFirst(value: boolean): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(HUB_FIRST_STORAGE_KEY, value ? "1" : "0");
+    }
+  } catch {
+    // ignore storage errors in private/restricted browsers
+  }
+}
+
 type HubRows = {
   hubs: { project: EnvironmentProject; summary: ProjectHubSummary }[];
   hubFirst: boolean;
@@ -37,7 +59,7 @@ export const hubDiscoveryAtom = Atom.make((get) => {
       shell: { kind: "resolving" } as const,
       failed: [],
       hubs: previous?.hubs ?? [],
-      hubFirst: previous?.hubFirst ?? true,
+      hubFirst: previous?.hubFirst ?? readSavedHubFirst(),
     };
   }
   const summaries = new Map<string, ProjectHubSummary>();
@@ -48,7 +70,7 @@ export const hubDiscoveryAtom = Atom.make((get) => {
     const { connection, serverConfig } = env;
     const capable = serverConfig?.environment.capabilities.projectHub;
     if (capable === false) return "ready";
-    const failure = capable || known.has(id) ? "hub-failed" : "failed";
+    const failure = known.has(id) ? "hub-failed" : "failed";
     const state = AsyncResult.getOrElse(get(environmentCatalog.stateAtom(id)), () => null);
     if (
       state?.phase === "offline" ||
@@ -110,10 +132,14 @@ export function resolveHubDiscovery(
     const host = hosts.get(hub.project.environmentId);
     if (host && host !== "ready") hubs.push(hub);
   }
+  const hubFirst =
+    hubs.length > 0 || (shell.kind !== "none" && (previous?.hubFirst ?? readSavedHubFirst()));
+  if (hubs.length > 0) writeSavedHubFirst(true);
+  else if (shell.kind === "none") writeSavedHubFirst(false);
   return {
     shell,
     hubs,
-    hubFirst: hubs.length > 0 || (shell.kind !== "none" && (previous?.hubFirst ?? true)),
+    hubFirst,
     failed: [...hosts].flatMap(([id, host]) =>
       host === "ready" || host === "pending" ? [] : [id],
     ),

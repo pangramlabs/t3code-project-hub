@@ -14,6 +14,7 @@ import { environmentShell } from "../../state/shell";
 import { serverEnvironment } from "../../state/server";
 import { HubFirstSidebar } from "../sidebar/HubFirstSidebar";
 import { SidebarProvider } from "../ui/sidebar";
+import { AllHubsPage } from "./AllHubsPage";
 import { hubDiscoveryAtom } from "./hubDiscovery";
 import { HubLanding, HubLandingGate, HubLandingSession } from "./HubLanding";
 
@@ -162,12 +163,66 @@ it.each([
   expect(setup.registry.get(hubDiscoveryAtom).shell.kind).toBe(expected);
 });
 
-it("keeps the Hub drawer and jump rows mounted from discovery through reconnect", async () => {
+it("keeps the Hub drawer, All Hubs list and jump rows mounted from discovery through reconnect", async () => {
+  window.localStorage.setItem("t3code:project-hub:hub-first:v1", "1");
+  try {
+    using setup = setupDiscovery();
+    const { registry, summaries, presentation } = setup;
+    const ids = environmentSummaries.connectedEnvironmentIdsAtom;
+    using connectedIds = seed(ids, [ref.environmentId]);
+    const classic = vi.fn(() => null);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <SidebarProvider>
+          <HubFirstSidebar>{(direct) => (direct ? null : classic())}</HubFirstSidebar>
+          <AllHubsPage />
+        </SidebarProvider>
+      </RegistryContext.Provider>,
+    );
+    const drawer = screen.getByRole("button", { name: "Direct threads" }).element();
+    const live = AsyncResult.success({
+      summaries: [{ projectId: ref.projectId, enabled: true } as ProjectHubSummary],
+    });
+    await act(() => registry.set(summaries, live));
+    const row = screen.getByTestId("sidebar-hub-row").element();
+    await expect.element(screen.getByRole("heading", { name: "All Hubs" })).toBeInTheDocument();
+    const host = environmentPresentations.presentationAtom(ref.environmentId);
+    const connected = registry.get(host)!;
+    presentation.mockReturnValue({
+      ...connected,
+      connection: { ...connected.connection, phase: "reconnecting" },
+    });
+    connectedIds.mockReturnValue([]);
+    await act(() => {
+      registry.refresh(ids);
+      registry.refresh(host);
+    });
+    expect(registry.get(hubDiscoveryAtom).shell.kind).toBe("resolving");
+    expect(screen.getByTestId("sidebar-hub-row").element()).toBe(row);
+    await expect.element(screen.getByRole("heading", { name: "All Hubs" })).toBeInTheDocument();
+    expect(screen.getByText("Loading…").query()).toBeNull();
+    presentation.mockReturnValue(connected);
+    connectedIds.mockReturnValue([ref.environmentId]);
+    await act(() => {
+      registry.refresh(host);
+      registry.refresh(ids);
+    });
+    expect(screen.getByRole("button", { name: "Direct threads" }).element()).toBe(drawer);
+    expect(classic).not.toHaveBeenCalled();
+    await act(() => registry.set(summaries, AsyncResult.success({ summaries: [] })));
+    expect(classic).toHaveBeenCalled();
+    expect(window.localStorage.getItem("t3code:project-hub:hub-first:v1")).toBe("0");
+  } finally {
+    window.localStorage.removeItem("t3code:project-hub:hub-first:v1");
+  }
+});
+
+it("starts classic on cold start when no Hub has been saved yet", async () => {
+  window.localStorage.removeItem("t3code:project-hub:hub-first:v1");
   using setup = setupDiscovery();
-  const { registry, summaries, presentation } = setup;
-  const ids = environmentSummaries.connectedEnvironmentIdsAtom;
-  using connectedIds = seed(ids, [ref.environmentId]);
-  const classic = vi.fn(() => null);
+  const { registry } = setup;
+  using _connectedIds = seed(environmentSummaries.connectedEnvironmentIdsAtom, []);
+  const classic = vi.fn(() => <div data-testid="classic-sidebar" />);
   await using screen = await render(
     <RegistryContext.Provider value={registry}>
       <SidebarProvider>
@@ -175,35 +230,58 @@ it("keeps the Hub drawer and jump rows mounted from discovery through reconnect"
       </SidebarProvider>
     </RegistryContext.Provider>,
   );
-  const drawer = screen.getByRole("button", { name: "Direct threads" }).element();
-  const live = AsyncResult.success({
-    summaries: [{ projectId: ref.projectId, enabled: true } as ProjectHubSummary],
-  });
-  await act(() => registry.set(summaries, live));
-  const row = screen.getByTestId("sidebar-hub-row").element();
-  const host = environmentPresentations.presentationAtom(ref.environmentId);
-  const connected = registry.get(host)!;
-  presentation.mockReturnValue({
-    ...connected,
-    connection: { ...connected.connection, phase: "reconnecting" },
-  });
-  connectedIds.mockReturnValue([]);
-  await act(() => {
-    registry.refresh(ids);
-    registry.refresh(host);
-  });
-  expect(registry.get(hubDiscoveryAtom).shell.kind).toBe("resolving");
-  expect(screen.getByTestId("sidebar-hub-row").element()).toBe(row);
-  presentation.mockReturnValue(connected);
-  connectedIds.mockReturnValue([ref.environmentId]);
-  await act(() => {
-    registry.refresh(host);
-    registry.refresh(ids);
-  });
-  expect(screen.getByRole("button", { name: "Direct threads" }).element()).toBe(drawer);
-  expect(classic).not.toHaveBeenCalled();
-  await act(() => registry.set(summaries, AsyncResult.success({ summaries: [] })));
-  expect(classic).toHaveBeenCalled();
+  await expect.element(screen.getByTestId("classic-sidebar")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Direct threads" }).query()).toBeNull();
+});
+
+it("stays in classic mode when a ready 0-Hub host has an offline second fork host with no known Hubs", () => {
+  const stack = new DisposableStack();
+  const localId = EnvironmentId.make("local");
+  const remoteId = EnvironmentId.make("remote");
+  const localSummaries = Atom.make<
+    Atom.Type<ReturnType<typeof serverEnvironment.projectHubSummariesLive>>
+  >(AsyncResult.success({ summaries: [] }));
+  stack.use(vi.spyOn(serverEnvironment, "projectHubSummariesLive").mockReturnValue(localSummaries));
+  const registry = AtomRegistry.make();
+  stack.use(
+    seed(environmentCatalog.catalogValueAtom, {
+      isReady: true,
+      entries: new Map([
+        [localId, { enabled: true, target: { _tag: "PrimaryConnectionTarget" } }],
+        [remoteId, { enabled: true, target: { _tag: "SavedConnectionTarget" } }],
+      ]),
+    }),
+  );
+  stack.use(
+    seed(environmentCatalog.stateAtom(localId), AsyncResult.success({ phase: "connected" })),
+  );
+  stack.use(
+    seed(environmentCatalog.stateAtom(remoteId), AsyncResult.success({ phase: "offline" })),
+  );
+  stack.use(
+    seed(environmentPresentations.presentationAtom(localId), {
+      connection: { phase: "connected" },
+      serverConfig: { environment: { capabilities: { projectHub: true } } },
+    }),
+  );
+  stack.use(
+    seed(environmentPresentations.presentationAtom(remoteId), {
+      connection: { phase: "disconnected" },
+      serverConfig: { environment: { capabilities: { projectHub: true } } },
+    }),
+  );
+  stack.use(
+    seed(environmentShell.stateValueAtom(localId), {
+      status: "live",
+      snapshot: Option.some({}),
+    }),
+  );
+  stack.use(seed(environmentProjects.projectsAtom, []));
+  try {
+    expect(registry.get(hubDiscoveryAtom).shell.kind).toBe("none");
+  } finally {
+    stack.dispose();
+  }
 });
 
 it("waits for the first live summaries before choosing a project, even with a ready local catalog", async () => {
