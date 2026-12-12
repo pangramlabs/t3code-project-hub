@@ -128,6 +128,10 @@
       "types": "./src/projectHubAlerts.ts",
       "default": "./src/projectHubAlerts.ts"
     },
+    "./project-hub-shell": {
+      "types": "./src/projectHubShell.ts",
+      "default": "./src/projectHubShell.ts"
+    },
     "./project-hub-home": {
       "types": "./src/projectHubHome.ts",
       "default": "./src/projectHubHome.ts"

@@ -306,6 +306,7 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
+import { useHubNavigation } from "../hooks/useHubNavigation";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
@@ -321,12 +322,7 @@ import {
   buildSidebarProjectPickerEntries,
   resolveSidebarProjectHubTarget,
 } from "../sidebarProjectGrouping";
-import {
-  projectHubEnablePermittedEnvironmentsAtom,
-  projectHubSummariesAcrossAtom,
-  projectHubSummaryKey,
-  requestProjectHubTabFocus,
-} from "./projectHub/projectHubUtils";
+import { projectHubSummaryKey, requestProjectHubTabFocus } from "./projectHub/projectHubUtils";
 import { openNewProjectHubDialog } from "./projectHub/NewProjectHubDialog";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
@@ -601,20 +597,12 @@ function OpenCommandPaletteDialog(props: {
   );
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const connectedEnvironmentIdSet = new Set(connectedEnvironmentIds);
-  const projectHubEnvironmentIds = connectedEnvironmentIds
-    .filter(
-      (environmentId) =>
-        serverConfigs.get(environmentId)?.environment.capabilities.projectHub === true,
-    )
-    .toSorted();
-  const projectHubEnvironmentIdsKey = JSON.stringify(projectHubEnvironmentIds);
-  const projectHubSummaries = useAtomValue(
-    projectHubSummariesAcrossAtom(projectHubEnvironmentIdsKey),
-  );
-  const projectHubEnablePermittedIds = useAtomValue(
-    projectHubEnablePermittedEnvironmentsAtom(projectHubEnvironmentIdsKey),
-  );
-  const canCreateNewHub = projectHubEnablePermittedIds.size > 0;
+  const {
+    targets: hubTargets,
+    summaries: projectHubSummaries,
+    canCreateNewHub,
+    keybindings: hubBindings,
+  } = useHubNavigation();
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
@@ -639,7 +627,6 @@ function OpenCommandPaletteDialog(props: {
   };
   // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
   const threads = filterSearchableThreads(useVisibleThreadShells());
-  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const activeThreadRefForSubagents = activeThread
     ? scopeThreadRef(activeThread.environmentId, activeThread.id)
@@ -653,6 +640,7 @@ function OpenCommandPaletteDialog(props: {
     query: deferredQuery,
   });
   const currentView = viewStack.at(-1)?.view ?? null;
+  const bindings = useAtomValue(primaryServerKeybindingsAtom);
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
   const [previousThreadSearchQuery, setPreviousThreadSearchQuery] = useState(threadSearchQuery);
   if (previousThreadSearchQuery !== threadSearchQuery) {
@@ -2244,45 +2232,37 @@ function OpenCommandPaletteDialog(props: {
       });
     }
   }
-  const enabledHubItems: CommandPaletteActionItem[] = [];
-  for (const group of projectGroups) {
-    if (group.isScratch) continue;
-    for (const member of group.memberProjects) {
-      if (!hasProjectHubCapability(member.environmentId)) continue;
-      if (!hasEnabledProjectHub(scopeProjectRef(member.environmentId, member.id))) continue;
-      const envLabel = environmentLabelById.get(member.environmentId);
-      enabledHubItems.push({
-        kind: "action",
-        value: `action:project-hub:${member.environmentId}:${member.id}`,
-        searchTerms: [
-          "project hub",
-          "hub",
-          group.displayName,
-          member.title,
-          member.workspaceRoot,
-          ...(envLabel ? [envLabel] : []),
-        ],
-        title: group.displayName,
-        description: environments.length > 1 && envLabel ? envLabel : member.workspaceRoot,
-        icon: <ProjectFavicon project={member} className={ITEM_ICON_CLASS} />,
-        run: async () => {
-          await navigate({
-            to: "/project-hub/$environmentId/$projectId",
-            params: {
-              environmentId: member.environmentId,
-              projectId: member.id,
-            },
-          });
-        },
-      });
-    }
-  }
-  const hasOtherEnabledHub =
-    enabledHubItems.length > 1 ||
-    (enabledHubItems.length === 1 &&
-      (contextualProjectHubTarget === null ||
-        enabledHubItems[0]!.value !==
-          `action:project-hub:${contextualProjectHubTarget.environmentId}:${contextualProjectHubTarget.projectId}`));
+  const enabledHubItems = hubTargets.map<CommandPaletteActionItem>(
+    ({ entry, command, destination }) => ({
+      kind: "action",
+      value: entry ? `action:project-hub:${entry.key}` : "action:all-hubs",
+      searchTerms: [
+        ...(entry
+          ? [
+              "project hub",
+              "hub",
+              entry.group.displayName,
+              entry.member.workspaceRoot,
+              entry.environmentLabel ?? "",
+            ]
+          : ["all hubs"]),
+        ...(command ? [gt`Thread: Jump: ${{ n: command.slice("thread.jump.".length) }}`] : []),
+      ],
+      title: entry?.group.displayName ?? gt`All Hubs`,
+      description: entry
+        ? (entry.environmentLabel ?? entry.member.workspaceRoot)
+        : gt`Number shortcuts open Hubs, or threads when there are no Hubs.`,
+      icon: entry ? (
+        <ProjectFavicon project={entry.member} className={ITEM_ICON_CLASS} />
+      ) : (
+        <OrbitIcon className={ITEM_ICON_CLASS} />
+      ),
+      ...(command ? { shortcutCommand: command } : {}),
+      run: async () => {
+        await navigate(destination);
+      },
+    }),
+  );
   if (canCreateNewHub) {
     actionItems.push({
       kind: "action",
@@ -2305,7 +2285,7 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
-  if (hasOtherEnabledHub) {
+  if (enabledHubItems.length > 1) {
     actionItems.push({
       kind: "submenu",
       value: "submenu:project-hubs",
@@ -3353,6 +3333,13 @@ function OpenCommandPaletteDialog(props: {
   } else if (isBrowsing || workspaceFolder !== null) {
     displayedGroups = isBrowsing && !relativePathNeedsActiveProject ? browseGroups : [];
   }
+  const keybindings = displayedGroups.some((group) =>
+    group.items.some(
+      (item) => item.value === "action:all-hubs" || item.value.startsWith("action:project-hub:"),
+    ),
+  )
+    ? hubBindings
+    : bindings;
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =
     !isBrowsing &&

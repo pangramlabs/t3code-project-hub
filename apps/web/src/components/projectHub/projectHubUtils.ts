@@ -90,10 +90,9 @@ export const PROJECT_HUB_TABS: ReadonlyArray<{
   readonly label: string | Msg;
 }> = [
   { value: "inbox", label: msg({ context: "Project Hub tab" })`Inbox` },
-  { value: "threads", label: msg({ context: "Project Hub tab" })`Threads` },
   { value: "board", label: msg({ context: "Project Hub tab" })`Board` },
-  { value: "memory", label: msg({ context: "Project Hub tab" })`Memory` },
   { value: "artifacts", label: msg({ context: "Project Hub tab" })`Artifacts` },
+  { value: "memory", label: msg({ context: "Project Hub tab" })`Memory` },
   { value: "automation", label: msg({ context: "Project Hub tab" })`Automation` },
 ];
 
@@ -118,17 +117,6 @@ export const projectHubSummariesAcrossAtom = Atom.family((environmentIdsKey: str
     }
     return map;
   }).pipe(Atom.withLabel(`web-project-hub:summaries-across:${environmentIdsKey}`));
-});
-
-/** Until every environment has answered, an empty summaries map does not mean "no Hubs". */
-export const projectHubSummariesLoadedAcrossAtom = Atom.family((environmentIdsKey: string) => {
-  const environmentIds = JSON.parse(environmentIdsKey) as EnvironmentId[];
-  const atoms = environmentIds.map((environmentId) =>
-    serverEnvironment.projectHubSummariesLive({ environmentId, input: {} }),
-  );
-  return Atom.make((get) => atoms.every((atom) => AsyncResult.isSuccess(get(atom)))).pipe(
-    Atom.withLabel(`web-project-hub:summaries-loaded-across:${environmentIdsKey}`),
-  );
 });
 
 const EMPTY_ENV_ID_SET: ReadonlySet<EnvironmentId> = new Set();

@@ -1364,7 +1364,7 @@ it("opens Hub directly onto Inbox when unread alerts exist, suppresses duplicate
 
   // Switching to Threads reveals Coordinator questions in the Coordinator pane.
   const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
-  await userEvent.click(tabGroup.getByRole("button", { name: /Threads/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Threads/ }));
   await expect.element(screen.getByRole("region", { name: "Coordinator questions" })).toBeVisible();
 
   // Pinned Hub settings gear opens Hub Settings sheet (with Project Goal) from Threads without switching tabs.
@@ -1374,11 +1374,11 @@ it("opens Hub directly onto Inbox when unread alerts exist, suppresses duplicate
   await userEvent.keyboard("{Escape}");
   await expect.element(page.getByText("Hub Settings")).not.toBeInTheDocument();
   await expect
-    .element(tabGroup.getByRole("button", { name: /Threads/ }))
+    .element(tabGroup.getByRole("button", { name: /Inbox/ }))
     .toHaveAttribute("aria-pressed", "true");
 });
 
-it("defaults back to Threads after clearing unread and navigating away, ignores stale focus requests, and switches from Threads to Inbox when ?tab=inbox is navigated", async () => {
+it("defaults to Inbox after clearing unread, ignores stale focus requests and honors Threads links", async () => {
   await page.viewport(1280, 800);
   resetCatchUpTestState();
   mockProjectOverride = undefined;
@@ -1441,11 +1441,11 @@ it("defaults back to Threads after clearing unread and navigating away, ignores 
   }
 
   // 2. Unread drops to 0 and user navigates away, then opens Hub again without ?tab
-  //    (even if a stale tab="inbox" focus request remained in the atom) -> opens Threads.
+  //    even if a stale Threads focus request remained in the atom.
   requestProjectHubTabFocus(registry, {
     environmentId: LOCAL_ENV_ID,
     projectId: LOCAL_PROJECT_ID,
-    tab: "inbox",
+    tab: "threads",
   });
   mockRouteSearch = {};
   mockNavigationKey = "nav-reopen-zero-unread";
@@ -1458,9 +1458,17 @@ it("defaults back to Threads after clearing unread and navigating away, ignores 
     );
     const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
     await expect
-      .element(tabGroup.getByRole("button", { name: /Threads/ }))
+      .element(tabGroup.getByRole("button", { name: /Inbox/ }))
       .toHaveAttribute("aria-pressed", "true");
+    mockRouteSearch = { tab: "threads" };
+    mockNavigationKey = "nav-old-threads-link";
+    await screen.rerender(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
     await expect.element(screen.getByTestId("threads-tab")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Back to Inbox" })).toBeVisible();
 
     // 3. While already on Threads, a new unread alert arrives and clicking the Hub / unread badge
     //    navigates to ?tab=inbox -> switches directly to Inbox.

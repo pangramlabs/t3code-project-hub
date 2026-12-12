@@ -449,3 +449,18 @@ describe("CommandPalette open intents", () => {
     expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
   });
 });
+
+it("opens the All Hubs directory from a palette search even with only one Hub", async () => {
+  setup({
+    projects: [makeProject("Alpha")],
+    projectHubCapability: true,
+    enabledHubKeys: new Set(["local:Alpha"]),
+  });
+  await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+  openCommandPalette({ query: "All Hubs" });
+  const row = page.getByRole("option", { name: /Switch Project Hub: All Hubs/ });
+  await expect.element(row).toBeVisible();
+  expect(row.element().querySelector("kbd")?.textContent).toMatch(/(?:Ctrl\+|⌘)1$/);
+  await row.click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/all-hubs"));
+});

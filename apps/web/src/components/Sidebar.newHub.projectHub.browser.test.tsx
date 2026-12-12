@@ -4,6 +4,7 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   ProjectId,
+  ThreadId,
   type ProjectHubSummary,
 } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -11,6 +12,11 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../test/render";
+import "../index.css";
+import { makeThreadFixture } from "../test-fixtures";
+import { AppSidebarLayout } from "./AppSidebarLayout";
+import { AllHubsPage } from "./projectHub/AllHubsPage";
+import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import {
@@ -33,25 +39,20 @@ import {
 import {
   projectHubEnablePermittedEnvironmentsAtom,
   projectHubSummariesAcrossAtom,
-  projectHubSummariesLoadedAcrossAtom,
 } from "./projectHub/projectHubUtils";
 import Sidebar from "./Sidebar";
+import { HubFirstSidebar } from "./sidebar/HubFirstSidebar";
 import { SidebarProvider } from "./ui/sidebar";
 
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useProjectHubRouteKey", { spy: true });
+vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock(import("./projectHub/projectHubUtils"), async (original) => ({
   ...(await original()),
   projectHubSummariesAcrossAtom: vi.fn(),
-  projectHubSummariesLoadedAcrossAtom: vi.fn(),
   projectHubEnablePermittedEnvironmentsAtom: vi.fn(),
 }));
-vi.mock("./sidebar/SidebarChrome", () => ({
-  SidebarChromeHeader: () => null,
-  SidebarChromeFooter: () => null,
-}));
-
 const local = EnvironmentId.make("local");
 
 function project(id: string): Project {
@@ -74,6 +75,8 @@ function setup(input: {
   canEnableHub?: boolean;
 }): Disposable {
   const stack = new DisposableStack();
+  localStorage.removeItem(directKey);
+  stack.defer(() => localStorage.removeItem(directKey));
   stack.defer(() => {
     closeNewProjectHubDialog();
     useUiStateStore.setState({ hubOrder: [] });
@@ -83,8 +86,6 @@ function setup(input: {
   const previousSettings = getClientSettings();
   stack.defer(() => __setClientSettingsForTests(previousSettings));
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-  localStorage.removeItem("t3code:sidebar:hubs-expanded");
-  localStorage.setItem("t3code:sidebar:hub-setup-dismissed", "true");
 
   const config = {
     scratchWorkspaceRoot: null,
@@ -93,6 +94,7 @@ function setup(input: {
     settings: {},
   } as unknown as EnvironmentServerConfig;
 
+  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
   vi.mocked(usePrimaryEnvironmentId).mockReturnValue(local);
   vi.mocked(useConnectedEnvironmentIds).mockReturnValue([local]);
   vi.mocked(useEnvironments).mockReturnValue({
@@ -114,7 +116,6 @@ function setup(input: {
   vi.mocked(projectHubSummariesAcrossAtom).mockReturnValue(
     Atom.make(new Map(input.summaries ?? [])),
   );
-  vi.mocked(projectHubSummariesLoadedAcrossAtom).mockReturnValue(Atom.make(true));
   vi.mocked(projectHubEnablePermittedEnvironmentsAtom).mockReturnValue(
     Atom.make<ReadonlySet<EnvironmentId>>(
       input.canEnableHub === false ? new Set<EnvironmentId>() : new Set<EnvironmentId>([local]),
@@ -125,13 +126,21 @@ function setup(input: {
 }
 
 describe("Sidebar inline New Project Hub trigger", () => {
-  it("shows the + New Project Hub button even when 0 Hubs are enabled and opens NewProjectHubDialog", async () => {
-    using _setup = setup({ projects: [project("alpha")], summaries: [], canEnableHub: true });
+  it("opens NewProjectHubDialog from the Hub-first sidebar", async () => {
+    using _setup = setup({
+      projects: [project("alpha")],
+      summaries: [[`${local}:alpha`, { enabled: true } as ProjectHubSummary]],
+      canEnableHub: true,
+    });
     const registry = AtomRegistry.make();
     await using screen = await render(
       <RegistryContext.Provider value={registry}>
         <SidebarProvider>
-          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          <HubFirstSidebar>
+            {(direct) => (
+              <Sidebar direct={direct} routeReveal={{ observedKey: null, pendingKey: null }} />
+            )}
+          </HubFirstSidebar>
           <NewProjectHubDialogHost />
         </SidebarProvider>
       </RegistryContext.Provider>,
@@ -152,7 +161,11 @@ describe("Sidebar inline New Project Hub trigger", () => {
     await using screen = await render(
       <RegistryContext.Provider value={registry}>
         <SidebarProvider>
-          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          <HubFirstSidebar>
+            {(direct) => (
+              <Sidebar direct={direct} routeReveal={{ observedKey: null, pendingKey: null }} />
+            )}
+          </HubFirstSidebar>
         </SidebarProvider>
       </RegistryContext.Provider>,
     );
@@ -160,4 +173,130 @@ describe("Sidebar inline New Project Hub trigger", () => {
     expect(screen.container.querySelector('[data-testid="sidebar-new-hub-button"]')).toBeNull();
     expect(screen.container.querySelector('[data-testid="sidebar-hubs-toggle"]')).toBeNull();
   });
+});
+
+const directKey = "t3code:project-hub:direct-open:v1";
+
+function renderShell() {
+  return render(
+    <SidebarProvider>
+      <HubFirstSidebar>
+        {(direct) => (
+          <Sidebar direct={direct} routeReveal={{ observedKey: null, pendingKey: null }} />
+        )}
+      </HubFirstSidebar>
+    </SidebarProvider>,
+  );
+}
+
+it("recovers a corrupt drawer preference, persists toggles and restores focus on Escape", async () => {
+  using _setup = setup({
+    projects: [project("alpha")],
+    summaries: [["local:alpha", { enabled: true } as ProjectHubSummary]],
+  });
+  localStorage.setItem(directKey, JSON.stringify("bogus"));
+  {
+    await using screen = await renderShell();
+    const toggle = screen.getByRole("button", { name: "Direct threads" });
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("combobox", { name: "Search threads" }).query()).toBeNull();
+    await userEvent.click(toggle);
+    await expect.element(screen.getByRole("button", { name: "All threads" })).toBeVisible();
+  }
+  await using screen = await renderShell();
+  const toggle = screen.getByRole("button", { name: "Direct threads" });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(screen.getByRole("combobox", { name: "Search threads" }));
+  await userEvent.keyboard("{Escape}");
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(toggle).toHaveFocus();
+  expect(localStorage.getItem(directKey)).toBe(JSON.stringify("closed"));
+});
+
+it("jumps by saved Hub order with the drawer open, ignoring stale, archived and duplicate rows", async () => {
+  using _setup = setup({
+    projects: [
+      project("alpha"),
+      { ...project("beta"), title: "alpha" },
+      project("beta"),
+      { ...project("archived"), archivedAt: "2026-01-01T00:00:00.000Z" },
+    ],
+    summaries: ["alpha", "beta", "archived"].map(
+      (id) => [`local:${id}`, { enabled: true } as ProjectHubSummary] as const,
+    ),
+  });
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  localStorage.setItem(directKey, JSON.stringify("open"));
+  useUiStateStore.setState({ hubOrder: ["local:missing", "local:archived", "local:beta"] });
+  await using screen = await renderShell();
+  expect(screen.getByTestId("sidebar-hub-row").elements()).toHaveLength(2);
+  const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+  await userEvent.keyboard("{Control>}2{/Control}");
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({
+    to: "/project-hub/$environmentId/$projectId",
+    params: { environmentId: local, projectId: "beta" },
+    search: { tab: "inbox" },
+  });
+  await userEvent.keyboard("{Control>}1{/Control}");
+  expect(navigate).toHaveBeenLastCalledWith({ to: "/all-hubs" });
+  await userEvent.keyboard("{Control>}9{/Control}");
+  expect(navigate).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the directory and loose project threads independently reachable in the app shell", async () => {
+  await page.viewport(1140, 740);
+  const projects = ["Atlas", "Studio", "Workspace"].map(project);
+  using _setup = setup({
+    projects,
+    summaries: ["Atlas", "Studio"].map(
+      (name) =>
+        [
+          `local:${name}`,
+          { enabled: true, urgentUnreadCount: name === "Studio" ? 2 : 0 } as ProjectHubSummary,
+        ] as const,
+    ),
+  });
+  vi.mocked(useQuietThreadShells).mockReturnValue(
+    projects.map(({ id }) =>
+      makeThreadFixture({
+        environmentId: local,
+        projectId: id,
+        id: ThreadId.make("thread-" + id),
+        title: `Work in ${id}`,
+      }),
+    ),
+  );
+  await using screen = await render(
+    <AppSidebarLayout>
+      <AllHubsPage />
+    </AppSidebarLayout>,
+    { router: "/all-hubs" },
+  );
+  await expect
+    .element(screen.getByRole("link", { name: /Atlas/ }))
+    .toHaveAttribute("href", "/project-hub/local/Atlas?tab=inbox");
+  await userEvent.click(screen.getByRole("button", { name: "Direct threads" }));
+  await expect.element(screen.getByText("Work in Workspace")).toBeVisible();
+  expect(screen.getByText("Work in Atlas").query()).toBeNull();
+  expect(screen.getByText("Work in Studio").query()).toBeNull();
+});
+
+it("reveals a direct deep link without changing the saved drawer choice", async () => {
+  const thread = makeThreadFixture({ environmentId: local, projectId: ProjectId.make("loose") });
+  using _setup = setup({
+    projects: [project("alpha"), project("loose")],
+    summaries: [["local:alpha", { enabled: true } as ProjectHubSummary]],
+  });
+  vi.mocked(useQuietThreadShell).mockReturnValue(thread);
+  vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue({
+    kind: "server",
+    threadRef: { environmentId: local, threadId: thread.id },
+  });
+  await using screen = await renderShell();
+  const toggle = screen.getByRole("button", { name: "Direct threads" });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(localStorage.getItem(directKey)).toBeNull();
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
 });

@@ -25842,5 +25842,16 @@
   "e61bffc6a0d59804": "Choisissez un nouveau dossier de projet pour inclure des dossiers supplémentaires.",
   "df03cfbd1502b500": "Ajouter un autre dossier",
   "3b89afbe41e33667": "Chemin du dossier",
-  "457131b2ba7b6b6e": "Retirer le dossier"
+  "457131b2ba7b6b6e": "Retirer le dossier",
+  "a3660379b155b485": "Tous les Hubs",
+  "3f75c23eaf1b7829": "Les raccourcis numériques ouvrent les Hubs ou les fils s’il n’y a aucun Hub.",
+  "bb9306087cae8423": "Tous les Hubs",
+  "ce89203b7da4c5e8": "Nouveau Hub",
+  "55a3d7ca3d90eb3e": "Impossible de charger les Hubs",
+  "7a709456a7d94f5d": "Retour à la boîte de réception",
+  "884474e5372d585d": ["Aller à l’élément ", ["n"], " de la barre latérale"],
+  "58234371a964fceb": "Rechercher dans tous les fils",
+  "51b9d38b4db1ae33": "Fils directs",
+  "2763be595fdda7ff": "Tous les fils",
+  "859f048fe74be9f3": "Urgents non lus"
 }

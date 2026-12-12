@@ -25740,5 +25740,16 @@
   "e61bffc6a0d59804": "Elige una nueva carpeta de proyecto para incluir carpetas adicionales.",
   "df03cfbd1502b500": "Añadir otra carpeta",
   "3b89afbe41e33667": "Ruta de la carpeta",
-  "457131b2ba7b6b6e": "Quitar carpeta"
+  "457131b2ba7b6b6e": "Quitar carpeta",
+  "a3660379b155b485": "Todos los Hubs",
+  "3f75c23eaf1b7829": "Los atajos numéricos abren Hubs o, si no hay ninguno, hilos.",
+  "bb9306087cae8423": "Todos los Hubs",
+  "ce89203b7da4c5e8": "Nuevo Hub",
+  "55a3d7ca3d90eb3e": "No se pudieron cargar los Hubs",
+  "7a709456a7d94f5d": "Volver a la bandeja de entrada",
+  "884474e5372d585d": ["Ir al elemento ", ["n"], " de la barra lateral"],
+  "58234371a964fceb": "Buscar en todos los hilos",
+  "51b9d38b4db1ae33": "Hilos directos",
+  "2763be595fdda7ff": "Todos los hilos",
+  "859f048fe74be9f3": "Urgentes sin leer"
 }

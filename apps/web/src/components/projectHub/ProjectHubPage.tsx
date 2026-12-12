@@ -501,8 +501,7 @@ export function ProjectHubSplitWorkspace({
   const unreadOutboxCount = outboxCounts.unread;
   const urgentUnreadCount = outboxCounts.urgentUnread;
 
-  const resolvedTab: ProjectHubTab =
-    requestedTab ?? (unreadOutboxCount > 0 || catchUpBrief !== null ? "inbox" : "threads");
+  const resolvedTab = requestedTab ?? "inbox";
   const tabNavigationKey = `${requestedTab ?? ""}:${navigationKey}`;
   const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string>(tabNavigationKey);
   const nextFocusSeq = focusRequest?.seq ?? 0;
@@ -1058,7 +1057,7 @@ export function ProjectHubSplitWorkspace({
               <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b px-3">
                 <div className="min-w-0 flex-1 overflow-x-auto">
                   <ToggleGroup
-                    value={[activeTab]}
+                    value={[activeTab === "threads" ? "inbox" : activeTab]}
                     onValueChange={(next) => {
                       const picked = next[0];
                       if (picked !== undefined) selectTab(picked as ProjectHubTab);
@@ -1068,11 +1067,6 @@ export function ProjectHubSplitWorkspace({
                     {PROJECT_HUB_TABS.map((tab) => (
                       <Toggle key={tab.value} value={tab.value}>
                         {resolveMessage(tab.label)}
-                        {tab.value === "threads" && activeWorkerThreadCount > 0 ? (
-                          <span className="text-xs font-normal text-muted-foreground tabular-nums">
-                            {activeWorkerThreadCount}
-                          </span>
-                        ) : null}
                         {tab.value === "board" && readyTaskCount > 0 ? (
                           <span className="text-xs font-normal text-muted-foreground tabular-nums">
                             {readyTaskCount}
@@ -1132,6 +1126,23 @@ export function ProjectHubSplitWorkspace({
               </div>
             ) : null}
 
+            {activeTab === "inbox" || activeTab === "threads" ? (
+              <div className="flex h-8 shrink-0 items-center justify-end border-b px-3">
+                {activeTab === "threads" ? (
+                  <Button variant="ghost-muted" size="xs" onClick={() => selectTab("inbox")}>
+                    <ArrowLeftIcon aria-hidden />
+                    <T>Back to Inbox</T>
+                  </Button>
+                ) : (
+                  <Button variant="ghost-muted" size="xs" onClick={() => selectTab("threads")}>
+                    {gt({ context: "Project Hub tab" })`Threads`}
+                    {activeWorkerThreadCount > 0 ? (
+                      <span className="tabular-nums">{activeWorkerThreadCount}</span>
+                    ) : null}
+                  </Button>
+                )}
+              </div>
+            ) : null}
             {activeTab === "threads" ? (
               <ProjectHubThreadsTab
                 environmentId={environmentId}
@@ -1390,6 +1401,9 @@ export function ProjectHubPage() {
               </h1>
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
+          <Link to="/all-hubs" className="shrink-0 text-sm hover:underline">
+            <T>All Hubs</T>
+          </Link>
           <ProjectHubEnvironmentSwitcher
             currentEnvironmentId={environmentId}
             currentProjectId={projectId}

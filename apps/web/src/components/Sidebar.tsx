@@ -132,7 +132,6 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
-  buildSidebarHubEntries,
   resolveSidebarProjectHubTarget,
   resolveSidebarProjectScopeKeys,
   getSidebarProjectSettingsKey,
@@ -330,15 +329,10 @@ import {
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
 import {
-  projectHubEnablePermittedEnvironmentsAtom,
   projectHubSummariesAcrossAtom,
-  projectHubSummariesLoadedAcrossAtom,
   projectHubSummaryKey,
   type ProjectHubTab,
 } from "./projectHub/projectHubUtils";
-import { openNewProjectHubDialog } from "./projectHub/NewProjectHubDialog";
-import { SidebarHubSection, SidebarHubSetupCard } from "./sidebar/SidebarHubSection";
-import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -652,11 +646,23 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
+  const folderKeys = new Set(
+    folderGroups?.flatMap((group) =>
+      group.memberProjectRefs.map((ref) => projectHubSummaryKey(ref.environmentId, ref.projectId)),
+    ),
+  );
+  const looseRows =
+    projectFolders === null
+      ? []
+      : activeThreads.filter(
+          (thread) => !folderKeys.has(projectHubSummaryKey(thread.environmentId, thread.projectId)),
+        );
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
       ? activeThreads
       : projectFolders.flatMap((folder) => folder.threads)),
+    ...looseRows,
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
@@ -697,6 +703,7 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
     projectFolders,
+    looseRows,
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
       const keys = sidebarFolderExpansionKeys(group);
       setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
@@ -1021,7 +1028,13 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
-export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+export default function Sidebar({
+  routeReveal,
+  direct,
+}: {
+  routeReveal: SidebarRouteReveal;
+  direct?: ((thread: EnvironmentThreadShell) => boolean) | undefined;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -1137,7 +1150,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
-  const hubOrder = useUiStateStore((store) => store.hubOrder);
   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
     reduceSidebarProjectScopeMenuState,
     { open: false, query: "" },
@@ -1165,14 +1177,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectHubSummaries = useAtomValue(
     projectHubSummariesAcrossAtom(projectHubEnvironmentIdsKey),
   );
-  const projectHubSummariesLoaded = useAtomValue(
-    projectHubSummariesLoadedAcrossAtom(projectHubEnvironmentIdsKey),
-  );
-  const projectHubEnablePermittedIds = useAtomValue(
-    projectHubEnablePermittedEnvironmentsAtom(projectHubEnvironmentIdsKey),
-  );
-  const canCreateNewHub = projectHubEnablePermittedIds.size > 0;
-  const projectHubRouteKey = useProjectHubRouteKey();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1535,6 +1539,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     toggleWorkingShelf,
     projectFolders,
+    looseRows,
     toggleProjectFolder,
     toggleProjectFolderShowAll,
     renderedSettledThreads,
@@ -1555,18 +1560,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    threads: listedThreads,
+    threads: direct ? listedThreads.filter(direct) : listedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
-        ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
-      : null,
+    folderGroups: direct
+      ? projectGroups
+      : boringSidebarEnabled
+        ? scopedProjectGroups.length === 0
+          ? // An archived project keeps a folder for its active threads, below the rest.
+            [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          : scopedProjectGroups
+        : null,
     keepEmptyFolders: (group) =>
-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+      !direct && (scopedProjectGroups.length > 0 || (group.pinned && !group.archived)),
   });
 
   const setThreadGroups = useSetThreadGroups();
@@ -3526,7 +3533,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (event.defaultPrevented || event.repeat || isCommandPaletteOpen() || isModelPickerOpen()) {
         return;
       }
-      if (isInsideKeybindingCapture(event.target)) return;
+      if ((!capture && direct) || isInsideKeybindingCapture(event.target)) return;
       const command = resolveShortcutCommand(event, keybindings, {
         platform: navigator.platform,
         matchCommand: (candidate) =>
@@ -3575,6 +3582,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       window.removeEventListener("keydown", onBubbleKeyDown);
     };
   }, [
+    direct,
     draftIdByRowKey,
     keybindings,
     navigateToDraft,
@@ -3585,7 +3593,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadByKey,
   ]);
 
-  const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
+  const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef) && !direct;
   const draftJumpLabelById = showJumpHints
     ? new Map(
         listedDraftIds.flatMap((id) => {
@@ -3636,37 +3644,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
-  const preferredHubProjectRef = resolveThreadActionProjectRef({
-    ...newThreadContext,
-    activeThread: newThreadContext.activeThread ?? undefined,
-  });
-  const hubCapableProjectGroups = projectGroups.filter(
-    (group) => resolveProjectHubTarget(group) !== null,
-  );
-  const hubEntries = buildSidebarHubEntries({
-    groups: projectGroups,
-    order: hubOrder,
-    getSummary: (ref) =>
-      projectHubSummaries.get(projectHubSummaryKey(ref.environmentId, ref.projectId)),
-    resolveEnvironmentLabel: (environmentId) => environmentLabelById.get(environmentId) ?? null,
-  });
-  const hubSetupGroup =
-    hubEntries.length === 0 && projectHubSummariesLoaded
-      ? ((preferredHubProjectRef
-          ? hubCapableProjectGroups.find((group) =>
-              group.memberProjectRefs.some(
-                (ref) =>
-                  ref.environmentId === preferredHubProjectRef.environmentId &&
-                  ref.projectId === preferredHubProjectRef.projectId,
-              ),
-            )
-          : undefined) ??
-        hubCapableProjectGroups[0] ??
-        null)
-      : null;
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader isElectron={isElectron} />
+      {!direct ? <SidebarChromeHeader isElectron={isElectron} /> : null}
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"
@@ -3964,26 +3944,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
-          {!isSearchingThreads && (hubEntries.length > 0 || canCreateNewHub) ? (
-            <SidebarHubSection
-              entries={hubEntries}
-              activeKey={projectHubRouteKey}
-              onOpen={openProjectHubRef}
-              onNewHub={
-                canCreateNewHub
-                  ? () => {
-                      if (isMobile) setOpenMobile(false);
-                      openNewProjectHubDialog({
-                        preferredEnvironmentId: preferredHubProjectRef?.environmentId ?? null,
-                      });
-                    }
-                  : undefined
-              }
-            />
-          ) : null}
-          {!isSearchingThreads && hubSetupGroup ? (
-            <SidebarHubSetupCard onSetUp={() => openProjectHub(hubSetupGroup)} />
-          ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
@@ -4454,6 +4414,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             );
                           }
                         }
+                        for (const thread of looseRows)
+                          items.push(renderThreadRow(thread, "active"));
                         continue;
                       }
                       switch (item.marker) {
@@ -4610,7 +4572,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
-      <SidebarChromeFooter />
+      {!direct ? <SidebarChromeFooter /> : null}
     </SidebarFolderDrop>
   );
 }

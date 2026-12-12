@@ -28,10 +28,10 @@ import type { Project } from "../types";
 import { useUiStateStore } from "../uiStateStore";
 import {
   projectHubSummariesAcrossAtom,
-  projectHubSummariesLoadedAcrossAtom,
   projectHubTabFocusRequestAtom,
 } from "./projectHub/projectHubUtils";
 import Sidebar from "./Sidebar";
+import { HubFirstSidebar } from "./sidebar/HubFirstSidebar";
 import { SidebarProvider } from "./ui/sidebar";
 
 vi.mock("../state/entities", { spy: true });
@@ -40,7 +40,6 @@ vi.mock("../hooks/useProjectHubRouteKey", { spy: true });
 vi.mock(import("./projectHub/projectHubUtils"), async (original) => ({
   ...(await original()),
   projectHubSummariesAcrossAtom: vi.fn(),
-  projectHubSummariesLoadedAcrossAtom: vi.fn(),
 }));
 vi.mock("./sidebar/SidebarChrome", () => ({
   SidebarChromeHeader: () => null,
@@ -88,7 +87,6 @@ function summary(
 function setup(input: {
   projects: readonly Project[];
   summaries: ReadonlyArray<readonly [string, ProjectHubSummary]>;
-  loaded?: boolean;
   activeKey?: string | null;
   coordinators?: readonly EnvironmentThreadShell[];
   hubOrder?: readonly string[];
@@ -99,8 +97,6 @@ function setup(input: {
   const previousSettings = getClientSettings();
   stack.defer(() => __setClientSettingsForTests(previousSettings));
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-  localStorage.removeItem("t3code:sidebar:hubs-expanded");
-  localStorage.removeItem("t3code:sidebar:hub-setup-dismissed");
   vi.mocked(usePrimaryEnvironmentId).mockReturnValue(local);
   vi.mocked(useConnectedEnvironmentIds).mockReturnValue([local]);
   vi.mocked(useProjects).mockReturnValue([...input.projects]);
@@ -121,7 +117,6 @@ function setup(input: {
     ]),
   );
   vi.mocked(projectHubSummariesAcrossAtom).mockReturnValue(Atom.make(new Map(input.summaries)));
-  vi.mocked(projectHubSummariesLoadedAcrossAtom).mockReturnValue(Atom.make(input.loaded ?? true));
   vi.mocked(useProjectHubRouteKey).mockReturnValue(input.activeKey ?? null);
   return stack;
 }
@@ -129,7 +124,11 @@ function setup(input: {
 const renderSidebar = (registry?: AtomRegistry.AtomRegistry) => {
   const sidebar = (
     <SidebarProvider>
-      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      <HubFirstSidebar>
+        {(direct) => (
+          <Sidebar direct={direct} routeReveal={{ observedKey: null, pendingKey: null }} />
+        )}
+      </HubFirstSidebar>
     </SidebarProvider>
   );
   return render(
@@ -188,7 +187,7 @@ describe("sidebar Hubs section", () => {
       projects: [project("t3code"), project("marketing"), project("infra"), project("no-hub")],
       summaries: [
         summary("t3code"),
-        summary("marketing", { unreadOutboxCount: 2 }),
+        summary("marketing", { unreadOutboxCount: 2, urgentUnreadCount: 1 }),
         summary("infra", { coordinatorThreadId: coordinatorId }),
         summary("no-hub", { enabled: false }),
       ],
@@ -200,8 +199,8 @@ describe("sidebar Hubs section", () => {
 
     const rows = screen.getByTestId("sidebar-hub-row");
     expect(rows.elements().map((row) => row.textContent)).toEqual([
-      "IAinfra, working",
-      "MGmarketing2",
+      "IAinfra",
+      "MGmarketing1",
       "T3t3code",
     ]);
     await expect.element(rows.nth(2)).toHaveAttribute("aria-current", "page");
@@ -222,11 +221,8 @@ describe("sidebar Hubs section", () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith({
       to: "/project-hub/$environmentId/$projectId",
       params: { environmentId: local, projectId: "infra" },
+      search: { tab: "inbox" },
     });
-
-    await userEvent.click(screen.getByTestId("sidebar-hubs-toggle"));
-    expect(screen.getByTestId("sidebar-hub-row").elements()).toHaveLength(0);
-    await expect.element(screen.getByTestId("sidebar-hubs-toggle")).toHaveTextContent("Hubs32");
   });
 
   it("keeps a dragged order across renders and appends new Hubs by name", async () => {
@@ -262,39 +258,21 @@ describe("sidebar Hubs section", () => {
     );
     await screen.rerender(
       <SidebarProvider>
-        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        <HubFirstSidebar>
+          {(direct) => (
+            <Sidebar direct={direct} routeReveal={{ observedKey: null, pendingKey: null }} />
+          )}
+        </HubFirstSidebar>
       </SidebarProvider>,
     );
     await vi.waitFor(() => expect(hubNames(rows)).toEqual(["gamma", "alpha", "beta", "aardvark"]));
   });
 
-  it("offers setup in the same slot until the first Hub, and stays gone once dismissed", async () => {
+  it("keeps the classic thread sidebar without a setup block or drawer at zero Hubs", async () => {
     using _setup = setup({ projects: [project("t3code")], summaries: [] });
     await using screen = await renderSidebar();
-
-    const card = screen.getByTestId("sidebar-hub-setup");
-    const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
-    await userEvent.click(card.getByRole("button", { name: "Set up a Hub" }));
-    expect(navigate).toHaveBeenCalledExactlyOnceWith({
-      to: "/project-hub/$environmentId/$projectId",
-      params: { environmentId: local, projectId: "t3code" },
-    });
-
-    await userEvent.click(card.getByRole("button", { name: "Dismiss" }));
-    await expect.element(card).not.toBeInTheDocument();
-    await screen.rerender(
-      <SidebarProvider>
-        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-      </SidebarProvider>,
-    );
-    expect(screen.container.querySelector('[data-testid="sidebar-hub-setup"]')).toBeNull();
-  });
-
-  it("does not offer setup before the summaries arrive", async () => {
-    using _setup = setup({ projects: [project("t3code")], summaries: [], loaded: false });
-    await using screen = await renderSidebar();
-
     await expect.element(screen.getByRole("button", { name: "New thread" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Direct threads" }).query()).toBeNull();
     expect(screen.container.querySelector('[data-testid="sidebar-hub-setup"]')).toBeNull();
   });
 

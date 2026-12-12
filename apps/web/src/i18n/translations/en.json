@@ -25433,5 +25433,16 @@
   "e61bffc6a0d59804": "Choose a new project folder to include additional folders.",
   "df03cfbd1502b500": "Add another folder",
   "3b89afbe41e33667": "Folder path",
-  "457131b2ba7b6b6e": "Remove folder"
+  "457131b2ba7b6b6e": "Remove folder",
+  "a3660379b155b485": "All Hubs",
+  "3f75c23eaf1b7829": "Number shortcuts open Hubs, or threads when there are no Hubs.",
+  "bb9306087cae8423": "All Hubs",
+  "ce89203b7da4c5e8": "New Hub",
+  "55a3d7ca3d90eb3e": "Could not load Hubs",
+  "7a709456a7d94f5d": "Back to Inbox",
+  "884474e5372d585d": ["Jump to sidebar item ", ["n"]],
+  "58234371a964fceb": "Search all threads",
+  "51b9d38b4db1ae33": "Direct threads",
+  "2763be595fdda7ff": "All threads",
+  "859f048fe74be9f3": "Urgent unread"
 }
