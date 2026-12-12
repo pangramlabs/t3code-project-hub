@@ -1,14 +1,25 @@
+import { useAtomValue } from "@effect/atom-react";
+import { supportsProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
+import type { ProjectHubHomeQuestion } from "@t3tools/contracts";
 import { Link, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ChevronRightIcon, PlusIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
+
 import { isElectron } from "../../env";
 import { useHubNavigation } from "../../hooks/useHubNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import type { SidebarHubEntry } from "../../sidebarProjectGrouping";
+import { useServerConfigs } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { Button } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
-import { useRetryHubDiscovery } from "./hubDiscovery";
+import { useHubDiscovery, useRetryHubDiscovery } from "./hubDiscovery";
+import { InMotionList } from "./InMotionList";
+import { NeedsYouList, type HomeRow, type LaneProps } from "./NeedsYouList";
 import { openNewProjectHubDialog } from "./NewProjectHubDialog";
 
 declare module "@tanstack/react-router" {
@@ -79,33 +90,42 @@ export function AllHubsPage() {
       </WorkspacePageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
         {entries.length > 0 ? (
-          <ul className="mx-auto max-w-4xl divide-y px-6 py-5">
-            {entries.map(({ key, member, group, environmentLabel, projectRef, urgentCount }) => (
-              <li key={key} className="h-8">
-                <Link
-                  to="/project-hub/$environmentId/$projectId"
-                  params={projectRef}
-                  search={{ tab: "inbox" }}
-                  className="flex h-full items-center gap-3 px-2 text-sm hover:bg-muted focus-visible:outline-ring"
-                >
-                  <ProjectFavicon project={member} className="size-4 shrink-0" />
-                  <span className="truncate font-medium">{group.displayName}</span>
-                  {environmentLabel && environmentLabel !== member.workspaceRoot ? (
-                    <span className="truncate text-muted-foreground">{environmentLabel}</span>
-                  ) : null}
-                  <span className="min-w-0 flex-1 truncate text-end text-xs text-muted-foreground">
-                    {member.workspaceRoot}
-                  </span>
-                  {urgentCount > 0 ? (
-                    <span aria-label={gt`Urgent unread`} className="text-destructive tabular-nums">
-                      {urgentCount}
+          <div className="@container mx-auto max-w-5xl px-4 py-5 sm:px-6">
+            <HubActivity entries={entries} />
+            <h2 className="mt-7 border-b pb-2 text-sm font-medium text-muted-foreground">
+              <T>Hubs</T>
+            </h2>
+            <ul className="divide-y">
+              {entries.map(({ key, member, group, environmentLabel, projectRef, urgentCount }) => (
+                <li key={key} className="h-8">
+                  <Link
+                    to="/project-hub/$environmentId/$projectId"
+                    params={projectRef}
+                    search={{ tab: "inbox" }}
+                    className="flex h-full items-center gap-3 px-2 text-sm hover:bg-muted focus-visible:outline-ring"
+                  >
+                    <ProjectFavicon project={member} className="size-4 shrink-0" />
+                    <span className="truncate font-medium">{group.displayName}</span>
+                    {environmentLabel && environmentLabel !== member.workspaceRoot ? (
+                      <span className="truncate text-muted-foreground">{environmentLabel}</span>
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate text-end text-xs text-muted-foreground">
+                      {member.workspaceRoot}
                     </span>
-                  ) : null}
-                  <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                </Link>
-              </li>
-            ))}
-          </ul>
+                    {urgentCount > 0 ? (
+                      <span
+                        aria-label={gt`Urgent unread`}
+                        className="text-destructive tabular-nums"
+                      >
+                        {urgentCount}
+                      </span>
+                    ) : null}
+                    <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : shell.kind === "none" ? (
           <div className="mx-auto flex max-w-sm flex-col items-center gap-4 py-5 text-center text-sm">
             {canCreateNewHub ? (
@@ -128,5 +148,176 @@ export function AllHubsPage() {
         ) : null}
       </div>
     </SidebarInset>
+  );
+}
+
+const windowSize = 8;
+type Held = Pick<HomeRow, "key" | "projectRef"> & { question: ProjectHubHomeQuestion };
+
+function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
+  const { shell, failed } = useHubDiscovery();
+  const retry = useRetryHubDiscovery();
+  const configs = useServerConfigs();
+  const home = useAtomValue(serverEnvironment.projectHubHome);
+  const [start, setStart] = useState(0);
+  const offset = Math.min(start, Math.floor((entries.length - 1) / windowSize) * windowSize);
+  const visible = entries.slice(offset, offset + windowSize);
+  const [paged, setPaged] = useState(false);
+  const [held, setHeld] = useState<Held[]>([]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scope home reads and invalidations to the visible Hub window.
+  useEffect(() => {
+    const show = () => home.show(document.hidden ? [] : visible.map((entry) => entry.projectRef));
+    show();
+    document.addEventListener("visibilitychange", show);
+    return () => document.removeEventListener("visibilitychange", show);
+  }, [home, visible]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release subscriptions only on exit, not when discovery reorders entries.
+  useEffect(() => {
+    window.addEventListener("focus", home.focus);
+    return () => {
+      window.removeEventListener("focus", home.focus);
+      home.show([]);
+    };
+  }, [home]);
+
+  const pending = ({ projectRef, question }: Held) => {
+    const { id: messageId, answerRevision } = question;
+    const answer = home.answer({ ...projectRef, messageId, answerRevision });
+    return answer.kind !== "idle" && answer.kind !== "acknowledged";
+  };
+  const rows = useSyncExternalStoreWithSelector(home.subscribe, home.getSnapshot, undefined, () =>
+    visible.map(({ key, group, environmentLabel, projectRef }) => {
+      const state = home.page(projectRef.environmentId);
+      const hub =
+        "page" in state
+          ? state.page?.hubs.find((item) => item.projectId === projectRef.projectId)
+          : undefined;
+      const name = environmentLabel
+        ? `${group.displayName} · ${environmentLabel}`
+        : group.displayName;
+      const retained = held.flatMap((item) => {
+        if (
+          item.key !== key ||
+          state.kind === "idle" ||
+          hub?.needs.some((q) => q.id === item.question.id)
+        )
+          return [];
+        return pending(item) ? [item.question] : [];
+      });
+      return { key, name, projectRef, hub, retained, state, ready: state.kind === "ready" };
+    }),
+  );
+  const complete =
+    !paged &&
+    entries.length <= windowSize &&
+    !failed.length &&
+    (shell.kind === "one" || shell.kind === "many") &&
+    rows.every(({ ready, hub }) => ready && hub && !hub.nextQ && !hub.nextT);
+  const more: LaneProps["more"] = (row, lane) => {
+    home.more(row.projectRef, lane);
+    if (home.page(row.projectRef.environmentId).kind === "loading") setPaged(true);
+  };
+  // A competing reply can remove a preview. Retain its context only while the controller owns an unsent answer.
+  const retain = ({ key, projectRef }: HomeRow, question: ProjectHubHomeQuestion) => {
+    const others = held.filter(
+      (item) => (item.key !== key || item.question.id !== question.id) && pending(item),
+    );
+    setHeld([...others, { key, projectRef, question }]);
+  };
+  const navigate = (next: number) => {
+    setPaged(false);
+    setStart(next);
+  };
+  return (
+    <div className="space-y-3 wrap-anywhere">
+      <div role="status" className="space-y-1 text-xs text-muted-foreground empty:hidden">
+        {shell.kind === "resolving" ? (
+          <p>
+            <T>Checking Hubs…</T>
+          </p>
+        ) : null}
+        {failed.length ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <T>Some Hubs are unavailable.</T>
+            <Button size="xs" variant="outline" onClick={retry}>
+              <T>Try again</T>
+            </Button>
+          </div>
+        ) : null}
+        {rows.map(({ key, name, projectRef, state, hub }) => {
+          if (state.kind === "ready" && hub) return null;
+          const { environmentId } = projectRef;
+          const config = configs.get(environmentId);
+          const unsupported = config && !supportsProjectHubHome(config.environment.capabilities);
+          const fallback = unsupported || state.kind === "ready" || state.kind === "idle";
+          return (
+            <div key={key} className="flex flex-wrap items-center gap-2">
+              <span className="font-medium">{name}</span>
+              {unsupported || (state.kind === "ready" && !hub) ? <T>Preview unavailable</T> : null}
+              {fallback ? (
+                <Link
+                  className="underline underline-offset-2 hover:text-foreground"
+                  to="/project-hub/$environmentId/$projectId"
+                  params={projectRef}
+                  search={{ tab: "inbox" }}
+                >
+                  <T>Open in Hub</T>
+                </Link>
+              ) : state.kind === "loading" ? (
+                <T>Checking for updates…</T>
+              ) : (
+                <>
+                  {state.kind === "stale" ? (
+                    <T>Updates may be out of date.</T>
+                  ) : (
+                    <T>Could not load updates.</T>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      if (state.reason === "offline") retry();
+                      home.refresh(environmentId);
+                    }}
+                  >
+                    <T>Try again</T>
+                  </Button>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="grid gap-6 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @3xl:gap-10">
+        <NeedsYouList rows={rows} complete={complete} more={more} home={home} retain={retain} />
+        <InMotionList rows={rows} complete={complete} more={more} />
+      </div>
+      <div className="flex flex-wrap gap-2 empty:hidden">
+        {offset > 0 ? (
+          <Button variant="outline" size="sm" onClick={() => navigate(offset - windowSize)}>
+            <T>Previous Hubs</T>
+          </Button>
+        ) : null}
+        {paged ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setPaged(false);
+              for (const id of new Set(rows.map((row) => row.projectRef.environmentId)))
+                home.refresh(id);
+            }}
+          >
+            <T>Back to first page</T>
+          </Button>
+        ) : null}
+        {entries.length > offset + windowSize ? (
+          <Button variant="outline" size="sm" onClick={() => navigate(offset + windowSize)}>
+            <T>Next Hubs</T>
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 }
