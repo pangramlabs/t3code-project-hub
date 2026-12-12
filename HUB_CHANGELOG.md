@@ -12,12 +12,15 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
-## v0.1.15-nightly.20261212.39 — 2026-12-12
+## v0.1.15-nightly.20261212.40 — 2026-12-12
 
-Multi-repo Project Hubs across server, web, and mobile, inline `+` New Project Hub creation, reliable Codex dreaming with higher budgets and automatic multi-pass continuation, plus mobile Inbox keyboard and Board toolbar fixes.
+Hub-first navigation and All Hubs inline triage across Web, Desktop, Mobile, and iPhone Duo (Program A), click-to-comment directly on elements in HTML artifacts, `⌘/Ctrl+1–9` Hub jump shortcuts, multi-repo Project Hubs, inline `+` New Project Hub creation, reliable Codex dreaming with higher budgets and automatic multi-pass continuation, plus mobile Inbox keyboard and Board toolbar fixes.
 
 ### New
 
+- **Hub-first navigation & All Hubs triage (Web, Desktop, Mobile & iPhone Duo)**: Project Hubs are now the primary surface once you have a Hub—with a Hub-first sidebar and persisted **Direct threads** drawer on Web/Desktop, a Hub-first Home and split/Duo layout on Mobile, and a cross-Hub **All Hubs** view showing **Needs you** (with one-tap inline option replies and conflict-safe `Other…` drafts) alongside **In motion** active work grouped by Hub. Users with zero Hubs stay in the classic thread layout.
+- **Click-to-comment on HTML artifacts (Web, Desktop, Mobile & Shared Viewer)**: Toggle **Comment** mode on any HTML artifact (plain or Studio, inline or expanded) to hover and click directly on an element, leave an element-anchored comment with numbered pins that re-attach across tabs and scenes, jump between the comment rail and the element, and route element context straight to `@coordinator` and workers—while preserving full sandbox isolation and `.35` backward compatibility.
+- **Keyboard shortcuts to jump directly into Project Hubs (Desktop & PWA)**: `⌘+1–9` (`Ctrl+1–9` on Windows/Linux) and `⌘`-hold sidebar jump badges now target **All Hubs** and your visible Project Hubs in Hub-first mode, with aligned Command Palette search and Settings labels.
 - **Multi-repo Project Hub support (Server, Web, Desktop & Mobile)**: A single Project Hub can now coordinate across multiple tracked repositories—injecting bounded workspace repository context for Coordinators, verifying Dream code-drift citations across all roots with per-root containment, displaying and searching `repo:branch` task references on the Board, routing DevOps webhooks to the matching tracked repository, and letting you attach additional repositories right inside **New Project Hub**.
 - **Inline `+` New Project Hub creation (Web, Desktop & Mobile)**: Added a compact **+** button in the Project Hubs sidebar header (and a **New Project Hub** action in the Web/Desktop command palette) so you can turn an existing project into a Hub or create a new project and enable a Hub in one streamlined flow.
 
