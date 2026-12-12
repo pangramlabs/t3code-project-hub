@@ -25780,5 +25780,6 @@
   "af6b61c511995709": ["Projeto principal · ", ["name"], " (+", ["count"], ")"],
   "33db9717f03232b4": "Não lidas",
   "73bbb2c24b1f14c2": "Projeto existente",
-  "8d666f2c01cecc2c": ["Um projeto pode abranger até ", ["max"], " pastas."]
+  "8d666f2c01cecc2c": ["Um projeto pode abranger até ", ["max"], " pastas."],
+  "d5ffde4113d45fed": "Atualize o servidor para ver as perguntas e tarefas em andamento de todos os Hubs."
 }

@@ -15326,5 +15326,7 @@
   "4ea3aba50dda3fbb": "Kontrollera i inkorgen om ditt svar skickades.",
   "13c8de1c5ab380d3": "Inga väntande frågor i dessa hubbar.",
   "234b0b411d6d793e": "Inga uppgifter pågår i dessa hubbar.",
-  "af6b61c511995709": ["Huvudprojekt · ", ["name"], " (+", ["count"], ")"]
+  "af6b61c511995709": ["Huvudprojekt · ", ["name"], " (+", ["count"], ")"],
+  "f636a06002e8be68": "Direkt",
+  "ed4725b7314ce315": "Uppdatera servern för att se frågor och pågående arbete i alla hubbar."
 }

@@ -164,6 +164,7 @@ export const hubDirectoryAtom = Atom.make((get) => {
   );
   return {
     shell,
+    environmentNames: names,
     projects,
     summaries,
     failed,

@@ -46,7 +46,10 @@ vi.mock("react-native", () => ({
 }));
 
 vi.mock("../ProjectFavicon", () => ({ ProjectFavicon: () => null }));
-vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../ui/Button", () => ({}));
+vi.mock("../ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-icon={name} />,
+}));
 vi.mock("../ui/AppText", () => ({
   AppText: ({ children, className }: { children?: ReactNode; className?: string }) => (
     <span data-class={className}>{children}</span>
@@ -122,7 +125,7 @@ function makeProject(id: string, title: string): EnvironmentProject {
 }
 
 describe("ProjectHubSidebarSection inline + New Project Hub trigger", () => {
-  it("renders the + button when 0 Hubs are enabled, opens NewProjectHubSheet, and never uses text-accent", async () => {
+  it("opens NewProjectHubSheet from the accessible plus button", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     mocks.canEnable = true;
     mocks.connected = true;
@@ -146,12 +149,9 @@ describe("ProjectHubSidebarSection inline + New Project Hub trigger", () => {
         );
       });
 
-      // Valid primary-text token used instead of nonexistent text-accent.
-      expect(container.querySelector('[data-class*="text-accent"]')).toBeNull();
-      expect(container.querySelector('[data-class*="text-primary-text"]')).not.toBeNull();
-
       const plusBtn = container.querySelector<HTMLButtonElement>('[aria-label="New Project Hub"]');
-      expect(plusBtn).not.toBeNull();
+      expect(plusBtn?.querySelector('[data-icon="plus"]')).not.toBeNull();
+      expect(plusBtn?.textContent).toBe("");
 
       await act(async () => {
         plusBtn!.click();

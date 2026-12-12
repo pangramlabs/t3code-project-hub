@@ -3,18 +3,31 @@ import { ProjectHubHomeInput, type ProjectHubHomePage } from "@t3tools/contracts
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react-native";
 import { use, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { environmentCatalog } from "../../connection/catalog";
-import { useSplitPage } from "../../features/layout/useSplitPage";
+import { useWorkspacePaneState } from "../../features/layout/adaptive-workspace-context";
+import { useSplitPage, type SplitPageLayout } from "../../features/layout/useSplitPage";
 import { useWorkspaceTabControls } from "../../features/layout/workspace/WorkspaceTabsContext";
 import { subscribeAppActive } from "../../lib/appState";
 import { useHardwareBack } from "../../lib/backHandler";
+import {
+  ANDROID_READING_MAX_WIDTH,
+  deriveCenteredContentHorizontalPadding,
+} from "../../lib/layout";
+import {
+  useNativeColumnLayoutMetrics,
+  useNativeLayoutMetrics,
+} from "../../native/native-layout-metrics";
+import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { AppBar } from "../ui/AppBar";
+import { Button } from "../ui/Button";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { useContentTopInset } from "../ui/useBarInset";
 import { RefreshControl } from "../ui/RefreshControl";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { HomeAction, HubHomeQuestion } from "./HubHomeQuestion";
@@ -50,19 +63,18 @@ export function HubHome(props: {
     },
   );
   const create = (
-    <NewHubAction projects={state.projects} summaries={state.summaries} onOpenProjectHub={open} />
+    <NewHubAction
+      standalone={!entries.length}
+      projects={state.projects}
+      summaries={state.summaries}
+      onOpenProjectHub={open}
+    />
   );
   if (showThreads) {
     const header = entries.length ? (
-      <View className="flex-row flex-wrap items-center justify-between px-2">
-        <HomeAction
-          label={gt({ context: "sidebar section listing Project Hubs" })`Hubs`}
-          onPress={back}
-        />
-        <Text textRole="footnote" className="px-2 text-foreground-muted">{gt`Direct threads`}</Text>
-      </View>
+      <HomeSwitcher state={state} />
     ) : (
-      <View className="items-start">
+      <View className="items-start px-4">
         {create}
         <DiscoveryRetry state={state} />
       </View>
@@ -74,12 +86,40 @@ export function HubHome(props: {
     if (!entries.length || view === "direct" || !state.active) return props.emptyDetail;
     return (
       <View className="flex-1 items-center justify-center bg-screen">
-        <HomeAction label={gt`All Hubs`} onPress={() => change("allHubs")} />
+        <Button size="compact" label={gt`All Hubs`} onPress={() => change("allHubs")} />
       </View>
     );
   }
   const content = <HubContent state={state} home={home} create={create} />;
   return props.renderFrame ? props.renderFrame(content) : content;
+}
+
+function HomeSwitcher({ state }: { state: HubHomeState }) {
+  const gt = useGT();
+  return (
+    <View className="px-4 py-2">
+      <SegmentedControl
+        size="compact"
+        role="tab"
+        selected={
+          state.showThreads
+            ? "direct"
+            : state.active && state.view === "allHubs"
+              ? "allHubs"
+              : "directory"
+        }
+        options={[
+          { value: "allHubs", label: gt`All Hubs` },
+          {
+            value: "directory",
+            label: gt({ context: "sidebar section listing Project Hubs" })`Hubs`,
+          },
+          { value: "direct", label: gt`Direct`, accessibilityLabel: gt`Direct threads` },
+        ]}
+        onSelect={state.change}
+      />
+    </View>
+  );
 }
 
 function DiscoveryRetry({ state }: { state: HubHomeState }) {
@@ -129,6 +169,34 @@ function HubContent({
   const { entries, change, isDetail, showTriage, activeHubKey, open } = state;
   const workspace = useWorkspaceTabControls();
   const insets = useSafeAreaInsets();
+  const { panes } = useWorkspacePaneState();
+  const columnMetrics = useNativeColumnLayoutMetrics();
+  const screenMetrics = useNativeLayoutMetrics();
+  const contentSideInsets = useNativeWorkspaceColumnsSupported()
+    ? (columnMetrics ?? screenMetrics)?.safeArea
+    : undefined;
+  const contentTopInset = useContentTopInset();
+  const { width } = useWindowDimensions();
+  const page = useSplitPage();
+  const split = showTriage && page.mode === "split" && (page.fontScale ?? 1) < 1.5 ? page : null;
+  // A physical hinge fixes both lane widths and their position within the safe area.
+  const androidListGutter =
+    Platform.OS === "android" && !state.isSidebar && !split?.alignedToHinge
+      ? deriveCenteredContentHorizontalPadding({
+          viewportWidth: isDetail ? panes.contentPaneWidth : width,
+          maxContentWidth: ANDROID_READING_MAX_WIDTH,
+          minimumPadding: 0,
+        })
+      : 0;
+  const paddingLeft =
+    (contentSideInsets?.left ?? split?.horizontalSafeInsetLeft ?? 0) + androidListGutter;
+  const paddingRight =
+    (contentSideInsets?.right ?? split?.horizontalSafeInsetRight ?? 0) + androidListGutter;
+  const bottomClearance = Math.max(
+    columnMetrics?.safeArea.bottom ?? insets.bottom,
+    24,
+    workspace?.bottomClearance ?? 0,
+  );
   const [search, setSearch] = useState("");
   const { offset } = state;
   const start = offset < entries.length ? offset : 0;
@@ -172,19 +240,28 @@ function HubContent({
       <AppBar embedded title={showTriage ? gt`All Hubs` : hubs} />
       <NativeScrollViewMarker style={{ flex: 1 }}>
         <OutboxScrollView
-          contentInsetAdjustmentBehavior="automatic"
+          contentInsetAdjustmentBehavior="never"
           contentContainerStyle={{
-            paddingBottom: Math.max(workspace?.bottomClearance ?? 0, insets.bottom) + 24,
+            paddingTop: contentTopInset + (Platform.OS === "android" ? 8 : 0),
+            paddingLeft,
+            paddingRight,
+            paddingBottom: bottomClearance,
           }}
-          refreshControl={<RefreshControl refreshing={false} onRefresh={refresh} />}
-        >
-          <View className="flex-row flex-wrap items-center justify-between px-2">
-            <HomeAction
-              label={showTriage ? hubs : gt`All Hubs`}
-              onPress={() => change(showTriage ? "directory" : "allHubs")}
+          refreshControl={
+            <RefreshControl
+              refreshing={false}
+              onRefresh={refresh}
+              progressViewOffset={contentTopInset}
             />
-            {!isDetail ? create : null}
-          </View>
+          }
+        >
+          {!isDetail ? (
+            <HomeSwitcher state={state} />
+          ) : !panes.primarySidebarVisible ? (
+            <View className="items-start px-4 py-2">
+              <Button size="compact" label={hubs} onPress={() => change("directory")} />
+            </View>
+          ) : null}
           <DiscoveryRetry state={state} />
           {showTriage ? (
             <>
@@ -192,6 +269,7 @@ function HubContent({
                 home={home}
                 state={state}
                 entries={visibleEntries}
+                split={split}
                 paged={depth === "more"}
                 windowPartial={start > 0 || entries.length > HUB_PAGE_SIZE}
                 onMore={(ref, lane) => {
@@ -217,28 +295,31 @@ function HubContent({
           ) : null}
           {!isDetail ? (
             <>
-              {!showTriage ? (
-                <View className="px-4 pb-2">
-                  <AppTextInput
-                    accessibilityLabel={gt`Search Hubs`}
-                    placeholder={gt`Search Hubs`}
-                    value={search}
-                    onChangeText={setSearch}
-                    autoCorrect={false}
-                    clearButtonMode="while-editing"
-                    returnKeyType="search"
-                    className="min-h-11 py-2"
-                  />
+              <View className="min-h-12 flex-row items-center gap-3 pr-2 pl-4">
+                <Text accessibilityRole="header" textRole="headline" className="font-t3-semibold">
+                  {hubs}
+                </Text>
+                <View className="min-w-0 flex-1">
+                  {!showTriage ? (
+                    <AppTextInput
+                      accessibilityLabel={gt`Search Hubs`}
+                      placeholder={gt`Search Hubs`}
+                      value={search}
+                      onChangeText={setSearch}
+                      autoCorrect={false}
+                      clearButtonMode="while-editing"
+                      returnKeyType="search"
+                      className="min-h-11 py-2"
+                    />
+                  ) : null}
                 </View>
-              ) : null}
+                {create}
+              </View>
               <ProjectHubSidebarSection
                 entries={filtered}
                 activeHubKey={activeHubKey}
                 onOpenProjectHub={open}
               />
-              <View className="items-start px-2">
-                <HomeAction label={gt`Direct threads`} onPress={() => change("direct")} />
-              </View>
             </>
           ) : null}
         </OutboxScrollView>
@@ -267,6 +348,7 @@ function Triage({
   home,
   state,
   entries,
+  split,
   paged,
   windowPartial,
   onMore,
@@ -274,17 +356,24 @@ function Triage({
   home: HomeStore;
   state: HubHomeState;
   entries: readonly HubEntry[];
+  split: SplitPageLayout | null;
   paged: boolean;
   windowPartial: boolean;
   onMore: HomeStore["more"];
 }) {
   const gt = useGT();
-  const split = useSplitPage();
   const version = useSyncExternalStore(home.subscribe, home.getSnapshot);
-  const rows = readWindow(home, entries, version);
-  const splitLanes = split.mode === "split" && (split.fontScale ?? 1) < 1.5;
+  const unsupported = new Set(
+    entries.filter((entry) => !entry.supportsHome).map((entry) => entry.projectRef.environmentId),
+  );
+  const rows = readWindow(
+    home,
+    entries.filter((entry) => entry.supportsHome),
+    version,
+  );
   const windowComplete =
     !paged &&
+    !unsupported.size &&
     !state.failed.length &&
     state.shell.kind !== "resolving" &&
     rows.every(({ page, hub }) => (page.kind === "ready" || page.kind === "loading") && hub);
@@ -298,8 +387,10 @@ function Triage({
       <View
         className="min-w-0 px-4 pb-4"
         style={
-          splitLanes
-            ? { width: (needs ? split.leadingWidth : split.trailingWidth) ?? undefined }
+          split
+            ? split.alignedToHinge
+              ? { width: (needs ? split.leadingWidth : split.trailingWidth) ?? undefined }
+              : { flex: 1 }
             : undefined
         }
       >
@@ -370,6 +461,20 @@ function Triage({
   };
   return (
     <>
+      {Array.from(unsupported, (id) => (
+        <View
+          key={id}
+          className="mx-4 border-border-subtle py-3"
+          style={{ borderBottomWidth: StyleSheet.hairlineWidth }}
+        >
+          <Text textRole="footnote" className="text-foreground-muted">
+            {state.environmentNames.size > 1 ? (
+              <Text className="font-t3-medium">{state.environmentNames.get(id)} · </Text>
+            ) : null}
+            {gt`Update the server to see questions and active work across Hubs.`}
+          </Text>
+        </View>
+      ))}
       {rows.map(({ entry, hub, page }) => {
         const { environmentId, projectId } = entry.projectRef;
         if ((page.kind === "ready" || page.kind === "loading") && hub) return null;
@@ -409,21 +514,12 @@ function Triage({
           </View>
         );
       })}
-      <View
-        style={
-          splitLanes
-            ? {
-                flexDirection: "row",
-                columnGap: split.gap,
-                paddingLeft: split.horizontalSafeInsetLeft,
-                paddingRight: split.horizontalSafeInsetRight,
-              }
-            : undefined
-        }
-      >
-        {lane("needs")}
-        {lane("motion")}
-      </View>
+      {rows.length > 0 ? (
+        <View style={split ? { flexDirection: "row", columnGap: split.gap } : undefined}>
+          {lane("needs")}
+          {lane("motion")}
+        </View>
+      ) : null}
     </>
   );
 }

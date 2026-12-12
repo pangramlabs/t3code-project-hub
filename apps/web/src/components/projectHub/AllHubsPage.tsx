@@ -172,16 +172,25 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
   const [start, setStart] = useState(0);
   const offset = Math.min(start, Math.floor((entries.length - 1) / windowSize) * windowSize);
   const visible = entries.slice(offset, offset + windowSize);
+  const unsupported = new Map(
+    visible.flatMap(({ projectRef: { environmentId }, member }) => {
+      const config = configs.get(environmentId);
+      return config && !supportsProjectHubHome(config.environment.capabilities)
+        ? [[environmentId, member.environmentLabel] as const]
+        : [];
+    }),
+  );
+  const previews = visible.filter(({ projectRef }) => !unsupported.has(projectRef.environmentId));
   const [paged, setPaged] = useState(false);
   const [held, setHeld] = useState<Held[]>([]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scope home reads and invalidations to the visible Hub window.
   useEffect(() => {
-    const show = () => home.show(document.hidden ? [] : visible.map((entry) => entry.projectRef));
+    const show = () => home.show(document.hidden ? [] : previews.map((entry) => entry.projectRef));
     show();
     document.addEventListener("visibilitychange", show);
     return () => document.removeEventListener("visibilitychange", show);
-  }, [home, visible]);
+  }, [home, previews]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release subscriptions only on exit, not when discovery reorders entries.
   useEffect(() => {
     window.addEventListener("focus", home.focus);
@@ -197,7 +206,7 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
     return answer.kind !== "idle" && answer.kind !== "acknowledged";
   };
   const rows = useSyncExternalStoreWithSelector(home.subscribe, home.getSnapshot, undefined, () =>
-    visible.map(({ key, group, environmentLabel, projectRef }) => {
+    previews.map(({ key, group, environmentLabel, projectRef }) => {
       const state = home.page(projectRef.environmentId);
       const hub =
         "page" in state
@@ -220,6 +229,7 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
   );
   const windowComplete =
     !paged &&
+    !unsupported.size &&
     !failed.length &&
     (shell.kind === "one" || shell.kind === "many") &&
     rows.every(
@@ -258,16 +268,20 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
             </Button>
           </div>
         ) : null}
+        {Array.from(unsupported, ([id, label]) => (
+          <p key={id}>
+            {label ? <span className="font-medium">{label} · </span> : null}
+            <T>Update the server to see questions and active work across Hubs.</T>
+          </p>
+        ))}
         {rows.map(({ key, name, projectRef, state, hub }) => {
           if ((state.kind === "ready" || state.kind === "loading") && hub) return null;
           const { environmentId } = projectRef;
-          const config = configs.get(environmentId);
-          const unsupported = config && !supportsProjectHubHome(config.environment.capabilities);
-          const fallback = unsupported || state.kind === "ready" || state.kind === "idle";
+          const fallback = state.kind === "ready" || state.kind === "idle";
           return (
             <div key={key} className="flex flex-wrap items-center gap-2">
               <span className="font-medium">{name}</span>
-              {unsupported || (state.kind === "ready" && !hub) ? <T>Preview unavailable</T> : null}
+              {state.kind === "ready" && !hub ? <T>Preview unavailable</T> : null}
               {fallback ? (
                 <Link
                   className="underline underline-offset-2 hover:text-foreground"
@@ -302,10 +316,18 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
           );
         })}
       </div>
-      <div className="grid gap-6 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @3xl:gap-10">
-        <NeedsYouList rows={rows} emptyScope={emptyScope} more={more} home={home} retain={retain} />
-        <InMotionList rows={rows} emptyScope={emptyScope} more={more} />
-      </div>
+      {rows.length > 0 ? (
+        <div className="grid gap-6 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @3xl:gap-10">
+          <NeedsYouList
+            rows={rows}
+            emptyScope={emptyScope}
+            more={more}
+            home={home}
+            retain={retain}
+          />
+          <InMotionList rows={rows} emptyScope={emptyScope} more={more} />
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2 empty:hidden">
         {offset > 0 ? (
           <Button variant="outline" size="sm" onClick={() => navigate(offset - windowSize)}>

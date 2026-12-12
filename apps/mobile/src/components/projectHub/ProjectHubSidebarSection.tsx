@@ -10,6 +10,8 @@ import { useServerConfigs } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { AppText as Text } from "../ui/AppText";
+import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 import { NewProjectHubSheet } from "./NewProjectHubSheet";
 import { type HubEntry, projectHubEnablePermittedEnvironmentsAtom } from "./projectHubAtoms";
 import { filterProjectHubSupportedEnvironmentIds } from "./projectHubCapabilities";
@@ -17,6 +19,7 @@ import { filterProjectHubSupportedEnvironmentIds } from "./projectHubCapabilitie
 type OpenHub = (environmentId: EnvironmentId, projectId: ProjectId) => void;
 
 export function NewHubAction(props: {
+  standalone?: boolean;
   projects: readonly EnvironmentProject[];
   summaries: ReadonlyMap<string, ProjectHubSummary>;
   onOpenProjectHub: OpenHub;
@@ -35,17 +38,21 @@ export function NewHubAction(props: {
   if (!permitted.size && !open) return null;
   return (
     <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`New Project Hub`}
-        onPress={() => setOpen(true)}
-        className="min-h-11 justify-center px-4 active:opacity-70"
-      >
-        <Text
-          textRole="footnote"
-          className="font-t3-medium text-primary-text"
-        >{gt`New Project Hub`}</Text>
-      </Pressable>
+      {props.standalone ? (
+        <Button
+          size="compact"
+          icon="plus"
+          label={gt`New Project Hub`}
+          onPress={() => setOpen(true)}
+        />
+      ) : (
+        <IconButton
+          accessibilityLabel={gt`New Project Hub`}
+          icon="plus"
+          tintColorClassName="accent-primary-text"
+          onPress={() => setOpen(true)}
+        />
+      )}
       {open ? (
         <NewProjectHubSheet
           projects={props.projects}
@@ -102,15 +109,23 @@ export function ProjectHubSidebarSection(props: {
           ) : null}
         </View>
         {count > 0 ? (
-          <Text
-            textRole="footnote"
+          <View
             className={cn(
-              "font-t3-semibold",
-              summary.urgentUnreadCount ? "text-danger" : "text-warning",
+              "min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5",
+              summary.urgentUnreadCount ? "bg-danger" : "bg-warning",
             )}
           >
-            {count}
-          </Text>
+            <Text
+              textRole="caption"
+              style={{ fontVariant: ["tabular-nums"] }}
+              className={cn(
+                "font-t3-bold",
+                summary.urgentUnreadCount ? "text-danger-foreground" : "text-warning-foreground",
+              )}
+            >
+              {count}
+            </Text>
+          </View>
         ) : null}
       </Pressable>
     );

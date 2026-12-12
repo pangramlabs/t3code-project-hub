@@ -15529,5 +15529,7 @@
   "4ea3aba50dda3fbb": "Prüfe im Posteingang, ob deine Antwort gesendet wurde.",
   "13c8de1c5ab380d3": "Keine offenen Fragen in diesen Hubs.",
   "234b0b411d6d793e": "Keine Aufgaben in Arbeit in diesen Hubs.",
-  "af6b61c511995709": ["Hauptprojekt · ", ["name"], " (+", ["count"], ")"]
+  "af6b61c511995709": ["Hauptprojekt · ", ["name"], " (+", ["count"], ")"],
+  "f636a06002e8be68": "Direkt",
+  "ed4725b7314ce315": "Aktualisiere den Server, um Fragen und laufende Aufgaben aus allen Hubs zu sehen."
 }

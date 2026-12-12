@@ -25608,5 +25608,6 @@
   "af6b61c511995709": ["Huvudprojekt · ", ["name"], " (+", ["count"], ")"],
   "33db9717f03232b4": "Olästa",
   "73bbb2c24b1f14c2": "Befintligt projekt",
-  "8d666f2c01cecc2c": ["Ett projekt kan omfatta upp till ", ["max"], " mappar."]
+  "8d666f2c01cecc2c": ["Ett projekt kan omfatta upp till ", ["max"], " mappar."],
+  "d5ffde4113d45fed": "Uppdatera servern för att se frågor och pågående arbete i alla hubbar."
 }

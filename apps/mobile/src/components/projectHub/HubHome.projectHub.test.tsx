@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   route: "Home",
   restore: false,
   split: false,
+  android: process.env.T3_MOBILE_TEST_PLATFORM === "android",
   fontScale: 1,
   select: vi.fn(),
   save: vi.fn(),
@@ -29,6 +30,9 @@ vi.mock("@react-navigation/native", () => {
   };
 });
 vi.mock("../../features/layout/adaptive-workspace-context", () => ({
+  useWorkspacePaneState: () => ({
+    panes: { primarySidebarVisible: mocks.split, contentPaneWidth: 800 },
+  }),
   useAdaptiveWorkspaceLayout: () => ({
     layout: { usesSplitView: mocks.split },
     openWorkspaceTab: mocks.openTab,
@@ -40,35 +44,55 @@ vi.mock("../../features/layout/workspace/useSelectWorkspaceDetail", () => ({
 }));
 vi.mock("../../features/layout/workspace/WorkspaceTabsContext", () => ({
   useWorkspaceTabsSelector: () => false,
-  useWorkspaceTabControls: () => null,
+  useWorkspaceTabControls: () => ({ bottomClearance: 52 }),
 }));
 vi.mock("../../features/layout/useSplitPage", () => ({
   useSplitPage: () => ({
     mode: mocks.split ? "split" : "single",
     fontScale: mocks.fontScale,
     gap: 20,
+    horizontalSafeInsetLeft: 12,
+    horizontalSafeInsetRight: 80,
+    alignedToHinge: true,
+    leadingWidth: 350,
+    trailingWidth: 330,
   }),
 }));
 vi.mock("../../lib/appState", () => ({ subscribeAppActive: () => () => {} }));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollViewMarker: "div" }));
+vi.mock("../../native/native-layout-metrics", () => ({
+  useNativeColumnLayoutMetrics: () =>
+    mocks.split && !mocks.android ? { safeArea: { left: 12, right: 80, bottom: 64 } } : null,
+  useNativeLayoutMetrics: () => ({ safeArea: { left: 4, right: 72, bottom: 0 } }),
+}));
+vi.mock("../../native/NativeWorkspaceColumns", () => ({
+  useNativeWorkspaceColumnsSupported: () => !mocks.android,
+}));
+vi.mock("../ui/useBarInset", () => ({ useContentTopInset: () => (mocks.android ? 0 : 44) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("react-native", () => ({
+  Platform: { OS: mocks.android ? "android" : "ios" },
+  useWindowDimensions: () => ({ width: mocks.android ? 900 : 390 }),
   AppState: { addEventListener: () => ({ remove: () => {} }) },
   StyleSheet: { hairlineWidth: 1 },
-  View: ({ children, style }: { children: ReactNode; style?: { flexDirection?: string } }) => (
-    <div data-direction={style?.flexDirection}>{children}</div>
+  View: ({ children, style }: { children: ReactNode; style?: React.CSSProperties }) => (
+    <div style={style} data-direction={style?.flexDirection}>
+      {children}
+    </div>
   ),
   Pressable: ({
     children,
     onPress,
+    accessibilityLabel,
     disabled,
   }: {
     children: ReactNode;
     onPress: () => void;
+    accessibilityLabel?: string;
     disabled: boolean;
   }) => (
-    <button onClick={onPress} disabled={disabled}>
+    <button aria-label={accessibilityLabel} onClick={onPress} disabled={disabled}>
       {children}
     </button>
   ),
@@ -77,27 +101,65 @@ vi.mock("../ui/AppBar", () => ({ AppBar: () => null }));
 vi.mock("../ui/RefreshControl", () => ({ RefreshControl: () => null }));
 vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../ui/AppText", () => ({
-  AppTextInput: () => null,
-  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppTextInput: () => <input />,
+  AppText: ({ children, accessibilityRole }: { children: ReactNode; accessibilityRole?: string }) =>
+    accessibilityRole === "header" ? <h2>{children}</h2> : <span>{children}</span>,
 }));
-vi.mock("../ui/AppSymbol", () => ({}));
-vi.mock("../ui/Button", () => ({}));
+vi.mock("../ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
+}));
+vi.mock("../ui/SegmentedControl", () => ({
+  SegmentedControl: ({
+    options,
+    selected,
+    onSelect,
+  }: import("../ui/SegmentedControl").SegmentedControlProps<string>) => (
+    <div role="tablist">
+      {options.map(({ value, label }) => (
+        <button
+          key={value}
+          role="tab"
+          aria-selected={selected === value}
+          onClick={() => onSelect(value)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
 vi.mock("../ui/Chip", () => ({}));
 vi.mock("../../state/query", () => ({}));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAwareScrollView: ({
     children,
+    contentContainerStyle,
     bottomOffset,
     keyboardShouldPersistTaps,
   }: import("react-native-keyboard-controller").KeyboardAwareScrollViewProps) => (
-    <div data-clearance={bottomOffset} data-taps={keyboardShouldPersistTaps}>
+    <div
+      style={contentContainerStyle as React.CSSProperties}
+      data-clearance={bottomOffset}
+      data-taps={keyboardShouldPersistTaps}
+    >
       {children}
     </div>
   ),
 }));
-vi.mock("./ProjectHubSidebarSection", () => ({
-  NewHubAction: () => null,
-  ProjectHubSidebarSection: () => <div>Directory</div>,
+vi.mock("../ProjectFavicon", () => ({ ProjectFavicon: () => null }));
+vi.mock("./NewProjectHubSheet", () => ({ NewProjectHubSheet: () => <div>Hub setup</div> }));
+vi.mock("../../state/entities", () => ({
+  useServerConfigs: () => new Map([[env, { environment: { capabilities: { projectHub: true } } }]]),
+}));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({
+    environments: [{ environmentId: env, connection: { phase: "connected" } }],
+  }),
 }));
 vi.mock("../../connection/catalog", () => ({ environmentCatalog: { retryNow: {} } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.save }));
@@ -125,6 +187,7 @@ vi.mock("../../state/projects", () => ({
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
+    projectHubEnable: { permissionAtom: () => Atom.make(true) },
     configValueAtom: () => config,
     projectHubSummariesLive: () => summaries,
     projectHubHome: Atom.make(() => home),
@@ -142,7 +205,7 @@ const result = (count: number) =>
   AsyncResult.success({
     summaries: projects
       .slice(0, count)
-      .map((project) => ({ enabled: true, projectId: project.id })),
+      .map((project) => ({ enabled: true, projectId: project.id, goal: "", urgentUnreadCount: 0 })),
   });
 const summaries = Atom.make<
   AsyncResult.AsyncResult<{ summaries: { enabled: boolean; projectId: ProjectId }[] }>
@@ -242,9 +305,9 @@ async function setup(
 
 it("keeps classic Home during discovery and after zero Hubs, without redirecting on later enable", async () => {
   using screen = await setup(-1);
-  expect(screen.container.textContent).toBe("Thread list");
+  expect(screen.container.textContent).toContain("Thread list");
   await screen.update(0);
-  expect(screen.container.textContent).toBe("Thread list");
+  expect(screen.container.textContent).toContain("Thread list");
   await screen.update(1);
   expect(mocks.select).not.toHaveBeenCalled();
 });
@@ -261,7 +324,7 @@ it("selects one Hub once and keeps its directory after back and reconnect", asyn
   await screen.update(2);
   await screen.update(1);
   expect(mocks.select).toHaveBeenCalledOnce();
-  expect(screen.container.textContent).toContain("Directory");
+  expect(screen.container.textContent).toContain("Hub 0");
   expect(read).not.toHaveBeenCalled();
 });
 it("never replaces a cold deep link or redirects on its return", async () => {
@@ -280,9 +343,25 @@ it("gives split Home a single page owner and mounts thread work only on explicit
   ).not.toBeNull();
   expect(screen.threads).not.toHaveBeenCalled();
   const sidebar = screen.container.querySelector("aside");
-  expect(sidebar?.textContent).toContain("Directory");
-  await screen.press("Direct threads");
+  expect(sidebar?.textContent).toContain("Hub 0");
+  expect(sidebar?.querySelector("h2")?.textContent).toBe("Hubs");
+  expect(
+    sidebar?.querySelector('[aria-label="New Project Hub"] [data-symbol="plus"]'),
+  ).not.toBeNull();
+  expect(screen.container.querySelectorAll('[role="tablist"]')).toHaveLength(1);
+  const scroll = sidebar?.querySelector<HTMLElement>("[data-taps]");
+  expect(scroll?.style.paddingLeft).toBe(mocks.android ? "0px" : "12px");
+  expect(scroll?.style.paddingRight).toBe(mocks.android ? "0px" : "80px");
+  expect(scroll?.style.paddingBottom).toBe(mocks.android ? "52px" : "64px");
+  const lanes = screen.container.querySelector<HTMLElement>('[data-direction="row"]')!;
+  expect(lanes.style.paddingRight).toBe("");
+  expect(Array.from(lanes.children, (lane) => (lane as HTMLElement).style.width)).toEqual([
+    "350px",
+    "330px",
+  ]);
+  await screen.press("Direct");
   expect(sidebar?.textContent).toContain("Thread list");
+  expect(sidebar?.querySelector('[aria-selected="true"]')?.textContent).toBe("Direct");
   expect(screen.container.textContent?.match(/Thread list/g)).toHaveLength(1);
   expect(mocks.save).toHaveBeenCalledWith({ directThreadsOpen: true });
   expect(home.page(env).kind).toBe("idle");
@@ -296,14 +375,34 @@ it("moves triage to Duo detail and stacks the lanes for large type", async () =>
   mocks.fontScale = 2;
   await screen.render(true);
   expect(screen.container.textContent?.match(/Needs you/g)).toHaveLength(1);
+  expect(screen.container.querySelectorAll('[role="tablist"]')).toHaveLength(1);
+  expect(screen.container.querySelector("h2")?.textContent).toBe("Hubs");
+  expect(screen.container.querySelectorAll('[aria-label="New Project Hub"]')).toHaveLength(1);
   expect(screen.container.querySelector('[data-direction="row"]')).toBeNull();
   expect(screen.threads).not.toHaveBeenCalled();
 });
-it("offers Hub links on old hosts without guessing an empty page", async () => {
-  using screen = await setup(2, "old");
+it("shows one update notice and one directory for six Hubs on an older host", async () => {
+  using screen = await setup(6, "old");
+  const { container } = screen;
   expect(read).not.toHaveBeenCalled();
-  expect(screen.container.textContent).toContain("Open in Hub");
-  expect(screen.container.textContent).not.toContain("No questions waiting.");
+  expect(container.textContent?.match(/Update the server/g)).toHaveLength(1);
+  expect(container.textContent).not.toMatch(/Open in Hub|Needs you|In motion|No questions waiting/);
+  expect(container.querySelectorAll('[aria-label^="Open Project Hub for"]')).toHaveLength(6);
+  expect(container.querySelector("h2")?.textContent).toBe("Hubs");
+  const scroll = container.querySelector<HTMLElement>("[data-taps]")!;
+  expect(scroll.style.paddingLeft).toBe(mocks.android ? "130px" : "4px");
+  expect(scroll.style.paddingRight).toBe(mocks.android ? "130px" : "72px");
+  expect(scroll.style.paddingTop).toBe(mocks.android ? "8px" : "44px");
+  expect(scroll.style.paddingBottom).toBe("52px");
+  expect(container.querySelector('[aria-selected="true"]')?.textContent).toBe("All Hubs");
+  await screen.press("Hubs");
+  expect(container.querySelector('[aria-selected="true"]')?.textContent).toBe("Hubs");
+  expect(container.querySelector("input")).not.toBeNull();
+  expect(container.textContent).not.toContain("Update the server");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="New Project Hub"]')!.click(),
+  );
+  expect(container.textContent).toContain("Hub setup");
 });
 it("keeps stale results distinct from loading, retry and incomplete windows", async () => {
   using screen = await setup(9);

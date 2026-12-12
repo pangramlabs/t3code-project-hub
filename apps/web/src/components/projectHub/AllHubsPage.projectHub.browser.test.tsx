@@ -55,24 +55,29 @@ function success(...hubs: ProjectHubHomePage["hubs"]) {
   return AsyncResult.success({ asOf, hubs });
 }
 
-function setup(ids = [lab], legacy?: EnvironmentId) {
+function setup(ids = [lab], legacy: EnvironmentId[] = [], legacyHubCount = 1) {
   const stack = new DisposableStack();
   const registry = AtomRegistry.make();
   stack.defer(() => registry.dispose());
   function seed<A>(atom: Atom.Atom<A>, value: unknown) {
     stack.use(vi.spyOn(atom, "read").mockReturnValue(value as A));
   }
-  const refs = ids.map((environmentId) => ({ environmentId, projectId }));
+  const refs = ids.flatMap((environmentId) =>
+    Array.from({ length: legacy.includes(environmentId) ? legacyHubCount : 1 }, (_, i) => ({
+      environmentId,
+      projectId: i ? ProjectId.make("atlas-" + i) : projectId,
+    })),
+  );
   seed(hubDiscoveryAtom, {
     shell: { kind: "many", refs },
     failed: [],
     hubFirst: true,
-    hubs: refs.map(({ environmentId }) => ({
+    hubs: refs.map(({ environmentId, projectId }) => ({
       project: {
         environmentId,
         id: projectId,
-        title: "Atlas",
-        workspaceRoot: "/atlas",
+        title: projectId === "atlas" ? "Atlas" : projectId,
+        workspaceRoot: "/" + projectId,
         scripts: [],
       },
       summary: { enabled: true, projectId },
@@ -87,7 +92,11 @@ function setup(ids = [lab], legacy?: EnvironmentId) {
     new Map(
       ids.map((id) => [
         id,
-        { environment: { capabilities: { projectHub: true, projectHubHomeV1: id !== legacy } } },
+        {
+          environment: {
+            capabilities: { projectHub: true, projectHubHomeV1: !legacy.includes(id) },
+          },
+        },
       ]),
     ),
   );
@@ -99,7 +108,7 @@ function setup(ids = [lab], legacy?: EnvironmentId) {
     answer,
     watchAccess(id, update) {
       update(
-        id === legacy
+        legacy.includes(id)
           ? { kind: "revoked" }
           : { kind: "granted", epoch: id, online: true, operate: true },
       );
@@ -163,14 +172,32 @@ it("withholds the empty state until every host resolves, retries failed reads an
   expect(app.home.page(lab).kind).toBe("idle");
 });
 
-it("keeps an older host reachable without reading it or claiming everything is clear", async () => {
-  using app = setup([lab, laptop], laptop);
+it("shows one notice and only the directory for six Hubs on an older server", async () => {
+  using app = setup([laptop], [laptop], 6);
   await using screen = await render(app.ui);
+  await expect.element(screen.getByText(/Update the server/)).toBeVisible();
+  expect(screen.getByText(/Update the server/).all()).toHaveLength(1);
+  expect(screen.getByRole("heading", { name: /Needs you|In motion/ }).query()).toBeNull();
+  expect(screen.getByRole("link", { name: "Open in Hub" }).query()).toBeNull();
+  expect(screen.getByRole("listitem").all()).toHaveLength(6);
+  expect(app.read).not.toHaveBeenCalled();
+});
+
+it("keeps lanes and directory links without claiming a mixed window is clear", async () => {
+  const office = EnvironmentId.make("office");
+  using app = setup([lab, laptop, office], [laptop, office], 2);
+  await using screen = await render(app.ui);
+  await expect.element(screen.getByText(/laptop.*Update the server/)).toBeVisible();
+  await expect.element(screen.getByText(/office.*Update the server/)).toBeVisible();
+  expect(screen.getByText(/Update the server/).all()).toHaveLength(2);
+  await expect.element(screen.getByRole("heading", { name: "Needs you" })).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: "In motion" })).toBeVisible();
   await expect
-    .element(screen.getByRole("link", { name: "Open in Hub" }))
+    .element(screen.getByRole("link", { name: /Atlas.*laptop/ }))
     .toHaveAttribute("href", "/project-hub/laptop/atlas?tab=inbox");
   expect(app.read).toHaveBeenCalledExactlyOnceWith(lab, { hubs: [{ projectId }] });
   expect(screen.getByText("No open questions").query()).toBeNull();
+  expect(screen.getByText("No active tasks").query()).toBeNull();
 });
 
 it("pages sparse windows only on demand, preserves the other lane and requires refresh after invalidation", async () => {

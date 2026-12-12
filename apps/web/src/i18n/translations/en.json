@@ -25474,5 +25474,6 @@
   "af6b61c511995709": ["Primary project · ", ["name"], " (+", ["count"], ")"],
   "33db9717f03232b4": "Unread",
   "73bbb2c24b1f14c2": "Existing project",
-  "8d666f2c01cecc2c": ["A project can cover up to ", ["max"], " folders."]
+  "8d666f2c01cecc2c": ["A project can cover up to ", ["max"], " folders."],
+  "d5ffde4113d45fed": "Update the server to see questions and active work across Hubs."
 }

@@ -15473,5 +15473,7 @@
   "4ea3aba50dda3fbb": "Confira na caixa de entrada se a resposta foi enviada.",
   "13c8de1c5ab380d3": "Nenhuma pergunta pendente nestes Hubs.",
   "234b0b411d6d793e": "Nenhuma tarefa em andamento nestes Hubs.",
-  "af6b61c511995709": ["Projeto principal · ", ["name"], " (+", ["count"], ")"]
+  "af6b61c511995709": ["Projeto principal · ", ["name"], " (+", ["count"], ")"],
+  "f636a06002e8be68": "Diretas",
+  "ed4725b7314ce315": "Atualize o servidor para ver as perguntas e tarefas em andamento de todos os Hubs."
 }

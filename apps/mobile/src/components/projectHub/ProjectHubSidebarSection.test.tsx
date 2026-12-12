@@ -63,6 +63,7 @@ vi.mock("../ProjectFavicon", () => ({
   ),
 }));
 
+vi.mock("../ui/Button", () => ({}));
 vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../ui/AppText", () => ({
   AppText: ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -136,7 +137,9 @@ it("shows every Hub with its goal, actionable count and active selection", async
       project.id,
       project.id === ALPHA_ID
         ? { goal: "Ship Home", urgentUnreadCount: 1 }
-        : { unreadOutboxCount: 2 },
+        : project.id === GAMMA_ID
+          ? { attentionUnreadCount: 3 }
+          : { unreadOutboxCount: 2 },
     ),
   }));
   const onOpenProjectHub = vi.fn();
@@ -174,7 +177,17 @@ it("shows every Hub with its goal, actionable count and active selection", async
     expect(betaRow.getAttribute("aria-selected")).toBe("true");
     expect(alphaRow.getAttribute("aria-selected")).toBe("false");
 
-    expect(alphaRow.querySelector('[data-class*="text-danger"]')?.textContent).toBe("1");
+    expect(
+      alphaRow.querySelector(
+        '[data-class*="rounded-full"][data-class*="bg-danger"] [data-class*="text-danger-foreground"]',
+      )?.textContent,
+    ).toBe("1");
+    const gammaRow = container.querySelector('[aria-label="Open Project Hub for Gamma"]')!;
+    expect(
+      gammaRow.querySelector(
+        '[data-class*="rounded-full"][data-class*="bg-warning"] [data-class*="text-warning-foreground"]',
+      )?.textContent,
+    ).toBe("3");
     expect(betaRow.textContent).not.toContain("2");
 
     // Tapping a Hub row calls onOpenProjectHub.

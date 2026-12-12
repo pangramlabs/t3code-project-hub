@@ -15261,5 +15261,7 @@
   "4ea3aba50dda3fbb": "Check the Inbox to see if your reply was sent.",
   "13c8de1c5ab380d3": "No questions waiting in these Hubs.",
   "234b0b411d6d793e": "No tasks in motion in these Hubs.",
-  "af6b61c511995709": ["Primary project · ", ["name"], " (+", ["count"], ")"]
+  "af6b61c511995709": ["Primary project · ", ["name"], " (+", ["count"], ")"],
+  "f636a06002e8be68": "Direct",
+  "ed4725b7314ce315": "Update the server to see questions and active work across Hubs."
 }

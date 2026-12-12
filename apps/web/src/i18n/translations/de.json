@@ -25854,5 +25854,6 @@
   "af6b61c511995709": ["Hauptprojekt · ", ["name"], " (+", ["count"], ")"],
   "33db9717f03232b4": "Ungelesen",
   "73bbb2c24b1f14c2": "Bestehendes Projekt",
-  "8d666f2c01cecc2c": ["Ein Projekt kann bis zu ", ["max"], " Ordner umfassen."]
+  "8d666f2c01cecc2c": ["Ein Projekt kann bis zu ", ["max"], " Ordner umfassen."],
+  "d5ffde4113d45fed": "Aktualisiere den Server, um Fragen und laufende Aufgaben aus allen Hubs zu sehen."
 }

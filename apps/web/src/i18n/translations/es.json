@@ -25781,5 +25781,6 @@
   "af6b61c511995709": ["Proyecto principal · ", ["name"], " (+", ["count"], ")"],
   "33db9717f03232b4": "Sin leer",
   "73bbb2c24b1f14c2": "Proyecto existente",
-  "8d666f2c01cecc2c": ["Un proyecto puede abarcar hasta ", ["max"], " carpetas."]
+  "8d666f2c01cecc2c": ["Un proyecto puede abarcar hasta ", ["max"], " carpetas."],
+  "d5ffde4113d45fed": "Actualiza el servidor para ver las preguntas y tareas en curso de todos los Hubs."
 }
