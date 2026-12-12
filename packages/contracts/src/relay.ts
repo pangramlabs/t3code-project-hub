@@ -1833,6 +1833,7 @@ export const RelayPublicShareComment = Schema.Struct({
   parentCommentId: Schema.NullOr(TrimmedNonEmptyString),
   origin: ShareCommentOrigin,
   anchorKind: ShareCommentAnchorKind,
+  elementSelector: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
   artifactVersion: PositiveInt,
   quote: Schema.String,
   prefixContext: Schema.String,
@@ -1867,7 +1868,8 @@ export type RelayPublicShareCommentsListResponse = typeof RelayPublicShareCommen
 
 export const RelayPublicShareCommentCreateRequest = Schema.Struct({
   parentCommentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  anchorKind: Schema.optional(ShareCommentAnchorKind),
+  // Deployed relays accept only passage and document creation.
+  anchorKind: Schema.optional(Schema.Literals(["text_range", "document"])),
   artifactVersion: Schema.optional(PositiveInt),
   quote: Schema.optional(
     Schema.String.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH)),
@@ -1904,6 +1906,7 @@ export const RelayServerShareComment = Schema.Struct({
   parentCommentId: Schema.NullOr(TrimmedNonEmptyString),
   origin: ShareCommentOrigin,
   anchorKind: ShareCommentAnchorKind,
+  elementSelector: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
   artifactVersion: PositiveInt,
   quote: Schema.String,
   prefixContext: Schema.String,

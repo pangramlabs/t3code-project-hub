@@ -15,6 +15,7 @@ import {
   resolveSystemIanaTimezone,
   type ModelSelection,
   type ProjectArtifactCommentAnchor,
+  isValidArtifactCommentAnchor,
   type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectArtifactKind,
@@ -549,7 +550,8 @@ export class ProjectHubService extends Context.Service<
       readonly projectId: ProjectId;
       readonly artifactId: string;
       readonly artifactVersion: number;
-      readonly anchorKind?: "text_range" | "document" | undefined;
+      readonly anchorKind?: ProjectArtifactCommentAnchor["anchorKind"];
+      readonly elementSelector?: string | undefined;
       readonly quote?: string | undefined;
       readonly prefixContext?: string | undefined;
       readonly suffixContext?: string | undefined;
@@ -3837,21 +3839,22 @@ const make = Effect.gen(function* () {
     createArtifactComment: Effect.fn("ProjectHubService.createArtifactComment")(function* (input) {
       const anchorKind = input.anchorKind ?? "text_range";
       const quote = anchorKind === "document" ? "" : (input.quote ?? "");
-      const startOffset = anchorKind === "document" ? 0 : (input.startOffset ?? 0);
-      const endOffset = anchorKind === "document" ? 0 : (input.endOffset ?? 0);
-      if (anchorKind === "text_range") {
-        if (quote.trim().length === 0) {
-          return yield* new ProjectHubValidationError({
-            field: "quote",
-            reason: "must not be empty",
-          });
-        }
-        if (endOffset <= startOffset || startOffset < 0) {
-          return yield* new ProjectHubValidationError({
-            field: "endOffset",
-            reason: "must be greater than startOffset",
-          });
-        }
+      const startOffset = input.startOffset ?? 0;
+      const endOffset = input.endOffset ?? 0;
+      const elementSelector = input.elementSelector;
+      if (
+        !isValidArtifactCommentAnchor({
+          anchorKind,
+          quote,
+          startOffset,
+          endOffset,
+          elementSelector,
+        })
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "anchorKind",
+          reason: "invalid comment anchor",
+        });
       }
       const body = input.body.trim();
       if (body.length === 0) {
@@ -3865,6 +3868,12 @@ const make = Effect.gen(function* () {
         input.artifactId,
         input.artifactVersion,
       );
+      if (anchorKind === "element" && artifact.kind !== "html") {
+        return yield* new ProjectHubValidationError({
+          field: "anchorKind",
+          reason: "element comments require HTML",
+        });
+      }
       let channelId: string | undefined;
       if (input.channelName === undefined) {
         const channels = yield* board.listChannels(input.projectId);
@@ -3899,9 +3908,10 @@ const make = Effect.gen(function* () {
               artifactVersion: version.version,
               rootPostId: post.id,
               anchorKind,
+              elementSelector,
               quote,
-              prefixContext: anchorKind === "document" ? "" : (input.prefixContext ?? ""),
-              suffixContext: anchorKind === "document" ? "" : (input.suffixContext ?? ""),
+              prefixContext: anchorKind === "text_range" ? (input.prefixContext ?? "") : "",
+              suffixContext: anchorKind === "text_range" ? (input.suffixContext ?? "") : "",
               startOffset,
               endOffset,
               createdAt: post.createdAt,

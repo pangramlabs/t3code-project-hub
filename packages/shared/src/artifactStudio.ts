@@ -10,7 +10,10 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { ARTIFACT_FRAME_ESCAPE_MESSAGE_TYPE } from "./artifactFrame.ts";
+import {
+  ARTIFACT_FRAME_COMMENTS_MESSAGE_TYPE,
+  ARTIFACT_FRAME_ESCAPE_MESSAGE_TYPE,
+} from "./artifactFrame.ts";
 
 export const PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX = "/api/project-hub/artifacts/preview";
 const PREVIEW_TICKET_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -852,6 +855,7 @@ export function buildArtifactStudioSrcDoc(input: {
   readonly html: string;
   readonly theme?: ArtifactStudioTheme;
   readonly bridgeToken?: string;
+  readonly commentBootstrap?: string;
 }): string {
   const { html, theme } = input;
   const bridgeToken = input.bridgeToken ?? createArtifactStudioBridgeToken();
@@ -864,6 +868,9 @@ export function buildArtifactStudioSrcDoc(input: {
     '<meta name="referrer" content="no-referrer">',
     `<style id="t3-studio-theme">${themeCss}</style>`,
     `<script>${buildStudioBootstrapScript(bridgeToken)}</script>`,
+    input.commentBootstrap
+      ? `<script>(function(handshake){${input.commentBootstrap}})(${escapeJsonForInlineScript({ type: ARTIFACT_FRAME_COMMENTS_MESSAGE_TYPE, bridgeToken })})</script>`
+      : "",
   ].join("");
 
   return `${trustedPrefix}${stripLeadingDocumentPreamble(html)}`;
@@ -887,7 +894,7 @@ export function buildArtifactStudioHostSrcDoc(input: {
   const cspViolationType = escapeJsonForInlineScript(ARTIFACT_STUDIO_CSP_VIOLATION_MESSAGE_TYPE);
   const escapeType = escapeJsonForInlineScript(ARTIFACT_FRAME_ESCAPE_MESSAGE_TYPE);
 
-  const script = `(function(){var T=${tokenJson};var P=window.parent;var post=P&&P!==window?P.postMessage.bind(P):null;var inner=document.createElement("iframe");var relayed=false;var loadCount=0;var severed=false;function sever(){if(severed)return;severed=true;if(post){post({type:${severType},bridgeToken:T},"*");}}window.addEventListener("keydown",function(e){if(!e.isTrusted||e.key!=="Escape"||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey)return;var t=e.target;if(t&&t.nodeType===1){var tag=t.tagName;if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||t.isContentEditable)return;}if(post)post({type:${escapeType},token:T},"*");});window.addEventListener("securitypolicyviolation",function(e){if(!post)return;post({type:${cspViolationType},bridgeToken:T,effectiveDirective:String(e.effectiveDirective||""),violatedDirective:String(e.violatedDirective||""),blockedURI:String(e.blockedURI||"")},"*");});window.addEventListener("message",function(e){if(severed)return;if(e.source!==inner.contentWindow||e.origin!=="null")return;var m=e.data;if(!m||typeof m!=="object")return;if(m.type===${escapeType}&&m.token===T){if(post)post({type:${escapeType},token:T},"*");return;}if(relayed)return;if(m.type!==${handshakeType}||m.bridgeToken!==T)return;var port=e.ports&&e.ports[0];if(!port||!post)return;relayed=true;post({type:${handshakeType},bridgeToken:T},"*",[port]);});inner.addEventListener("load",function(){loadCount+=1;if(loadCount>1){sever();}});inner.setAttribute("sandbox","allow-scripts");inner.setAttribute("referrerpolicy","no-referrer");var title=${titleJson};if(title)inner.setAttribute("title",title);inner.srcdoc=${innerSrcDocJson};document.body.appendChild(inner);})();`;
+  const script = `(function(){var T=${tokenJson};var P=window.parent;var post=P&&P!==window?P.postMessage.bind(P):null;var inner=document.createElement("iframe");var relayed=false;var loadCount=0;var severed=false;function sever(){if(severed)return;severed=true;if(post){post({type:${severType},bridgeToken:T},"*");}}window.addEventListener("keydown",function(e){if(!e.isTrusted||e.key!=="Escape"||e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey)return;var t=e.target;if(t&&t.nodeType===1){var tag=t.tagName;if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||t.isContentEditable)return;}if(post)post({type:${escapeType},token:T},"*");});window.addEventListener("securitypolicyviolation",function(e){if(!post)return;post({type:${cspViolationType},bridgeToken:T,effectiveDirective:String(e.effectiveDirective||""),violatedDirective:String(e.violatedDirective||""),blockedURI:String(e.blockedURI||"")},"*");});window.addEventListener("message",function(e){if(severed)return;if(e.source!==inner.contentWindow||e.origin!=="null")return;var m=e.data;if(!m||typeof m!=="object")return;if(m.type===${escapeType}&&m.token===T){if(post)post({type:${escapeType},token:T},"*");return;}if(m.type===${escapeJsonForInlineScript(ARTIFACT_FRAME_COMMENTS_MESSAGE_TYPE)}&&m.bridgeToken===T&&post&&e.ports.length===1){post({type:m.type,bridgeToken:T},"*",[e.ports[0]]);return;}if(relayed)return;if(m.type!==${handshakeType}||m.bridgeToken!==T)return;var port=e.ports&&e.ports[0];if(!port||!post)return;relayed=true;post({type:${handshakeType},bridgeToken:T},"*",[port]);});inner.addEventListener("load",function(){loadCount+=1;if(loadCount>1){sever();}});inner.setAttribute("sandbox","allow-scripts");inner.setAttribute("referrerpolicy","no-referrer");var title=${titleJson};if(title)inner.setAttribute("title",title);inner.srcdoc=${innerSrcDocJson};document.body.appendChild(inner);})();`;
 
   return [
     "<!DOCTYPE html><html><head>",

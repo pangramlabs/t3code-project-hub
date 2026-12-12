@@ -918,10 +918,18 @@ function buildArtifactCommentPayload(
     artifactSlug: artifactComment.artifact.slug,
     artifactTitle: title.text,
     artifactVersion: artifactComment.anchor.artifactVersion,
+    ...(artifactComment.anchor.elementSelector
+      ? { elementSelector: artifactComment.anchor.elementSelector }
+      : {}),
     quote: quote.text,
     ...(quote.truncated ? { quoteTruncated: true, quoteTotalChars: quote.totalChars } : {}),
     isReply: artifactComment.isReply,
   };
+}
+
+function elementContext(context?: ProjectArtifactService.ArtifactCommentRoutingContext | null) {
+  const selector = context?.anchor.elementSelector;
+  return selector ? [`Element selector: ${JSON.stringify(selector)}`] : [];
 }
 
 function formatWorkerArtifactCommentNotice(input: {
@@ -958,6 +966,7 @@ function formatWorkerArtifactCommentNotice(input: {
     "<project_artifact_comment>",
     `New ${kindLabel} from ${input.post.authorLabel} on artifact "${input.artifactComment.artifact.title}" (slug=${input.artifactComment.artifact.slug}, v${input.artifactComment.anchor.artifactVersion}, anchorId=${input.artifactComment.anchor.id}, postId=${input.post.id}):`,
     "",
+    ...elementContext(input.artifactComment),
     `Quoted passage: "${quote.text}"`,
     "",
     body.text,
@@ -1139,6 +1148,7 @@ function formatWorkerPeerNotice(input: {
     "<project_peer_notice>",
     `Direct peer ${input.post.kind} from ${senderRef}${location} (postId=${input.post.id})${hopNote}:`,
     "",
+    ...elementContext(input.artifactComment),
     ...quoteLines,
     body.text,
     "",

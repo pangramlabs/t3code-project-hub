@@ -49,6 +49,73 @@ import {
   formatJsonContent,
 } from "./projectHubUtils";
 
+function HtmlDocumentComment({
+  environmentId,
+  projectId,
+  loaded,
+  onPosted,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly loaded: ProjectArtifactContent;
+  readonly onPosted: () => void;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const [body, setBody] = useState("");
+  const [posting, setPosting] = useState(false);
+  const create = useAtomCommand(serverEnvironment.projectHubArtifactCreateComment, {
+    reportFailure: false,
+  });
+  const submit = async () => {
+    if (!body.trim() || posting) return;
+    setPosting(true);
+    const result = await create({
+      environmentId,
+      input: {
+        projectId,
+        artifactId: loaded.artifact.id,
+        artifactVersion: loaded.version.version,
+        anchorKind: "document",
+        quote: "",
+        startOffset: 0,
+        endOffset: 0,
+        body: body.trim(),
+      },
+    });
+    setPosting(false);
+    if (result._tag === "Success") {
+      setBody("");
+      onPosted();
+    } else
+      Dialog.alert(
+        gt`Failed to add comment`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+  };
+  return (
+    <View className="gap-2">
+      <AppTextInput
+        multiline
+        editable={!posting}
+        accessibilityLabel={gt`Comment on artifact`}
+        placeholder={gt`Comment on artifact`}
+        value={body}
+        onChangeText={setBody}
+        className="min-h-10 py-2"
+      />
+      <View className="flex-row justify-end">
+        <Chip
+          label={gt`Comment`}
+          size="small"
+          disabled={posting || !body.trim()}
+          onPress={() => void submit()}
+        />
+      </View>
+    </View>
+  );
+}
+
 type ArtifactKindFilter = "all" | ProjectArtifactKind;
 type ArtifactCollectionFilter = "active" | "shared" | "archived";
 
@@ -162,6 +229,9 @@ export function ProjectHubArtifactsTab(props: {
   );
   const canOpenInBrowser = useAtomValue(
     serverEnvironment.projectHubArtifactBrowserPreviewUrl.permissionAtom(environmentId),
+  );
+  const canCreateComment = useAtomValue(
+    serverEnvironment.projectHubArtifactCreateComment.permissionAtom(environmentId),
   );
   const canReplyComment = useAtomValue(
     serverEnvironment.projectHubArtifactReplyComment.permissionAtom(environmentId),
@@ -1114,13 +1184,13 @@ export function ProjectHubArtifactsTab(props: {
                 )}
               </View>
 
-              {(isMarkdown || commentThreads.length > 0 || selectedShare !== null) &&
+              {(isMarkdown || isHtml || commentThreads.length > 0 || selectedShare !== null) &&
               partitionedComments !== null
                 ? (() => {
                     const { openCount, resolvedCount, visible } = partitionedComments;
                     const viewingVersion = loaded.version.version;
                     return (
-                      <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
+                      <View className="gap-2.5 border-t border-border-subtle py-4">
                         <View className="flex-row flex-wrap items-center justify-between gap-2">
                           <Text textRole="label" className="font-t3-semibold text-foreground">
                             {isMarkdown
@@ -1152,6 +1222,15 @@ export function ProjectHubArtifactsTab(props: {
                           </View>
                         </View>
 
+                        {isHtml && canCreateComment && isLoadedForSelection ? (
+                          <HtmlDocumentComment
+                            key={loaded.version.id}
+                            environmentId={environmentId}
+                            projectId={projectId}
+                            loaded={loaded}
+                            onPosted={() => setCommentsRefreshNonce((n) => n + 1)}
+                          />
+                        ) : null}
                         {visible.length === 0 ? (
                           <Text textRole="caption" className="text-foreground-muted">
                             {isMarkdown ? (
@@ -1191,7 +1270,7 @@ export function ProjectHubArtifactsTab(props: {
                             return (
                               <View
                                 key={anchorId}
-                                className="gap-2 rounded-xl border border-border-subtle bg-screen p-3"
+                                className="gap-2 border-t border-border-subtle py-3"
                               >
                                 <View className="flex-row flex-wrap items-center gap-1.5">
                                   {isSharedHubThread ? (
@@ -1203,6 +1282,14 @@ export function ProjectHubArtifactsTab(props: {
                                         <T>External · Shared link</T>
                                       </Text>
                                     </View>
+                                  ) : null}
+                                  {thread.anchor.anchorKind === "element" ? (
+                                    <Text
+                                      textRole="micro"
+                                      className="font-t3-semibold text-foreground-muted"
+                                    >
+                                      <T>Element comment</T>
+                                    </Text>
                                   ) : null}
                                   {isDocumentAnchor ? (
                                     <View className="rounded-full bg-subtle px-2 py-0.5">

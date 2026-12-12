@@ -100,7 +100,8 @@ interface ArtifactCommentAnchorRow {
   readonly artifact_id: string;
   readonly artifact_version: number;
   readonly root_post_id: string;
-  readonly anchor_kind?: string | undefined;
+  readonly anchor_kind?: ProjectArtifactCommentAnchorKind | undefined;
+  readonly element_selector: string | null;
   readonly quote: string;
   readonly prefix_context: string;
   readonly suffix_context: string;
@@ -171,7 +172,8 @@ const decodeArtifactCommentAnchor = (
   artifactId: row.artifact_id,
   artifactVersion: Number(row.artifact_version),
   rootPostId: row.root_post_id,
-  anchorKind: row.anchor_kind === "document" ? "document" : "text_range",
+  anchorKind: row.anchor_kind ?? "text_range",
+  ...(row.element_selector ? { elementSelector: row.element_selector } : {}),
   quote: row.quote,
   prefixContext: row.prefix_context,
   suffixContext: row.suffix_context,
@@ -346,6 +348,7 @@ export class ProjectArtifactService extends Context.Service<
       readonly artifactVersion: number;
       readonly rootPostId: string;
       readonly anchorKind?: ProjectArtifactCommentAnchorKind | undefined;
+      readonly elementSelector?: string | undefined;
       readonly quote: string;
       readonly prefixContext: string;
       readonly suffixContext: string;
@@ -1282,7 +1285,7 @@ const make = Effect.gen(function* () {
           artifact_id,
           artifact_version,
           root_post_id,
-          anchor_kind,
+          anchor_kind, element_selector,
           quote,
           prefix_context,
           suffix_context,
@@ -1298,7 +1301,7 @@ const make = Effect.gen(function* () {
           ${input.artifactId},
           ${input.artifactVersion},
           ${input.rootPostId},
-          ${anchorKind},
+          ${anchorKind}, ${input.elementSelector ?? null},
           ${input.quote},
           ${input.prefixContext},
           ${input.suffixContext},
@@ -1321,6 +1324,7 @@ const make = Effect.gen(function* () {
         artifactVersion: input.artifactVersion,
         rootPostId: input.rootPostId,
         anchorKind,
+        ...(input.elementSelector ? { elementSelector: input.elementSelector } : {}),
         quote: input.quote,
         prefixContext: input.prefixContext,
         suffixContext: input.suffixContext,

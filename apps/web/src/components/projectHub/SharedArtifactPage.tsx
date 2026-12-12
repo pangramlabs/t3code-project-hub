@@ -173,6 +173,7 @@ function buildSharedCommentThreads(commentsResponse: RelayPublicShareCommentsLis
         artifactVersion: root.artifactVersion,
         rootPostId: root.id,
         anchorKind: root.anchorKind,
+        elementSelector: root.elementSelector,
         quote: root.quote,
         prefixContext: root.prefixContext,
         suffixContext: root.suffixContext,

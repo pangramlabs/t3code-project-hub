@@ -10,6 +10,8 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectArtifactKind,
+  ProjectArtifactCommentAnchor,
+  isValidArtifactCommentAnchor,
   ProjectBoardAuthorKind,
   ProjectBoardPostKind,
   ProjectBoardTaskReview,
@@ -51,6 +53,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -350,21 +353,9 @@ const ProjectHubBundleDreamRunFile = Schema.Struct({
   beforePinned: Schema.NullOr(Schema.Boolean),
 });
 
-const ProjectHubBundleArtifactCommentAnchor = Schema.Struct({
-  id: TrimmedNonEmptyString,
-  artifactId: TrimmedNonEmptyString,
-  artifactVersion: PositiveInt,
-  rootPostId: TrimmedNonEmptyString,
-  quote: TrimmedNonEmptyString,
-  prefixContext: Schema.String,
-  suffixContext: Schema.String,
-  startOffset: NonNegativeInt,
-  endOffset: PositiveInt,
-  resolvedAt: Schema.NullOr(IsoDateTime),
-  resolvedBy: Schema.NullOr(Schema.String),
-  createdAt: IsoDateTime,
-  updatedAt: IsoDateTime,
-});
+const ProjectHubBundleArtifactCommentAnchor = ProjectArtifactCommentAnchor.mapFields(
+  Struct.omit(["projectId"]),
+);
 type ProjectHubBundleArtifactCommentAnchor = typeof ProjectHubBundleArtifactCommentAnchor.Type;
 
 const ProjectHubBundleArtifactCommentReply = Schema.Struct({
@@ -674,6 +665,8 @@ interface DreamRunRow {
 }
 
 interface ArtifactCommentAnchorRow {
+  readonly anchor_kind?: ProjectArtifactCommentAnchor["anchorKind"];
+  readonly element_selector?: string | null;
   readonly id: string;
   readonly artifact_id: string;
   readonly artifact_version: number;
@@ -718,6 +711,7 @@ interface HubSchemaCapabilities {
   readonly dreamRunHasThreadId: boolean;
   readonly hasDreamCoverageTable: boolean;
   readonly hasDreamRunFilesTable: boolean;
+  readonly anchorColumns: ReadonlySet<string>;
   readonly hasArtifactCommentAnchorsTable: boolean;
   readonly hasArtifactCommentRepliesTable: boolean;
   readonly hasNightlyDreamsTable: boolean;
@@ -1557,6 +1551,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     hasDreamCoverageTable: tableSet.has("hub_dream_coverage"),
     hasDreamRunFilesTable: tableSet.has("hub_dream_run_files"),
     hasNightlyDreamsTable: tableSet.has("project_hub_nightly_dreams"),
+    anchorColumns: yield* readColumns("hub_artifact_comment_anchors"),
     hasArtifactCommentAnchorsTable: tableSet.has("hub_artifact_comment_anchors"),
     hasArtifactCommentRepliesTable: tableSet.has("hub_artifact_comment_replies"),
   } satisfies HubSchemaCapabilities;
@@ -1674,6 +1669,16 @@ const findMissingDestinationSchemaFeatures = (
   if (!destSchema.hasArtifactCommentAnchorsTable && prepared.artifactCommentAnchors.length > 0) {
     missing.push("hub_artifact_comment_anchors");
   }
+  if (
+    !destSchema.anchorColumns.has("anchor_kind") &&
+    prepared.artifactCommentAnchors.some((a) => a.anchorKind === "document")
+  )
+    missing.push("hub_artifact_comment_anchors.anchor_kind");
+  if (
+    !destSchema.anchorColumns.has("element_selector") &&
+    prepared.artifactCommentAnchors.some((a) => a.anchorKind === "element")
+  )
+    missing.push("hub_artifact_comment_anchors.element_selector");
   if (!destSchema.hasArtifactCommentRepliesTable && prepared.artifactCommentReplies.length > 0) {
     missing.push("hub_artifact_comment_replies");
   }
@@ -1801,7 +1806,7 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       preparedMemoryRevisions.push({ revision, normalizedRelPath });
     }
 
-    const artifactIds = new Set<string>();
+    const artifactIds = new Map<string, ProjectArtifactKind>();
     const artifactSlugs = new Set<string>();
     for (const artifact of payload.artifacts) {
       if (!ARTIFACT_SLUG_PATTERN.test(artifact.slug)) {
@@ -1834,7 +1839,7 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
           reason: `duplicate artifact slug '${artifact.slug}'`,
         });
       }
-      artifactIds.add(artifact.id);
+      artifactIds.set(artifact.id, artifact.kind);
       artifactSlugs.add(artifact.slug);
     }
 
@@ -2334,10 +2339,13 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
           reason: `duplicate root post id '${anchor.rootPostId}'`,
         });
       }
-      if (anchor.endOffset <= anchor.startOffset) {
+      if (
+        !isValidArtifactCommentAnchor(anchor) ||
+        (anchor.anchorKind === "element" && artifactIds.get(anchor.artifactId) !== "html")
+      ) {
         return yield* new ProjectHubValidationError({
-          field: `artifactCommentAnchors[${anchor.id}].endOffset`,
-          reason: "must be greater than startOffset",
+          field: `artifactCommentAnchors[${anchor.id}]`,
+          reason: "invalid comment anchor",
         });
       }
       seenAnchorIds.add(anchor.id);
@@ -2748,10 +2756,7 @@ const make = Effect.gen(function* () {
             const artifactCommentAnchorRows =
               !omitV12ArtifactComments && schema.hasArtifactCommentAnchorsTable
                 ? yield* db.sql<ArtifactCommentAnchorRow>`
-                    SELECT id, artifact_id, artifact_version, root_post_id, quote,
-                           prefix_context, suffix_context, start_offset, end_offset,
-                           resolved_at, resolved_by, created_at, updated_at
-                    FROM hub_artifact_comment_anchors
+                    SELECT * FROM hub_artifact_comment_anchors
                     WHERE project_id = ${projectId}
                     ORDER BY created_at ASC, id ASC
                   `
@@ -3264,6 +3269,11 @@ const make = Effect.gen(function* () {
                 artifactId: row.artifact_id,
                 artifactVersion: Number(row.artifact_version),
                 rootPostId: row.root_post_id,
+                // Older importers strip unknown fields before verifying the bundle checksum.
+                ...(row.anchor_kind && row.anchor_kind !== "text_range"
+                  ? { anchorKind: row.anchor_kind }
+                  : {}),
+                ...(row.element_selector ? { elementSelector: row.element_selector } : {}),
                 quote: row.quote,
                 prefixContext: row.prefix_context,
                 suffixContext: row.suffix_context,
@@ -4323,39 +4333,27 @@ const make = Effect.gen(function* () {
                 importedArtifactCommentAnchorCount = 0;
                 if (destSchema.hasArtifactCommentAnchorsTable) {
                   for (const anchor of artifactCommentAnchors) {
-                    yield* db.sql`
-                      INSERT INTO hub_artifact_comment_anchors (
-                        id,
-                        project_id,
-                        artifact_id,
-                        artifact_version,
-                        root_post_id,
-                        quote,
-                        prefix_context,
-                        suffix_context,
-                        start_offset,
-                        end_offset,
-                        resolved_at,
-                        resolved_by,
-                        created_at,
-                        updated_at
-                      ) VALUES (
-                        ${anchor.id},
-                        ${targetProjectId},
-                        ${anchor.artifactId},
-                        ${anchor.artifactVersion},
-                        ${anchor.rootPostId},
-                        ${anchor.quote},
-                        ${anchor.prefixContext},
-                        ${anchor.suffixContext},
-                        ${anchor.startOffset},
-                        ${anchor.endOffset},
-                        ${anchor.resolvedAt},
-                        ${anchor.resolvedBy},
-                        ${anchor.createdAt},
-                        ${anchor.updatedAt}
-                      )
-                    `;
+                    const columns: Array<[string, string | number | null]> = [
+                      ["id", anchor.id],
+                      ["project_id", targetProjectId],
+                      ["artifact_id", anchor.artifactId],
+                      ["artifact_version", anchor.artifactVersion],
+                      ["root_post_id", anchor.rootPostId],
+                      ["quote", anchor.quote],
+                      ["prefix_context", anchor.prefixContext],
+                      ["suffix_context", anchor.suffixContext],
+                      ["start_offset", anchor.startOffset],
+                      ["end_offset", anchor.endOffset],
+                      ["resolved_at", anchor.resolvedAt],
+                      ["resolved_by", anchor.resolvedBy],
+                      ["created_at", anchor.createdAt],
+                      ["updated_at", anchor.updatedAt],
+                    ];
+                    if (anchor.anchorKind && anchor.anchorKind !== "text_range")
+                      columns.push(["anchor_kind", anchor.anchorKind]);
+                    if (anchor.elementSelector)
+                      columns.push(["element_selector", anchor.elementSelector]);
+                    yield* insertDynamicRow(db.sql, "hub_artifact_comment_anchors", columns);
                     importedArtifactCommentAnchorCount += 1;
                   }
                 }

@@ -16622,5 +16622,9 @@
   ],
   "7f94756cf2bec5a4": "Podaj ścieżkę bezwzględną do każdego dodatkowego folderu.",
   "e61bffc6a0d59804": "Wybierz nowy folder projektu, aby dołączyć dodatkowe foldery.",
-  "df03cfbd1502b500": "Dodaj kolejny folder"
+  "df03cfbd1502b500": "Dodaj kolejny folder",
+  "e252fc7643c81f2e": "Nie udało się dodać komentarza",
+  "5f214e83bdb3544a": "Skomentuj artefakt",
+  "30f6db03422ec848": "Skomentuj",
+  "9554efedfb28b6de": "Komentarz do elementu"
 }

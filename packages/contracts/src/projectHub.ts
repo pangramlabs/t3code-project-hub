@@ -904,7 +904,11 @@ export const ProjectBoardAuthorKind = Schema.Literals([
 ]);
 export type ProjectBoardAuthorKind = typeof ProjectBoardAuthorKind.Type;
 
-export const ProjectArtifactCommentAnchorKind = Schema.Literals(["text_range", "document"]);
+export const ProjectArtifactCommentAnchorKind = Schema.Literals([
+  "text_range",
+  "document",
+  "element",
+]);
 export type ProjectArtifactCommentAnchorKind = typeof ProjectArtifactCommentAnchorKind.Type;
 
 export const ProjectBoardPost = Schema.Struct({
@@ -923,6 +927,31 @@ export const ProjectBoardPost = Schema.Struct({
 });
 export type ProjectBoardPost = typeof ProjectBoardPost.Type;
 
+export function isValidArtifactCommentAnchor(anchor: {
+  readonly anchorKind?: ProjectArtifactCommentAnchorKind | undefined;
+  readonly elementSelector?: string | undefined;
+  readonly quote: string;
+  readonly startOffset: number;
+  readonly endOffset: number;
+}) {
+  const { anchorKind, elementSelector, quote, startOffset, endOffset } = anchor;
+  if (anchorKind === "element") {
+    return (
+      startOffset === 0 &&
+      endOffset === 0 &&
+      quote.length <= 240 &&
+      quote.trim().length > 0 &&
+      elementSelector !== undefined &&
+      elementSelector.length <= 512 &&
+      elementSelector.trim().length > 0
+    );
+  }
+  if (elementSelector !== undefined) return false;
+  return anchorKind === "document"
+    ? startOffset === 0 && endOffset === 0
+    : quote.trim().length > 0 && startOffset >= 0 && endOffset > startOffset;
+}
+
 export const ProjectArtifactCommentAnchor = Schema.Struct({
   id: TrimmedNonEmptyString,
   projectId: ProjectId,
@@ -930,6 +959,7 @@ export const ProjectArtifactCommentAnchor = Schema.Struct({
   artifactVersion: PositiveInt,
   rootPostId: TrimmedNonEmptyString,
   anchorKind: Schema.optional(ProjectArtifactCommentAnchorKind),
+  elementSelector: Schema.optional(Schema.String),
   quote: Schema.String,
   prefixContext: Schema.String,
   suffixContext: Schema.String,
@@ -940,15 +970,7 @@ export const ProjectArtifactCommentAnchor = Schema.Struct({
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 }).check(
-  Schema.makeFilter(
-    (anchor) =>
-      anchor.anchorKind === "document"
-        ? anchor.startOffset === 0 && anchor.endOffset === 0
-        : anchor.quote.trim().length > 0 && anchor.endOffset > anchor.startOffset,
-    {
-      expected: "a valid text_range or document comment anchor",
-    },
-  ),
+  Schema.makeFilter(isValidArtifactCommentAnchor, { expected: "a valid artifact comment anchor" }),
 );
 export type ProjectArtifactCommentAnchor = typeof ProjectArtifactCommentAnchor.Type;
 
@@ -2023,6 +2045,7 @@ export const ProjectHubArtifactCreateCommentInput = Schema.Struct({
   artifactId: TrimmedNonEmptyString,
   artifactVersion: PositiveInt,
   anchorKind: Schema.optional(ProjectArtifactCommentAnchorKind),
+  elementSelector: Schema.optional(Schema.String),
   quote: Schema.String,
   prefixContext: Schema.optional(Schema.String),
   suffixContext: Schema.optional(Schema.String),
@@ -2032,15 +2055,7 @@ export const ProjectHubArtifactCreateCommentInput = Schema.Struct({
   channelName: Schema.optional(TrimmedNonEmptyString),
   mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 }).check(
-  Schema.makeFilter(
-    (input) =>
-      input.anchorKind === "document"
-        ? input.startOffset === 0 && input.endOffset === 0
-        : input.quote.trim().length > 0 && input.endOffset > input.startOffset,
-    {
-      expected: "a valid text_range or document comment anchor",
-    },
-  ),
+  Schema.makeFilter(isValidArtifactCommentAnchor, { expected: "a valid artifact comment anchor" }),
 );
 export type ProjectHubArtifactCreateCommentInput = typeof ProjectHubArtifactCreateCommentInput.Type;
 

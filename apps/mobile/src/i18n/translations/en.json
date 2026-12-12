@@ -15239,5 +15239,9 @@
   ],
   "7f94756cf2bec5a4": "Enter an absolute path for each additional folder.",
   "e61bffc6a0d59804": "Choose a new project folder to include additional folders.",
-  "df03cfbd1502b500": "Add another folder"
+  "df03cfbd1502b500": "Add another folder",
+  "e252fc7643c81f2e": "Failed to add comment",
+  "5f214e83bdb3544a": "Comment on artifact",
+  "30f6db03422ec848": "Comment",
+  "9554efedfb28b6de": "Element comment"
 }

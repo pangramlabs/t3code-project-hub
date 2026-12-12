@@ -1,5 +1,6 @@
 import {
   MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT,
+  isValidArtifactCommentAnchor,
   type ProjectArtifactCommentAnchorKind,
   type ProjectArtifactCommentThread,
   type ProjectHubArtifactShareModerateCommentInput,
@@ -69,6 +70,7 @@ interface LocalShareLookupRow {
   readonly notify_mode: string;
   readonly last_comment_sync_seq: number;
   readonly artifact_title: string;
+  readonly artifact_kind: string;
 }
 
 interface ExistingMapRow {
@@ -412,7 +414,7 @@ const make = Effect.gen(function* () {
         const shareRows = yield* db.sql
           .unsafe<LocalShareLookupRow>(
             `SELECT s.artifact_id, s.project_id, s.share_id, s.notify_mode, s.last_comment_sync_seq,
-                    a.title AS artifact_title
+                    a.title AS artifact_title, a.kind AS artifact_kind
              FROM hub_artifact_shares s
              INNER JOIN hub_artifacts a ON a.id = s.artifact_id
              WHERE s.share_id IN (${placeholders})`,
@@ -532,9 +534,12 @@ const make = Effect.gen(function* () {
                 `;
                 let resolvedVersion = versionRows[0]?.version;
                 let anchorKind: ProjectArtifactCommentAnchorKind =
-                  comment.anchorKind === "document" ? "document" : "text_range";
-                let startOffset = comment.startOffset;
-                let endOffset = comment.endOffset;
+                  isValidArtifactCommentAnchor(comment) &&
+                  (comment.anchorKind !== "element" || share.artifact_kind === "html")
+                    ? comment.anchorKind
+                    : "document";
+                let startOffset = anchorKind === "document" ? 0 : comment.startOffset;
+                let endOffset = anchorKind === "document" ? 0 : comment.endOffset;
 
                 if (resolvedVersion === undefined) {
                   const latestRows = yield* db.sql<{ readonly latest_version: number | null }>`
@@ -585,12 +590,12 @@ const make = Effect.gen(function* () {
                 yield* db.sql`
                   INSERT INTO hub_artifact_comment_anchors (
                     id, project_id, artifact_id, artifact_version, root_post_id,
-                    anchor_kind, quote, prefix_context, suffix_context,
+                    anchor_kind, element_selector, quote, prefix_context, suffix_context,
                     start_offset, end_offset, resolved_at, resolved_by,
                     created_at, updated_at
                   ) VALUES (
                     ${anchorId}, ${projectId}, ${share.artifact_id}, ${resolvedVersion}, ${postId},
-                    ${anchorKind}, ${comment.quote}, ${comment.prefixContext}, ${comment.suffixContext},
+                    ${anchorKind}, ${anchorKind === "element" ? (comment.elementSelector ?? null) : null}, ${comment.quote}, ${comment.prefixContext}, ${comment.suffixContext},
                     ${startOffset}, ${endOffset}, ${comment.resolvedAt}, ${comment.resolvedBy},
                     ${comment.createdAt}, ${comment.updatedAt}
                   )

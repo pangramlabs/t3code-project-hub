@@ -1,5 +1,4 @@
 import type {
-  ArtifactCommentAnchorSelector,
   EnvironmentId,
   ProjectArtifactCommentThread,
   ResolvedArtifactCommentAnchor,
@@ -28,6 +27,7 @@ import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import type { ArtifactDraftSelector, ElementComments } from "./artifactElementComments";
 import { formatHubTimestamp } from "./projectHubUtils";
 
 export interface SharedCommentCapability {
@@ -59,7 +59,7 @@ function DraftCommentComposer({
   onCancelDraft,
   onSubmitDraft,
 }: {
-  readonly pendingDraftAnchor: ArtifactCommentAnchorSelector;
+  readonly pendingDraftAnchor: ArtifactDraftSelector;
   readonly submittingDraft: boolean;
   readonly allowCoordinatorMention: boolean;
   readonly onCancelDraft: () => void;
@@ -78,10 +78,10 @@ function DraftCommentComposer({
   };
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-primary/40 bg-card p-3 shadow-xs">
+    <div className="flex flex-col gap-2 border-b border-border pb-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">
-          <T>New inline comment</T>
+          {pendingDraftAnchor.elementSelector ? <T>Element comment</T> : <T>New inline comment</T>}
         </span>
         <Button
           size="xs"
@@ -164,7 +164,7 @@ function DocumentCommentComposer({
   };
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
+    <div className="flex flex-col gap-2 border-b border-border pb-3">
       <span className="text-xs font-medium text-foreground">
         <T>Add a comment</T>
       </span>
@@ -224,6 +224,8 @@ export function ArtifactCommentRail({
   onToggleShowResolved,
   activeThreadId,
   onFocusThread,
+  missingElements,
+  pins,
   pendingDraftAnchor,
   submittingDraft,
   onCancelDraft,
@@ -258,8 +260,10 @@ export function ArtifactCommentRail({
   readonly showResolved: boolean;
   readonly onToggleShowResolved: () => void;
   readonly activeThreadId: string | null;
+  readonly missingElements?: ReadonlySet<string> | undefined;
+  readonly pins?: ElementComments["pins"];
   readonly onFocusThread: (anchorId: string) => void;
-  readonly pendingDraftAnchor: ArtifactCommentAnchorSelector | null;
+  readonly pendingDraftAnchor: ArtifactDraftSelector | null;
   readonly submittingDraft: boolean;
   readonly onCancelDraft: () => void;
   readonly onSubmitDraft: (body: string) => Promise<boolean>;
@@ -293,6 +297,7 @@ export function ArtifactCommentRail({
   const [replyDrafts, setReplyDrafts] = useState<Readonly<Record<string, string>>>({});
   const [openReplyAnchorId, setOpenReplyAnchorId] = useState<string | null>(null);
 
+  const pinNumbers = new Map(pins?.map((pin) => [pin.id, pin.number]));
   const openThreads = threads.filter((thread) => thread.anchor.resolvedAt === null);
   const resolvedThreads = threads.filter((thread) => thread.anchor.resolvedAt !== null);
   const visibleThreads = (showResolved ? threads : openThreads).toSorted((a, b) => {
@@ -449,7 +454,7 @@ export function ArtifactCommentRail({
               key={
                 mode === "shared"
                   ? `${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
-                  : `${viewingVersion}:${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
+                  : `${viewingVersion}:${pendingDraftAnchor.elementSelector ?? ""}:${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
               }
               pendingDraftAnchor={pendingDraftAnchor}
               submittingDraft={submittingDraft}
@@ -460,11 +465,13 @@ export function ArtifactCommentRail({
           ) : null}
 
           {supportsDocumentComments && canCreateComment && onSubmitDocumentComment ? (
-            <DocumentCommentComposer
-              submittingDraft={submittingDraft}
-              allowCoordinatorMention={mode === "hub"}
-              onSubmitDocumentComment={onSubmitDocumentComment}
-            />
+            <div hidden={pendingDraftAnchor !== null}>
+              <DocumentCommentComposer
+                submittingDraft={submittingDraft}
+                allowCoordinatorMention={mode === "hub"}
+                onSubmitDocumentComment={onSubmitDocumentComment}
+              />
+            </div>
           ) : null}
 
           {loading && threads.length === 0 ? (
@@ -531,13 +538,7 @@ export function ArtifactCommentRail({
                 <div
                   key={anchorId}
                   data-artifact-comment-card={anchorId}
-                  className={
-                    isActive
-                      ? "flex flex-col gap-2 rounded-lg border border-warning/60 bg-card p-3 shadow-xs ring-1 ring-warning/25"
-                      : isResolved
-                        ? "flex flex-col gap-2 rounded-lg border border-border bg-card/60 p-3 opacity-80 transition-colors hover:opacity-100"
-                        : "flex flex-col gap-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-foreground/25"
-                  }
+                  className={`flex flex-col gap-2 border-b border-border px-2 py-3 ${isActive ? "bg-accent" : isResolved ? "opacity-80" : "hover:bg-muted/40"}`}
                 >
                   <button
                     type="button"
@@ -550,6 +551,18 @@ export function ArtifactCommentRail({
                           <GlobeIcon className="size-3" />
                           <T>External · Shared link</T>
                         </Badge>
+                      ) : null}
+                      {thread.anchor.anchorKind === "element" ? (
+                        <>
+                          <Badge variant="secondary" size="sm">
+                            {pinNumbers.get(anchorId)} <T>Element comment</T>
+                          </Badge>
+                          {missingElements?.has(anchorId) ? (
+                            <span className="text-xs text-muted-foreground">
+                              <T>Not in current view</T>
+                            </span>
+                          ) : null}
+                        </>
                       ) : null}
                       {isDocumentAnchor ? (
                         <Badge variant="outline" size="sm">

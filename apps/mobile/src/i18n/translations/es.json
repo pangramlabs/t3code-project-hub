@@ -15476,5 +15476,9 @@
   ],
   "7f94756cf2bec5a4": "Introduce una ruta absoluta para cada carpeta adicional.",
   "e61bffc6a0d59804": "Elige una nueva carpeta de proyecto para incluir carpetas adicionales.",
-  "df03cfbd1502b500": "Añadir otra carpeta"
+  "df03cfbd1502b500": "Añadir otra carpeta",
+  "e252fc7643c81f2e": "No se pudo añadir el comentario",
+  "5f214e83bdb3544a": "Comentar el artefacto",
+  "30f6db03422ec848": "Comentar",
+  "9554efedfb28b6de": "Comentario sobre el elemento"
 }

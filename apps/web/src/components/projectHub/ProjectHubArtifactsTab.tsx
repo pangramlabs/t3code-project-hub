@@ -6,7 +6,6 @@ import {
   resolveArtifactBrowserPreviewUrl,
 } from "@t3tools/shared/artifactStudio";
 import type {
-  ArtifactCommentAnchorSelector,
   ArtifactShareSummary,
   EnvironmentId,
   ProjectArtifactCommentThread,
@@ -34,6 +33,7 @@ import {
   MessageSquareIcon,
   Minimize2Icon,
   MoreHorizontalIcon,
+  MousePointerClickIcon,
   PanelRightIcon,
   PinIcon,
   PlusIcon,
@@ -62,6 +62,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { elementPins, type ArtifactDraftSelector } from "./artifactElementComments";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
 import { ArtifactSharePopover } from "./ArtifactSharePopover";
@@ -103,11 +104,15 @@ function sortArtifacts(
   });
 }
 
-interface PendingArtifactCommentDraft {
-  readonly artifactId: string;
-  readonly artifactVersion: number;
-  readonly selector: ArtifactCommentAnchorSelector;
-}
+type CommentState =
+  | { readonly mode: "interact" }
+  | { readonly mode: "commenting"; readonly artifactId: string; readonly artifactVersion: number }
+  | {
+      readonly mode: "draft";
+      readonly artifactId: string;
+      readonly artifactVersion: number;
+      readonly selector: ArtifactDraftSelector;
+    };
 
 interface ArtifactCommentsState {
   readonly artifactId: string | null;
@@ -300,7 +305,16 @@ export function ProjectHubArtifactsTab({
     readonly threadId: string;
     readonly nonce: number;
   } | null>(null);
-  const [pendingDraft, setPendingDraft] = useState<PendingArtifactCommentDraft | null>(null);
+  const [commentState, setCommentState] = useState<CommentState>({ mode: "interact" });
+  const activeComment =
+    commentState.mode !== "interact" &&
+    commentState.artifactId === loaded?.artifact.id &&
+    commentState.artifactVersion === loaded.version.version &&
+    !rawView
+      ? commentState
+      : null;
+  const pendingDraft = activeComment?.mode === "draft" ? activeComment : null;
+  const [missingElements, setMissingElements] = useState<ReadonlySet<string>>(() => new Set());
   const [resolvedAnchors, setResolvedAnchors] = useState<
     ReadonlyMap<string, ResolvedArtifactCommentAnchor>
   >(() => new Map());
@@ -530,7 +544,8 @@ export function ProjectHubArtifactsTab({
         activeArtifacts.find((a) => a.id === selectedArtifactId) ??
         effectiveArchivedArtifacts.find((a) => a.id === selectedArtifactId) ??
         null);
-  const commentThreads = comments.threads;
+  const commentThreads =
+    comments.artifactId === selectedArtifactId ? comments.threads : NO_COMMENT_THREADS;
   const activeCommentId = comments.activeAnchorId;
   const setActiveCommentId = (anchorId: string | null) => {
     setComments((prev) =>
@@ -679,7 +694,7 @@ export function ProjectHubArtifactsTab({
     setRawView(false);
     setBlockedPreviewState(null);
     setComments({ artifactId, threads: NO_COMMENT_THREADS, activeAnchorId: null });
-    setPendingDraft(null);
+    setCommentState({ mode: "interact" });
     setResolvedAnchors(new Map());
     setNarrowPaneView("document");
   };
@@ -707,9 +722,10 @@ export function ProjectHubArtifactsTab({
     });
   };
 
-  const handleStartComment = (selector: ArtifactCommentAnchorSelector) => {
-    if (loaded === null) return;
-    setPendingDraft({
+  const handleStartComment = (selector: ArtifactDraftSelector) => {
+    if (loaded === null || !canCreateComment) return;
+    setCommentState({
+      mode: "draft",
       artifactId: loaded.artifact.id,
       artifactVersion: loaded.version.version,
       selector,
@@ -725,7 +741,7 @@ export function ProjectHubArtifactsTab({
       setCommentsPaneChoice({ artifactId: selectedArtifactId, open: true });
       setNarrowPaneView("comments");
     };
-    if (commentsRailFits) {
+    if (commentsRailFits && loaded?.artifact.kind !== "html") {
       selectThread();
       return;
     }
@@ -740,17 +756,13 @@ export function ProjectHubArtifactsTab({
 
   const handleFocusThreadCard = (anchorId: string) => {
     setActiveCommentId(anchorId);
+    if (missingElements.has(anchorId)) return;
     setScrollTarget((prev) => ({ threadId: anchorId, nonce: (prev?.nonce ?? 0) + 1 }));
     setNarrowPaneView("document");
   };
 
   const handleSubmitDraft = async (body: string): Promise<boolean> => {
-    if (
-      loaded === null ||
-      pendingDraft === null ||
-      pendingDraft.artifactId !== loaded.artifact.id ||
-      pendingDraft.artifactVersion !== loaded.version.version
-    ) {
+    if (loaded === null || !canCreateComment || pendingDraft === null) {
       return false;
     }
     const draft = pendingDraft;
@@ -761,6 +773,9 @@ export function ProjectHubArtifactsTab({
         projectId,
         artifactId: draft.artifactId,
         artifactVersion: draft.artifactVersion,
+        ...(draft.selector.elementSelector
+          ? { anchorKind: "element" as const, elementSelector: draft.selector.elementSelector }
+          : {}),
         quote: draft.selector.quote,
         prefixContext: draft.selector.prefixContext,
         suffixContext: draft.selector.suffixContext,
@@ -772,7 +787,7 @@ export function ProjectHubArtifactsTab({
     setSubmittingDraft(false);
     if (result._tag === "Success") {
       mergeCommentThread(draft.artifactId, result.value, { activate: true });
-      setPendingDraft((prev) => (prev === draft ? null : prev));
+      setCommentState((prev) => (prev === draft ? { mode: "interact" } : prev));
       return true;
     }
     toastManager.add({
@@ -784,7 +799,7 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleSubmitDocumentComment = async (body: string): Promise<boolean> => {
-    if (loaded === null) {
+    if (loaded === null || !canCreateComment) {
       return false;
     }
     const targetArtifactId = loaded.artifact.id;
@@ -927,7 +942,7 @@ export function ProjectHubArtifactsTab({
     setLoadingContent(true);
     setSelectedVersion(parsed);
     setBlockedPreviewState(null);
-    setPendingDraft(null);
+    setCommentState({ mode: "interact" });
   };
 
   const handleSelectCollection = (nextCollection: ArtifactCollectionFilter) => {
@@ -1072,7 +1087,7 @@ export function ProjectHubArtifactsTab({
           : { artifactId: publishedId, threads: NO_COMMENT_THREADS, activeAnchorId: null },
       );
       setSelectedVersion(null);
-      setPendingDraft(null);
+      setCommentState({ mode: "interact" });
       setShowPublishForm(false);
       setPubTitle("");
       setPubSlug("");
@@ -1095,12 +1110,26 @@ export function ProjectHubArtifactsTab({
     (selectedMeta === null || loaded.artifact.updatedAt >= selectedMeta.updatedAt)
       ? loaded.artifact
       : null;
+  const elementMode =
+    loaded?.artifact.kind === "html" && canCreateComment
+      ? (activeComment?.mode ?? "interact")
+      : "interact";
+  const cancelElementComment = useStableCallback(() => {
+    setCommentState({ mode: "interact" });
+    setNarrowPaneView("document");
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Exits expanded artifact view on Escape when focus is outside editable inputs and open dialogs or popups.
   useEffect(() => {
-    if (!isExpanded) return;
+    if (!isExpanded && elementMode === "interact") return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (elementMode !== "interact") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelElementComment();
+        return;
+      }
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (
         target !== null &&
@@ -1121,9 +1150,10 @@ export function ProjectHubArtifactsTab({
       event.preventDefault();
       exitExpanded();
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isExpanded, exitExpanded]);
+    const capture = elementMode !== "interact";
+    window.addEventListener("keydown", handleKeyDown, capture);
+    return () => window.removeEventListener("keydown", handleKeyDown, capture);
+  }, [isExpanded, exitExpanded, elementMode, cancelElementComment]);
 
   const handleOpenInBrowser = async () => {
     const targetArtifact = fresherLoadedMeta ?? selectedMeta ?? loaded?.artifact ?? null;
@@ -1385,6 +1415,27 @@ export function ProjectHubArtifactsTab({
   const openCommentCount = commentThreads.filter((t) => t.anchor.resolvedAt === null).length;
   const isMarkdownPreview = loaded !== null && loaded.artifact.kind === "markdown" && !rawView;
   const isHtmlPreview = loaded !== null && loaded.artifact.kind === "html" && !rawView;
+  const pins = elementPins(commentThreads, showResolvedComments);
+  const elementToggle =
+    isHtmlPreview && canCreateComment && !loadingContent && !loadError ? (
+      <Button
+        size="xs"
+        variant={elementMode === "interact" ? "ghost" : "secondary"}
+        aria-pressed={elementMode !== "interact"}
+        onClick={() => {
+          if (elementMode !== "interact") return cancelElementComment();
+          setCommentState({
+            mode: "commenting",
+            artifactId: loaded.artifact.id,
+            artifactVersion: loaded.version.version,
+          });
+          setNarrowPaneView("document");
+        }}
+      >
+        <MousePointerClickIcon />
+        {elementMode === "interact" ? <T>Comment on element</T> : <T>Exit comment mode</T>}
+      </Button>
+    ) : null;
   const showCommentsPane =
     commentsPaneChoice !== null && commentsPaneChoice.artifactId === selectedArtifactId
       ? commentsPaneChoice.open
@@ -1400,13 +1451,7 @@ export function ProjectHubArtifactsTab({
     flushSync(toggleCommentsPane);
     commentsRailRef.current?.focus();
   };
-  const activePendingDraftAnchor =
-    pendingDraft !== null &&
-    loaded !== null &&
-    pendingDraft.artifactId === loaded.artifact.id &&
-    pendingDraft.artifactVersion === loaded.version.version
-      ? pendingDraft.selector
-      : null;
+  const activePendingDraftAnchor = pendingDraft?.selector ?? null;
 
   return (
     <div
@@ -1912,7 +1957,8 @@ export function ProjectHubArtifactsTab({
                   </div>
 
                   <div className="flex max-w-full flex-wrap items-center gap-1">
-                    {displayArtifact.kind === "markdown" && !rawView ? (
+                    {elementToggle}
+                    {isHtmlPreview || (displayArtifact.kind === "markdown" && !rawView) ? (
                       <Button
                         size="xs"
                         variant={showCommentsPane ? "secondary" : "ghost"}
@@ -1927,7 +1973,14 @@ export function ProjectHubArtifactsTab({
                     ) : null}
 
                     {displayArtifact.kind === "markdown" || displayArtifact.kind === "html" ? (
-                      <Button size="xs" variant="ghost" onClick={() => setRawView((prev) => !prev)}>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setCommentState({ mode: "interact" });
+                          setRawView((prev) => !prev);
+                        }}
+                      >
                         {rawView ? <EyeIcon /> : <CodeIcon />}
                         {rawView ? <T>Preview</T> : <T>Raw</T>}
                       </Button>
@@ -2039,7 +2092,9 @@ export function ProjectHubArtifactsTab({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1">
-                    {(!rawView && displayArtifact.kind === "markdown") ||
+                    {elementToggle}
+                    {isHtmlPreview ||
+                    (!rawView && displayArtifact.kind === "markdown") ||
                     commentThreads.length > 0 ||
                     sharesByArtifactId.has(displayArtifact.id) ? (
                       <Button
@@ -2139,7 +2194,12 @@ export function ProjectHubArtifactsTab({
                         <MenuPopup align="end">
                           {displayArtifact.kind === "markdown" ||
                           displayArtifact.kind === "html" ? (
-                            <MenuItem onClick={() => setRawView((prev) => !prev)}>
+                            <MenuItem
+                              onClick={() => {
+                                setCommentState({ mode: "interact" });
+                                setRawView((prev) => !prev);
+                              }}
+                            >
                               {rawView ? <EyeIcon /> : <CodeIcon />}
                               {rawView ? <T>Preview</T> : <T>Raw</T>}
                             </MenuItem>
@@ -2241,7 +2301,7 @@ export function ProjectHubArtifactsTab({
                 </div>
               ) : null}
 
-              {isMarkdownPreview ? (
+              {isMarkdownPreview || isHtmlPreview ? (
                 <div className="flex min-h-0 flex-1 flex-col">
                   {commentsSwapWithDocument ? (
                     <div className="flex items-center gap-1.5 border-b border-border px-4 py-1.5">
@@ -2274,26 +2334,26 @@ export function ProjectHubArtifactsTab({
                           : "flex min-h-0 min-w-0 flex-1 flex-col"
                       }
                     >
-                      <ScrollArea className="min-h-0 flex-1">
+                      {isHtmlPreview ? (
                         <div
                           className={cn(
-                            "flex flex-col gap-3",
-                            isExpanded ? "mx-auto w-full max-w-4xl px-6 py-5" : "p-4",
+                            "flex min-h-0 flex-1 flex-col",
+                            isExpanded ? "p-0" : "gap-2 overflow-y-auto p-4",
                           )}
                         >
                           {loadingContent ? (
-                            <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
+                            <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
                               <Spinner size="sm" />
                               <T>Loading artifact...</T>
                             </div>
                           ) : loadError ? (
-                            <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                            <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
                               {loadError}
                             </div>
                           ) : (
                             <>
                               {!isExpanded ? (
-                                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
                                   <span>
                                     <T>
                                       Version v<Var>{loaded.version.version}</Var>
@@ -2315,27 +2375,108 @@ export function ProjectHubArtifactsTab({
                                   ) : null}
                                 </div>
                               ) : null}
-
-                              <ArtifactMarkdownAnnotator
-                                artifactKey={`${loaded.artifact.id}:${loaded.version.version}`}
-                                artifactVersion={loaded.version.version}
-                                markdown={loaded.content}
-                                cwd={workspaceRoot}
+                              <ArtifactStudioFrame
                                 environmentId={environmentId}
-                                threads={commentThreads}
-                                showResolved={showResolvedComments}
-                                activeThreadId={activeCommentId}
-                                scrollTarget={scrollTarget}
-                                pendingDraftAnchor={activePendingDraftAnchor}
-                                canComment={canCreateComment}
-                                onStartComment={handleStartComment}
-                                onSelectThread={handleSelectHighlight}
-                                onAnchorsResolved={handleAnchorsResolved}
+                                projectId={projectId}
+                                snapshot={snapshot}
+                                loaded={loaded}
+                                expanded={isExpanded}
+                                comments={{
+                                  mode: elementMode,
+                                  pins,
+                                  focused: activeCommentId,
+                                  scrollTarget,
+                                  onPick: (elementSelector, quote) =>
+                                    handleStartComment({
+                                      quote,
+                                      elementSelector,
+                                      startOffset: 0,
+                                      endOffset: 0,
+                                      prefixContext: "",
+                                      suffixContext: "",
+                                    }),
+                                  onCancel: cancelElementComment,
+                                  onSelect: handleSelectHighlight,
+                                  onMissing: setMissingElements,
+                                }}
+                                onRequestCollapse={
+                                  elementMode !== "interact"
+                                    ? cancelElementComment
+                                    : isExpanded
+                                      ? exitExpanded
+                                      : undefined
+                                }
+                                onOpenThread={onOpenThread}
                               />
                             </>
                           )}
                         </div>
-                      </ScrollArea>
+                      ) : (
+                        <ScrollArea className="min-h-0 flex-1">
+                          <div
+                            className={cn(
+                              "flex flex-col gap-3",
+                              isExpanded ? "mx-auto w-full max-w-4xl px-6 py-5" : "p-4",
+                            )}
+                          >
+                            {loadingContent ? (
+                              <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
+                                <Spinner size="sm" />
+                                <T>Loading artifact...</T>
+                              </div>
+                            ) : loadError ? (
+                              <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                                {loadError}
+                              </div>
+                            ) : (
+                              <>
+                                {!isExpanded ? (
+                                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                    <span>
+                                      <T>
+                                        Version v<Var>{loaded.version.version}</Var>
+                                      </T>
+                                    </span>
+                                    <span>{formatByteSize(loaded.version.byteSize)}</span>
+                                    <span>
+                                      {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
+                                    </span>
+                                    {loaded.version.changeNote ? (
+                                      <span>
+                                        <T>
+                                          Note: <Var>{loaded.version.changeNote}</Var>
+                                        </T>
+                                      </span>
+                                    ) : null}
+                                    {loaded.artifact.sourcePath ? (
+                                      <span className="font-mono">
+                                        {loaded.artifact.sourcePath}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+
+                                <ArtifactMarkdownAnnotator
+                                  artifactKey={`${loaded.artifact.id}:${loaded.version.version}`}
+                                  artifactVersion={loaded.version.version}
+                                  markdown={loaded.content}
+                                  cwd={workspaceRoot}
+                                  environmentId={environmentId}
+                                  threads={commentThreads}
+                                  showResolved={showResolvedComments}
+                                  activeThreadId={activeCommentId}
+                                  scrollTarget={scrollTarget}
+                                  pendingDraftAnchor={activePendingDraftAnchor}
+                                  canComment={canCreateComment}
+                                  onStartComment={handleStartComment}
+                                  onSelectThread={handleSelectHighlight}
+                                  onAnchorsResolved={handleAnchorsResolved}
+                                />
+                              </>
+                            )}
+                          </div>
+                        </ScrollArea>
+                      )}
                     </div>
 
                     {showCommentsPane ? (
@@ -2365,6 +2506,7 @@ export function ProjectHubArtifactsTab({
                           className="flex min-h-0 flex-1 flex-col outline-none"
                         >
                           <ArtifactCommentRail
+                            key={loaded.artifact.id}
                             environmentId={environmentId}
                             workspaceRoot={workspaceRoot}
                             viewingVersion={loaded.version.version}
@@ -2376,8 +2518,16 @@ export function ProjectHubArtifactsTab({
                             activeThreadId={activeCommentId}
                             onFocusThread={handleFocusThreadCard}
                             pendingDraftAnchor={activePendingDraftAnchor}
+                            missingElements={isHtmlPreview ? missingElements : undefined}
+                            pins={pins}
+                            supportsDocumentComments={isHtmlPreview}
+                            onSubmitDocumentComment={handleSubmitDocumentComment}
                             submittingDraft={submittingDraft}
-                            onCancelDraft={() => setPendingDraft(null)}
+                            onCancelDraft={
+                              isHtmlPreview
+                                ? cancelElementComment
+                                : () => setCommentState({ mode: "interact" })
+                            }
                             onSubmitDraft={handleSubmitDraft}
                             submittingReplyAnchorId={submittingReplyAnchorId}
                             resolvingAnchorId={resolvingAnchorId}
@@ -2409,7 +2559,7 @@ export function ProjectHubArtifactsTab({
                           />
                         </div>
                       </ResizablePane>
-                    ) : (
+                    ) : isHtmlPreview ? null : (
                       <div className="flex w-9 shrink-0 flex-col items-center gap-1 border-l border-border py-2">
                         <Button
                           size="icon-xs"
@@ -2431,26 +2581,23 @@ export function ProjectHubArtifactsTab({
                 </div>
               ) : (
                 <div className="flex min-h-0 flex-1">
-                  {isHtmlPreview ? (
+                  <ScrollArea className="min-h-0 flex-1">
                     <div
-                      className={cn(
-                        "flex min-h-0 flex-1 flex-col",
-                        isExpanded ? "p-0" : "gap-2 overflow-y-auto p-4",
-                      )}
+                      className={cn("flex flex-col gap-3", isExpanded ? "min-h-full p-4" : "p-4")}
                     >
                       {loadingContent ? (
-                        <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
+                        <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
                           <Spinner size="sm" />
                           <T>Loading artifact...</T>
                         </div>
                       ) : loadError ? (
-                        <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                        <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
                           {loadError}
                         </div>
-                      ) : (
+                      ) : loaded ? (
                         <>
                           {!isExpanded ? (
-                            <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                               <span>
                                 <T>
                                   Version v<Var>{loaded.version.version}</Var>
@@ -2472,101 +2619,47 @@ export function ProjectHubArtifactsTab({
                               ) : null}
                             </div>
                           ) : null}
-                          <ArtifactStudioFrame
-                            environmentId={environmentId}
-                            projectId={projectId}
-                            snapshot={snapshot}
-                            loaded={loaded}
-                            expanded={isExpanded}
-                            onRequestCollapse={isExpanded ? exitExpanded : undefined}
-                            onOpenThread={onOpenThread}
-                          />
-                        </>
-                      )}
-                    </div>
-                  ) : (
-                    <ScrollArea className="min-h-0 flex-1">
-                      <div
-                        className={cn("flex flex-col gap-3", isExpanded ? "min-h-full p-4" : "p-4")}
-                      >
-                        {loadingContent ? (
-                          <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
-                            <Spinner size="sm" />
-                            <T>Loading artifact...</T>
-                          </div>
-                        ) : loadError ? (
-                          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
-                            {loadError}
-                          </div>
-                        ) : loaded ? (
-                          <>
-                            {!isExpanded ? (
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                <span>
-                                  <T>
-                                    Version v<Var>{loaded.version.version}</Var>
-                                  </T>
-                                </span>
-                                <span>{formatByteSize(loaded.version.byteSize)}</span>
-                                <span>
-                                  {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
-                                </span>
-                                {loaded.version.changeNote ? (
-                                  <span>
-                                    <T>
-                                      Note: <Var>{loaded.version.changeNote}</Var>
-                                    </T>
-                                  </span>
-                                ) : null}
-                                {loaded.artifact.sourcePath ? (
-                                  <span className="font-mono">{loaded.artifact.sourcePath}</span>
-                                ) : null}
-                              </div>
-                            ) : null}
 
-                            {loaded.artifact.kind === "image" &&
-                            !rawView &&
-                            (loaded.content.startsWith("data:image/") ||
-                              loaded.content.startsWith("https://") ||
-                              loaded.content.startsWith("http://")) ? (
-                              <div
+                          {loaded.artifact.kind === "image" &&
+                          !rawView &&
+                          (loaded.content.startsWith("data:image/") ||
+                            loaded.content.startsWith("https://") ||
+                            loaded.content.startsWith("http://")) ? (
+                            <div
+                              className={cn(
+                                "flex justify-center",
+                                isExpanded
+                                  ? "flex-1 items-center p-2"
+                                  : "rounded-md border border-border bg-card p-4",
+                              )}
+                            >
+                              <img
+                                src={loaded.content}
+                                alt={loaded.artifact.title}
                                 className={cn(
-                                  "flex justify-center",
-                                  isExpanded
-                                    ? "flex-1 items-center p-2"
-                                    : "rounded-md border border-border bg-card p-4",
+                                  "max-w-full rounded object-contain",
+                                  isExpanded ? "max-h-[calc(100dvh-6rem)]" : "max-h-[520px]",
                                 )}
-                              >
-                                <img
-                                  src={loaded.content}
-                                  alt={loaded.artifact.title}
-                                  className={cn(
-                                    "max-w-full rounded object-contain",
-                                    isExpanded ? "max-h-[calc(100dvh-6rem)]" : "max-h-[520px]",
-                                  )}
-                                />
-                              </div>
-                            ) : (
-                              <pre
-                                className={cn(
-                                  "overflow-x-auto whitespace-pre-wrap font-mono text-xs text-foreground",
-                                  isExpanded
-                                    ? "p-2"
-                                    : "rounded-md border border-border bg-card p-4",
-                                )}
-                              >
-                                <code>
-                                  {loaded.artifact.kind === "json"
-                                    ? formatJsonContent(loaded.content)
-                                    : loaded.content}
-                                </code>
-                              </pre>
-                            )}
-                          </>
-                        ) : null}
-                      </div>
-                    </ScrollArea>
-                  )}
+                              />
+                            </div>
+                          ) : (
+                            <pre
+                              className={cn(
+                                "overflow-x-auto whitespace-pre-wrap font-mono text-xs text-foreground",
+                                isExpanded ? "p-2" : "rounded-md border border-border bg-card p-4",
+                              )}
+                            >
+                              <code>
+                                {loaded.artifact.kind === "json"
+                                  ? formatJsonContent(loaded.content)
+                                  : loaded.content}
+                              </code>
+                            </pre>
+                          )}
+                        </>
+                      ) : null}
+                    </div>
+                  </ScrollArea>
 
                   {loaded &&
                   showCommentsPane &&
@@ -2588,7 +2681,7 @@ export function ProjectHubArtifactsTab({
                         onFocusThread={handleFocusThreadCard}
                         pendingDraftAnchor={null}
                         submittingDraft={submittingDraft}
-                        onCancelDraft={() => setPendingDraft(null)}
+                        onCancelDraft={() => setCommentState({ mode: "interact" })}
                         onSubmitDraft={handleSubmitDraft}
                         supportsDocumentComments={true}
                         onSubmitDocumentComment={handleSubmitDocumentComment}

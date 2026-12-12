@@ -74,7 +74,11 @@ export function partitionAndSortMobileArtifactComments(
     if (isResolved && !showResolved) {
       continue;
     }
-    if (thread.anchor.anchorKind === "document" || markdown === null) {
+    if (
+      thread.anchor.anchorKind === "document" ||
+      thread.anchor.anchorKind === "element" ||
+      markdown === null
+    ) {
       entries.push({
         thread,
         resolvedAnchor: DOCUMENT_RESOLVED_ANCHOR,

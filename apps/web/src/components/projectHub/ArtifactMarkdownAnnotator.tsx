@@ -85,7 +85,7 @@ function resolveAnnotatorAnchors(
   const highlightInputs: Array<ArtifactHighlightInput> = [];
 
   for (const thread of params.commentThreads) {
-    if (thread.anchor.anchorKind === "document") {
+    if (thread.anchor.anchorKind === "document" || thread.anchor.anchorKind === "element") {
       continue;
     }
     const resolved = reanchorArtifactCommentInDom(canonical, thread.anchor, {

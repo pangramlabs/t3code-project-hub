@@ -300,6 +300,10 @@ vi.mock("../../state/server", () => ({
       __kind: "open-browser",
       permissionAtom: () => ({ __kind: "open-browser" }),
     },
+    projectHubArtifactCreateComment: {
+      __kind: "create-comment",
+      permissionAtom: () => ({ __kind: "create-comment" }),
+    },
     projectHubArtifactReplyComment: {
       __kind: "reply",
       permissionAtom: () => ({ __kind: "reply" }),

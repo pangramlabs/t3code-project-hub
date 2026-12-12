@@ -83,6 +83,8 @@ import {
   type ArtifactStudioThemeMessage,
 } from "./artifactStudioBridge";
 import { artifactLiveDataEnabledAtom } from "./artifactStudioLiveData";
+import commentBootstrap from "./artifactElementPicker.js?raw";
+import { useElementComments, type ElementComments } from "./artifactElementComments";
 
 interface PendingCreateTaskIntent {
   readonly requestId?: string | undefined;
@@ -293,6 +295,7 @@ export function ArtifactStudioFrame({
   snapshot,
   loaded,
   expanded = false,
+  comments,
   onRequestCollapse,
   onOpenThread,
 }: {
@@ -301,6 +304,7 @@ export function ArtifactStudioFrame({
   readonly snapshot: ProjectHubSnapshot;
   readonly loaded: ProjectArtifactContent;
   readonly expanded?: boolean | undefined;
+  readonly comments?: ElementComments | undefined;
   readonly onRequestCollapse?: (() => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
@@ -545,6 +549,7 @@ export function ArtifactStudioFrame({
     const bridgeToken = createArtifactStudioBridgeToken();
     const innerSrcDoc = buildArtifactStudioSrcDoc({
       html: loaded.content,
+      commentBootstrap,
       theme,
       bridgeToken,
     });
@@ -563,6 +568,7 @@ export function ArtifactStudioFrame({
     const bridgeToken = createArtifactStudioBridgeToken();
     const innerSrcDoc = buildArtifactStudioSrcDoc({
       html: loaded.content,
+      commentBootstrap,
       theme,
       bridgeToken,
     });
@@ -578,6 +584,7 @@ export function ArtifactStudioFrame({
     });
   }
 
+  useElementComments(iframeRef, compiledDoc.bridgeToken, comments);
   const getLatestPayload = useStableCallback(() => payload);
   const getLatestTheme = useStableCallback(() => theme);
 
