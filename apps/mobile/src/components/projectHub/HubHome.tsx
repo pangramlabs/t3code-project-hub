@@ -192,7 +192,8 @@ function HubContent({
                 home={home}
                 state={state}
                 entries={visibleEntries}
-                partial={depth === "more" || start > 0 || entries.length > HUB_PAGE_SIZE}
+                paged={depth === "more"}
+                windowPartial={start > 0 || entries.length > HUB_PAGE_SIZE}
                 onMore={(ref, lane) => {
                   setDepth("more");
                   home.more(ref, lane);
@@ -266,13 +267,15 @@ function Triage({
   home,
   state,
   entries,
-  partial,
+  paged,
+  windowPartial,
   onMore,
 }: {
   home: HomeStore;
   state: HubHomeState;
   entries: readonly HubEntry[];
-  partial: boolean;
+  paged: boolean;
+  windowPartial: boolean;
   onMore: HomeStore["more"];
 }) {
   const gt = useGT();
@@ -280,15 +283,16 @@ function Triage({
   const version = useSyncExternalStore(home.subscribe, home.getSnapshot);
   const rows = readWindow(home, entries, version);
   const splitLanes = split.mode === "split" && (split.fontScale ?? 1) < 1.5;
-  const complete =
-    !partial &&
+  const windowComplete =
+    !paged &&
     !state.failed.length &&
     state.shell.kind !== "resolving" &&
-    rows.every(({ page, hub }) => page.kind === "ready" && hub);
+    rows.every(({ page, hub }) => (page.kind === "ready" || page.kind === "loading") && hub);
+  const emptyScope = !windowComplete ? "none" : windowPartial ? "window" : "all";
   const lane = (kind: "needs" | "motion") => {
     const needs = kind === "needs";
     const empty =
-      complete &&
+      emptyScope !== "none" &&
       rows.every(({ hub }) => hub && !hub[kind].length && !(needs ? hub.nextQ : hub.nextT));
     return (
       <View
@@ -304,7 +308,13 @@ function Triage({
         </Text>
         {empty ? (
           <Text textRole="footnote" className="text-foreground-muted">
-            {needs ? gt`No questions waiting.` : gt`No tasks in motion.`}
+            {emptyScope === "all"
+              ? needs
+                ? gt`No questions waiting.`
+                : gt`No tasks in motion.`
+              : needs
+                ? gt`No questions waiting in these Hubs.`
+                : gt`No tasks in motion in these Hubs.`}
           </Text>
         ) : null}
         {rows.map(({ entry, hub, page }) => {
@@ -328,6 +338,7 @@ function Triage({
                       home={home}
                       question={question}
                       projectRef={projectRef}
+                      refreshing={page.kind === "loading"}
                       onOpen={() => open()}
                     />
                   ))
@@ -362,7 +373,7 @@ function Triage({
     <>
       {rows.map(({ entry, hub, page }) => {
         const { environmentId, projectId } = entry.projectRef;
-        if (page.kind === "ready" && hub) return null;
+        if ((page.kind === "ready" || page.kind === "loading") && hub) return null;
         if (
           (page.kind === "loading" || page.kind === "failed" || page.kind === "stale") &&
           rows.find((row) => row.page === page)?.entry !== entry

@@ -31,11 +31,13 @@ export function HubHomeQuestion({
   home,
   projectRef,
   question,
+  refreshing = false,
   onOpen,
 }: {
   home: HomeStore;
   projectRef: ScopedProjectRef;
   question: ProjectHubHomeQuestion;
+  refreshing?: boolean;
   onOpen: () => void;
 }) {
   const gt = useGT();
@@ -69,7 +71,9 @@ export function HubHomeQuestion({
       ) : null}
       {answer.kind === "acknowledged" ? (
         <Text textRole="footnote">{gt`Sent`}</Text>
-      ) : review || question.action.kind === "openHub" || (answer.kind === "idle" && !allowed) ? (
+      ) : review ||
+        question.action.kind === "openHub" ||
+        (answer.kind === "idle" && !allowed && !refreshing) ? (
         <>
           {review ? (
             <Text textRole="footnote" className="text-warning">
@@ -88,13 +92,14 @@ export function HubHomeQuestion({
               <HomeAction
                 key={option.id}
                 label={option.label}
-                disabled={!allowed}
+                disabled={!allowed || answer.kind !== "idle"}
                 onPress={() => void send(option.id)}
               />
             ))}
             {answer.kind === "idle" ? (
               <HomeAction
                 label={gt({ context: "free-form answer option for Coordinator question" })`Other…`}
+                disabled={!allowed}
                 onPress={() => home.edit(target, "")}
               />
             ) : null}

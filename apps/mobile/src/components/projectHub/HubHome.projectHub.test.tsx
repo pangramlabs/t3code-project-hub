@@ -154,6 +154,7 @@ const page: ProjectHubHomePage = {
     .map(({ id }) => ({ projectId: id, needs: [], motion: [], nextQ: null, nextT: null })),
 };
 const read = vi.fn<Parameters<typeof createProjectHubHome>[0]["read"]>();
+let invalidateSummaries: (() => void) | null = null;
 const home = createProjectHubHome({
   read,
   answer: vi.fn(),
@@ -161,7 +162,12 @@ const home = createProjectHubHome({
     update({ kind: "granted", epoch: "session", online: true, operate: true });
     return () => {};
   },
-  watchSummaries: () => () => {},
+  watchSummaries: (_, invalidate) => {
+    invalidateSummaries = invalidate;
+    return () => {
+      invalidateSummaries = null;
+    };
+  },
 });
 async function setup(
   count: number,
@@ -302,19 +308,90 @@ it("offers Hub links on old hosts without guessing an empty page", async () => {
 it("keeps stale results distinct from loading, retry and incomplete windows", async () => {
   using screen = await setup(9);
   expect(read.mock.calls[0]?.[1].hubs).toHaveLength(8);
+  read.mockImplementation(async (_, input) =>
+    AsyncResult.success({
+      asOf: page.asOf,
+      hubs: input.hubs.map(({ projectId }) => ({
+        projectId,
+        needs: [],
+        motion: [],
+        nextQ: null,
+        nextT: null,
+      })),
+    }),
+  );
+  await act(async () => home.refresh(env));
   expect(screen.container.textContent).not.toContain("No questions waiting.");
+  expect(screen.container.textContent).toContain("No questions waiting in these Hubs.");
+  expect(screen.container.textContent).toContain("No tasks in motion in these Hubs.");
   const next = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
   read.mockReturnValueOnce(next.promise);
   await act(async () => home.refresh(env));
-  expect(screen.container.textContent).toContain("Loading…");
+  expect(screen.container.textContent).not.toContain("Loading…");
   await act(async () => next.resolve(AsyncResult.failure(Cause.fail("offline"))));
   expect(screen.container.textContent).toContain("This list may be out of date.");
   await screen.press("Retry");
-  expect(read).toHaveBeenCalledTimes(3);
+  expect(read).toHaveBeenCalledTimes(4);
   await screen.press("Next Hubs");
   mocks.split = true;
   await screen.render(true);
   expect(read.mock.calls.at(-1)?.[1].hubs).toEqual([{ projectId: projects[8]!.id }]);
+});
+
+it("keeps inline options visible and lanes quiet during summary-triggered background refreshes", async () => {
+  vi.useFakeTimers();
+  try {
+    const question = {
+      id: "q-1",
+      title: "Ship release?",
+      bodyPreview: "Checks are green.",
+      createdAt: page.asOf,
+      answerRevision: 1,
+      level: "attention" as const,
+      truncated: false,
+      action: {
+        kind: "inline" as const,
+        options: [
+          { id: "yes", label: "Ship now" },
+          { id: "no", label: "Hold" },
+        ],
+      },
+    };
+    using screen = await setup(2);
+    read.mockResolvedValueOnce(
+      AsyncResult.success({
+        ...page,
+        hubs: [{ ...page.hubs[0]!, needs: [question] }, page.hubs[1]!],
+      }),
+    );
+    await act(async () => home.refresh(env));
+    expect(screen.container.textContent).toContain("Ship now");
+    expect(screen.container.textContent).not.toContain("Open in Hub");
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+    read.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      invalidateSummaries?.();
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(home.page(env).kind).toBe("loading");
+    expect(screen.container.textContent).not.toContain("Loading…");
+    expect(screen.container.textContent).not.toContain("Open in Hub");
+    const shipButton = Array.from(screen.container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Ship now",
+    );
+    expect(shipButton?.disabled).toBe(true);
+    await act(async () =>
+      pending.resolve(
+        AsyncResult.success({
+          ...page,
+          hubs: [{ ...page.hubs[0]!, needs: [question] }, page.hubs[1]!],
+        }),
+      ),
+    );
+    expect(shipButton?.disabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("restores a saved Direct list with scoped filtering, without mounting triage", async () => {
