@@ -208,6 +208,7 @@ export interface Preferences {
   readonly coordinatorThreadViewMode?: CoordinatorThreadViewMode;
   readonly projectHubSplitOrder?: ProjectHubSplitOrder;
   readonly sidebarHubsExpanded?: boolean;
+  readonly directThreadsOpen?: boolean;
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedError<MobilePreferencesLoadError>()(
@@ -312,6 +313,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     coordinatorThreadViewMode?: CoordinatorThreadViewMode;
     projectHubSplitOrder?: ProjectHubSplitOrder;
     sidebarHubsExpanded?: boolean;
+    directThreadsOpen?: boolean;
   } = {};
 
   if (isReadAloudSettings(parsed.readAloud)) preferences.readAloud = parsed.readAloud;
@@ -540,6 +542,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.sidebarHubsExpanded === "boolean") {
     preferences.sidebarHubsExpanded = parsed.sidebarHubsExpanded;
+  }
+  if (typeof parsed.directThreadsOpen === "boolean") {
+    preferences.directThreadsOpen = parsed.directThreadsOpen;
   }
   return preferences;
 }

@@ -1,3 +1,4 @@
+import { HubHome, type HomeThreadsProps } from "../../components/projectHub/HubHome";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
@@ -148,15 +149,22 @@ interface ThreadNavigationSidebarProps {
 
 export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
   return (
-    <ThreadPrDemandProvider visible={props.visible}>
-      <WorkspaceSidebarColumn width={props.width}>
-        <ThreadNavigationSidebarPane {...props} />
-      </WorkspaceSidebarColumn>
-    </ThreadPrDemandProvider>
+    <HubHome
+      placement="sidebar"
+      renderFrame={(content) => (
+        <WorkspaceSidebarColumn width={props.width}>{content}</WorkspaceSidebarColumn>
+      )}
+    >
+      {(accessory) => (
+        <ThreadPrDemandProvider visible={props.visible}>
+          <ThreadNavigationSidebarPane {...props} {...accessory} />
+        </ThreadPrDemandProvider>
+      )}
+    </HubHome>
   );
 }
 
-function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
+function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps & HomeThreadsProps) {
   const gt = useGT();
   const searchHistory = useThreadSearchHistory(props.onSearchQueryChange);
   const rowLayout = useThreadRowLayout();
@@ -176,10 +184,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   // The workspace keeps a hidden sidebar mounted. Search results read live rows, so the held
   // list is off screen and catches up meanwhile.
   useThreadListOnScreen(tabActive && props.visible && !searching);
-  const threads = useAtomValueWhileVisible(
+  const allThreads = useAtomValueWhileVisible(
     searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
     tabActive,
   );
+  const threads = !searching && props.filter ? allThreads.filter(props.filter) : allThreads;
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const environmentLabelsById = useSavedEnvironmentLabels();
@@ -839,6 +848,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={props.header}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -870,7 +880,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         }}
       >
         {listItems.length === 0 ? (
-          <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          <View className="flex-1 items-center justify-center">
+            {props.header}
+            {listEmpty}
+          </View>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -902,6 +915,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={props.header}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>

@@ -1,0 +1,353 @@
+import { RegistryContext } from "@effect/atom-react";
+import { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
+import { EnvironmentId, ProjectId, ThreadId, type ProjectHubHomePage } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
+import { HubHome, type HomeThreadsProps } from "./HubHome";
+
+const env = EnvironmentId.make("phone");
+const mocks = vi.hoisted(() => ({
+  route: "Home",
+  restore: false,
+  split: false,
+  fontScale: 1,
+  select: vi.fn(),
+  save: vi.fn(),
+  openTab: vi.fn(),
+}));
+vi.mock("@react-navigation/native", () => {
+  const getState = () => ({ index: 0, routes: [{ name: mocks.route }] });
+  const isFocused = () => mocks.route === "Home";
+  return {
+    useNavigation: () => ({ getState, isFocused }),
+    useNavigationState: (get: (state: ReturnType<typeof getState>) => unknown) => get(getState()),
+    useIsFocused: isFocused,
+  };
+});
+vi.mock("../../features/layout/adaptive-workspace-context", () => ({
+  useAdaptiveWorkspaceLayout: () => ({
+    layout: { usesSplitView: mocks.split },
+    openWorkspaceTab: mocks.openTab,
+    revealPrimarySidebar: vi.fn(),
+  }),
+}));
+vi.mock("../../features/layout/workspace/useSelectWorkspaceDetail", () => ({
+  useSelectWorkspaceDetail: () => mocks.select,
+}));
+vi.mock("../../features/layout/workspace/WorkspaceTabsContext", () => ({
+  useWorkspaceTabsSelector: () => false,
+  useWorkspaceTabControls: () => null,
+}));
+vi.mock("../../features/layout/useSplitPage", () => ({
+  useSplitPage: () => ({
+    mode: mocks.split ? "split" : "single",
+    fontScale: mocks.fontScale,
+    gap: 20,
+  }),
+}));
+vi.mock("../../lib/appState", () => ({ subscribeAppActive: () => () => {} }));
+vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
+vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollViewMarker: "div" }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("react-native", () => ({
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
+  StyleSheet: { hairlineWidth: 1 },
+  View: ({ children, style }: { children: ReactNode; style?: { flexDirection?: string } }) => (
+    <div data-direction={style?.flexDirection}>{children}</div>
+  ),
+  Pressable: ({
+    children,
+    onPress,
+    disabled,
+  }: {
+    children: ReactNode;
+    onPress: () => void;
+    disabled: boolean;
+  }) => (
+    <button onClick={onPress} disabled={disabled}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("../ui/AppBar", () => ({ AppBar: () => null }));
+vi.mock("../ui/RefreshControl", () => ({ RefreshControl: () => null }));
+vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../ui/AppText", () => ({
+  AppTextInput: () => null,
+  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+}));
+vi.mock("../ui/AppSymbol", () => ({}));
+vi.mock("../ui/Button", () => ({}));
+vi.mock("../ui/Chip", () => ({}));
+vi.mock("../../state/query", () => ({}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAwareScrollView: ({
+    children,
+    bottomOffset,
+    keyboardShouldPersistTaps,
+  }: import("react-native-keyboard-controller").KeyboardAwareScrollViewProps) => (
+    <div data-clearance={bottomOffset} data-taps={keyboardShouldPersistTaps}>
+      {children}
+    </div>
+  ),
+}));
+vi.mock("./ProjectHubSidebarSection", () => ({
+  NewHubAction: () => null,
+  ProjectHubSidebarSection: () => <div>Directory</div>,
+}));
+vi.mock("../../connection/catalog", () => ({ environmentCatalog: { retryNow: {} } }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.save }));
+vi.mock("../../state/preferences", () => ({
+  mobilePreferencesAtom: Atom.make(() => AsyncResult.success({ directThreadsOpen: mocks.restore })),
+  saveMobilePreferences: {},
+}));
+vi.mock("../../state/shell", () => ({
+  environmentShell: {
+    statusAtom: Atom.family(() => Atom.make("live")),
+    hasSnapshotAtom: Atom.family(() => Atom.make(true)),
+  },
+}));
+vi.mock("../../state/workspace", () => ({
+  workspaceConnections: {
+    environmentsAtom: Atom.make(() => [
+      { environmentId: env, isEnabled: true, connectionState: "connected" },
+    ]),
+    isReadyAtom: Atom.make(true),
+    leftOutEnvironmentIdsAtom: Atom.make(new Set()),
+  },
+}));
+vi.mock("../../state/projects", () => ({
+  environmentProjects: { projectsAtom: Atom.make(() => projects) },
+}));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    configValueAtom: () => config,
+    projectHubSummariesLive: () => summaries,
+    projectHubHome: Atom.make(() => home),
+  },
+}));
+const projects = Array.from({ length: 9 }, (_, index) => ({
+  id: ProjectId.make(String(index)),
+  title: "Hub " + index,
+  environmentId: env,
+}));
+const config = Atom.make({
+  environment: { capabilities: { projectHub: true, projectHubHomeV1: true } },
+});
+const result = (count: number) =>
+  AsyncResult.success({
+    summaries: projects
+      .slice(0, count)
+      .map((project) => ({ enabled: true, projectId: project.id })),
+  });
+const summaries = Atom.make<
+  AsyncResult.AsyncResult<{ summaries: { enabled: boolean; projectId: ProjectId }[] }>
+>(AsyncResult.initial());
+const page: ProjectHubHomePage = {
+  asOf: "2026-01-01T00:00:00.000Z",
+  hubs: projects
+    .slice(0, 2)
+    .map(({ id }) => ({ projectId: id, needs: [], motion: [], nextQ: null, nextT: null })),
+};
+const read = vi.fn<Parameters<typeof createProjectHubHome>[0]["read"]>();
+const home = createProjectHubHome({
+  read,
+  answer: vi.fn(),
+  watchAccess: (_, update) => {
+    update({ kind: "granted", epoch: "session", online: true, operate: true });
+    return () => {};
+  },
+  watchSummaries: () => () => {},
+});
+async function setup(
+  count: number,
+  mode: "compact" | "split" | "deep" | "old" | "direct" = "compact",
+) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.route = mode === "deep" ? "Thread" : "Home";
+  mocks.restore = mode === "direct";
+  mocks.split = mode === "split";
+  mocks.fontScale = 1;
+  mocks.select.mockClear();
+  mocks.save.mockClear();
+  mocks.openTab.mockClear();
+  read.mockReset().mockResolvedValue(AsyncResult.success(page));
+  const registry = AtomRegistry.make();
+  if (count >= 0) registry.set(summaries, result(count));
+  if (mode === "old")
+    registry.set(config, {
+      environment: { capabilities: { projectHub: true, projectHubHomeV1: false } },
+    });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const threads = vi.fn(({ header }: HomeThreadsProps) => <div>{header}Thread list</div>);
+  const render = async (native = false) =>
+    act(async () => {
+      root.render(
+        <RegistryContext value={registry}>
+          {native ? (
+            <NativePrimaryColumnContext
+              value={{
+                presented: true,
+                selectedThreadKey: null,
+                selectedIssueKey: null,
+                selectedPullRequestKey: null,
+              }}
+            >
+              <HubHome>{threads}</HubHome>
+            </NativePrimaryColumnContext>
+          ) : (
+            <HubHome>{threads}</HubHome>
+          )}
+          {mocks.split ? (
+            <HubHome
+              placement={native ? "detail" : "sidebar"}
+              renderFrame={(content) => (native ? content : <aside>{content}</aside>)}
+            >
+              {threads}
+            </HubHome>
+          ) : null}
+        </RegistryContext>,
+      );
+    });
+  await render();
+  return {
+    container,
+    threads,
+    render,
+    update: async (n: number) => act(async () => registry.set(summaries, result(n))),
+    press: async (label: string) =>
+      act(async () => {
+        Array.from(container.querySelectorAll("button"))
+          .find((b) => b.textContent === label)!
+          .click();
+      }),
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it("keeps classic Home during discovery and after zero Hubs, without redirecting on later enable", async () => {
+  using screen = await setup(-1);
+  expect(screen.container.textContent).toBe("Thread list");
+  await screen.update(0);
+  expect(screen.container.textContent).toBe("Thread list");
+  await screen.update(1);
+  expect(mocks.select).not.toHaveBeenCalled();
+});
+it("selects one Hub once and keeps its directory after back and reconnect", async () => {
+  using screen = await setup(1, "split");
+  expect(mocks.select).toHaveBeenCalledExactlyOnceWith({
+    name: "ProjectHub",
+    params: { environmentId: env, projectId: projects[0]!.id, tab: "inbox" },
+  });
+  mocks.route = "ProjectHub";
+  await screen.render();
+  mocks.route = "Home";
+  await screen.render();
+  await screen.update(2);
+  await screen.update(1);
+  expect(mocks.select).toHaveBeenCalledOnce();
+  expect(screen.container.textContent).toContain("Directory");
+  expect(read).not.toHaveBeenCalled();
+});
+it("never replaces a cold deep link or redirects on its return", async () => {
+  using screen = await setup(1, "deep");
+  mocks.route = "Home";
+  await screen.render();
+  expect(mocks.select).not.toHaveBeenCalled();
+});
+it("gives split Home a single page owner and mounts thread work only on explicit expansion", async () => {
+  using screen = await setup(2, "split");
+  expect(read).toHaveBeenCalledOnce();
+  expect(screen.container.textContent).toContain("No questions waiting.");
+  expect(screen.container.querySelector('[data-direction="row"]')).not.toBeNull();
+  expect(
+    screen.container.querySelector('[data-taps="handled"][data-clearance="120"]'),
+  ).not.toBeNull();
+  expect(screen.threads).not.toHaveBeenCalled();
+  const sidebar = screen.container.querySelector("aside");
+  expect(sidebar?.textContent).toContain("Directory");
+  await screen.press("Direct threads");
+  expect(sidebar?.textContent).toContain("Thread list");
+  expect(screen.container.textContent?.match(/Thread list/g)).toHaveLength(1);
+  expect(mocks.save).toHaveBeenCalledWith({ directThreadsOpen: true });
+  expect(home.page(env).kind).toBe("idle");
+  await screen.press("Hubs");
+  expect(screen.container.textContent).not.toContain("Thread list");
+  expect(mocks.save).toHaveBeenCalledWith({ directThreadsOpen: false });
+});
+it("moves triage to Duo detail and stacks the lanes for large type", async () => {
+  using screen = await setup(2);
+  mocks.split = true;
+  mocks.fontScale = 2;
+  await screen.render(true);
+  expect(screen.container.textContent?.match(/Needs you/g)).toHaveLength(1);
+  expect(screen.container.querySelector('[data-direction="row"]')).toBeNull();
+  expect(screen.threads).not.toHaveBeenCalled();
+});
+it("offers Hub links on old hosts without guessing an empty page", async () => {
+  using screen = await setup(2, "old");
+  expect(read).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("Open in Hub");
+  expect(screen.container.textContent).not.toContain("No questions waiting.");
+});
+it("keeps stale results distinct from loading, retry and incomplete windows", async () => {
+  using screen = await setup(9);
+  expect(read.mock.calls[0]?.[1].hubs).toHaveLength(8);
+  expect(screen.container.textContent).not.toContain("No questions waiting.");
+  const next = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+  read.mockReturnValueOnce(next.promise);
+  await act(async () => home.refresh(env));
+  expect(screen.container.textContent).toContain("Loading…");
+  await act(async () => next.resolve(AsyncResult.failure(Cause.fail("offline"))));
+  expect(screen.container.textContent).toContain("This list may be out of date.");
+  await screen.press("Retry");
+  expect(read).toHaveBeenCalledTimes(3);
+  await screen.press("Next Hubs");
+  mocks.split = true;
+  await screen.render(true);
+  expect(read.mock.calls.at(-1)?.[1].hubs).toEqual([{ projectId: projects[8]!.id }]);
+});
+
+it("restores a saved Direct list with scoped filtering, without mounting triage", async () => {
+  using screen = await setup(2, "direct");
+  const filter = screen.threads.mock.calls.at(-1)?.[0].filter;
+  const thread = { id: ThreadId.make("worker"), projectId: projects[0]!.id, environmentId: env };
+  expect(filter?.(thread)).toBe(false);
+  expect(filter?.({ ...thread, environmentId: EnvironmentId.make("other") })).toBe(true);
+  expect(read).not.toHaveBeenCalled();
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+it("opens a task on its Board and lets an unfocused sidebar return to All Hubs", async () => {
+  using screen = await setup(2, "split");
+  const task = {
+    id: "task",
+    title: "Publish",
+    truncated: false,
+    seq: 2,
+    updatedAt: page.asOf,
+    leaseExpiresAt: page.asOf,
+  };
+  read.mockResolvedValueOnce(
+    AsyncResult.success({ ...page, hubs: [{ ...page.hubs[0]!, motion: [task] }, page.hubs[1]!] }),
+  );
+  await act(async () => home.refresh(env));
+  await screen.press("Publish");
+  expect(mocks.select).toHaveBeenCalledWith({
+    name: "ProjectHub",
+    params: { projectId: projects[0]!.id, environmentId: env, tab: "board", taskId: "task" },
+  });
+  mocks.route = "ProjectHub";
+  await screen.render();
+  expect(home.page(env).kind).toBe("idle");
+  await screen.press("All Hubs");
+  expect(mocks.openTab).toHaveBeenCalledWith("threads", { columns: false });
+});

@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   canEnable: true,
   connected: true,
   summaries: new Map<string, ProjectHubSummary>(),
-  expanded: true,
 }));
 
 vi.mock("react-native", () => ({
@@ -55,7 +54,6 @@ vi.mock("../ui/AppText", () => ({
 }));
 
 vi.mock("../../state/entities", () => ({
-  useQuietThreadShell: () => null,
   useServerConfigs: () =>
     new Map([
       [
@@ -79,20 +77,7 @@ vi.mock("../../state/environments", () => ({
   }),
 }));
 
-vi.mock("../../state/preferences", async () => {
-  const { AsyncResult: AR, Atom: A } = await import("effect/reactivity");
-  return {
-    mobilePreferencesAtom: A.make<unknown>(AR.success({ sidebarHubsExpanded: true })),
-    saveMobilePreferences: {},
-  };
-});
-
-vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => vi.fn(async () => ({ _tag: "Success" as const, value: {} })),
-}));
-
 vi.mock("./projectHubAtoms", () => ({
-  projectHubSummariesAcrossAtom: () => Atom.make(mocks.summaries),
   projectHubEnablePermittedEnvironmentsAtom: (key: string) => {
     const ids = JSON.parse(key) as EnvironmentId[];
     return Atom.make(mocks.canEnable ? new Set(ids) : new Set());
@@ -118,7 +103,7 @@ vi.mock("./NewProjectHubSheet", () => ({
   ),
 }));
 
-import { ProjectHubSidebarSection } from "./ProjectHubSidebarSection";
+import { NewHubAction } from "./ProjectHubSidebarSection";
 
 function makeProject(id: string, title: string): EnvironmentProject {
   return {
@@ -152,10 +137,9 @@ describe("ProjectHubSidebarSection inline + New Project Hub trigger", () => {
       await act(async () => {
         root.render(
           <RegistryContext.Provider value={registry}>
-            <ProjectHubSidebarSection
+            <NewHubAction
+              summaries={mocks.summaries}
               projects={[makeProject("alpha", "Alpha")]}
-              scopedProjects={[makeProject("alpha", "Alpha")]}
-              activeHubKey={null}
               onOpenProjectHub={onOpenProjectHub}
             />
           </RegistryContext.Provider>,
@@ -203,10 +187,9 @@ describe("ProjectHubSidebarSection inline + New Project Hub trigger", () => {
       await act(async () => {
         root.render(
           <RegistryContext.Provider value={registry}>
-            <ProjectHubSidebarSection
+            <NewHubAction
+              summaries={mocks.summaries}
               projects={[makeProject("alpha", "Alpha")]}
-              scopedProjects={null}
-              activeHubKey={null}
               onOpenProjectHub={vi.fn()}
             />
           </RegistryContext.Provider>,

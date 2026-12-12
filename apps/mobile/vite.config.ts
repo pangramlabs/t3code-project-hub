@@ -60,6 +60,8 @@ const reactTests = [
   "src/features/connection/ConnectionsNewRouteScreen.test.tsx",
   "src/features/devices/device-stream.browser.test.ts",
   "src/features/keyboard/keyboardControllerState.test.tsx",
+  "src/components/projectHub/HubHome.projectHub.test.tsx",
+  "src/components/projectHub/HubHomeQuestion.projectHub.test.tsx",
   "src/components/projectHub/NewProjectHubSheet.test.tsx",
   "src/components/projectHub/OutboxQuestion.test.tsx",
   "src/components/projectHub/ProjectHubArtifactsTab.test.tsx",

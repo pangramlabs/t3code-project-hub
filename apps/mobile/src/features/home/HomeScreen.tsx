@@ -16,11 +16,7 @@ import {
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import type { ThreadSelectionState } from "@t3tools/client-runtime/state/thread-selection";
-import {
-  type EnvironmentId,
-  type ProjectId,
-  type SidebarProjectGroupingMode,
-} from "@t3tools/contracts";
+import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   use,
@@ -128,7 +124,6 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
-import { ProjectHubSidebarSection } from "../../components/projectHub/ProjectHubSidebarSection";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
@@ -191,8 +186,7 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
-  readonly activeProjectHubKey?: string | null;
-  readonly onOpenProjectHub?: (environmentId: EnvironmentId, projectId: ProjectId) => void;
+  readonly listAccessory?: React.ReactNode;
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
@@ -893,15 +887,6 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
-  const sidebarHubSection = props.onOpenProjectHub ? (
-    <ProjectHubSidebarSection
-      projects={props.projects}
-      scopedProjects={v2ScopedProjectGroup?.projects ?? null}
-      activeHubKey={props.activeProjectHubKey ?? primaryColumn?.selectedProjectHubKey ?? null}
-      onOpenProjectHub={props.onOpenProjectHub}
-    />
-  ) : null;
-
   if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
@@ -918,10 +903,10 @@ export function HomeScreen(props: HomeScreenProps) {
               paddingRight: contentSideInsets?.right ?? 0,
             }}
           >
-            {sidebarHubSection ? (
+            {props.listAccessory ? (
               <View style={{ paddingHorizontal: androidListGutter }}>
                 {Platform.OS === "android" ? <HomeTopContentSpacer /> : null}
-                {sidebarHubSection}
+                {props.listAccessory}
               </View>
             ) : null}
             <View className="flex-1 items-center justify-center px-8">
@@ -990,7 +975,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
-      {sidebarHubSection}
+      {props.listAccessory}
     </>
   );
 
@@ -1043,10 +1028,10 @@ export function HomeScreen(props: HomeScreenProps) {
             contentContainerClassName="flex-grow"
             contentContainerStyle={{ paddingBottom: insets.bottom }}
           >
-            {sidebarHubSection ? (
+            {props.listAccessory ? (
               <View style={{ paddingHorizontal: androidListGutter }}>
                 <HomeTopContentSpacer />
-                {sidebarHubSection}
+                {props.listAccessory}
               </View>
             ) : null}
             <View className="flex-1 items-center justify-center px-4">{v2ListEmpty}</View>

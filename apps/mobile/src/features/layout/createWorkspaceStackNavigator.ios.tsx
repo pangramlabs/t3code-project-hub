@@ -1,3 +1,4 @@
+import { HubHome } from "../../components/projectHub/HubHome";
 import { useGT } from "gt-react-native";
 import {
   createNavigatorFactory,
@@ -257,9 +258,15 @@ function WorkspaceColumns(
   const workspaceTabs = useWorkspaceTabs();
   const selectedTab = workspaceTabs?.state.selectedTab;
   const settingsOpen = workspaceTabs?.settingsOpen ?? false;
-  const openNewTask = startNewTask;
   // The cover detail rail needs room for thread tools above the fixed tabs.
   const compose = useWorkspaceCompose();
+  // The Duo's sidebar carries compose; iPad also offers the empty-state action.
+  const emptyDetail = (
+    <WorkspaceEmptyDetail
+      tab={settingsOpen ? "settings" : selectedTab}
+      onStartNewTask={deviceType === "duo-unfolded" && compose ? undefined : startNewTask}
+    />
+  );
   // Pages a hidden tab opens as it's shown belong to the tab, so they appear in place.
   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
   const [shownPages, setShownPages] = useState({ headerOnly, keys: new Set<string>() });
@@ -427,13 +434,17 @@ function WorkspaceColumns(
               <EmptyDetailHeader />
             </PaneContext>
             <ColumnContent column="empty-detail">
-              <WorkspaceEmptyDetail
-                tab={settingsOpen ? "settings" : selectedTab}
-                onStartNewTask={
-                  // The Duo's sidebar carries compose; iPad also offers the empty-state action.
-                  deviceType === "duo-unfolded" && compose ? undefined : openNewTask
-                }
-              />
+              {layout.usesSplitView &&
+              !activeDetailKey &&
+              !settingsOpen &&
+              selectedTab === "threads" &&
+              !headerOnly ? (
+                <NavigationContext value={primary.navigation}>
+                  <HubHome placement="detail" emptyDetail={emptyDetail} />
+                </NavigationContext>
+              ) : (
+                emptyDetail
+              )}
             </ColumnContent>
           </Stack.Screen>
           {screens.routes.map((route) => {

@@ -250,11 +250,6 @@ vi.mock("../layout/workspace/WorkspaceTabsContext", () => ({
   useWorkspaceTabsSelector: () => undefined,
 }));
 vi.mock("./ThreadListFilters", () => ({ ThreadListFilters: () => null }));
-vi.mock("../../components/projectHub/ProjectHubSidebarSection", () => ({
-  ProjectHubSidebarSection: ({ projects }: { projects: ReadonlyArray<EnvironmentProject> }) => (
-    <div data-testid="project-hub-sidebar-section" data-project-count={projects.length} />
-  ),
-}));
 
 import type { WorkspaceState } from "../../state/workspaceModel";
 import { IDLE_THREAD_SELECTION } from "@t3tools/client-runtime/state/thread-selection";
@@ -301,7 +296,7 @@ function makeThread(): EnvironmentThreadShell {
 const noop = () => undefined;
 const noopAsync = async () => true;
 
-it("keeps ProjectHubSidebarSection mounted on empty thread lists and empty Android filter results", async () => {
+it("keeps the list accessory mounted on empty thread lists and empty Android filter results", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const registry = AtomRegistry.make();
   const container = document.createElement("div");
@@ -348,7 +343,7 @@ it("keeps ProjectHubSidebarSection mounted on empty thread lists and empty Andro
         onDeletePendingTask={noop}
         onNewThreadOnBranch={noop}
         onNewThreadInProject={noop}
-        onOpenProjectHub={noop}
+        listAccessory={<span data-testid="list-accessory" />}
       />
     </RegistryContext.Provider>
   );
@@ -359,20 +354,20 @@ it("keeps ProjectHubSidebarSection mounted on empty thread lists and empty Andro
     mockedV2Items.items = [];
     mockedV2Items.settledCount = 0;
 
-    // 1. Completely empty thread list (!hasAnyThreads) still renders ProjectHubSidebarSection above EmptyState.
+    // 1. Completely empty thread list (!hasAnyThreads) still renders the list accessory above EmptyState.
     await act(async () => {
       root.render(renderHome([]));
     });
-    expect(container.querySelector('[data-testid="project-hub-sidebar-section"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="list-accessory"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="empty-state"]')).not.toBeNull();
 
     // 2. Empty filter/search result (hasAnyThreads === true, threadListV2Items.length === 0)
-    // still renders ProjectHubSidebarSection on both iOS (LegendList header) and Android (early-return view).
+    // still renders the list accessory on both iOS (LegendList header) and Android (early-return view).
     mockedV2Items.items = [];
     await act(async () => {
       root.render(renderHome([makeThread()], "no-such-match"));
     });
-    expect(container.querySelector('[data-testid="project-hub-sidebar-section"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="list-accessory"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="empty-state"]')?.textContent).toBe("No results");
     if (isAndroidBuild) {
       expect(container.querySelector('[data-testid="legend-list"]')).toBeNull();

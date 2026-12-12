@@ -1,7 +1,8 @@
+import { HubHome, type HomeThreadsProps } from "../../components/projectHub/HubHome";
 import { uuidv4 } from "../../lib/uuid";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
-import { useNavigation, useNavigationState } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
@@ -54,6 +55,23 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 
 export function HomeRouteScreen() {
+  return <HubHome emptyDetail={<EmptyDetail />}>{(props) => <HomeThreads {...props} />}</HubHome>;
+}
+
+function EmptyDetail() {
+  const { state: catalogState } = useWorkspaceState();
+  const { startNewTask } = useAdaptiveWorkspaceLayout();
+  const navigation = useNavigation();
+  return (
+    <WorkspaceListEmptyDetail
+      hasConnections={catalogState.hasConnections}
+      onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      onStartNewTask={startNewTask}
+    />
+  );
+}
+
+function HomeThreads({ filter, header }: HomeThreadsProps) {
   const gt = useGT();
   const m = useMessages();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
@@ -63,14 +81,6 @@ export function HomeRouteScreen() {
   const projects = useProjects();
   // Stop rebuilding the streaming thread list while Thread covers Home.
   const visible = useHomeRouteVisible();
-  const activeNavProjectHubKey = useNavigationState((state) => {
-    const top = state?.routes[state.index];
-    if (top?.name !== "ProjectHub" || !top.params || typeof top.params !== "object") return null;
-    const params = top.params as { environmentId?: unknown; projectId?: unknown };
-    return typeof params.environmentId === "string" && typeof params.projectId === "string"
-      ? `${params.environmentId}:${params.projectId}`
-      : null;
-  });
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const searchQuery =
@@ -81,12 +91,13 @@ export function HomeRouteScreen() {
   useThreadListOnScreen(
     visible && !searching && (!layout.usesSplitView || Boolean(nativePrimaryColumn)),
   );
-  const threads = useLaunchingThreads(
+  const launched = useLaunchingThreads(
     useAtomValueWhileVisible(
       searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
       visible,
     ),
   );
+  const threads = !searching && filter ? launched.filter(filter) : launched;
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
@@ -192,16 +203,6 @@ export function HomeRouteScreen() {
     setSelection(effectiveSelection);
   }
 
-  if (layout.usesSplitView && !nativePrimaryColumn) {
-    return (
-      <WorkspaceListEmptyDetail
-        hasConnections={catalogState.hasConnections}
-        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
-        onStartNewTask={startNewTask}
-      />
-    );
-  }
-
   return (
     <>
       <WorkspaceListHeader
@@ -268,16 +269,7 @@ export function HomeRouteScreen() {
             },
           });
         }}
-        activeProjectHubKey={nativePrimaryColumn?.selectedProjectHubKey ?? activeNavProjectHubKey}
-        onOpenProjectHub={(environmentId, projectId) =>
-          selectDetail({
-            name: "ProjectHub",
-            params: {
-              environmentId: String(environmentId),
-              projectId: String(projectId),
-            },
-          })
-        }
+        listAccessory={header}
         onSelectionChange={setSelection}
         onHasSelectableThreadsChange={setHasSelectableThreads}
         onStartNewTask={startNewTask}

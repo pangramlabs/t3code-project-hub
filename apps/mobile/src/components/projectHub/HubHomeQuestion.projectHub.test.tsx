@@ -1,0 +1,165 @@
+import { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProjectHubRequestError,
+  type ProjectHubHomeQuestion,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+import { HubHomeQuestion } from "./HubHomeQuestion";
+
+vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
+  View: "div",
+  Pressable: ({
+    children,
+    disabled,
+    onPress,
+  }: {
+    children: ReactNode;
+    disabled: boolean;
+    onPress: () => void;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../ui/AppText", () => ({
+  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppTextInput: ({
+    value,
+    onChangeText,
+  }: {
+    value: string;
+    onChangeText: (text: string) => void;
+  }) => <textarea value={value} onInput={(e) => onChangeText(e.currentTarget.value)} readOnly />,
+}));
+
+const projectRef = {
+  environmentId: EnvironmentId.make("mobile"),
+  projectId: ProjectId.make("project"),
+};
+const question: ProjectHubHomeQuestion = {
+  id: "question",
+  title: "Ship?",
+  bodyPreview: "",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  truncated: false,
+  answerRevision: 7,
+  level: "urgent",
+  action: {
+    kind: "inline",
+    options: [
+      { id: "yes", label: "Yes" },
+      { id: "no", label: "No" },
+    ],
+  },
+};
+async function setup(code: "conflict" | "invalid_request") {
+  const answer = vi
+    .fn<Parameters<typeof createProjectHubHome>[0]["answer"]>()
+    .mockResolvedValue(
+      AsyncResult.failure(Cause.fail(new ProjectHubRequestError({ code, message: code }))),
+    );
+  const read = vi.fn(async () =>
+    AsyncResult.success({
+      asOf: question.createdAt,
+      hubs: [
+        {
+          projectId: projectRef.projectId,
+          needs: [question],
+          motion: [],
+          nextQ: null,
+          nextT: null,
+        },
+      ],
+    }),
+  );
+  const home = createProjectHubHome({
+    watchAccess: (_, update) => {
+      update({ kind: "granted", epoch: "session", online: true, operate: true });
+      return () => {};
+    },
+    watchSummaries: () => () => {},
+    read,
+    answer,
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const open = vi.fn();
+  const mount = async (key: string) =>
+    act(async () => {
+      home.show([projectRef]);
+      await read.mock.results.at(-1)?.value;
+      root.render(
+        <HubHomeQuestion
+          key={key}
+          home={home}
+          question={question}
+          projectRef={projectRef}
+          onOpen={open}
+        />,
+      );
+    });
+  await mount("cover");
+  const press = async (label: string) =>
+    act(async () => {
+      Array.from(container.querySelectorAll("button"))
+        .find((b) => b.textContent === label)!
+        .click();
+    });
+  return {
+    container,
+    press,
+    home,
+    mount,
+    answer,
+    open,
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      home.show([]);
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it("guards one-tap answers with the displayed revision and requires review after a competing answer", async () => {
+  using screen = await setup("conflict");
+  await screen.press("Yes");
+  expect(screen.answer).toHaveBeenCalledWith(projectRef.environmentId, {
+    projectId: projectRef.projectId,
+    messageId: "question",
+    optionId: "yes",
+    answerChannel: "in_app",
+    expectedRevision: 7,
+  });
+  expect(screen.container.textContent).not.toContain("Yes");
+  await screen.press("Open in Hub");
+  expect(screen.open).toHaveBeenCalledOnce();
+});
+
+it("retains Other through a fold and rejected send, preserving whitespace only in the editor", async () => {
+  using screen = await setup("invalid_request");
+  await screen.press("Other…");
+  await act(async () => {
+    const input = screen.container.querySelector("textarea")!;
+    input.value = "  tomorrow  ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => screen.home.show([]));
+  await screen.mount("duo");
+  expect(screen.container.querySelector("textarea")?.value).toBe("  tomorrow  ");
+  await screen.press("Send reply");
+  expect(screen.answer).toHaveBeenCalledWith(
+    projectRef.environmentId,
+    expect.objectContaining({ optionId: "__other__", customText: "tomorrow", expectedRevision: 7 }),
+  );
+  expect(screen.container.querySelector("textarea")?.value).toBe("  tomorrow  ");
+});
