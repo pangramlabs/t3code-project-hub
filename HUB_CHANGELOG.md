@@ -12,6 +12,25 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261212.38 — 2026-12-12
+
+Multi-repo Project Hubs across server, web, and mobile, inline `+` New Project Hub creation, reliable Codex dreaming with higher budgets and automatic multi-pass continuation, plus mobile Inbox keyboard and Board toolbar fixes.
+
+### New
+
+- **Multi-repo Project Hub support (Server, Web, Desktop & Mobile)**: A single Project Hub can now coordinate across multiple tracked repositories—injecting bounded workspace repository context for Coordinators, verifying Dream code-drift citations across all roots with per-root containment, displaying and searching `repo:branch` task references on the Board, routing DevOps webhooks to the matching tracked repository, and letting you attach additional repositories right inside **New Project Hub**.
+- **Inline `+` New Project Hub creation (Web, Desktop & Mobile)**: Added a compact **+** button in the Project Hubs sidebar header (and a **New Project Hub** action in the Web/Desktop command palette) so you can turn an existing project into a Hub or create a new project and enable a Hub in one streamlined flow.
+
+### Improved
+
+- **Higher dreaming budgets and automatic multi-pass continuation**: Raised per-run dreaming limits (up to 256 KB of artifacts and 120 inputs per run with safe 32 KB serialized input pages) and added durable up-to-3-pass auto-continuation so busy Hubs drain large backlogs cleanly without dropping progress across restarts.
+
+### Fixed
+
+- **Codex unattended dreaming MCP approval**: Fixed Codex dreaming runs failing with an approval-policy rejection on `project_memory`, allowing Codex models to complete read-only dreaming runs reliably without interactive prompts.
+- **Mobile Outbox `Other…` reply keyboard occlusion**: Replaced plain scroll views across the mobile Hub Inbox tab, full-brief sheet, and Coordinator question banner with keyboard-aware scrolling so the custom reply text box and **Send** / **Cancel** buttons stay visible above the software keyboard.
+- **Mobile Project Hub contrast & inline Board search/filters**: Fixed low-contrast accent labels in mobile Hub dark/light modes and restored always-visible inline **Search** and **Filter** controls in the mobile Board toolbar.
+
 ## v0.1.15-nightly.20261211.37 — 2026-12-11
 
 Slimmer mobile Coordinator pane chrome, Review Policy controls directly in Web Hub settings, and one-tap `+1 review round` recovery on Inbox cards across Web and Mobile.
