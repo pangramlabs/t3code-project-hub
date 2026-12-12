@@ -84,8 +84,26 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: mocks.android ? 900 : 390 }),
   AppState: { addEventListener: () => ({ remove: () => {} }) },
   StyleSheet: { hairlineWidth: 1 },
-  View: ({ children, style }: { children: ReactNode; style?: React.CSSProperties }) => (
-    <div style={style} data-direction={style?.flexDirection}>
+  View: ({
+    children,
+    style,
+    testID,
+    accessibilityElementsHidden,
+    className,
+  }: {
+    children?: ReactNode;
+    style?: React.CSSProperties;
+    testID?: string;
+    accessibilityElementsHidden?: boolean;
+    className?: string;
+  }) => (
+    <div
+      style={style}
+      data-direction={style?.flexDirection}
+      data-testid={testID}
+      aria-hidden={accessibilityElementsHidden || undefined}
+      className={className}
+    >
       {children}
     </div>
   ),
@@ -286,6 +304,7 @@ async function setup(
   mocks.select.mockClear();
   mocks.save.mockClear();
   mocks.openTab.mockClear();
+  home.dispose();
   read.mockReset().mockResolvedValue(AsyncResult.success(page));
   const registry = AtomRegistry.make();
   if (count >= 0) registry.set(summaries, result(count));
@@ -339,6 +358,7 @@ async function setup(
       }),
     [Symbol.dispose]() {
       act(() => root.unmount());
+      home.dispose();
       registry.dispose();
       vi.unstubAllGlobals();
     },
@@ -593,4 +613,98 @@ it("opens a task on its Board and lets an unfocused sidebar return to All Hubs",
   expect(home.page(env).kind).toBe("idle");
   await screen.press("All Hubs");
   expect(mocks.openTab).toHaveBeenCalledWith("threads", { columns: false });
+});
+
+it("renders static cold-start placeholder rows without animation and renders cached questions directly during warm reloads", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.route = "Home";
+  mocks.restore = false;
+  mocks.split = false;
+  mocks.fontScale = 1;
+  home.dispose();
+  const cold = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+  read.mockReset().mockReturnValueOnce(cold.promise);
+  const registry = AtomRegistry.make();
+  registry.set(summaries, result(2));
+  registry.set(config, {
+    environment: { capabilities: { projectHub: true, projectHubHomeV1: true } },
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const threads = vi.fn(({ header }: HomeThreadsProps) => <div>{header}Thread list</div>);
+  try {
+    await act(async () => {
+      root.render(
+        <RegistryContext value={registry}>
+          <HubHome>{threads}</HubHome>
+        </RegistryContext>,
+      );
+    });
+    expect(home.page(env).kind).toBe("loading");
+    const placeholder = container.querySelector('[data-testid="hub-home-cold-placeholder"]');
+    expect(placeholder).not.toBeNull();
+    expect(placeholder?.getAttribute("aria-hidden")).toBe("true");
+    expect(placeholder?.children).toHaveLength(2);
+    expect(placeholder?.innerHTML).not.toMatch(/animate-pulse|animate-skeleton|animate-spin/);
+
+    const question = {
+      id: "q-cold",
+      title: "Approve rollout?",
+      bodyPreview: "Canary looks healthy.",
+      createdAt: page.asOf,
+      answerRevision: 1,
+      level: "attention" as const,
+      truncated: false,
+      action: {
+        kind: "inline" as const,
+        options: [{ id: "yes", label: "Approve" }],
+      },
+    };
+    const loadedPage: ProjectHubHomePage = {
+      ...page,
+      hubs: [{ ...page.hubs[0]!, needs: [question] }, page.hubs[1]!],
+    };
+    await act(async () => cold.resolve(AsyncResult.success(loadedPage)));
+    expect(container.querySelector('[data-testid="hub-home-cold-placeholder"]')).toBeNull();
+    expect(container.textContent).toContain("Approve rollout?");
+
+    // Warm reload (loading with cached page): renders cached questions directly with no placeholder.
+    const warm = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+    read.mockReturnValueOnce(warm.promise);
+    await act(async () => home.refresh(env));
+    expect(home.page(env).kind).toBe("loading");
+    expect(container.querySelector('[data-testid="hub-home-cold-placeholder"]')).toBeNull();
+    expect(container.textContent).toContain("Approve rollout?");
+    await act(async () => warm.resolve(AsyncResult.success(loadedPage)));
+
+    // Navigating away and returning hydrates the cached page immediately while revalidating.
+    const remount = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+    read.mockReturnValueOnce(remount.promise);
+    mocks.route = "ProjectHub";
+    await act(async () => {
+      root.render(
+        <RegistryContext value={registry}>
+          <HubHome>{threads}</HubHome>
+        </RegistryContext>,
+      );
+    });
+    expect(home.page(env).kind).toBe("idle");
+    mocks.route = "Home";
+    await act(async () => {
+      root.render(
+        <RegistryContext value={registry}>
+          <HubHome>{threads}</HubHome>
+        </RegistryContext>,
+      );
+    });
+    expect(home.page(env).kind).toBe("loading");
+    expect(container.querySelector('[data-testid="hub-home-cold-placeholder"]')).toBeNull();
+    expect(container.textContent).toContain("Approve rollout?");
+    await act(async () => remount.resolve(AsyncResult.success(loadedPage)));
+  } finally {
+    act(() => root.unmount());
+    home.dispose();
+    registry.dispose();
+    vi.unstubAllGlobals();
+  }
 });

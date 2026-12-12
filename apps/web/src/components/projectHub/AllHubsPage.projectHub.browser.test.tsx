@@ -318,3 +318,44 @@ it("keeps loaded lanes quiet during background refresh", async () => {
   await expect.element(screen.getByText("No active tasks")).toBeVisible();
   await act(() => refresh.resolve(success(hub)));
 });
+
+it("renders static cold-start placeholder rows without pulse animation and keeps cached questions visible during warm reloads", async () => {
+  using app = setup([lab]);
+  const cold = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  const warm = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  const remount = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  app.read
+    .mockReturnValueOnce(cold.promise)
+    .mockReturnValueOnce(warm.promise)
+    .mockReturnValueOnce(remount.promise);
+  {
+    await using screen = await render(app.ui);
+
+    const placeholder = screen.getByTestId("needs-you-cold-placeholder");
+    await expect.element(placeholder).toBeVisible();
+    expect(placeholder.element().getAttribute("aria-hidden")).toBe("true");
+    expect(placeholder.element().children).toHaveLength(2);
+    expect(placeholder.element().outerHTML).not.toMatch(
+      /animate-pulse|animate-skeleton|animate-spin/,
+    );
+
+    await act(() => cold.resolve(success({ ...hub, needs: [question] })));
+    await expect.element(screen.getByText("Ship the new search?")).toBeVisible();
+    expect(screen.getByTestId("needs-you-cold-placeholder").query()).toBeNull();
+
+    await act(() => app.home.refresh(lab));
+    expect(app.home.page(lab).kind).toBe("loading");
+    await expect.element(screen.getByText("Ship the new search?")).toBeVisible();
+    expect(screen.getByTestId("needs-you-cold-placeholder").query()).toBeNull();
+
+    await act(() => warm.resolve(success({ ...hub, needs: [question] })));
+  }
+
+  // Navigating away and returning hydrates the cached question immediately while reloading.
+  expect(app.home.page(lab).kind).toBe("idle");
+  await using returned = await render(app.ui);
+  expect(app.home.page(lab).kind).toBe("loading");
+  await expect.element(returned.getByText("Ship the new search?")).toBeVisible();
+  expect(returned.getByTestId("needs-you-cold-placeholder").query()).toBeNull();
+  await act(() => remount.resolve(success({ ...hub, needs: [question] })));
+});

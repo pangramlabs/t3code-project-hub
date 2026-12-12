@@ -376,6 +376,49 @@ function readWindow(home: HomeStore, entries: readonly HubEntry[], _version: num
   });
 }
 
+function ColdLoadingPlaceholder() {
+  return (
+    <View
+      testID="hub-home-cold-placeholder"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {[0, 1].map((index) => (
+        <View
+          key={index}
+          className="gap-2.5 border-border-subtle py-3"
+          style={{ borderTopWidth: StyleSheet.hairlineWidth }}
+        >
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="h-3 w-28 rounded bg-grouped-card" />
+            <View className="h-3 w-16 rounded bg-grouped-card" />
+          </View>
+          <View className="gap-1.5">
+            <View
+              className={
+                index === 0
+                  ? "h-4 w-3/4 rounded bg-grouped-card"
+                  : "h-4 w-2/3 rounded bg-grouped-card"
+              }
+            />
+            <View
+              className={
+                index === 0
+                  ? "h-3.5 w-11/12 rounded bg-grouped-card"
+                  : "h-3.5 w-5/6 rounded bg-grouped-card"
+              }
+            />
+          </View>
+          <View className="flex-row gap-2 pt-0.5">
+            <View className="h-7 w-20 rounded-full bg-grouped-card" />
+            <View className="h-7 w-16 rounded-full bg-grouped-card" />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function Triage({
   home,
   state,
@@ -410,11 +453,19 @@ function Triage({
     state.shell.kind !== "resolving" &&
     rows.every(({ page, hub }) => (page.kind === "ready" || page.kind === "loading") && hub);
   const emptyScope = !windowComplete ? "none" : windowPartial ? "window" : "all";
+  const hasColdLoadingHost = rows.some(
+    ({ page }) =>
+      (page.kind === "idle" || page.kind === "loading") && !("page" in page && page.page),
+  );
+  const hasLoadedNeeds = rows.some(({ hub }) =>
+    Boolean(hub && (hub.needs.length > 0 || hub.nextQ)),
+  );
   const lane = (kind: "needs" | "motion") => {
     const needs = kind === "needs";
     const empty =
       emptyScope !== "none" &&
       rows.every(({ hub }) => hub && !hub[kind].length && !(needs ? hub.nextQ : hub.nextT));
+    const showColdPlaceholder = needs && hasColdLoadingHost && !hasLoadedNeeds;
     const laneStyle = split
       ? split.alignedToHinge
         ? { width: (needs ? split.leadingWidth : split.trailingWidth) ?? undefined }
@@ -427,6 +478,7 @@ function Triage({
         <Text textRole="headline" className="py-2.5 font-t3-semibold">
           {needs ? gt`Needs you` : gt`In motion`}
         </Text>
+        {showColdPlaceholder ? <ColdLoadingPlaceholder /> : null}
         {empty ? (
           <Text textRole="footnote" className="pb-1 text-foreground-muted">
             {emptyScope === "all"

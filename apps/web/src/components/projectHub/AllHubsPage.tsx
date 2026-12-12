@@ -237,6 +237,10 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
         (state.kind === "ready" || state.kind === "loading") && hub && !hub.nextQ && !hub.nextT,
     );
   const emptyScope = !windowComplete ? "none" : entries.length <= windowSize ? "all" : "window";
+  const coldLoading = rows.some(
+    ({ state }) =>
+      (state.kind === "idle" || state.kind === "loading") && !("page" in state && state.page),
+  );
   const more: LaneProps["more"] = (row, lane) => {
     home.more(row.projectRef, lane);
     if (home.page(row.projectRef.environmentId).kind === "loading") setPaged(true);
@@ -321,6 +325,7 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
           <NeedsYouList
             rows={rows}
             emptyScope={emptyScope}
+            coldLoading={coldLoading}
             more={more}
             home={home}
             retain={retain}

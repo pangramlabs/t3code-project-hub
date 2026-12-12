@@ -311,6 +311,164 @@ it("clears the previous Hub page when advancing to the next Hub window while off
   expect(read.mock.calls.at(-1)?.[1].hubs).toEqual([{ projectId: ninth.projectId }]);
 });
 
+it("retains overlapping Hubs in loading or offline stale state during setProjects churn", async () => {
+  const { home, read, sessions } = setup();
+  const secondId = ProjectId.make("second");
+  const thirdId = ProjectId.make("third");
+  const secondRef = { environmentId: a, projectId: secondId };
+  const thirdRef = { environmentId: a, projectId: thirdId };
+  const twoHubsPage: ProjectHubHomePage = {
+    asOf,
+    hubs: [page.hubs[0]!, { projectId: secondId, needs: [], motion: [], nextQ: null, nextT: null }],
+  };
+  read.mockResolvedValueOnce(AsyncResult.success(twoHubsPage));
+  home.show([target, secondRef]);
+  await read.mock.results[0]?.value;
+  expect(home.page(a)).toEqual({ kind: "ready", page: twoHubsPage });
+
+  // Adding a Hub and reordering keeps both overlapping Hubs visible during reload.
+  const pendingAdd = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingAdd.promise);
+  home.show([secondRef, target, thirdRef]);
+  expect(home.page(a)).toMatchObject({
+    kind: "loading",
+    page: twoHubsPage,
+  });
+
+  // Removing one Hub filters the retained page down to only the still-present Hub.
+  const pendingRemove = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingRemove.promise);
+  home.show([target]);
+  expect(home.page(a)).toMatchObject({
+    kind: "loading",
+    page: { asOf, hubs: [page.hubs[0]!] },
+  });
+  pendingAdd.resolve(AsyncResult.success(twoHubsPage));
+  pendingRemove.resolve(AsyncResult.success(page));
+  await pendingRemove.promise;
+
+  // Offline overlapping setProjects keeps the retained Hubs in stale offline state.
+  sessions.get(a)!({ ...access, online: false });
+  home.show([target, thirdRef]);
+  expect(home.page(a)).toEqual({
+    kind: "stale",
+    reason: "offline",
+    page: { asOf, hubs: [page.hubs[0]!] },
+  });
+
+  // Disjoint setProjects while online starts cold with no retained page.
+  sessions.get(a)!(access);
+  const pendingReconnect = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingReconnect.promise);
+  home.show([thirdRef]);
+  expect(home.page(a).kind).toBe("loading");
+  expect(home.page(a)).not.toHaveProperty("page");
+  pendingReconnect.resolve(AsyncResult.success({ asOf, hubs: [] }));
+  await pendingReconnect.promise;
+});
+
+it("hydrates the epoch-scoped page cache across show([]) returns and clears on revocation, epoch change, or dispose", async () => {
+  let currentAccess: Parameters<Parameters<Bindings["watchAccess"]>[1]>[0] = access;
+  const sessions = new Map<EnvironmentId, Parameters<Bindings["watchAccess"]>[1]>();
+  const read = vi.fn<Bindings["read"]>().mockResolvedValue(AsyncResult.success(page));
+  const home = createProjectHubHome({
+    watchAccess(id, update) {
+      sessions.set(id, update);
+      update(currentAccess);
+      return () => sessions.delete(id);
+    },
+    watchSummaries: () => () => {},
+    read,
+    answer: vi.fn(),
+  });
+
+  home.show([target]);
+  await read.mock.results[0]?.value;
+  expect(home.page(a)).toEqual({ kind: "ready", page });
+
+  // Navigating away unmounts host while keeping epoch-scoped cache for fast return.
+  home.show([]);
+  expect(home.page(a).kind).toBe("idle");
+
+  const pendingReturn = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingReturn.promise);
+  home.show([target]);
+  expect(home.page(a)).toMatchObject({ kind: "loading", page });
+  pendingReturn.resolve(AsyncResult.success(page));
+  await pendingReturn.promise;
+
+  // Returning while offline within the same epoch surfaces stale cached content immediately.
+  home.show([]);
+  currentAccess = { ...access, online: false };
+  home.show([target]);
+  expect(home.page(a)).toEqual({ kind: "stale", reason: "offline", page });
+
+  // Epoch change on remount discards cached page immediately (zero cross-session leakage).
+  home.show([]);
+  currentAccess = { ...access, epoch: "next-epoch" };
+  const pendingNewEpoch = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingNewEpoch.promise);
+  home.show([target]);
+  expect(home.page(a).kind).toBe("loading");
+  expect(home.page(a)).not.toHaveProperty("page");
+  pendingNewEpoch.resolve(AsyncResult.success(page));
+  await pendingNewEpoch.promise;
+
+  // Revocation while mounted clears cache so a subsequent mount starts cold.
+  sessions.get(a)!({ kind: "revoked" });
+  expect(home.page(a).kind).toBe("idle");
+  home.show([]);
+  const pendingAfterRevoke = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingAfterRevoke.promise);
+  home.show([target]);
+  expect(home.page(a).kind).toBe("loading");
+  expect(home.page(a)).not.toHaveProperty("page");
+  pendingAfterRevoke.resolve(AsyncResult.success(page));
+  await pendingAfterRevoke.promise;
+
+  // Revocation upon remount clears cache even if revoked while unmounted.
+  home.show([]);
+  currentAccess = { kind: "revoked" };
+  home.show([target]);
+  expect(home.page(a).kind).toBe("idle");
+  home.show([]);
+  currentAccess = { ...access, epoch: "next-epoch" };
+  const pendingAfterUnmountRevoke = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingAfterUnmountRevoke.promise);
+  home.show([target]);
+  expect(home.page(a).kind).toBe("loading");
+  expect(home.page(a)).not.toHaveProperty("page");
+  pendingAfterUnmountRevoke.resolve(AsyncResult.success(page));
+  await pendingAfterUnmountRevoke.promise;
+
+  // dispose() clears cached pages as well.
+  home.dispose();
+  const pendingAfterDispose = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pendingAfterDispose.promise);
+  home.show([target]);
+  expect(home.page(a).kind).toBe("loading");
+  expect(home.page(a)).not.toHaveProperty("page");
+  pendingAfterDispose.resolve(AsyncResult.success(page));
+  await pendingAfterDispose.promise;
+});
+
+it("retains a legitimately empty loaded page across show([]) returns within the same epoch", async () => {
+  const { home, read } = setup();
+  const emptyPage: ProjectHubHomePage = { asOf, hubs: [] };
+  read.mockResolvedValueOnce(AsyncResult.success(emptyPage));
+  home.show([target]);
+  await read.mock.results[0]?.value;
+  expect(home.page(a)).toEqual({ kind: "ready", page: emptyPage });
+
+  home.show([]);
+  const pending = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pending.promise);
+  home.show([target]);
+  expect(home.page(a)).toMatchObject({ kind: "loading", page: emptyPage });
+  pending.resolve(AsyncResult.success(emptyPage));
+  await pending.promise;
+});
+
 it("formats Markdown home previews into clean plain text without mangling identifiers", () => {
   const raw = [
     "Completed `#7 (Audit PRs #3684/#3685)` — pinned as **`pangram41-rollout-runbook`**.",

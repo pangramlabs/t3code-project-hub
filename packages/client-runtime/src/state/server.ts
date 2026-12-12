@@ -2011,7 +2011,7 @@ export function createServerEnvironmentAtoms<R, E>(
           { reportFailure: false },
         ),
     });
-    get.addFinalizer(() => home.show([]));
+    get.addFinalizer(() => home.dispose());
     return home;
   });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {

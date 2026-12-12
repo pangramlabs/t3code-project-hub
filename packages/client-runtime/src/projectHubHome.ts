@@ -116,11 +116,36 @@ function replaceLane(page: Page, reply: Page, projectId: ProjectId, lane: Lane):
   };
 }
 
+function retainPageForProjects(
+  prevPage: Page | undefined,
+  prevRequestedProjects: ReadonlySet<ProjectId>,
+  nextProjects: readonly ProjectId[],
+): Page | undefined {
+  if (!prevPage) return undefined;
+  const nextSet = new Set(nextProjects);
+  let overlaps = false;
+  for (const projectId of nextSet) {
+    if (prevRequestedProjects.has(projectId)) {
+      overlaps = true;
+      break;
+    }
+  }
+  if (!overlaps) return undefined;
+  return {
+    ...prevPage,
+    hubs: prevPage.hubs.filter((h) => nextSet.has(h.projectId)),
+  };
+}
+
 export function createProjectHubHome(bindings: Bindings) {
   const hosts = new Map<EnvironmentId, ReturnType<typeof mount>>();
   const answerStores = new Map<
     EnvironmentId,
     { epoch: string | undefined; entries: Map<string, AnswerState> }
+  >();
+  const pageCache = new Map<
+    EnvironmentId,
+    { epoch: string; requestedProjects: ReadonlySet<ProjectId>; page: Page }
   >();
   function answersFor(id: EnvironmentId) {
     let store = answerStores.get(id);
@@ -157,6 +182,7 @@ export function createProjectHubHome(bindings: Bindings) {
     const answers = answerStore.entries;
     let access: Grant | undefined;
     let state: PageState = idle;
+    let loadedProjects = new Set<ProjectId>();
     let depth: "head" | "more" = "head";
     let stopSummaries: (() => void) | undefined;
     let trailing: ReturnType<typeof setTimeout> | "afterRead" | "afterSend" | undefined;
@@ -171,14 +197,16 @@ export function createProjectHubHome(bindings: Bindings) {
       trailing = undefined;
       queue.delete(id);
     }
-    function reset(clearAnswers = true) {
+    function reset(clearSession = true) {
       cancel();
       stopSummaries?.();
       stopSummaries = undefined;
       access = undefined;
-      if (clearAnswers) {
+      loadedProjects = new Set();
+      if (clearSession) {
         answers.clear();
         answerStore.epoch = undefined;
+        pageCache.delete(id);
       }
       update(idle);
     }
@@ -196,11 +224,12 @@ export function createProjectHubHome(bindings: Bindings) {
         trailing = "afterSend";
         return;
       }
+      const epoch = access.epoch;
       depth = lane ? "more" : "head";
       const previous = page();
       const loading: PageState = {
         kind: "loading",
-        requestKey: JSON.stringify([id, access.epoch, input]),
+        requestKey: JSON.stringify([id, epoch, input]),
         ...(previous && { page: previous }),
       };
       update(loading);
@@ -218,12 +247,21 @@ export function createProjectHubHome(bindings: Bindings) {
         if (!lane) {
           for (const [k, v] of answers) if (v.kind === "acknowledged") answers.delete(k);
         }
+        const nextPage =
+          lane && previous
+            ? replaceLane(previous, result.value, input.hubs[0]!.projectId, lane)
+            : result.value;
+        if (!lane) {
+          loadedProjects = new Set(input.hubs.map((h) => h.projectId));
+        }
+        pageCache.set(id, {
+          epoch,
+          requestedProjects: new Set(loadedProjects),
+          page: nextPage,
+        });
         update({
           kind: "ready",
-          page:
-            lane && previous
-              ? replaceLane(previous, result.value, input.hubs[0]!.projectId, lane)
-              : result.value,
+          page: nextPage,
         });
         if (invalidated) invalidate();
       });
@@ -250,17 +288,41 @@ export function createProjectHubHome(bindings: Bindings) {
         return stale("offline");
       }
       if (answerStore.epoch !== undefined && answerStore.epoch !== next.epoch) reset(true);
+      const cached = pageCache.get(id);
+      if (cached && cached.epoch !== next.epoch) pageCache.delete(id);
       answerStore.epoch = next.epoch;
       const reconnect = !access?.online;
       if (!next.operate) answers.clear();
       access = next;
+      let hydrated = false;
+      if (!page()) {
+        const entry = pageCache.get(id);
+        if (entry && entry.epoch === next.epoch) {
+          const retained = retainPageForProjects(entry.page, entry.requestedProjects, projects);
+          if (retained) {
+            loadedProjects = new Set(
+              projects.filter((projectId) => entry.requestedProjects.has(projectId)),
+            );
+            state = {
+              kind: "stale",
+              page: retained,
+              reason: next.online ? "changed" : "offline",
+            };
+            hydrated = true;
+          }
+        }
+      }
       if (!next.online) {
         cancel();
         stale("offline");
       } else if (reconnect) {
         stopSummaries ??= bindings.watchSummaries(id, invalidate);
         if (depth === "more" && page()) stale("changed");
-        else load();
+        else {
+          const prev = state;
+          load();
+          if (hydrated && state === prev) changed();
+        }
       } else if (trailing === "afterSend" && !sendingAnswer()) load();
       else changed();
     });
@@ -342,16 +404,22 @@ export function createProjectHubHome(bindings: Bindings) {
     return {
       setProjects(next: ProjectId[]) {
         if (JSON.stringify(next) === JSON.stringify(projects)) return;
+        const retained = retainPageForProjects(page(), loadedProjects, next);
+        loadedProjects = retained
+          ? new Set(next.filter((projectId) => loadedProjects.has(projectId)))
+          : new Set();
         projects = next;
         depth = "head";
         cancel();
         if (!access?.online) {
-          update(access ? { kind: "failed", reason: "offline" } : idle);
+          if (retained) update({ kind: "stale", page: retained, reason: "offline" });
+          else update(access ? { kind: "failed", reason: "offline" } : idle);
           return;
         }
-        state = idle;
+        state = retained ? { kind: "stale", page: retained, reason: "changed" } : idle;
+        const prev = state;
         load();
-        if (state === idle) changed();
+        if (state === prev) changed();
       },
       answers,
       state: () => state,
@@ -413,6 +481,11 @@ export function createProjectHubHome(bindings: Bindings) {
     discardAfterReview(target: Target) {
       const answers = answerStores.get(target.environmentId)?.entries;
       if (answers?.get(key(target))?.kind !== "sending" && answers?.delete(key(target))) changed();
+    },
+    dispose() {
+      show([]);
+      pageCache.clear();
+      answerStores.clear();
     },
   };
 }

@@ -22,21 +22,62 @@ export interface LaneProps {
   more: (row: HomeRow, lane: "needs" | "motion") => void;
 }
 
+function NeedsYouPlaceholder() {
+  return (
+    <div aria-hidden="true" data-testid="needs-you-cold-placeholder" className="divide-y">
+      {[0, 1].map((index) => (
+        <div key={index} className="flex flex-col gap-2 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="h-3 w-28 rounded bg-muted-foreground/15" />
+            <div className="h-3 w-16 rounded bg-muted-foreground/10" />
+          </div>
+          <div className="space-y-1.5">
+            <div
+              className={
+                index === 0
+                  ? "h-4 w-3/4 rounded bg-muted-foreground/15"
+                  : "h-4 w-2/3 rounded bg-muted-foreground/15"
+              }
+            />
+            <div
+              className={
+                index === 0
+                  ? "h-3.5 w-11/12 rounded bg-muted-foreground/10"
+                  : "h-3.5 w-5/6 rounded bg-muted-foreground/10"
+              }
+            />
+          </div>
+          <div className="flex gap-1.5 pt-0.5">
+            <div className="h-7 w-20 rounded-md bg-muted-foreground/10" />
+            <div className="h-7 w-16 rounded-md bg-muted-foreground/10" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function NeedsYouList({
   rows,
   home,
   emptyScope,
+  coldLoading = false,
   more,
   retain,
 }: LaneProps & {
   home: HubHome;
+  coldLoading?: boolean;
   retain: (row: HomeRow, question: ProjectHubHomeQuestion) => void;
 }) {
+  const hasQuestions = rows.some((row) =>
+    Boolean(row.hub?.needs.length || row.hub?.nextQ || row.retained.length),
+  );
   return (
     <section className="min-w-0">
       <h2 className="border-b pb-2 text-base font-semibold">
         <T>Needs you</T>
       </h2>
+      {coldLoading && !hasQuestions ? <NeedsYouPlaceholder /> : null}
       <div className="divide-y">
         {rows.map((row) => {
           const questions = [...(row.hub?.needs ?? []), ...row.retained];
