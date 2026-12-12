@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { newHubTrackedFolders } from "@t3tools/client-runtime/project-hub-new-hub";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   computeNextAttentionTransitionMs,
@@ -23,6 +24,7 @@ import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { ProjectRepositoriesSection } from "../../features/settings/ProjectRepositoriesSection";
 import {
   buildModelOptions,
   groupByProvider,
@@ -326,7 +328,7 @@ export function ProjectHubSettingsSheet(props: {
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const { snapshot, environmentId, projectId } = props;
+  const { snapshot, environmentId, projectId, project } = props;
   const config = snapshot.config;
   const serverGoal = config?.goal ?? "";
   const serverAttention: ProjectHubAttentionPolicy = config?.attentionPolicy ?? {
@@ -869,6 +871,35 @@ export function ProjectHubSettingsSheet(props: {
               )}
             </View>
           </View>
+
+          {project && !project.isScratch ? (
+            <ProjectRepositoriesSection
+              key={`${environmentId}:${projectId}`}
+              member={project}
+              title={gt`Repositories`}
+              onAddFolder={(add) =>
+                Dialog.prompt({
+                  title: gt`Add another folder`,
+                  message: gt`Enter an absolute path for each additional folder.`,
+                  placeholder: gt`Folder path`,
+                  initialValue: "",
+                  confirmText: gt`Add`,
+                  onConfirm: (path) => {
+                    const folders = newHubTrackedFolders(
+                      project.workspaceRoot,
+                      [path],
+                      serverConfig?.environment.platform.os ?? "linux",
+                    );
+                    if (!folders) {
+                      Dialog.alert(gt`Enter an absolute path for each additional folder.`);
+                    } else if (folders[0]) {
+                      add(folders[0]);
+                    }
+                  },
+                })
+              }
+            />
+          ) : null}
 
           <View className="gap-2">
             <View className="flex-row items-center justify-between gap-2 px-2">

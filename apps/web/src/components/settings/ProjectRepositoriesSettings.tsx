@@ -72,7 +72,15 @@ export function ProjectRepositoriesSettings({
   );
 }
 
-function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember }) {
+export function CheckoutRepositories({
+  member,
+  Row = SettingsRow,
+  rootTitle,
+}: {
+  member: Omit<SidebarProjectGroupMember, "physicalProjectKey">;
+  Row?: typeof SettingsRow;
+  rootTitle?: string;
+}) {
   const environmentId = member.environmentId;
   const { environments } = useEnvironments();
   const environment = environments.find((entry) => entry.environmentId === environmentId);
@@ -144,8 +152,8 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
 
   return (
     <>
-      <SettingsRow
-        title={member.environmentLabel ?? gt`Environment`}
+      <Row
+        title={rootTitle ?? member.environmentLabel ?? gt`Environment`}
         description={member.workspaceRoot}
         control={
           <Button
@@ -168,7 +176,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
         </p>
       ) : (
         folders.map((folder) => (
-          <SettingsRow
+          <Row
             key={folder.path}
             className="py-2"
             title={
@@ -204,7 +212,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
         ))
       )}
       {suggested.map((folder) => (
-        <SettingsRow
+        <Row
           key={folder.path}
           className="py-2"
           title={

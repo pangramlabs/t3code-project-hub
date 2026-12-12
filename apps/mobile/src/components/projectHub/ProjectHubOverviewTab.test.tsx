@@ -83,6 +83,9 @@ vi.mock("../ProjectFavicon", () => ({
     </span>
   ),
 }));
+vi.mock("../../features/settings/ProjectRepositoriesSection", () => ({
+  ProjectRepositoriesSection: () => null,
+}));
 vi.mock("../ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../StatusPill", () => ({
   StatusPill: ({ label }: { label: string }) => <span>{label}</span>,

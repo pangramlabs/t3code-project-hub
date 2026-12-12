@@ -66,6 +66,9 @@ vi.mock("react-native", () => {
   return { Platform: { OS: "ios" }, Pressable, ScrollView, Text: View, View };
 });
 
+vi.mock("../../features/settings/ProjectRepositoriesSection", () => ({
+  ProjectRepositoriesSection: () => null,
+}));
 vi.mock("../ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../StatusPill", () => ({
   StatusPill: ({ label }: { label: string }) => <span>{label}</span>,

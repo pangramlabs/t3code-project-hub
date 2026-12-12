@@ -39,6 +39,7 @@ const FOLDER_STATE_LABELS: Record<WorkspaceFolderState, string | Msg> = {
 export function ProjectRepositoriesSection(props: {
   readonly member: EnvironmentProject;
   readonly title: string;
+  readonly onAddFolder?: (add: (folder: ProjectTrackedFolder) => void) => void;
 }) {
   const { member } = props;
   const gt = useGT();
@@ -123,7 +124,7 @@ export function ProjectRepositoriesSection(props: {
     void save({ track: folder });
   };
 
-  if (folders.length === 0 && suggested.length === 0) {
+  if (!props.onAddFolder && folders.length === 0 && suggested.length === 0) {
     return (
       <SettingsSection
         title={props.title}
@@ -136,6 +137,13 @@ export function ProjectRepositoriesSection(props: {
 
   return (
     <SettingsSection title={props.title}>
+      {props.onAddFolder ? (
+        <ListRowLayout
+          icon="folder"
+          label={gt`Project folder`}
+          description={member.workspaceRoot}
+        />
+      ) : null}
       {folders.map((folder) => (
         <ListRowLayout
           key={folder.path}
@@ -182,6 +190,14 @@ export function ProjectRepositoriesSection(props: {
           onPress={() => add(folder)}
         />
       ))}
+      {props.onAddFolder ? (
+        <ListActionRow
+          icon="plus"
+          label={gt`Add another folder`}
+          disabled={!canEdit || isBusy || added.length >= PROJECT_TRACKED_FOLDERS_MAX}
+          onPress={() => props.onAddFolder?.(add)}
+        />
+      ) : null}
     </SettingsSection>
   );
 }

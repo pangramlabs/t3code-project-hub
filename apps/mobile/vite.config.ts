@@ -72,6 +72,7 @@ const reactTests = [
   "src/components/projectHub/ProjectHubMemoryTab.test.tsx",
   "src/components/projectHub/ProjectHubOverviewTab.test.tsx",
   "src/components/projectHub/ProjectHubOverviewTab.projectHub.test.tsx",
+  "src/components/projectHub/ProjectHubSettingsSheet.repositories.projectHub.test.tsx",
   "src/components/projectHub/ProjectHubThreadsTab.test.tsx",
   "src/components/projectHub/ProjectHubWorkspace.test.tsx",
   "src/features/project-hub/ProjectHubRouteScreen.test.tsx",

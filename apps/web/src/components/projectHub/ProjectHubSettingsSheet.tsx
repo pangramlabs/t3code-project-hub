@@ -17,6 +17,7 @@ import {
   type ProjectHubSnapshot,
   type ProjectHubWorkerModelPreferences,
   type ProjectId,
+  type ScopedProjectRef,
 } from "@t3tools/contracts";
 import {
   createModelSelection,
@@ -26,7 +27,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { msg, type Msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, BellOffIcon, PowerIcon, RotateCcwIcon, XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -34,13 +35,14 @@ import {
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
 } from "../../providerInstances";
-import { useServerConfigs } from "../../state/entities";
+import { useProject, useServerConfigs } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
+import { CheckoutRepositories } from "../settings/ProjectRepositoriesSettings";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import {
   AlertDialog,
@@ -121,6 +123,44 @@ function parseBoundedReviewRounds(raw: string): number | null {
     return null;
   }
   return parsed;
+}
+
+function RepositoryRow({
+  title,
+  description,
+  control,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  control?: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-2">
+      <div className="min-w-0 space-y-1">
+        <div className="text-sm font-medium">{title}</div>
+        <div className="text-xs wrap-anywhere text-muted-foreground">{description}</div>
+      </div>
+      {control}
+    </div>
+  );
+}
+
+function HubRepositories({ environmentId, projectId }: ScopedProjectRef) {
+  const gt = useGT();
+  const project = useProject({ environmentId, projectId });
+  if (!project || project.isScratch) return null;
+  return (
+    <section aria-label={gt`Repositories`} data-overview-section="repositories" className="py-4">
+      <h3 className="text-sm font-semibold text-foreground">{gt`Repositories`}</h3>
+      <div className="divide-y divide-border/60">
+        <CheckoutRepositories
+          member={{ ...project, environmentLabel: null }}
+          rootTitle={gt`Project folder`}
+          Row={RepositoryRow}
+        />
+      </div>
+    </section>
+  );
 }
 
 export function ProjectHubSettingsSheet({
@@ -796,6 +836,12 @@ export function ProjectHubSettingsSheet({
                   </div>
                 ) : null}
               </section>
+
+              <HubRepositories
+                key={`${environmentId}:${projectId}`}
+                environmentId={environmentId}
+                projectId={projectId}
+              />
 
               <section
                 aria-label={gt`Politeness & Quiet Hours`}
