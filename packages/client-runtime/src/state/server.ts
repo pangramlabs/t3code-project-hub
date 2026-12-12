@@ -2013,7 +2013,7 @@ export function createServerEnvironmentAtoms<R, E>(
     });
     get.addFinalizer(() => home.dispose());
     return home;
-  });
+  }).pipe(Atom.keepAlive);
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));

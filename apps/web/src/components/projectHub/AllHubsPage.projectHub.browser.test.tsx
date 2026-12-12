@@ -157,7 +157,8 @@ it("withholds the empty state until every host resolves, retries failed reads an
   const pending = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
   app.read.mockReturnValueOnce(pending.promise);
   await using screen = await render(app.ui);
-  await expect.element(screen.getByText(/Checking for updates…/)).toBeVisible();
+  await expect.element(screen.getByTestId("needs-you-cold-placeholder")).toBeVisible();
+  expect(screen.getByText(/Checking for updates…/).element().className).toContain("sr-only");
   expect(screen.getByText("No open questions").query()).toBeNull();
   await act(() => pending.resolve(AsyncResult.failure(Cause.fail(new Error("offline")))));
   await expect.element(screen.getByText(/Could not load updates./)).toBeVisible();

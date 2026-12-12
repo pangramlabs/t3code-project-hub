@@ -376,16 +376,19 @@ function readWindow(home: HomeStore, entries: readonly HubEntry[], _version: num
   });
 }
 
-function ColdLoadingPlaceholder() {
+function ColdLoadingPlaceholder({ label }: { label: string }) {
   return (
     <View
       testID="hub-home-cold-placeholder"
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel={label}
     >
       {[0, 1].map((index) => (
         <View
           key={index}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
           className="gap-2.5 border-border-subtle py-3"
           style={{ borderTopWidth: StyleSheet.hairlineWidth }}
         >
@@ -453,10 +456,7 @@ function Triage({
     state.shell.kind !== "resolving" &&
     rows.every(({ page, hub }) => (page.kind === "ready" || page.kind === "loading") && hub);
   const emptyScope = !windowComplete ? "none" : windowPartial ? "window" : "all";
-  const hasColdLoadingHost = rows.some(
-    ({ page }) =>
-      (page.kind === "idle" || page.kind === "loading") && !("page" in page && page.page),
-  );
+  const hasColdLoadingHost = rows.some(({ page }) => page.kind === "loading" && !page.page);
   const hasLoadedNeeds = rows.some(({ hub }) =>
     Boolean(hub && (hub.needs.length > 0 || hub.nextQ)),
   );
@@ -478,7 +478,7 @@ function Triage({
         <Text textRole="headline" className="py-2.5 font-t3-semibold">
           {needs ? gt`Needs you` : gt`In motion`}
         </Text>
-        {showColdPlaceholder ? <ColdLoadingPlaceholder /> : null}
+        {showColdPlaceholder ? <ColdLoadingPlaceholder label={gt`Loading…`} /> : null}
         {empty ? (
           <Text textRole="footnote" className="pb-1 text-foreground-muted">
             {emptyScope === "all"
@@ -618,9 +618,10 @@ function Triage({
       ))}
       {rows.map(({ entry, hub, page }) => {
         const { environmentId, projectId } = entry.projectRef;
-        if ((page.kind === "ready" || page.kind === "loading") && hub) return null;
+        if (page.kind === "loading") return null;
+        if (page.kind === "ready" && hub) return null;
         if (
-          (page.kind === "loading" || page.kind === "failed" || page.kind === "stale") &&
+          (page.kind === "failed" || page.kind === "stale") &&
           rows.find((row) => row.page === page)?.entry !== entry
         )
           return null;
@@ -642,11 +643,9 @@ function Triage({
               </Text>
               {!fallback ? (
                 <Text textRole="caption" className="text-foreground-muted">
-                  {page.kind === "loading"
-                    ? gt`Loading…`
-                    : page.kind === "stale"
-                      ? gt`This list may be out of date.`
-                      : gt`Could not load Hub activity.`}
+                  {page.kind === "stale"
+                    ? gt`This list may be out of date.`
+                    : gt`Could not load Hub activity.`}
                 </Text>
               ) : null}
             </View>
@@ -656,9 +655,9 @@ function Triage({
                 label={gt`Open in Hub`}
                 onPress={() => state.open(environmentId, projectId)}
               />
-            ) : page.kind !== "loading" ? (
+            ) : (
               <HomeAction label={gt`Retry`} onPress={() => home.refresh(environmentId)} />
-            ) : null}
+            )}
           </View>
         );
       })}

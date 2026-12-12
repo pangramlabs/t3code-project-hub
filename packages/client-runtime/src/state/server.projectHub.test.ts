@@ -430,6 +430,82 @@ describe("projectHubLive capability transitions", () => {
   );
 
   it.effect(
+    "keeps projectHubHome alive across unmount and remount so cached pages hydrate immediately",
+    () =>
+      Effect.gen(function* () {
+        const environmentId = TARGET.environmentId;
+        const projectId = ProjectId.make("proj-home-keepalive");
+        const config = {
+          ...CONFIG,
+          environment: {
+            ...CONFIG.environment,
+            capabilities: { repositoryIdentity: false, projectHub: true, projectHubHomeV1: true },
+          },
+        };
+        const page = {
+          asOf: "2026-01-01T00:00:00.000Z",
+          hubs: [{ projectId, needs: [], motion: [], nextQ: null, nextT: null }],
+        };
+        let call = 0;
+        const secondRead = yield* Deferred.make<typeof page>();
+        const read = vi.fn(() => {
+          call += 1;
+          return call === 1 ? Effect.succeed(page) : Deferred.await(secondRead);
+        });
+        const rpc = session({
+          [WS_METHODS.subscribeServerConfig]: () => Stream.never,
+          [WS_METHODS.projectHubHomePage]: read,
+          [WS_METHODS.projectHubSummariesSubscribe]: () => Stream.never,
+        } as unknown as WsRpcProtocolClient);
+        const { atoms, registry, runtime } = yield* makeProjectHubAtomHarness(
+          { ...rpc, initialConfig: Effect.succeed(config) },
+          config,
+        );
+        const sessionAtom = createEnvironmentSessionAtoms(runtime).sessionStateAtom(environmentId);
+        yield* AtomRegistry.mount(registry, sessionAtom);
+        registry.ensureNode(sessionAtom).setInitialValue(
+          AsyncResult.success({
+            authenticated: true,
+            auth: {
+              policy: "remote-reachable",
+              bootstrapMethods: [],
+              sessionMethods: [],
+              sessionCookieName: "test",
+            },
+            scopes: ["orchestration:read"],
+          }),
+        );
+        const drain = Effect.callback<void>((resume) => {
+          registry.schedulerAsync.makeDispatcher().scheduleTask(() => resume(Effect.void), 0);
+        });
+        const unmount = registry.mount(atoms.projectHubHome);
+        const firstHome = registry.get(atoms.projectHubHome);
+        const ready = yield* Queue.unbounded<void>();
+        firstHome.subscribe(() => {
+          if (firstHome.page(environmentId).kind === "ready") Queue.offerUnsafe(ready, undefined);
+        });
+        const ref = { environmentId, projectId };
+        firstHome.show([ref]);
+        yield* Queue.take(ready);
+
+        // Simulate leaving All Hubs: show([]) + last subscriber unmounts + scheduler drains.
+        firstHome.show([]);
+        unmount();
+        yield* drain;
+
+        // Returning to All Hubs reuses the keepAlive atom and hydrates the cached page immediately.
+        const remount = registry.mount(atoms.projectHubHome);
+        const secondHome = registry.get(atoms.projectHubHome);
+        expect(secondHome).toBe(firstHome);
+        secondHome.show([ref]);
+        expect(secondHome.page(environmentId)).toMatchObject({ kind: "loading", page });
+        yield* Deferred.succeed(secondRead, page);
+        yield* Queue.take(ready);
+        remount();
+      }),
+  );
+
+  it.effect(
     "recovers projectHubLive atom across unsupported -> supported upgrades without caching a failure",
     () =>
       Effect.scoped(

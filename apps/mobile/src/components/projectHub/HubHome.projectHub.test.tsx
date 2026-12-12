@@ -89,18 +89,24 @@ vi.mock("react-native", () => ({
     style,
     testID,
     accessibilityElementsHidden,
+    accessibilityLabel,
+    accessibilityRole,
     className,
   }: {
     children?: ReactNode;
     style?: React.CSSProperties;
     testID?: string;
     accessibilityElementsHidden?: boolean;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
     className?: string;
   }) => (
     <div
       style={style}
       data-direction={style?.flexDirection}
       data-testid={testID}
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
       aria-hidden={accessibilityElementsHidden || undefined}
       className={className}
     >
@@ -641,10 +647,14 @@ it("renders static cold-start placeholder rows without animation and renders cac
       );
     });
     expect(home.page(env).kind).toBe("loading");
+    expect(container.textContent).not.toContain("Loading…");
     const placeholder = container.querySelector('[data-testid="hub-home-cold-placeholder"]');
     expect(placeholder).not.toBeNull();
-    expect(placeholder?.getAttribute("aria-hidden")).toBe("true");
+    expect(placeholder?.getAttribute("aria-label")).toBe("Loading…");
+    expect(placeholder?.getAttribute("role")).toBe("progressbar");
     expect(placeholder?.children).toHaveLength(2);
+    expect(placeholder?.children[0]?.getAttribute("aria-hidden")).toBe("true");
+    expect(placeholder?.children[1]?.getAttribute("aria-hidden")).toBe("true");
     expect(placeholder?.innerHTML).not.toMatch(/animate-pulse|animate-skeleton|animate-spin/);
 
     const question = {

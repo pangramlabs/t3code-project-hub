@@ -237,10 +237,8 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
         (state.kind === "ready" || state.kind === "loading") && hub && !hub.nextQ && !hub.nextT,
     );
   const emptyScope = !windowComplete ? "none" : entries.length <= windowSize ? "all" : "window";
-  const coldLoading = rows.some(
-    ({ state }) =>
-      (state.kind === "idle" || state.kind === "loading") && !("page" in state && state.page),
-  );
+  const coldLoading = rows.some(({ state }) => state.kind === "loading" && !state.page);
+  const loadingWithoutHub = rows.some(({ state, hub }) => state.kind === "loading" && !hub);
   const more: LaneProps["more"] = (row, lane) => {
     home.more(row.projectRef, lane);
     if (home.page(row.projectRef.environmentId).kind === "loading") setPaged(true);
@@ -279,7 +277,8 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
           </p>
         ))}
         {rows.map(({ key, name, projectRef, state, hub }) => {
-          if ((state.kind === "ready" || state.kind === "loading") && hub) return null;
+          if (state.kind === "loading") return null;
+          if (state.kind === "ready" && hub) return null;
           const { environmentId } = projectRef;
           const fallback = state.kind === "ready" || state.kind === "idle";
           return (
@@ -295,8 +294,6 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
                 >
                   <T>Open in Hub</T>
                 </Link>
-              ) : state.kind === "loading" ? (
-                <T>Checking for updates…</T>
               ) : (
                 <>
                   {state.kind === "stale" ? (
@@ -358,6 +355,11 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
           </Button>
         ) : null}
       </div>
+      {loadingWithoutHub ? (
+        <p role="status" className="sr-only">
+          <T>Checking for updates…</T>
+        </p>
+      ) : null}
     </div>
   );
 }
