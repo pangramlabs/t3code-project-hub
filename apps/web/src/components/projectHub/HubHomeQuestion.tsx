@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { ArrowUpRightIcon } from "lucide-react";
+import { ArrowUpRightIcon, MessageSquareIcon } from "lucide-react";
 import { useRef, useState, useSyncExternalStore } from "react";
 
 import { Badge } from "../ui/badge";
@@ -99,7 +99,7 @@ export function HubHomeQuestion({
           ))}
           <Button
             size="sm-multiline"
-            variant="outline"
+            variant={other ? "default" : "outline"}
             aria-expanded={other}
             disabled={!canAnswer}
             onClick={() => {
@@ -108,6 +108,7 @@ export function HubHomeQuestion({
               home.edit(target, "");
             }}
           >
+            <MessageSquareIcon />
             <T context="free-form answer option for Coordinator question">Other…</T>
           </Button>
         </div>

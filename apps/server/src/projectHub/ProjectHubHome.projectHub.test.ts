@@ -19,11 +19,12 @@ import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import { ProjectHubService, layerDisabled } from "./ProjectHubService.ts";
 
 const isPage = Schema.is(ProjectHubHomePage);
+const encodeInput = Schema.encodeSync(ProjectHubHomeInput);
 const projectId = ProjectId.make("home");
 const input = { hubs: [{ projectId }] };
 const createdAt = "2025-01-01T00:00:00.000Z";
 const options = [
-  { id: "yes", label: "Yes" },
+  { id: "yes", label: "Yes", recommended: true },
   { id: "no", label: "No" },
 ];
 const layer = Layer.unwrap(
@@ -66,6 +67,38 @@ it("requires read scope and rejects hops, repeated refs and invalid or oversized
     expect(() => decode(bad), JSON.stringify(bad)).toThrow();
   }
 });
+
+it("a .40 server strips the inline opt-in from a new client's encoded request", () => {
+  const { environmentId, hubs } = ProjectHubHomeInput.to.fields;
+  const legacy = ProjectHubHomeInput.from.pipe(
+    Schema.decodeTo(Schema.Struct({ environmentId, hubs })),
+  );
+  const request = { ...input, inlineTruncated: true };
+  const wire = encodeInput(request);
+  expect(wire).toEqual(request);
+  expect(Schema.decodeUnknownSync(legacy)(wire)).toEqual(input);
+});
+
+it.effect("allows inline choices on long previews only for clients that opt in", () =>
+  Effect.gen(function* () {
+    const { hub, add } = yield* setup;
+    yield* add("long", "read", "x".repeat(1200));
+    for (const request of [input, { ...input, inlineTruncated: false }]) {
+      const page = yield* hub.homePage(request);
+      expect(page.hubs[0]?.needs[0]).toMatchObject({
+        truncated: true,
+        action: { kind: "openHub" },
+      });
+    }
+    const page = yield* hub.homePage({ ...input, inlineTruncated: true });
+    expect(isPage(page)).toBe(true);
+    expect(page.hubs[0]?.needs[0]).toMatchObject({
+      truncated: true,
+      bodyPreview: "x".repeat(382),
+      action: { kind: "inline", options },
+    });
+  }).pipe(Effect.provide(layer)),
+);
 
 it.effect("the disabled service returns no data", () =>
   Effect.gen(function* () {
@@ -144,14 +177,14 @@ it.effect("seeks long sparse histories, stopping at the first unconsumed lookahe
 );
 
 it.effect(
-  "keeps incomplete text, oversized choices and maintainer actions out of inline answers",
+  "keeps NUL text, oversized choices and maintainer actions out of inline answers even with opt-in",
   () =>
     Effect.gen(function* () {
       const { hub, add } = yield* setup;
-      yield* add("3", "read", '🔥"\\'.repeat(10000));
+      yield* add("3", "read", '🔥"\\'.repeat(10000) + "\0");
       yield* add("2", "pending", "", [{ id: "a", label: "x".repeat(100000) }, options[1]]);
       yield* add("1", "read", "", [{ id: "approve_maintainer_review", label: "Yes" }, options[1]]);
-      const page = yield* hub.homePage(input);
+      const page = yield* hub.homePage({ ...input, inlineTruncated: true });
       expect(isPage(page)).toBe(true);
       const needs = page.hubs[0]!.needs;
       expect(needs.map((q) => q.action.kind)).toEqual(["openHub", "openHub", "openHub"]);
@@ -185,5 +218,8 @@ it.effect("defers an entire large inline question and retains both active task s
     });
     expect(second.hubs[0]?.needs[0]?.id).toBe("a");
     expect(second.hubs[0]?.motion.map((t) => t.seq)).toEqual([5]);
+    yield* add("c", "read", "x".repeat(1200), choices);
+    const oversized = yield* hub.homePage({ ...input, inlineTruncated: true });
+    expect(oversized.hubs[0]?.needs[0]).toMatchObject({ id: "c", action: { kind: "openHub" } });
   }).pipe(Effect.provide(layer)),
 );

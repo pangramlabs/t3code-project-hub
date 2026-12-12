@@ -17,17 +17,25 @@ vi.mock("react-native", () => ({
   View: "div",
   Pressable: ({
     children,
+    accessibilityLabel,
     disabled,
     onPress,
   }: {
     children: ReactNode;
+    accessibilityLabel?: string;
     disabled: boolean;
     onPress: () => void;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {children}
     </button>
   ),
+}));
+vi.mock("expo-glass-effect", () => ({ GlassView: "div" }));
+vi.mock("uniwind", () => ({ withUniwind: () => "div" }));
+vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
+vi.mock("../ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
 }));
 vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../ui/AppText", () => ({
@@ -48,15 +56,15 @@ const projectRef = {
 const question: ProjectHubHomeQuestion = {
   id: "question",
   title: "Ship?",
-  bodyPreview: "",
+  bodyPreview: "Checks passed and",
   createdAt: "2026-01-01T00:00:00.000Z",
-  truncated: false,
+  truncated: true,
   answerRevision: 7,
   level: "urgent",
   action: {
     kind: "inline",
     options: [
-      { id: "yes", label: "Yes" },
+      { id: "yes", label: "Yes", recommended: true },
       { id: "no", label: "No" },
     ],
   },
@@ -131,8 +139,16 @@ async function setup(code: "conflict" | "invalid_request", operate = true) {
   };
 }
 
-it("guards one-tap answers with the displayed revision and requires review after a competing answer", async () => {
+it("marks the recommended chip on a truncated question and guards one-tap answers by revision", async () => {
   using screen = await setup("conflict");
+  expect(screen.container.textContent).toContain("Checks passed and…");
+  expect(
+    screen.container.querySelector(
+      'button[aria-label="Yes, recommended"] [data-symbol="star.fill"]',
+    ),
+  ).not.toBeNull();
+  await screen.press("Open in Hub");
+  expect(screen.open).toHaveBeenCalledOnce();
   await screen.press("Yes");
   expect(screen.answer).toHaveBeenCalledWith(projectRef.environmentId, {
     projectId: projectRef.projectId,
@@ -143,11 +159,14 @@ it("guards one-tap answers with the displayed revision and requires review after
   });
   expect(screen.container.textContent).not.toContain("Yes");
   await screen.press("Open in Hub");
-  expect(screen.open).toHaveBeenCalledOnce();
+  expect(screen.open).toHaveBeenCalledTimes(2);
 });
 
 it("retains Other through a fold and rejected send, preserving whitespace only in the editor", async () => {
   using screen = await setup("invalid_request");
+  expect(
+    screen.container.querySelector('button[aria-label="Other…"] [data-symbol="ellipsis.bubble"]'),
+  ).not.toBeNull();
   await screen.press("Other…");
   await act(async () => {
     const input = screen.container.querySelector("textarea")!;

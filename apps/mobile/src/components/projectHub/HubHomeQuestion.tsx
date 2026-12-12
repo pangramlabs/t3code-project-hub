@@ -9,8 +9,9 @@ import { useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../ui/AppText";
-import type { HomeStore } from "./useHubHome";
+import { Chip } from "../ui/Chip";
 import { alert } from "../ui/Dialog";
+import type { HomeStore } from "./useHubHome";
 
 export function HomeAction(props: { label: string; onPress: () => void; disabled?: boolean }) {
   return (
@@ -63,9 +64,10 @@ export function HubHomeQuestion({
       <Text textRole="body" className="font-t3-medium">
         {question.title}
       </Text>
-      {question.bodyPreview ? (
+      {question.bodyPreview || question.truncated ? (
         <Text selectable textRole="footnote">
           {question.bodyPreview}
+          {question.truncated ? "…" : null}
         </Text>
       ) : null}
       {answer.kind === "acknowledged" ? (
@@ -84,18 +86,25 @@ export function HubHomeQuestion({
         </>
       ) : (
         <>
-          <View className="flex-row flex-wrap">
+          <View className="flex-row flex-wrap gap-2">
             {question.action.options.map((option) => (
-              <HomeAction
+              <Chip
                 key={option.id}
                 label={option.label}
+                size="small"
+                {...(option.recommended ? { trailingIcon: "star.fill" as const } : {})}
+                accessibilityLabel={
+                  option.recommended ? gt`${{ label: option.label }}, recommended` : option.label
+                }
                 disabled={!allowed || answer.kind !== "idle"}
                 onPress={() => void send(option.id)}
               />
             ))}
             {answer.kind === "idle" ? (
-              <HomeAction
+              <Chip
                 label={gt({ context: "free-form answer option for Coordinator question" })`Other…`}
+                size="small"
+                icon="ellipsis.bubble"
                 disabled={!allowed}
                 onPress={() => home.edit(target, "")}
               />
@@ -133,6 +142,7 @@ export function HubHomeQuestion({
               </View>
             </>
           ) : null}
+          {question.truncated ? <HomeAction label={gt`Open in Hub`} onPress={onOpen} /> : null}
         </>
       )}
     </View>

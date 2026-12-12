@@ -28,7 +28,7 @@ const hub = { projectId, needs: [], motion: [], nextQ: null, nextT: null };
 const question: ProjectHubHomeQuestion = {
   id: "plan",
   title: "Ship the new search?",
-  bodyPreview: "All checks passed.",
+  bodyPreview: "All checks passed",
   createdAt: asOf,
   answerRevision: 4,
   level: "attention",
@@ -36,7 +36,7 @@ const question: ProjectHubHomeQuestion = {
   action: {
     kind: "inline",
     options: [
-      { id: "yes", label: "Ship" },
+      { id: "yes", label: "Ship", recommended: true },
       { id: "no", label: "Hold" },
     ],
   },
@@ -195,7 +195,10 @@ it("keeps lanes and directory links without claiming a mixed window is clear", a
   await expect
     .element(screen.getByRole("link", { name: /Atlas.*laptop/ }))
     .toHaveAttribute("href", "/project-hub/laptop/atlas?tab=inbox");
-  expect(app.read).toHaveBeenCalledExactlyOnceWith(lab, { hubs: [{ projectId }] });
+  expect(app.read).toHaveBeenCalledExactlyOnceWith(lab, {
+    hubs: [{ projectId }],
+    inlineTruncated: true,
+  });
   expect(screen.getByText("No open questions").query()).toBeNull();
   expect(screen.getByText("No active tasks").query()).toBeNull();
 });
@@ -209,12 +212,15 @@ it("pages sparse windows only on demand, preserves the other lane and requires r
   await using screen = await render(app.ui);
   expect(screen.getByText("No open questions").query()).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Older questions" }));
-  expect(app.read).toHaveBeenLastCalledWith(lab, { hubs: [{ projectId, afterQ: nextQ }] });
+  expect(app.read).toHaveBeenLastCalledWith(lab, {
+    hubs: [{ projectId, afterQ: nextQ }],
+    inlineTruncated: true,
+  });
   await expect.element(screen.getByText("Ship the new search?")).toBeVisible();
   await expect.element(screen.getByRole("link", { name: /Index documents/ })).toBeVisible();
   await act(() => app.subscriptions.get(lab)!());
   await expect.element(screen.getByText(/Updates may be out of date./)).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Ship", exact: true })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Ship Recommended" })).toBeDisabled();
   expect(app.read).toHaveBeenCalledTimes(2);
   await userEvent.click(screen.getByRole("button", { name: "Back to first page" }));
   await expect.element(screen.getByText("No open questions")).toBeVisible();
@@ -241,7 +247,28 @@ it("retains the focused draft when a competing mobile answer removes the preview
   await expect.element(screen.getByText("No open questions")).toBeVisible();
 });
 
-it("bounds the visible window and never presents truncated questions as decisions", async () => {
+it("offers a recommended answer and the full Inbox link on a truncated inline question", async () => {
+  using app = setup([lab, laptop], [laptop], 5);
+  app.read.mockResolvedValueOnce(success({ ...hub, needs: [{ ...question, truncated: true }] }));
+  app.answer.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("offline"))));
+  await using screen = await render(app.ui);
+  await expect.element(screen.getByText("All checks passed…")).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "Open in Hub" }))
+    .toHaveAttribute("href", "/project-hub/lab/atlas?tab=inbox");
+  const ship = screen.getByRole("button", { name: "Ship Recommended" });
+  await expect.element(ship.getByText("Recommended")).toBeVisible();
+  await userEvent.click(ship);
+  expect(app.answer).toHaveBeenCalledExactlyOnceWith(lab, {
+    projectId,
+    messageId: question.id,
+    optionId: "yes",
+    expectedRevision: 4,
+    answerChannel: "in_app",
+  });
+});
+
+it("bounds the visible window and respects the server's openHub fallback", async () => {
   const ids = Array.from({ length: 9 }, (_, i) => EnvironmentId.make("host-" + i));
   using app = setup(ids);
   app.read.mockImplementation(async (id) =>

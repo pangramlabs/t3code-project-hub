@@ -84,6 +84,7 @@ it("needs both capabilities, mounts only visible refs, and shares one summary li
   home.show([...refs]);
   expect(read).toHaveBeenCalledTimes(1);
   expect(read.mock.calls[0]?.[1].hubs).toHaveLength(8);
+  expect(read.mock.calls[0]?.[1].inlineTruncated).toBe(true);
   expect(summaries.size).toBe(1);
   home.show(refs, 8);
   expect(read.mock.calls[1]?.[0]).toBe(b);
@@ -135,6 +136,7 @@ it("coalesces bursts, replaces a single lane and marks deeper results stale with
     );
     home.more(target, "needs");
     await read.mock.results[2]?.value;
+    expect(read.mock.calls[2]?.[1].inlineTruncated).toBe(true);
     invalidate();
     expect(home.page(a)).toMatchObject({
       kind: "stale",

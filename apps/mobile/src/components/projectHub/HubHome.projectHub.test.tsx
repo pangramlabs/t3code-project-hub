@@ -133,7 +133,9 @@ vi.mock("../ui/Button", () => ({
     <button onClick={onPress}>{label}</button>
   ),
 }));
-vi.mock("../ui/Chip", () => ({}));
+vi.mock("expo-glass-effect", () => ({ GlassView: "div" }));
+vi.mock("uniwind", () => ({ withUniwind: () => "div" }));
+vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
 vi.mock("../../state/query", () => ({}));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAwareScrollView: ({

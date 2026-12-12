@@ -163,7 +163,7 @@ export function createProjectHubHome(bindings: Bindings) {
       update(loading);
       queue.set(id, async () => {
         if (!lane) refreshAfter = performance.now() + 2000;
-        const result = await bindings.read(id, input);
+        const result = await bindings.read(id, { ...input, inlineTruncated: true });
         if (state !== loading) return;
         const invalidated = trailing === "afterRead";
         if (invalidated) trailing = undefined;

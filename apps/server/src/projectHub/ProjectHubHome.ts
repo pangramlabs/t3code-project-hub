@@ -45,6 +45,7 @@ interface Candidate {
   answerRevision: number;
   title: string;
   body: string;
+  clipped: number;
   hasNul: number;
   review: number;
   open: number;
@@ -56,8 +57,8 @@ export function questionWindow(sql: Sql, { projectId, afterQ }: Ref, status: str
     SELECT CASE WHEN length(CAST(id AS BLOB)) <= 254 AND NOT instr(id, char(0)) THEN id ELSE '' END AS id,
       created_at AS createdAt, level, coalesce(answer_revision, 0) AS answerRevision,
       substr(title, 1, 160) AS title, substr(body, 1, 384) AS body,
-      instr(substr(CAST(title AS BLOB), 1, 160), x'00') OR
-      instr(substr(CAST(body AS BLOB), 1, 384), x'00') AS hasNul,
+      length(title) > 160 OR length(body) > 384 AS clipped,
+      instr(CAST(title AS BLOB), x'00') OR instr(CAST(body AS BLOB), x'00') AS hasNul,
       instr(dedupe_key, ':maintainer-review:') AS review,
       options_json IS NOT NULL AND options_json != '[]'
         AND answer_option_id IS NULL AND answered_at IS NULL AS open,
@@ -94,13 +95,14 @@ const isMotion = Schema.is(ProjectHubHomeMotion);
 const isTaskCursor = Schema.is(ProjectHubHomeTCursor);
 const isQuestionCursor = Schema.is(ProjectHubHomeQCursor);
 const isQuestion = Schema.is(ProjectHubHomeQuestion);
-function question(row: Candidate): ProjectHubHomeQuestion {
+function question(row: Candidate, inlineTruncated: boolean): ProjectHubHomeQuestion {
   const title = preview(row.title, 160);
   const bodyPreview = preview(row.body, 384);
-  const truncated = Boolean(row.hasNul) || title !== row.title || bodyPreview !== row.body;
+  const truncated =
+    Boolean(row.clipped || row.hasNul) || title !== row.title || bodyPreview !== row.body;
   const { id, createdAt, level, answerRevision } = row;
   const base = { id, createdAt, level, answerRevision, title, bodyPreview, truncated };
-  if (!truncated) {
+  if (!row.hasNul && (!truncated || inlineTruncated)) {
     const options = decodeOutboxOptions(row.options);
     if (
       !outboxOptionsProblem(options) &&
@@ -117,7 +119,12 @@ function question(row: Candidate): ProjectHubHomeQuestion {
   return { ...base, action: { kind: "openHub" } };
 }
 
-const readHub = Effect.fnUntraced(function* (sql: Sql, ref: Ref, asOf: string) {
+const readHub = Effect.fnUntraced(function* (
+  sql: Sql,
+  ref: Ref,
+  asOf: string,
+  inlineTruncated: boolean,
+) {
   const { projectId } = ref;
   const enabled = yield* sql`SELECT 1 FROM hub_projects WHERE project_id = ${projectId}
     AND enabled = 1 AND handoff_tombstone_json IS NULL`;
@@ -164,7 +171,7 @@ const readHub = Effect.fnUntraced(function* (sql: Sql, ref: Ref, asOf: string) {
     // A partial identifier must never become a target. Leave this Hub to its ordinary link.
     if (!isQuestionCursor(cursor)) return;
     if (row.open) {
-      const item = question(row);
+      const item = question(row, inlineTruncated);
       if (!isQuestion(item)) return;
       remaining -= bytes(item) + 1;
       if (remaining < 0) break;
@@ -194,7 +201,7 @@ export const homePage = Effect.fn("ProjectHubHome.homePage")(function* (
     );
     if (!live) continue;
     const hub = yield* sql
-      .withTransaction(readHub(sql, ref, asOf))
+      .withTransaction(readHub(sql, ref, asOf, input.inlineTruncated === true))
       .pipe(
         Effect.mapError((cause) => new ProjectHubStorageError({ operation: "homePage", cause })),
       );

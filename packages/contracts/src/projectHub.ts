@@ -2301,6 +2301,8 @@ export const ProjectHubHomeInput = Schema.Unknown.check(homeBytes(8192)).pipe(
   Schema.decodeTo(
     Schema.Struct({
       environmentId: Schema.optionalKey(Schema.Never),
+      // Older Home decoders reject inline actions on truncated questions.
+      inlineTruncated: Schema.optionalKey(Schema.Boolean),
       hubs: Schema.Array(
         Schema.Struct({
           environmentId: Schema.optionalKey(Schema.Never),
@@ -2337,10 +2339,7 @@ export const ProjectHubHomeQuestion = Schema.Struct({
     }),
     Schema.Struct({ kind: Schema.Literal("openHub") }),
   ]),
-}).check(
-  homeBytes(4096),
-  Schema.makeFilter((q) => !q.truncated || q.action.kind === "openHub"),
-);
+}).check(homeBytes(4096));
 export type ProjectHubHomeQuestion = typeof ProjectHubHomeQuestion.Type;
 
 export const ProjectHubHomeMotion = Schema.Struct({
