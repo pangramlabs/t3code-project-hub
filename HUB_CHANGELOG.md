@@ -12,6 +12,26 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261212.42 — 2026-12-12
+
+Clickable inline answers on truncated All Hubs questions, manage included repositories right inside Project Hub Settings, clean plain-text previews and Duo visual polish, zero layout shift across All Hubs navigation and discovery, restored Web Threads tab bar, and a native iOS Hub Home crash fix.
+
+### New
+
+- **View & edit included repositories in Project Hub Settings (Web, Desktop & Mobile)**: Inspect the primary checkout and every attached folder directly inside Hub Settings, and add or remove repositories without leaving the Hub.
+- **Clickable inline options & Recommended highlights on truncated All Hubs questions (Server, Web, Desktop & Mobile)**: Longer Coordinator Outbox questions now keep their one-tap option chips and Recommended highlights (`★` on Mobile, Recommended badge on Web) directly in **All Hubs** alongside **Open in Hub**, while remaining wire-compatible with older servers.
+
+### Improved
+
+- **Clean plain-text Markdown previews & Mobile Duo visual hierarchy**: Stripped Markdown headings, bold/italic markers, backticks, and raw link URLs from All Hubs previews while preserving inline code identifiers (like `__init__.py` and `**/*.ts`) and clamping to 3 lines; upgraded Mobile **Needs you** cards to flat hairline rows with Hub favicons, muted Hub names, relative timestamps, and subtle **Open in Hub** actions.
+- **Zero layout shift across All Hubs loading, discovery & tab switches**: Retained matching Hubs' cached pages across discovery updates and tab/view switches within the same auth session, added calm static cold-start placeholder rows, and hid shift-causing visible loading banners above the lanes.
+
+### Fixed
+
+- **Eliminated empty `<Hub Name> / More` ghost rows in All Hubs**: Moved open-question and active-task filtering directly into the server SQL query so Hubs with answered history and zero open questions never render empty headings or stray **More** buttons, and real open questions are never buried behind answered messages.
+- **Native iOS Hub Home scroll crash & dark-mode checkbox contrast**: Fixed the `RNSScrollViewMarker` native crash on iOS Hub Home by registering the animated scroll view inside the keyboard-aware wrapper, and raised unchecked checkbox border contrast in New Project Hub on dark OLED displays.
+- **Restored Threads tab to the Web Project Hub top nav bar**: Moved **Threads** (with its active worker count) back into the primary top tab bar and removed the extra sub-bar below it.
+
 ## v0.1.15-nightly.20261212.41 — 2026-12-12
 
 Mobile & Web All Hubs polish, multi-repo selection when creating a Project Hub from existing repositories, and restored total unread badges across Web and Mobile.
