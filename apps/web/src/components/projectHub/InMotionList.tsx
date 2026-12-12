@@ -14,6 +14,24 @@ export function InMotionList({ rows, emptyScope, more }: LaneProps) {
         {rows.map((row) => {
           const { hub, key, name, projectRef } = row;
           if (!hub?.motion.length && !hub?.nextT) return null;
+          if (!hub.motion.length) {
+            return (
+              <div
+                key={key}
+                className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-muted-foreground"
+              >
+                {name}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={!row.ready}
+                  onClick={() => more(row, "motion")}
+                >
+                  <T>Older tasks</T>
+                </Button>
+              </div>
+            );
+          }
           return (
             <div key={key} className="py-3">
               <h3 className="text-xs font-medium text-muted-foreground">{name}</h3>

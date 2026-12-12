@@ -51,6 +51,42 @@ export function supportsProjectHubHome(caps?: ExecutionEnvironmentCapabilities) 
   return caps?.projectHub === true && caps.projectHubHomeV1 === true;
 }
 
+const FENCE_LINE = /^\s*(?:`{3,}|~{3,})/;
+const HR_LINE = /^\s*(?:[-*_]\s*){3,}$/;
+const BLOCK_PREFIX = /^\s{0,3}(?:>\s*)+|^\s{0,3}#{1,6}\s+|^\s*[-*+]\s+(?:\[[ xX]\]\s+)?/;
+const TRAILING_HEADING_HASHES = /\s+#+\s*$/;
+
+export function formatHomeBodyPreview(text: string): string {
+  if (!text) return "";
+  const lines: string[] = [];
+  for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
+    if (FENCE_LINE.test(rawLine) || HR_LINE.test(rawLine)) continue;
+    let line = rawLine;
+    let prev: string;
+    do {
+      prev = line;
+      line = line.replace(BLOCK_PREFIX, "");
+    } while (line !== prev);
+    line = line
+      .replace(TRAILING_HEADING_HASHES, "")
+      .replace(/!\[([^\]]*)\]\((?:[^()\n]|\([^)\n]*\))*(?:\)|$)/g, "$1")
+      .replace(/\[([^\]]+)\]\((?:[^()\n]|\([^)\n]*\))*(?:\)|$)/g, "$1")
+      .replace(/`{2,}([^`\n]+)`{2,}/g, "$1")
+      .replace(/`([^`\n]+)`/g, "$1")
+      .replace(/\*\*([^\n]+?)\*\*/g, "$1")
+      .replace(/(?<!\w)__([^_\n]+)__(?!\w)/g, "$1")
+      .replace(/~~([^~\n]+)~~/g, "$1")
+      .replace(/\*([^\s*](?:[^*\n]*[^\s*])?)\*/g, "$1")
+      .replace(/(?<!\w)_([^\s_](?:[^_\n]*[^\s_])?)_(?!\w)/g, "$1")
+      .replace(/\*\*/g, "")
+      .replace(/`/g, "")
+      .replace(/[ \t]+/g, " ")
+      .trim();
+    if (line) lines.push(line);
+  }
+  return lines.join("\n");
+}
+
 const key = ({ projectId, messageId }: Target) => JSON.stringify([projectId, messageId]);
 const isDenied = Schema.is(EnvironmentAuthorizationError);
 const isRejected = Schema.is(ProjectHubRequestError);

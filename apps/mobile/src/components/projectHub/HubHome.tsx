@@ -33,7 +33,9 @@ import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { AppBar } from "../ui/AppBar";
+import { SymbolView } from "../ui/AppSymbol";
 import { Button } from "../ui/Button";
 import { usePaneRole } from "../ui/Pane";
 import { SegmentedControl } from "../ui/SegmentedControl";
@@ -301,25 +303,32 @@ function HubContent({
                 home.more(ref, lane);
               }}
             />
-            <View className="flex-row flex-wrap justify-between px-2">
-              {start > 0 ? (
-                <HomeAction
-                  label={gt`Previous Hubs`}
-                  onPress={() => change("allHubs", start - HUB_PAGE_SIZE)}
-                />
-              ) : null}
-              {start + HUB_PAGE_SIZE < entries.length ? (
-                <HomeAction
-                  label={gt`Next Hubs`}
-                  onPress={() => change("allHubs", start + HUB_PAGE_SIZE)}
-                />
-              ) : null}
-            </View>
+            {start > 0 || start + HUB_PAGE_SIZE < entries.length ? (
+              <View className="flex-row flex-wrap justify-between px-4">
+                {start > 0 ? (
+                  <HomeAction
+                    tone="muted"
+                    label={gt`Previous Hubs`}
+                    onPress={() => change("allHubs", start - HUB_PAGE_SIZE)}
+                  />
+                ) : null}
+                {start + HUB_PAGE_SIZE < entries.length ? (
+                  <HomeAction
+                    tone="muted"
+                    label={gt`Next Hubs`}
+                    onPress={() => change("allHubs", start + HUB_PAGE_SIZE)}
+                  />
+                ) : null}
+              </View>
+            ) : null}
           </>
         ) : null}
         {!isDetail ? (
           <>
-            <View className="min-h-12 flex-row items-center gap-3 pr-2 pl-4">
+            <View
+              className="min-h-12 flex-row items-center gap-3 border-border-subtle pr-2 pl-4"
+              style={showTriage ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined}
+            >
               <Text accessibilityRole="header" textRole="headline" className="font-t3-semibold">
                 {hubs}
               </Text>
@@ -406,22 +415,20 @@ function Triage({
     const empty =
       emptyScope !== "none" &&
       rows.every(({ hub }) => hub && !hub[kind].length && !(needs ? hub.nextQ : hub.nextT));
+    const laneStyle = split
+      ? split.alignedToHinge
+        ? { width: (needs ? split.leadingWidth : split.trailingWidth) ?? undefined }
+        : { flex: 1 }
+      : !needs
+        ? { borderTopWidth: StyleSheet.hairlineWidth }
+        : undefined;
     return (
-      <View
-        className="min-w-0 px-4 pb-4"
-        style={
-          split
-            ? split.alignedToHinge
-              ? { width: (needs ? split.leadingWidth : split.trailingWidth) ?? undefined }
-              : { flex: 1 }
-            : undefined
-        }
-      >
-        <Text textRole="headline" className="py-2 font-t3-semibold">
+      <View className="min-w-0 border-border-subtle px-4 pb-4" style={laneStyle}>
+        <Text textRole="headline" className="py-2.5 font-t3-semibold">
           {needs ? gt`Needs you` : gt`In motion`}
         </Text>
         {empty ? (
-          <Text textRole="footnote" className="text-foreground-muted">
+          <Text textRole="footnote" className="pb-1 text-foreground-muted">
             {emptyScope === "all"
               ? needs
                 ? gt`No questions waiting.`
@@ -433,7 +440,8 @@ function Triage({
         ) : null}
         {rows.map(({ entry, hub, page }) => {
           const more = needs ? hub?.nextQ : hub?.nextT;
-          if (!hub || (!hub[kind].length && !more)) return null;
+          const items = hub ? hub[kind] : [];
+          if (!hub || (!items.length && !more)) return null;
           const { projectRef } = entry;
           const open = (taskId?: string) =>
             state.open(
@@ -444,37 +452,95 @@ function Triage({
             );
           return (
             <View key={entry.key}>
-              <HomeAction label={entry.label} onPress={() => open()} />
-              {needs
-                ? hub.needs.map((question) => (
-                    <HubHomeQuestion
-                      key={question.id}
-                      home={home}
-                      question={question}
-                      projectRef={projectRef}
-                      onOpen={() => open()}
+              {needs ? (
+                hub.needs.map((question) => (
+                  <HubHomeQuestion
+                    key={question.id}
+                    home={home}
+                    project={entry.project}
+                    hubLabel={entry.label}
+                    projectRef={projectRef}
+                    question={question}
+                    onOpen={() => open()}
+                  />
+                ))
+              ) : hub.motion.length > 0 ? (
+                <View
+                  className="border-border-subtle pt-2.5"
+                  style={{ borderTopWidth: StyleSheet.hairlineWidth }}
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => open()}
+                    hitSlop={6}
+                    className="flex-row items-center gap-1.5 pb-1 active:opacity-70"
+                  >
+                    <ProjectFavicon
+                      environmentId={entry.project.environmentId}
+                      projectTitle={entry.project.title}
+                      workspaceRoot={entry.project.workspaceRoot}
+                      faviconPath={entry.project.faviconPath}
+                      projectIcon={entry.project.projectIcon}
+                      size={16}
                     />
-                  ))
-                : hub.motion.map((task) => (
+                    <Text
+                      textRole="caption"
+                      numberOfLines={1}
+                      className="shrink font-t3-medium text-foreground-muted"
+                    >
+                      {entry.label}
+                    </Text>
+                  </Pressable>
+                  {hub.motion.map((task, index) => (
                     <Pressable
                       key={task.id}
                       accessibilityRole="button"
                       onPress={() => open(task.id)}
-                      className="min-h-11 justify-center border-border-subtle py-2 active:opacity-70"
-                      style={{ borderTopWidth: StyleSheet.hairlineWidth }}
+                      className="min-h-11 flex-row items-center justify-between gap-2 border-border-subtle py-2 active:opacity-70"
+                      style={index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined}
                     >
-                      <Text textRole="footnote">
+                      <Text textRole="footnote" className="min-w-0 flex-1 text-foreground">
                         {task.title}
                         {task.truncated ? "…" : ""}
                       </Text>
+                      <SymbolView
+                        name="chevron.right"
+                        size={11}
+                        tintColorClassName="accent-chevron"
+                      />
                     </Pressable>
                   ))}
+                </View>
+              ) : null}
               {more ? (
-                <HomeAction
-                  label={gt`More`}
-                  disabled={page.kind !== "ready"}
-                  onPress={() => onMore(projectRef, kind)}
-                />
+                <View
+                  className="flex-row items-center justify-between gap-2 border-border-subtle py-1"
+                  style={{ borderTopWidth: StyleSheet.hairlineWidth }}
+                >
+                  <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                    <ProjectFavicon
+                      environmentId={entry.project.environmentId}
+                      projectTitle={entry.project.title}
+                      workspaceRoot={entry.project.workspaceRoot}
+                      faviconPath={entry.project.faviconPath}
+                      projectIcon={entry.project.projectIcon}
+                      size={14}
+                    />
+                    <Text
+                      textRole="caption"
+                      numberOfLines={1}
+                      className="shrink font-t3-medium text-foreground-muted"
+                    >
+                      {entry.label}
+                    </Text>
+                  </View>
+                  <HomeAction
+                    tone="muted"
+                    label={gt`More`}
+                    disabled={page.kind !== "ready"}
+                    onPress={() => onMore(projectRef, kind)}
+                  />
+                </View>
               ) : null}
             </View>
           );
@@ -508,32 +574,39 @@ function Triage({
           return null;
         const fallback = page.kind === "idle" || page.kind === "ready";
         return (
-          <View key={entry.key} className="px-4">
-            <Text textRole="footnote">
-              {fallback
-                ? entry.label
-                : rows
-                    .filter((row) => row.page === page)
-                    .map((row) => row.entry.label)
-                    .join(" · ")}
-            </Text>
+          <View
+            key={entry.key}
+            className="flex-row flex-wrap items-center justify-between gap-2 border-border-subtle px-4 py-2"
+            style={{ borderBottomWidth: StyleSheet.hairlineWidth }}
+          >
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+                {fallback
+                  ? entry.label
+                  : rows
+                      .filter((row) => row.page === page)
+                      .map((row) => row.entry.label)
+                      .join(" · ")}
+              </Text>
+              {!fallback ? (
+                <Text textRole="caption" className="text-foreground-muted">
+                  {page.kind === "loading"
+                    ? gt`Loading…`
+                    : page.kind === "stale"
+                      ? gt`This list may be out of date.`
+                      : gt`Could not load Hub activity.`}
+                </Text>
+              ) : null}
+            </View>
             {fallback ? (
               <HomeAction
+                tone="muted"
                 label={gt`Open in Hub`}
                 onPress={() => state.open(environmentId, projectId)}
               />
-            ) : page.kind === "loading" ? (
-              <Text textRole="footnote">{gt`Loading…`}</Text>
-            ) : (
-              <>
-                <Text textRole="footnote">
-                  {page.kind === "stale"
-                    ? gt`This list may be out of date.`
-                    : gt`Could not load Hub activity.`}
-                </Text>
-                <HomeAction label={gt`Retry`} onPress={() => home.refresh(environmentId)} />
-              </>
-            )}
+            ) : page.kind !== "loading" ? (
+              <HomeAction label={gt`Retry`} onPress={() => home.refresh(environmentId)} />
+            ) : null}
           </View>
         );
       })}

@@ -147,33 +147,64 @@ it.effect("merges tied timestamps across statuses, skipping closed and answered 
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("seeks long sparse histories, stopping at the first unconsumed lookahead", () =>
-  Effect.gen(function* () {
-    const { sql, hub, add } = yield* setup;
-    yield* sql`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
-    INSERT INTO hub_outbox_messages(id,project_id,level,title,body,status,created_at)
-    SELECT printf('%05d',i),${projectId},'digest','notice','','read',${createdAt} FROM n`;
-    yield* add("09975a", "delivered");
-    const first = (yield* hub.homePage(input)).hubs[0]!;
-    expect(first.needs).toEqual([]);
-    expect(first.nextQ?.id).toBe("09977");
-    const ref = { projectId, afterQ: first.nextQ!, afterT: { priority: 1, seq: 20 } };
-    expect((yield* hub.homePage({ hubs: [ref] })).hubs[0]?.needs[0]?.id).toBe("09975a");
-    for (const [statement, index] of [
-      [questionWindow(sql, ref, "read"), "outbox"],
-      [taskWindow(sql, ref, createdAt), "tasks"],
-    ] as const) {
-      const [query, args] = statement.compile();
-      const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, args);
-      expect(
-        plan.some(
-          (row) =>
-            row.detail.includes(`SEARCH hub_${index}`) &&
-            row.detail.includes(`idx_hub_${index}_project_status`),
-        ),
-      ).toBe(true);
-    }
-  }).pipe(Effect.provide(layer)),
+it.effect(
+  "skips answered read rows and inactive tasks in SQL while keeping the index plans and open-question paging",
+  () =>
+    Effect.gen(function* () {
+      const { sql, hub, add } = yield* setup;
+      yield* sql`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<30)
+      INSERT INTO hub_outbox_messages(
+        id,project_id,level,title,body,options_json,answer_option_id,answered_at,status,created_at
+      )
+      SELECT printf('ans-%02d',i),${projectId},'attention','answered','',${JSON.stringify(options)},
+        'yes',${createdAt},'read',${createdAt} FROM n`;
+      yield* sql`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<30)
+      INSERT INTO hub_tasks(
+        id,project_id,channel_id,seq,title,status,priority,lease_expires_at,review_json,created_at,updated_at
+      )
+      SELECT printf('inactive-%02d',i),${projectId},(SELECT id FROM hub_channels LIMIT 1),i,'done',
+        'claimed',1,
+        CASE WHEN i % 2 = 0 THEN '1969-01-01T00:00:00.000Z' ELSE '2099-01-01T00:00:00.000Z' END,
+        CASE WHEN i % 2 = 0 THEN NULL ELSE '{}' END,${createdAt},${createdAt} FROM n`;
+      const empty = (yield* hub.homePage(input)).hubs[0]!;
+      expect(empty.needs).toEqual([]);
+      expect(empty.nextQ).toBeNull();
+      expect(empty.motion).toEqual([]);
+      expect(empty.nextT).toBeNull();
+
+      yield* sql`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+      INSERT INTO hub_outbox_messages(id,project_id,level,title,body,status,created_at)
+      SELECT printf('%05d',i),${projectId},'digest','notice','','read',${createdAt} FROM n`;
+      yield* add("00975a", "delivered");
+      const found = (yield* hub.homePage(input)).hubs[0]!;
+      expect(found.needs.map((q) => q.id)).toEqual(["00975a"]);
+      expect(found.nextQ).toBeNull();
+
+      for (let i = 1; i <= 26; i++) {
+        yield* add(`open-${String(i).padStart(2, "0")}`, "read");
+      }
+      const page1 = (yield* hub.homePage(input)).hubs[0]!;
+      expect(page1.needs.map((q) => q.id)).toEqual(["open-26", "open-25", "open-24"]);
+      expect(page1.nextQ?.id).toBe("open-24");
+      const ref = { projectId, afterQ: page1.nextQ!, afterT: { priority: 1, seq: 20 } };
+      const page2 = (yield* hub.homePage({ hubs: [ref] })).hubs[0]!;
+      expect(page2.needs.map((q) => q.id)).toEqual(["open-23", "open-22", "open-21"]);
+
+      for (const [statement, index] of [
+        [questionWindow(sql, ref, "read"), "outbox"],
+        [taskWindow(sql, ref, createdAt), "tasks"],
+      ] as const) {
+        const [query, args] = statement.compile();
+        const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, args);
+        expect(
+          plan.some(
+            (row) =>
+              row.detail.includes(`SEARCH hub_${index}`) &&
+              row.detail.includes(`idx_hub_${index}_project_status`),
+          ),
+        ).toBe(true);
+      }
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect(

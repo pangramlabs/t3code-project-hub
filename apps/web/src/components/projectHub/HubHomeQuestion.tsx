@@ -1,4 +1,7 @@
-import type { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
+import {
+  formatHomeBodyPreview,
+  type createProjectHubHome,
+} from "@t3tools/client-runtime/project-hub-home";
 import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
@@ -54,6 +57,7 @@ export function HubHomeQuestion({
     if (result.kind === "editing") setRejected(result);
   };
   const canSubmit = canAnswer && draft.trim().length > 0;
+  const preview = formatHomeBodyPreview(question.bodyPreview);
 
   return (
     <article className="flex min-w-0 flex-col gap-2 py-3 wrap-anywhere">
@@ -71,9 +75,9 @@ export function HubHomeQuestion({
       </div>
       <div>
         <h3 className="text-sm font-medium">{question.title}</h3>
-        {question.bodyPreview || question.truncated ? (
-          <p className="mt-1 text-sm whitespace-pre-wrap text-muted-foreground">
-            {question.bodyPreview}
+        {preview || question.truncated ? (
+          <p className="mt-1 line-clamp-3 text-sm whitespace-pre-wrap text-muted-foreground">
+            {preview}
             {question.truncated ? "…" : null}
           </p>
         ) : null}

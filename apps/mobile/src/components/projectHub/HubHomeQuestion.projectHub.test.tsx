@@ -34,12 +34,19 @@ vi.mock("react-native", () => ({
 vi.mock("expo-glass-effect", () => ({ GlassView: "div" }));
 vi.mock("uniwind", () => ({ withUniwind: () => "div" }));
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
+vi.mock("../ProjectFavicon", () => ({
+  ProjectFavicon: ({ projectTitle, size }: { projectTitle: string; size?: number }) => (
+    <i data-favicon={projectTitle} data-size={size} />
+  ),
+}));
 vi.mock("../ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <i data-symbol={name} />,
 }));
 vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../ui/AppText", () => ({
-  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, numberOfLines }: { children: ReactNode; numberOfLines?: number }) => (
+    <span data-lines={numberOfLines}>{children}</span>
+  ),
   AppTextInput: ({
     value,
     onChangeText,
@@ -53,10 +60,17 @@ const projectRef = {
   environmentId: EnvironmentId.make("mobile"),
   projectId: ProjectId.make("project"),
 };
+const project = {
+  environmentId: projectRef.environmentId,
+  title: "Infra + ML Ops",
+  workspaceRoot: "/infra",
+  faviconPath: null,
+  projectIcon: null,
+};
 const question: ProjectHubHomeQuestion = {
   id: "question",
   title: "Ship?",
-  bodyPreview: "Checks passed and",
+  bodyPreview: "### Ready\n- **Checks** passed for `runbook` ([PR](https://example.com)) and",
   createdAt: "2026-01-01T00:00:00.000Z",
   truncated: true,
   answerRevision: 7,
@@ -110,6 +124,8 @@ async function setup(code: "conflict" | "invalid_request", operate = true) {
         <HubHomeQuestion
           key={key}
           home={home}
+          project={project}
+          hubLabel={project.title}
           question={question}
           projectRef={projectRef}
           onOpen={open}
@@ -139,9 +155,21 @@ async function setup(code: "conflict" | "invalid_request", operate = true) {
   };
 }
 
-it("marks the recommended chip on a truncated question and guards one-tap answers by revision", async () => {
+it("renders Hub metadata header, strips Markdown in clamped previews, and guards one-tap answers by revision", async () => {
   using screen = await setup("conflict");
-  expect(screen.container.textContent).toContain("Checks passed and…");
+  expect(
+    screen.container.querySelector('[data-favicon="Infra + ML Ops"][data-size="16"]'),
+  ).not.toBeNull();
+  expect(screen.container.textContent).toContain("Infra + ML Ops");
+  expect(screen.container.querySelector('[data-symbol="arrow.up.right"]')).not.toBeNull();
+  expect(
+    Array.from(screen.container.querySelectorAll("button")).filter(
+      (b) => b.textContent === "Open in Hub",
+    ),
+  ).toHaveLength(1);
+  const preview = screen.container.querySelector('[data-lines="3"]');
+  expect(preview?.textContent).toBe("Ready\nChecks passed for runbook (PR) and…");
+  expect(preview?.textContent).not.toMatch(/###|\*\*|`/);
   expect(
     screen.container.querySelector(
       'button[aria-label="Yes, recommended"] [data-symbol="star.fill"]',

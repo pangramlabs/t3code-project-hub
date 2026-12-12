@@ -189,7 +189,11 @@ vi.mock("react-native-keyboard-controller", () => ({
     );
   },
 }));
-vi.mock("../ProjectFavicon", () => ({ ProjectFavicon: () => null }));
+vi.mock("../ProjectFavicon", () => ({
+  ProjectFavicon: ({ projectTitle, size }: { projectTitle: string; size?: number }) => (
+    <i data-favicon={projectTitle} data-size={size} />
+  ),
+}));
 vi.mock("./NewProjectHubSheet", () => ({ NewProjectHubSheet: () => <div>Hub setup</div> }));
 vi.mock("../../state/entities", () => ({
   useServerConfigs: () => new Map([[env, { environment: { capabilities: { projectHub: true } } }]]),
@@ -518,7 +522,13 @@ it("keeps inline options visible and lanes quiet during summary-triggered backgr
     );
     await act(async () => home.refresh(env));
     expect(screen.container.textContent).toContain("Ship now");
-    expect(screen.container.textContent).not.toContain("Open in Hub");
+    expect(
+      Array.from(screen.container.querySelectorAll("button")).filter(
+        (button) => button.textContent === "Open in Hub",
+      ),
+    ).toHaveLength(1);
+    expect(screen.container.querySelector('[data-favicon="Hub 0"][data-size="16"]')).not.toBeNull();
+    expect(screen.container.textContent).not.toContain("More");
     const pending = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
     read.mockReturnValueOnce(pending.promise);
     await act(async () => {
@@ -527,7 +537,11 @@ it("keeps inline options visible and lanes quiet during summary-triggered backgr
     });
     expect(home.page(env).kind).toBe("loading");
     expect(screen.container.textContent).not.toContain("Loading…");
-    expect(screen.container.textContent).not.toContain("Open in Hub");
+    expect(
+      Array.from(screen.container.querySelectorAll("button")).filter(
+        (button) => button.textContent === "Open in Hub",
+      ),
+    ).toHaveLength(1);
     const shipButton = Array.from(screen.container.querySelectorAll("button")).find(
       (button) => button.textContent === "Ship now",
     );

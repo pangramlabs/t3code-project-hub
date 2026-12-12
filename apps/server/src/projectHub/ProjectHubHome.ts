@@ -48,7 +48,6 @@ interface Candidate {
   clipped: number;
   hasNul: number;
   review: number;
-  open: number;
   options: string | null;
 }
 
@@ -60,11 +59,11 @@ export function questionWindow(sql: Sql, { projectId, afterQ }: Ref, status: str
       length(title) > 160 OR length(body) > 384 AS clipped,
       instr(CAST(title AS BLOB), x'00') OR instr(CAST(body AS BLOB), x'00') AS hasNul,
       instr(dedupe_key, ':maintainer-review:') AS review,
-      options_json IS NOT NULL AND options_json != '[]'
-        AND answer_option_id IS NULL AND answered_at IS NULL AS open,
       CASE WHEN length(CAST(options_json AS BLOB)) <= 4096 THEN options_json END AS options
     FROM hub_outbox_messages INDEXED BY idx_hub_outbox_project_status
     WHERE project_id = ${projectId} AND status = ${status}
+      AND options_json IS NOT NULL AND options_json != '[]'
+      AND answer_option_id IS NULL AND answered_at IS NULL
       ${afterQ ? sql`AND (created_at, id) < (${afterQ.createdAt}, ${afterQ.id})` : sql``}
     ORDER BY created_at DESC, hub_outbox_messages.id DESC LIMIT ${windowSize + 1}
   `;
@@ -78,13 +77,13 @@ export function taskWindow(sql: Sql, { projectId, afterT }: Ref, asOf: string) {
     title: string;
     updatedAt: string;
     leaseExpiresAt: string;
-    active: number;
   }>`
     SELECT CASE WHEN length(CAST(id AS BLOB)) <= 254 AND NOT instr(id, char(0)) THEN id ELSE '' END AS id,
       seq, priority, substr(title, 1, 160) AS title, updated_at AS updatedAt,
-      lease_expires_at AS leaseExpiresAt, lease_expires_at > ${asOf} AND review_json IS NULL AS active
+      lease_expires_at AS leaseExpiresAt
     FROM hub_tasks INDEXED BY idx_hub_tasks_project_status
     WHERE project_id = ${projectId} AND status = 'claimed'
+      AND lease_expires_at > ${asOf} AND review_json IS NULL
       ${afterT ? sql`AND (priority, seq) > (${afterT.priority}, ${afterT.seq})` : sql``}
     ORDER BY priority, seq LIMIT ${windowSize + 1}
   `;
@@ -138,12 +137,10 @@ const readHub = Effect.fnUntraced(function* (
     const { id, seq, priority, updatedAt, leaseExpiresAt } = row;
     const cursor = { seq, priority };
     if (!isTaskCursor(cursor)) return;
-    if (row.active) {
-      const title = preview(row.title, 160);
-      const task = { id, seq, updatedAt, leaseExpiresAt, title, truncated: title !== row.title };
-      if (!isMotion(task)) return;
-      motion.push(task);
-    }
+    const title = preview(row.title, 160);
+    const task = { id, seq, updatedAt, leaseExpiresAt, title, truncated: title !== row.title };
+    if (!isMotion(task)) return;
+    motion.push(task);
     nextT = index + 1 === tasks.length ? null : cursor;
   }
 
@@ -170,13 +167,11 @@ const readHub = Effect.fnUntraced(function* (
     const cursor = { id: row.id, createdAt: row.createdAt };
     // A partial identifier must never become a target. Leave this Hub to its ordinary link.
     if (!isQuestionCursor(cursor)) return;
-    if (row.open) {
-      const item = question(row, inlineTruncated);
-      if (!isQuestion(item)) return;
-      remaining -= bytes(item) + 1;
-      if (remaining < 0) break;
-      needs.push(item);
-    }
+    const item = question(row, inlineTruncated);
+    if (!isQuestion(item)) return;
+    remaining -= bytes(item) + 1;
+    if (remaining < 0) break;
+    needs.push(item);
     nextQ = position + 1 === rows.length ? null : cursor;
   }
   return { projectId, needs, motion, nextQ, nextT };

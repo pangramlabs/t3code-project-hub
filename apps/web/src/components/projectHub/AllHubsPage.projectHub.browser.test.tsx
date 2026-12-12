@@ -249,10 +249,23 @@ it("retains the focused draft when a competing mobile answer removes the preview
 
 it("offers a recommended answer and the full Inbox link on a truncated inline question", async () => {
   using app = setup([lab, laptop], [laptop], 5);
-  app.read.mockResolvedValueOnce(success({ ...hub, needs: [{ ...question, truncated: true }] }));
+  app.read.mockResolvedValueOnce(
+    success({
+      ...hub,
+      needs: [
+        {
+          ...question,
+          bodyPreview: "### Ready\n- **All checks** passed for `runbook`",
+          truncated: true,
+        },
+      ],
+    }),
+  );
   app.answer.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("offline"))));
   await using screen = await render(app.ui);
-  await expect.element(screen.getByText("All checks passed…")).toBeVisible();
+  const preview = screen.getByText("Ready\nAll checks passed for runbook…");
+  await expect.element(preview).toBeVisible();
+  await expect.element(preview).toHaveClass("line-clamp-3");
   await expect
     .element(screen.getByRole("link", { name: "Open in Hub" }))
     .toHaveAttribute("href", "/project-hub/lab/atlas?tab=inbox");

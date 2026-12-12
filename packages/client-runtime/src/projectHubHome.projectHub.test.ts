@@ -10,7 +10,11 @@ import {
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { vi } from "vite-plus/test";
-import { createProjectHubHome, supportsProjectHubHome } from "./projectHubHome.ts";
+import {
+  createProjectHubHome,
+  formatHomeBodyPreview,
+  supportsProjectHubHome,
+} from "./projectHubHome.ts";
 
 const a = EnvironmentId.make("a");
 const b = EnvironmentId.make("b");
@@ -305,4 +309,26 @@ it("clears the previous Hub page when advancing to the next Hub window while off
   sessions.get(a)!(access);
   await read.mock.results.at(-1)?.value;
   expect(read.mock.calls.at(-1)?.[1].hubs).toEqual([{ projectId: ninth.projectId }]);
+});
+
+it("formats Markdown home previews into clean plain text without mangling identifiers", () => {
+  const raw = [
+    "Completed `#7 (Audit PRs #3684/#3685)` — pinned as **`pangram41-rollout-runbook`**.",
+    "",
+    "### Ready Status (as of 2026-12-08)",
+    "- **PR #3684** ([Graphite](https://app.graphite.dev/g)): _deploy first_ for `answer_option_id`",
+    "> ~~old~~ and [truncated](https://example.com/lo",
+    "---",
+    "Keep 2 * 3 * 4 and hub_outbox_messages intact.",
+  ].join("\n");
+  expect(formatHomeBodyPreview(raw)).toBe(
+    [
+      "Completed #7 (Audit PRs #3684/#3685) — pinned as pangram41-rollout-runbook.",
+      "Ready Status (as of 2026-12-08)",
+      "PR #3684 (Graphite): deploy first for answer_option_id",
+      "old and truncated",
+      "Keep 2 * 3 * 4 and hub_outbox_messages intact.",
+    ].join("\n"),
+  );
+  expect(formatHomeBodyPreview("   \n---\n```ts\n```\n")).toBe("");
 });
