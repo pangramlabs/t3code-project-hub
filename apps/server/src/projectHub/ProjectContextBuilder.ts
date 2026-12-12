@@ -7,12 +7,14 @@ import {
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { fileBasename } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -510,6 +512,7 @@ const buildSiblingWorkersSection = (
 };
 
 const make = Effect.gen(function* () {
+  const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
   const artifactService = yield* ProjectArtifactService.ProjectArtifactService;
@@ -754,6 +757,29 @@ const make = Effect.gen(function* () {
       }
     } else {
       pushPrecedingSection(headerBase);
+    }
+
+    if (Option.isSome(projectStore)) {
+      const project = yield* projectStore.value.get(projectId).pipe(
+        Effect.map(Option.getOrNull),
+        Effect.orElseSucceed(() => null),
+      );
+      if (project && project.trackedFolders.length > 0) {
+        const folders = project.trackedFolders.slice(0, 8);
+        const row = (name: string, path: string) =>
+          `- ${sanitizeInlineText(name, 48)}: ${sanitizeInlineText(path, 160)}`;
+        pushPrecedingSection(
+          appendCompleteRows(
+            "### Workspace Repositories\nUse `repo:branch` for Board `linkedBranch`.",
+            [
+              row(`${fileBasename(project.workspaceRoot)} (primary)`, project.workspaceRoot),
+              ...folders.map(({ name, path }) => row(name, path)),
+            ],
+            Math.min(600, remainingBeforeBoard - 2),
+            project.trackedFolders.length - folders.length,
+          ),
+        );
+      }
     }
 
     if (isCoordinator) {

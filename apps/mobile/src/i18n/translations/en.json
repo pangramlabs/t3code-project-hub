@@ -15236,5 +15236,8 @@
       "v": "v"
     },
     " was created, but enabling its Hub failed"
-  ]
+  ],
+  "7f94756cf2bec5a4": "Enter an absolute path for each additional folder.",
+  "e61bffc6a0d59804": "Choose a new project folder to include additional folders.",
+  "df03cfbd1502b500": "Add another folder"
 }

@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/project-hub-board-grooming";
 import {
   clearSubmittedBoardComposerDraft,
+  boardTaskLinks,
   countLinkedBoardPostsByTaskId,
   filterBoardLabelFacets,
   filterProjectHubBoard,
@@ -464,6 +465,7 @@ export function ProjectHubBoardTab({
 
   const focusedTask =
     boardView === "tasks" && focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
+  const links = focusedTask ? boardTaskLinks(focusedTask) : null;
   const focusedTaskUpdatedLabel =
     focusedTask !== null ? formatHubTimestamp(focusedTask.updatedAt, resolveMessage) : "";
   const scopedTaskId = focusedTask?.id ?? null;
@@ -2157,6 +2159,23 @@ export function ProjectHubBoardTab({
 
                 <ScrollArea className="min-h-0 flex-1">
                   <div className="flex min-w-0 flex-col gap-3 p-4">
+                    {links && (links.branch || links.pr) ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        {links.branch ? (
+                          <span className="break-all font-mono">{links.branch}</span>
+                        ) : null}
+                        {links.pr ? (
+                          <a
+                            className="break-all text-primary underline"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            href={links.pr.href}
+                          >
+                            {links.pr.label}
+                          </a>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {focusedTask.description ? (
                       <div className="min-w-0 overflow-hidden">
                         <ChatMarkdown

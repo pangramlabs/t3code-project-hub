@@ -1,4 +1,8 @@
-import type { ProjectDreamCodeDriftFinding, ProjectMemoryFile } from "@t3tools/contracts";
+import type {
+  ProjectDreamCodeDriftFinding,
+  ProjectMemoryFile,
+  ProjectTrackedFolder,
+} from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -248,7 +252,17 @@ const isCodeDriftTargetMemoryPath = (relPath: string): boolean => {
 const isWithinRoot = (candidate: string, canonicalRoot: string, sep: string): boolean =>
   candidate === canonicalRoot || candidate.startsWith(`${canonicalRoot}${sep}`);
 
-const normalizeCandidateCitation = (raw: string): ExtractedCitation | null => {
+function citationRepository(path: string, names?: ReadonlySet<string>) {
+  const slash = path.indexOf("/");
+  if (!names || slash <= 0) return null;
+  const name = path.slice(0, slash);
+  return name !== "." && name !== ".." && names.has(name) ? name : null;
+}
+
+const normalizeCandidateCitation = (
+  raw: string,
+  repositories?: ReadonlySet<string>,
+): ExtractedCitation | null => {
   let candidate = raw.trim();
   if (candidate.length === 0 || candidate.length > MAX_CANDIDATE_PATH_LENGTH) {
     return null;
@@ -256,12 +270,6 @@ const normalizeCandidateCitation = (raw: string): ExtractedCitation | null => {
   if (candidate.startsWith("<") && candidate.endsWith(">")) {
     candidate = candidate.slice(1, -1).trim();
   }
-  // Markdown links can carry an optional title after whitespace: `(path/to/file.ts "Title")`.
-  const firstSpace = candidate.search(/\s/);
-  if (firstSpace !== -1) {
-    return null;
-  }
-
   candidate = candidate.replace(/[.,;:!?)]+$/, "");
   candidate = candidate.replace(LINE_SUFFIX_PATTERN, "");
   candidate = candidate.replace(/\/+$/, "");
@@ -269,6 +277,8 @@ const normalizeCandidateCitation = (raw: string): ExtractedCitation | null => {
   if (hadDotSlashPrefix) {
     candidate = candidate.slice(2);
   }
+  const repository = citationRepository(candidate, repositories);
+  if (repository !== null) candidate = candidate.slice(repository.length + 1);
 
   if (
     candidate.length === 0 ||
@@ -296,6 +306,7 @@ const normalizeCandidateCitation = (raw: string): ExtractedCitation | null => {
     }
   }
 
+  if (repository !== null) return { path: `${repository}/${candidate}`, kind: "multi_segment" };
   const firstLower = segments[0]!.toLowerCase();
   if (segments.length === 1) {
     if (
@@ -362,6 +373,7 @@ const citationKindPriority = (kind: ExtractedCitationKind): number => {
 
 const extractWorkspacePathCitationEntries = (
   markdown: string,
+  repositories?: ReadonlySet<string>,
 ): ReadonlyArray<ExtractedCitation> => {
   if (markdown.trim().length === 0) return [];
   const lines = markdown.split(/\r?\n/);
@@ -401,7 +413,7 @@ const extractWorkspacePathCitationEntries = (
     if (inFence) continue;
 
     for (const match of line.matchAll(INLINE_CODE_SPAN_PATTERN)) {
-      const normalized = normalizeCandidateCitation(match[1] ?? "");
+      const normalized = normalizeCandidateCitation(match[1] ?? "", repositories);
       if (normalized !== null) {
         record(normalized);
       }
@@ -410,7 +422,7 @@ const extractWorkspacePathCitationEntries = (
     for (const match of line.matchAll(MARKDOWN_LINK_PATTERN)) {
       const rawTarget = (match[1] ?? "").trim();
       const targetWithoutTitle = rawTarget.split(/\s+/)[0] ?? "";
-      const normalized = normalizeCandidateCitation(targetWithoutTitle);
+      const normalized = normalizeCandidateCitation(targetWithoutTitle, repositories);
       if (normalized !== null) {
         record(normalized);
       }
@@ -732,40 +744,55 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
   "ProjectDreamCodeDrift.detectProjectMemoryCodeDrift",
 )(function* (input: {
   readonly workspaceRoot: string;
+  readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
   readonly memoryFiles: ReadonlyArray<Pick<ProjectMemoryFile, "relPath" | "content">>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
-  const trimmedRoot = input.workspaceRoot.trim();
-  if (trimmedRoot.length === 0) {
+  const path = yield* Path.Path;
+  const folders = [
+    { name: path.basename(input.workspaceRoot.trim()), path: input.workspaceRoot.trim() },
+    ...(input.trackedFolders ?? []),
+  ];
+  const repositories =
+    folders.length > 1 ? new Set(folders.map((folder) => folder.name)) : undefined;
+  const files = input.memoryFiles
+    .filter((file) => isCodeDriftTargetMemoryPath(file.relPath))
+    .map((file) => ({
+      relPath: file.relPath,
+      citations: extractWorkspacePathCitationEntries(file.content, repositories),
+    }));
+  if (!files.some((file) => file.citations.length > 0))
     return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+
+  const roots = yield* Effect.forEach(
+    folders,
+    (folder) =>
+      Effect.gen(function* () {
+        if (!folder.path) return null;
+        const stat = yield* fs.stat(folder.path).pipe(Effect.orElseSucceed(() => null));
+        if (stat?.type !== "Directory") return null;
+        const canonicalRoot = yield* fs
+          .realPath(folder.path)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (canonicalRoot === null) return null;
+        const git: GitHeadContext = Option.isSome(spawnerOpt)
+          ? yield* resolveGitHeadContext(spawnerOpt.value, canonicalRoot)
+          : { kind: "not_git" };
+        if (git.kind === "git_no_head") return null;
+        const entries =
+          git.kind === "git_head"
+            ? git.topLevelEntries
+            : yield* fs.readDirectory(canonicalRoot).pipe(Effect.orElseSucceed(() => []));
+        return { canonicalRoot, git, entries };
+      }),
+    { concurrency: 4 },
+  );
+  const topLevelEntries = new Set<string>();
+  for (const root of roots) {
+    if (root) for (const entry of root.entries) topLevelEntries.add(entry);
   }
-
-  const rootStat = yield* fs.stat(trimmedRoot).pipe(Effect.orElseSucceed(() => null));
-  if (rootStat === null || rootStat.type !== "Directory") {
-    return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
-  }
-
-  const canonicalRoot = yield* fs.realPath(trimmedRoot).pipe(Effect.orElseSucceed(() => null));
-  if (canonicalRoot === null) {
-    return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
-  }
-
-  const gitContext: GitHeadContext = Option.isSome(spawnerOpt)
-    ? yield* resolveGitHeadContext(spawnerOpt.value, canonicalRoot)
-    : { kind: "not_git" };
-  if (gitContext.kind === "git_no_head") {
-    return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
-  }
-
-  const topLevelEntries: ReadonlySet<string> =
-    gitContext.kind === "git_head"
-      ? gitContext.topLevelEntries
-      : yield* fs.readDirectory(canonicalRoot).pipe(
-          Effect.map((entries) => new Set(entries)),
-          Effect.orElseSucceed(() => new Set<string>()),
-        );
-
+  const hasGit = roots.some((root) => root?.git.kind === "git_head");
   const topLevelEntriesLower = new Set(Array.from(topLevelEntries, (entry) => entry.toLowerCase()));
   const memoryPathsByCitation = new Map<string, Set<string>>();
   const bareRootHistoryCandidates = new Map<
@@ -793,14 +820,16 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
     sources.add(memoryRelPath);
   };
 
-  for (const file of input.memoryFiles) {
-    if (!isCodeDriftTargetMemoryPath(file.relPath)) continue;
-    const citations = extractWorkspacePathCitationEntries(file.content);
-    for (const citation of citations) {
+  for (const file of files) {
+    for (const citation of file.citations) {
       const citedPath = citation.path;
       const firstSegment = citedPath.split("/")[0]?.toLowerCase() ?? "";
       if (citation.kind === "multi_segment") {
-        if (!KNOWN_REPO_ROOT_DIRS.has(firstSegment) && !topLevelEntriesLower.has(firstSegment)) {
+        if (
+          citationRepository(citedPath, repositories) === null &&
+          !KNOWN_REPO_ROOT_DIRS.has(firstSegment) &&
+          !topLevelEntriesLower.has(firstSegment)
+        ) {
           continue;
         }
         recordUnconditionalCitation(citedPath, file.relPath);
@@ -816,7 +845,7 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
         recordUnconditionalCitation(citedPath, file.relPath);
         continue;
       }
-      if (gitContext.kind === "git_head") {
+      if (hasGit) {
         const existingHistory = bareRootHistoryCandidates.get(citedPath);
         if (existingHistory !== undefined) {
           if (citation.kind === "bare_root_file") {
@@ -847,60 +876,58 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
     return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
   }
 
-  if (gitContext.kind === "git_head" && Option.isSome(spawnerOpt)) {
-    const allHeadCandidates = [...sortedCitations, ...sortedHistoryCandidates];
-    const missingInHead = yield* checkGitHeadPaths(
-      spawnerOpt.value,
-      canonicalRoot,
-      gitContext.prefix,
-      allHeadCandidates,
-    );
-    if (missingInHead === null) {
-      return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+  // A qualified path belongs only to its named checkout. For an unqualified path, a
+  // positive match in any checkout wins, including over another repo's deletion history.
+  const missing = new Set([...sortedCitations, ...sortedHistoryCandidates]);
+  const historical = new Set<string>();
+  for (const [index, root] of roots.entries()) {
+    const paths = new Map<string, string>();
+    for (const citation of missing) {
+      const prefix = citationRepository(citation, repositories);
+      if (prefix !== null && prefix !== folders[index]!.name) continue;
+      paths.set(citation, prefix === null ? citation : citation.slice(prefix.length + 1));
     }
-    for (const citedPath of sortedCitations) {
-      if (findings.length >= MAX_DRIFT_FINDINGS) break;
-      if (missingInHead.has(citedPath)) {
-        findings.push({
-          citedPath,
-          memoryRelPaths: Array.from(memoryPathsByCitation.get(citedPath) ?? []).toSorted(),
-        });
+    if (paths.size === 0) continue;
+    if (!root) {
+      // An unavailable checkout cannot establish that a citation is stale.
+      for (const citation of paths.keys()) missing.delete(citation);
+      continue;
+    }
+    if (root.git.kind === "git_head" && Option.isSome(spawnerOpt)) {
+      const absent = yield* checkGitHeadPaths(
+        spawnerOpt.value,
+        root.canonicalRoot,
+        root.git.prefix,
+        [...new Set(paths.values())],
+      );
+      for (const [citation, relative] of paths) {
+        if (!absent?.has(relative)) missing.delete(citation);
+      }
+      const candidates = sortedHistoryCandidates.filter(
+        (citation) => missing.has(citation) && !historical.has(citation),
+      );
+      const committed = yield* findPreviouslyCommittedPathsInGitHistory(
+        spawnerOpt.value,
+        root.canonicalRoot,
+        root.git.prefix,
+        candidates,
+      );
+      for (const citation of committed) historical.add(citation);
+    } else {
+      for (const [citation, relative] of paths) {
+        const check = yield* verifyRelativeSegmentsInCanonicalRoot(root.canonicalRoot, relative);
+        if (check.status !== "missing" && check.status !== "escaped") missing.delete(citation);
       }
     }
-    const missingHistoryCandidates = sortedHistoryCandidates.filter((citedPath) =>
-      missingInHead.has(citedPath),
-    );
-    const previouslyCommitted = yield* findPreviouslyCommittedPathsInGitHistory(
-      spawnerOpt.value,
-      canonicalRoot,
-      gitContext.prefix,
-      missingHistoryCandidates,
-    );
-    for (const citedPath of missingHistoryCandidates) {
-      if (findings.length >= MAX_DRIFT_FINDINGS) break;
-      if (previouslyCommitted.has(citedPath)) {
-        findings.push({
-          citedPath,
-          memoryRelPaths: Array.from(
-            bareRootHistoryCandidates.get(citedPath)?.sources ?? [],
-          ).toSorted(),
-        });
-      }
-    }
-    findings.sort((a, b) => (a.citedPath < b.citedPath ? -1 : a.citedPath > b.citedPath ? 1 : 0));
-    return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
   }
-
-  for (const citedPath of sortedCitations) {
+  for (const citedPath of missing) {
     if (findings.length >= MAX_DRIFT_FINDINGS) break;
-    const check = yield* verifyRelativeSegmentsInCanonicalRoot(canonicalRoot, citedPath);
-    if (check.status === "missing" || check.status === "escaped") {
-      findings.push({
-        citedPath,
-        memoryRelPaths: Array.from(memoryPathsByCitation.get(citedPath) ?? []).toSorted(),
-      });
-    }
+    const sources =
+      memoryPathsByCitation.get(citedPath) ??
+      (historical.has(citedPath) ? bareRootHistoryCandidates.get(citedPath)?.sources : undefined);
+    if (sources) findings.push({ citedPath, memoryRelPaths: [...sources].toSorted() });
   }
-
-  return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+  return findings.sort((a, b) =>
+    a.citedPath < b.citedPath ? -1 : a.citedPath > b.citedPath ? 1 : 0,
+  );
 });

@@ -9,6 +9,8 @@ import {
   isProtectedUpstreamPath,
   isSensitiveForkReleasePath,
   normalizeProjectHubRepoPath,
+  parseProjectBoardBranch,
+  type OrchestrationProjectShell,
   PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER,
   PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
@@ -29,6 +31,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import { fileBasename } from "@t3tools/shared/path";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ClusterWorkflowEngine, SingleRunner } from "effect/cluster";
 import * as Cause from "effect/Cause";
@@ -279,6 +282,7 @@ export const DevOpsStageDispatchResult = Schema.Struct({
 export type DevOpsStageDispatchResult = typeof DevOpsStageDispatchResult.Type;
 
 export interface DevOpsStageDispatchInput {
+  readonly repository?: string | null;
   readonly projectId: ProjectId;
   readonly stage: DevOpsStageKind;
   readonly loopKey: string;
@@ -1031,6 +1035,7 @@ function buildFixTaskDescription(input: {
 }): string {
   const untrustedDiagnostic = wrapUntrustedData("diagnostic-report", {
     failureName: input.payload.failureName,
+    repository: input.payload.repository,
     rootCauseSummary: input.report.summary,
     affectedFiles: input.report.affectedFiles,
     advisoryReproNote: input.report.reproductionCommand,
@@ -1237,11 +1242,23 @@ const makeDefaultDevOpsStageDispatcher = Effect.gen(function* () {
         cause: "The loop's trusted base commit could not be pinned; refusing to launch.",
       });
     }
+    const tracked =
+      !isDiagnose && input.repository && Option.isSome(projectServiceOpt)
+        ? yield* projectServiceOpt.value.listShells({ projectIds: [input.projectId] }).pipe(
+            Effect.map(([project]) =>
+              matchDevOpsRepository(project?.trackedFolders, input.repository),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
     const workspaceStrategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy = isDiagnose
       ? { type: "root" }
       : {
           type: "worktree",
-          baseRef: pinnedBase,
+          // TaskFolders uses baseRef in the primary checkout. The pinned SHA belongs
+          // to the selected repository and is checked there by the verifier.
+          baseRef: tracked ? "HEAD" : pinnedBase,
+          ...(tracked ? { repositories: [{ path: tracked.path }] } : {}),
           branch: `t3/devops-fix-${input.loopKey}`,
         };
 
@@ -1320,6 +1337,7 @@ const makeDefaultDevOpsStageDispatcher = Effect.gen(function* () {
           interactionMode,
           workspaceStrategyType: workspaceStrategy.type,
           baseRef: pinnedBase,
+          repository: input.repository ?? null,
           targetEnvironmentId: input.targetEnvironmentId,
           routeReason: localTarget ? "no_local_worker" : "remote_target_environment",
         },
@@ -1374,14 +1392,14 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
     "CandidateFixVerifier.verifyCandidateFix",
   )(function* (input) {
     const failureReasons: Array<string> = [];
-    const branch = input.fixTask.linkedBranch?.trim() || null;
+    const { branch } = parseProjectBoardBranch(input.fixTask.linkedBranch);
     let branchHeadSha: string | null = null;
     let resolvedBaseRef: string | null = null;
     let changedFiles: Array<string> = [];
     let protectedPathsModified: Array<string> = [];
     let sensitiveForkReleasePathsModified: Array<string> = [];
 
-    if (branch === null || !UpstreamSyncDryRun.isSafeGitRefSegment(branch)) {
+    if (!UpstreamSyncDryRun.isSafeGitRefSegment(branch)) {
       failureReasons.push("Missing or invalid candidate linkedBranch on Stage 2 task.");
     } else if (Option.isNone(spawnerOpt)) {
       failureReasons.push(
@@ -1511,7 +1529,7 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
         failureReasons.length === 0 && (!requiresMaintainerReview || maintainerApprovalGranted),
       requiresMaintainerReview,
       maintainerApprovalGranted,
-      branch,
+      branch: input.fixTask.linkedBranch?.trim() || null,
       branchHeadSha,
       baseRef: resolvedBaseRef,
       changedFiles,
@@ -1884,21 +1902,59 @@ const readOptionalDiagnosticArtifactActivity = Effect.fn(
   });
 });
 
+function matchDevOpsRepository(
+  folders: OrchestrationProjectShell["trackedFolders"],
+  repository: string | null | undefined,
+) {
+  const slug = repository
+    ?.trim()
+    .toLowerCase()
+    .replace(/\.git$/, "");
+  if (!slug || !folders) return undefined;
+  const name = slug.split("/").at(-1);
+  return (
+    folders.find((folder) => folder.name.toLowerCase() === slug) ??
+    folders.find((folder) => folder.name.toLowerCase() === name) ??
+    folders.find((folder) => fileBasename(folder.path).toLowerCase() === name)
+  );
+}
+
 const resolveWorkspaceRoot = Effect.fn("ProjectHubDevOpsLoops.resolveWorkspaceRoot")(function* (
   projectServiceOpt: Option.Option<ProjectService.ProjectService["Service"]>,
   projectId: ProjectId,
+  repository: string | null,
+  branch?: string | null,
 ) {
   if (Option.isNone(projectServiceOpt)) return null;
   const shells = yield* projectServiceOpt.value
     .listShells({ projectIds: [projectId] })
     .pipe(Effect.orElseSucceed(() => []));
-  const root = shells[0]?.workspaceRoot.trim();
-  return root && root.length > 0 ? root : null;
+  return shells[0] ? devOpsRepositoryRoot(shells[0], repository, branch) : null;
 });
+
+export function devOpsRepositoryRoot(
+  project: Pick<OrchestrationProjectShell, "workspaceRoot" | "trackedFolders">,
+  repository: string | null,
+  branch?: string | null,
+) {
+  const tracked = matchDevOpsRepository(project.trackedFolders, repository);
+  const root = tracked?.path ?? project.workspaceRoot.trim();
+  const qualifier = parseProjectBoardBranch(branch).repository;
+  if (!qualifier) return root || null;
+
+  // The delivery may name the trigger's repository, but cannot redirect verification.
+  const qualified = matchDevOpsRepository(project.trackedFolders, qualifier);
+  if (qualified || tracked) return qualified?.path === root ? root : null;
+  return qualifier === fileBasename(root) ||
+    qualifier === repository ||
+    qualifier === repository?.split("/").at(-1)
+    ? root
+    : null;
+}
 
 // Pinned once per loop and journaled, so replays and both stages see the same server-owned base.
 const resolveTrustedBaseActivity = Effect.fn("ProjectHubDevOpsLoops.activity.resolveTrustedBase")(
-  function* (input: { readonly projectId: ProjectId }) {
+  function* (input: { readonly projectId: ProjectId; readonly repository: string | null }) {
     const verifier = yield* CandidateFixVerifier;
     const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
     return yield* Activity.make({
@@ -1906,7 +1962,11 @@ const resolveTrustedBaseActivity = Effect.fn("ProjectHubDevOpsLoops.activity.res
       success: Schema.NullOr(Schema.String),
       error: ProjectHubWorkflowBridge.ProjectHubWorkflowError,
       execute: Effect.gen(function* () {
-        const repoRoot = yield* resolveWorkspaceRoot(projectServiceOpt, input.projectId);
+        const repoRoot = yield* resolveWorkspaceRoot(
+          projectServiceOpt,
+          input.projectId,
+          input.repository,
+        );
         return yield* verifier.resolveTrustedBase({ repoRoot });
       }),
     });
@@ -1957,6 +2017,7 @@ const verifyCandidateFixActivity = Effect.fn("ProjectHubDevOpsLoops.activity.ver
   function* (input: {
     readonly projectId: ProjectId;
     readonly baseCommitSha: string | null;
+    readonly repository: string | null;
     readonly fixTask: ProjectBoardTask;
     readonly fallbackVerifySlug: string;
   }) {
@@ -1970,7 +2031,12 @@ const verifyCandidateFixActivity = Effect.fn("ProjectHubDevOpsLoops.activity.ver
       error: ProjectHubWorkflowBridge.ProjectHubWorkflowError,
       execute: withHubSql(
         Effect.gen(function* () {
-          const repoRoot = yield* resolveWorkspaceRoot(projectServiceOpt, input.projectId);
+          const repoRoot = yield* resolveWorkspaceRoot(
+            projectServiceOpt,
+            input.projectId,
+            input.repository,
+            input.fixTask.linkedBranch,
+          );
 
           const verificationArtifacts: Array<ProjectArtifactContent> = [];
           const seenArtifactIds = new Set<string>();
@@ -2167,6 +2233,7 @@ const runDevOpsStage2AndVerify = Effect.fn("ProjectHubDevOpsLoops.workflow.stage
     });
 
     yield* dispatchOrFailDevOpsStage({
+      repository: payload.repository,
       projectId: payload.projectId,
       stage: "fix",
       loopKey,
@@ -2237,6 +2304,7 @@ const runDevOpsStage2AndVerify = Effect.fn("ProjectHubDevOpsLoops.workflow.stage
     const rawVerification = yield* verifyCandidateFixActivity({
       projectId: payload.projectId,
       baseCommitSha: baseRef,
+      repository: payload.repository,
       fixTask: fixOutcome.task,
       fallbackVerifySlug: expectedVerifySlug,
     });
@@ -2467,7 +2535,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
     const expectedDiagnosticSlug = `devops-diagnose-${loopKey}`;
     const targetEnvironmentId = payload.targetEnvironmentId ?? null;
     // Webhook refs are attacker-influenced; the worktree and diff gate use the live checkout's HEAD.
-    const baseRef = yield* resolveTrustedBaseActivity({ projectId: payload.projectId });
+    const baseRef = yield* resolveTrustedBaseActivity(payload);
 
     // Stage 1: Create + durably dispatch Read-Only Diagnostic task
     const diagnoseCreated = yield* ProjectHubWorkflowBridge.createBoardTask({
@@ -2483,6 +2551,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
     });
 
     yield* dispatchOrFailDevOpsStage({
+      repository: payload.repository,
       projectId: payload.projectId,
       stage: "diagnose",
       loopKey,
@@ -2761,7 +2830,10 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
 const layerDevOpsStage2ContinuationWorkflow = DevOpsStage2ContinuationWorkflow.toLayer(
   (continuation) =>
     Effect.gen(function* () {
-      const baseRef = yield* resolveTrustedBaseActivity({ projectId: continuation.projectId });
+      const baseRef = yield* resolveTrustedBaseActivity({
+        projectId: continuation.projectId,
+        repository: continuation.trigger.repository,
+      });
       return yield* runDevOpsStage2AndVerify({
         payload: continuation.trigger,
         loopKey: continuation.loopKey,
@@ -4667,18 +4739,37 @@ const make = Effect.gen(function* () {
       );
     }
 
+    const triggerRows = yield* withHubSql(
+      db.sql<{ readonly metadata_json: string }>`
+        SELECT metadata_json FROM project_hub_workflow_idempotency
+        WHERE project_id = ${projectId}
+          AND operation = ${DEVOPS_TRIGGER_OPERATION}
+          AND idempotency_key = ${result.loopKey}
+        LIMIT 1
+      `,
+    ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly metadata_json: string }>));
+    const triggerParsed =
+      triggerRows[0] === undefined ? null : parseJsonObjectCandidate(triggerRows[0].metadata_json);
+    const decodedTrigger =
+      triggerParsed === null ? Option.none() : decodeDevOpsFailureTrigger(triggerParsed);
+    const repository = Option.getOrNull(decodedTrigger)?.repository ?? null;
     let gitCollectedCount = 0;
     const candidateRefInput =
       result.candidateHeadSha && isFullCommitSha(result.candidateHeadSha.trim())
         ? result.candidateHeadSha.trim()
-        : result.candidateBranch?.trim() || null;
+        : parseProjectBoardBranch(result.candidateBranch).branch || null;
 
     if (
       candidateRefInput !== null &&
       Option.isSome(spawnerOpt) &&
       Option.isSome(projectServiceOpt)
     ) {
-      const repoRoot = yield* resolveWorkspaceRoot(projectServiceOpt, projectId);
+      const repoRoot = yield* resolveWorkspaceRoot(
+        projectServiceOpt,
+        projectId,
+        repository,
+        result.candidateBranch,
+      );
       if (repoRoot !== null) {
         const runGit = (args: ReadonlyArray<string>) =>
           UpstreamSyncDryRun.runHardenedGit({
@@ -4699,23 +4790,6 @@ const make = Effect.gen(function* () {
         }
         const headSha = !headRes.timedOut && headRes.exitCode === 0 ? headRes.stdout.trim() : null;
         if (headSha !== null && isFullCommitSha(headSha)) {
-          const triggerRows = yield* withHubSql(
-            db.sql<{ readonly metadata_json: string }>`
-              SELECT metadata_json FROM project_hub_workflow_idempotency
-              WHERE project_id = ${projectId}
-                AND operation = ${DEVOPS_TRIGGER_OPERATION}
-                AND idempotency_key = ${result.loopKey}
-              LIMIT 1
-            `,
-          ).pipe(
-            Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly metadata_json: string }>),
-          );
-          const triggerParsed =
-            triggerRows[0] === undefined
-              ? null
-              : parseJsonObjectCandidate(triggerRows[0].metadata_json);
-          const decodedTrigger =
-            triggerParsed === null ? Option.none() : decodeDevOpsFailureTrigger(triggerParsed);
           const triggerCommitSha = Option.isSome(decodedTrigger)
             ? decodedTrigger.value.commitSha?.trim() || null
             : null;
@@ -4803,7 +4877,12 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => null),
       );
       if (fixTask !== null) {
-        const repoRoot = yield* resolveWorkspaceRoot(projectServiceOpt, projectId);
+        const repoRoot = yield* resolveWorkspaceRoot(
+          projectServiceOpt,
+          projectId,
+          repository,
+          fixTask.linkedBranch,
+        );
         const baseCommitSha = yield* candidateFixVerifierOpt.value
           .resolveTrustedBase({ repoRoot })
           .pipe(Effect.orElseSucceed(() => null));

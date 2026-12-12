@@ -2215,6 +2215,7 @@ const make = Effect.gen(function* () {
               : input.linkedBranch !== undefined
                 ? input.linkedBranch
                 : existing.linked_branch;
+          // Keep repo:branch intact so a same-named branch in another repo cannot land this delivery.
           const deliveredBranch =
             input.land === undefined && existing.status !== "completed"
               ? (linkedBranch?.trim() ?? "")

@@ -1,6 +1,18 @@
-import type { EnvironmentId, ProjectHubSummary, ProjectId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectHubSummary,
+  ProjectId,
+  ProjectTrackedFolder,
+} from "@t3tools/contracts";
 
-import { isScratchProject } from "./state/projects.ts";
+import { isAbsolutePath } from "@t3tools/shared/path";
+import {
+  inferProjectTitleFromPath,
+  isScratchProject,
+  isUnsupportedWindowsProjectPath,
+  normalizeProjectPathForComparison,
+  resolveProjectPathForDispatch,
+} from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
 
 export type NewProjectHubMode = "existing" | "new";
@@ -12,6 +24,56 @@ export interface NewProjectHubCandidate {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string | null;
   readonly project: EnvironmentProject;
+}
+
+export interface NewHubFolders {
+  readonly environmentId: EnvironmentId;
+  readonly workspacePath: string | null;
+  readonly paths: ReadonlyArray<{ readonly id: number; readonly path: string }>;
+}
+
+export function editNewHubFolder(
+  draft: NewHubFolders,
+  index: number | null,
+  value: string | null,
+): NewHubFolders {
+  if (index === null) return { ...draft, workspacePath: value };
+  const paths = [...draft.paths];
+  if (value === null) paths.splice(index, 1);
+  else paths[index] = { id: paths[index]?.id ?? (paths.at(-1)?.id ?? 0) + 1, path: value };
+  return { ...draft, paths };
+}
+
+export function newHubFolderSummary(
+  project: Pick<EnvironmentProject, "workspaceRoot" | "trackedFolders">,
+) {
+  const folders = project.trackedFolders ?? [];
+  if (!folders.length) return project.workspaceRoot;
+  return [
+    project.workspaceRoot,
+    ...folders.slice(0, 3).map((folder) => folder.name),
+    ...(folders.length > 3 ? [`+${folders.length - 3}`] : []),
+  ].join(" · ");
+}
+
+export function newHubTrackedFolders(
+  workspaceRoot: string,
+  paths: ReadonlyArray<string>,
+  platform: string,
+) {
+  const seen = new Set([normalizeProjectPathForComparison(workspaceRoot)]);
+  const folders: ProjectTrackedFolder[] = [];
+  for (const raw of paths) {
+    if (!raw.trim()) continue;
+    if (!isAbsolutePath(raw.trim()) || isUnsupportedWindowsProjectPath(raw.trim(), platform))
+      return null;
+    const path = resolveProjectPathForDispatch(raw, null, platform);
+    const key = normalizeProjectPathForComparison(path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    folders.push({ path, name: inferProjectTitleFromPath(path).slice(0, 128).trim() });
+  }
+  return folders;
 }
 
 export interface CreatedProjectPendingHubEnable {
@@ -140,6 +202,13 @@ export function filterNewProjectHubCandidates(
   return candidates.filter((candidate) => {
     if (candidate.project.title.toLowerCase().includes(query)) return true;
     if (candidate.project.workspaceRoot.toLowerCase().includes(query)) return true;
+    if (
+      candidate.project.trackedFolders?.some(
+        (folder) =>
+          folder.name.toLowerCase().includes(query) || folder.path.toLowerCase().includes(query),
+      )
+    )
+      return true;
     if (candidate.environmentLabel && candidate.environmentLabel.toLowerCase().includes(query)) {
       return true;
     }

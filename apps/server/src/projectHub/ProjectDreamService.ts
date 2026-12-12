@@ -1737,14 +1737,13 @@ const make = Effect.gen(function* () {
   const storageError = (operation: string) => (cause: unknown) =>
     new ProjectHubStorageError({ operation, cause });
 
-  const resolveProjectWorkspaceRoot = Effect.fn("ProjectDreamService.resolveProjectWorkspaceRoot")(
+  const resolveProjectWorkspace = Effect.fn("ProjectDreamService.resolveProjectWorkspace")(
     function* (projectId: ProjectId) {
       if (Option.isNone(projectServiceOpt)) return null;
       const projectOpt = yield* projectServiceOpt.value
         .getById(projectId)
         .pipe(Effect.orElseSucceed(() => Option.none()));
-      const root = Option.getOrNull(projectOpt)?.workspaceRoot?.trim() ?? "";
-      return root.length > 0 ? root : null;
+      return Option.getOrNull(projectOpt);
     },
   );
 
@@ -1752,12 +1751,13 @@ const make = Effect.gen(function* () {
     projectId: ProjectId,
     memoryFiles: ReadonlyArray<Pick<ProjectMemoryFile, "relPath" | "content">>,
   ) {
-    const workspaceRoot = yield* resolveProjectWorkspaceRoot(projectId);
-    if (workspaceRoot === null || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+    const project = yield* resolveProjectWorkspace(projectId);
+    if (project === null || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
       return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
     }
     const baseEffect = ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
-      workspaceRoot,
+      workspaceRoot: project.workspaceRoot,
+      trackedFolders: project.trackedFolders ?? [],
       memoryFiles,
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fsOpt.value),

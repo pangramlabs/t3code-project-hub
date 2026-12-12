@@ -6,6 +6,7 @@ import {
   resolveBoardGroomingBadgeCount,
 } from "@t3tools/client-runtime/project-hub-board-grooming";
 import {
+  boardTaskLinks,
   countLinkedBoardPostsByTaskId,
   filterBoardLabelFacets,
   filterProjectHubBoard,
@@ -40,6 +41,7 @@ import { Pressable, ScrollView, type TextInputInstance, View } from "react-nativ
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { PullRequestGlyph } from "../../features/pull-requests/pullRequestGlyphs";
 import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -1240,6 +1242,7 @@ export function ProjectHubBoardTab(props: {
       task.status === "completed" || task.status === "failed" || task.status === "canceled";
     const canCompleteOrFail = canOperateTasks && !isTerminal;
     const inReview = task.review !== undefined;
+    const { branch, pr } = boardTaskLinks(task);
     const shortReviewHeadSha = task.review?.headSha?.trim().slice(0, 7) || null;
     const canRelease = canOperateTasks && task.status === "claimed" && !inReview;
     const canCancel = canUpdateTasks && !isTerminal;
@@ -1305,6 +1308,27 @@ export function ProjectHubBoardTab(props: {
           <Text textRole="body" className="font-t3-semibold text-foreground">
             {task.title}
           </Text>
+
+          {branch || pr ? (
+            <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
+              {branch ? (
+                <Text textRole="caption" selectable className="font-mono text-foreground-muted">
+                  {branch}
+                </Text>
+              ) : null}
+              {pr ? (
+                <Pressable
+                  accessibilityRole="link"
+                  hitSlop={8}
+                  onPress={() => void tryOpenWebLink(pr.href, "pull-request")}
+                >
+                  <Text textRole="caption" className="font-t3-medium text-primary-text">
+                    {pr.label}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
 
           {task.description.trim().length > 0 ? (
             <ProjectHubMarkdown

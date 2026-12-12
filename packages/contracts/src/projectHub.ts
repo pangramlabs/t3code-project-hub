@@ -819,6 +819,15 @@ export const ProjectBoardTaskStatus = Schema.Literals([
 ]);
 export type ProjectBoardTaskStatus = typeof ProjectBoardTaskStatus.Type;
 
+/** A colon cannot occur in a Git branch. The complete string identifies the Board delivery. */
+export function parseProjectBoardBranch(value: string | null | undefined) {
+  const ref = value?.trim() ?? "";
+  const separator = ref.indexOf(":");
+  return separator > 0 && separator < ref.length - 1
+    ? { repository: ref.slice(0, separator), branch: ref.slice(separator + 1) }
+    : { repository: null, branch: ref };
+}
+
 // A worker delivered `branch`, which is not on trunk yet. The task keeps status `claimed`
 // (no lease) so clients that predate this field still decode it; only landing completes it.
 export const ProjectBoardTaskReview = Schema.Struct({

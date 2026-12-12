@@ -1,5 +1,6 @@
 import {
   boardTaskDisplayStatus,
+  parseProjectBoardBranch,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
@@ -408,6 +409,33 @@ function taskHasAllLabels(
   return requiredLabelsLower.every((label) => taskLabelsLower.has(label));
 }
 
+export function boardTaskLinks(
+  task: Pick<ProjectBoardTask, "linkedBranch" | "linkedPrUrl" | "review">,
+) {
+  const ref = parseProjectBoardBranch(task.review?.branch ?? task.linkedBranch);
+  const branch = ref.repository ? `${ref.repository} · ${ref.branch}` : ref.branch;
+  if (task.linkedPrUrl) {
+    try {
+      const url = new URL(task.linkedPrUrl);
+      if (url.protocol === "https:" || url.protocol === "http:") {
+        const match = /\/([^/]+)\/(?:-\/)?(?:pulls?|merge_requests)\/(\d+)(?:\/|$)/.exec(
+          url.pathname,
+        );
+        return {
+          branch,
+          pr: {
+            href: url.href,
+            label: match ? `${match[1]}#${match[2]}` : url.host + url.pathname,
+          },
+        };
+      }
+    } catch {
+      // Older tasks can contain free text in the PR field.
+    }
+  }
+  return { branch, pr: null };
+}
+
 export function matchesProjectBoardTask(
   task: ProjectBoardTask,
   tokens: ReadonlyArray<string>,
@@ -421,6 +449,8 @@ export function matchesProjectBoardTask(
     `#${task.seq}`,
     task.title.toLowerCase(),
     task.description.toLowerCase(),
+    task.linkedBranch?.toLowerCase() ?? "",
+    task.linkedPrUrl?.toLowerCase() ?? "",
     task.status.toLowerCase(),
     boardTaskDisplayStatus(task).replaceAll("_", " "),
   ];

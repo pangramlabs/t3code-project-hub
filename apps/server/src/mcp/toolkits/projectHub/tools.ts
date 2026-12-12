@@ -304,11 +304,11 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
 
 const ProjectBoardTool = Tool.make("project_board", {
   description: [
-    'Project Hub board (tasks/channels). taskId, targetTaskId, dependsOn accept UUID or "#12" / "12".',
+    'Hub Board. taskId, targetTaskId, dependsOn accept UUID or "#12" / "12".',
     'Actions: channels, create_channel (name), post (body, mentions?: ["task:#12","<threadId>"]),',
     "read_channel, get_post (postId), list_peers, notify_peer (body+target; skips Coordinator),",
     "create_task (title), list_tasks, get_task, claim_task, renew_lease (taskId, leaseToken), release_lease,",
-    "update_task, complete_task (linkedBranch+headSha->review; fix: deliveryId+headSha; merged: land:true, deliveryId), fail_task.",
+    "update_task, complete_task (linkedBranch=branch or repo:branch, headSha -> review; fix: deliveryId+headSha; merged: land:true, deliveryId), fail_task.",
     "Omit projectId for own Hub; full-access/default Coordinators may read other boards (writes via project_hub message_project).",
   ].join(" "),
   parameters: Schema.Struct({

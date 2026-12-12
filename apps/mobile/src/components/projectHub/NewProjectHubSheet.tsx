@@ -9,12 +9,16 @@ import {
 import {
   buildNewProjectHubCandidates,
   canSubmitNewProjectHub,
+  editNewHubFolder,
   filterNewProjectHubCandidates,
   getNewProjectHubErrorMessage,
   getPendingCreatedProject,
   INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE,
   isNewProjectHubBusy,
   NEW_PROJECT_HUB_FILTER_THRESHOLD,
+  newHubFolderSummary,
+  newHubTrackedFolders,
+  type NewHubFolders,
   resolveEffectiveNewProjectHubMode,
   type CreatedProjectPendingHubEnable,
   type NewProjectHubMode,
@@ -25,6 +29,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  PROJECT_TRACKED_FOLDERS_MAX,
   CommandId,
   ProjectId,
   type EnvironmentId,
@@ -108,7 +113,7 @@ export function NewProjectHubSheet(props: {
   const [selectedEnvIdOverride, setSelectedEnvIdOverride] = useState<EnvironmentId | null>(
     props.preferredEnvironmentId ?? null,
   );
-  const [pathOverride, setPathOverride] = useState<string | null>(null);
+  const [folderDraft, setFolderDraft] = useState<NewHubFolders | null>(null);
   const [goal, setGoal] = useState("");
   const [submissionState, setSubmissionState] = useState<NewProjectHubSubmissionState>(
     INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE,
@@ -150,7 +155,25 @@ export function NewProjectHubSheet(props: {
   const defaultPath = getAddProjectInitialQuery(
     selectedEnvConfig?.settings.addProjectBaseDirectory,
   );
-  const workspacePath = pathOverride ?? defaultPath;
+  const draft =
+    folderDraft && selectedEnv && folderDraft.environmentId === selectedEnv.environmentId
+      ? folderDraft
+      : null;
+  const workspacePath = draft?.workspacePath ?? defaultPath;
+  const paths = draft?.paths ?? [];
+  const editFolder = (index: number | null, value: string | null) => {
+    if (!selectedEnv) return;
+    setFolderDraft(
+      editNewHubFolder(
+        { environmentId: selectedEnv.environmentId, workspacePath, paths },
+        index,
+        value,
+      ),
+    );
+    if (submissionState._tag === "create_project_failed") {
+      setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
+    }
+  };
 
   const canEnableSelectedExisting = useAtomValue(
     serverEnvironment.projectHubEnable.permissionAtom(selectedCandidate?.environmentId ?? null),
@@ -247,6 +270,18 @@ export function NewProjectHubSheet(props: {
       return;
     }
 
+    const trackedFolders = newHubTrackedFolders(
+      resolved.path,
+      paths.map(({ path }) => path),
+      platform,
+    );
+    if (!trackedFolders) {
+      setSubmissionState({
+        _tag: "create_project_failed",
+        message: gt`Enter an absolute path for each additional folder.`,
+      });
+      return;
+    }
     const existing = findExistingAddProject({
       projects: props.projects,
       environmentId: selectedEnv.environmentId,
@@ -257,6 +292,13 @@ export function NewProjectHubSheet(props: {
         setSubmissionState({
           _tag: "create_project_failed",
           message: gt`A Project Hub is already enabled for this folder.`,
+        });
+        return;
+      }
+      if (trackedFolders.length > 0) {
+        setSubmissionState({
+          _tag: "create_project_failed",
+          message: gt`Choose a new project folder to include additional folders.`,
         });
         return;
       }
@@ -293,6 +335,7 @@ export function NewProjectHubSheet(props: {
       commandId: CommandId.make(uuidv4()),
       projectId,
       workspaceRoot: resolved.path,
+      trackedFolders,
       title,
     });
     setSubmissionState({
@@ -452,7 +495,7 @@ export function NewProjectHubSheet(props: {
                           numberOfLines={1}
                           className="text-foreground-muted"
                         >
-                          {candidate.project.workspaceRoot}
+                          {newHubFolderSummary(candidate.project)}
                         </Text>
                       </View>
                       {isSelected ? (
@@ -487,7 +530,7 @@ export function NewProjectHubSheet(props: {
                         disabled={isBusy || pendingCreated !== null}
                         onPress={() => {
                           setSelectedEnvIdOverride(env.environmentId);
-                          setPathOverride(null);
+                          setFolderDraft(null);
                           if (submissionState._tag === "create_project_failed") {
                             setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
                           }
@@ -533,13 +576,53 @@ export function NewProjectHubSheet(props: {
                 autoCorrect={false}
                 editable={!isBusy && pendingCreated === null}
                 value={pendingCreated ? pendingCreated.workspaceRoot : workspacePath}
-                onChangeText={(nextValue) => {
-                  setPathOverride(nextValue);
-                  if (submissionState._tag === "create_project_failed") {
-                    setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
-                  }
-                }}
+                onChangeText={(value) => editFolder(null, value)}
               />
+              {pendingCreated === null ? (
+                <>
+                  {paths.map(({ id, path }, index) => (
+                    <View key={id} className="flex-row items-center gap-2">
+                      <View className="min-w-0 flex-1">
+                        <AppTextInput
+                          accessibilityLabel={gt`Folder path`}
+                          placeholder={gt`Folder path`}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          value={path}
+                          editable={!isBusy}
+                          onChangeText={(value) => editFolder(index, value)}
+                        />
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt`Remove folder`}
+                        disabled={isBusy}
+                        className="size-11 items-center justify-center active:opacity-70"
+                        onPress={() => editFolder(index, null)}
+                      >
+                        <SymbolView
+                          name="xmark"
+                          size={16}
+                          tintColorClassName="accent-foreground-muted"
+                        />
+                      </Pressable>
+                    </View>
+                  ))}
+                  {paths.length < PROJECT_TRACKED_FOLDERS_MAX ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={isBusy}
+                      className="min-h-[44px] justify-center self-start active:opacity-70"
+                      onPress={() => editFolder(paths.length, "")}
+                    >
+                      <Text
+                        textRole="footnote"
+                        className="font-t3-medium text-foreground"
+                      >{gt`Add another folder`}</Text>
+                    </Pressable>
+                  ) : null}
+                </>
+              ) : null}
             </View>
           </View>
         )}

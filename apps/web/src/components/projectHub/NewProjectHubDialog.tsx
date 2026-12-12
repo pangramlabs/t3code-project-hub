@@ -9,12 +9,16 @@ import { inferProjectTitleFromPath } from "@t3tools/client-runtime/state/project
 import {
   buildNewProjectHubCandidates,
   canSubmitNewProjectHub,
+  editNewHubFolder,
   filterNewProjectHubCandidates,
   getNewProjectHubErrorMessage,
   getPendingCreatedProject,
   INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE,
   isNewProjectHubBusy,
   NEW_PROJECT_HUB_FILTER_THRESHOLD,
+  newHubFolderSummary,
+  newHubTrackedFolders,
+  type NewHubFolders,
   resolveEffectiveNewProjectHubMode,
   type CreatedProjectPendingHubEnable,
   type NewProjectHubMode,
@@ -23,6 +27,7 @@ import {
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  PROJECT_TRACKED_FOLDERS_MAX,
   type DesktopWslState,
   type EnvironmentId,
   type ProjectId,
@@ -30,7 +35,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { AlertCircleIcon, CheckIcon, FolderOpenIcon } from "lucide-react";
+import { AlertCircleIcon, CheckIcon, FolderOpenIcon, XIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { create } from "zustand";
 
@@ -170,7 +175,7 @@ export function NewProjectHubDialog(props: {
   const [selectedEnvIdOverride, setSelectedEnvIdOverride] = useState<EnvironmentId | null>(
     props.preferredEnvironmentId ?? null,
   );
-  const [pathOverride, setPathOverride] = useState<string | null>(null);
+  const [folderDraft, setFolderDraft] = useState<NewHubFolders | null>(null);
   const [goal, setGoal] = useState("");
   const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [submissionState, setSubmissionState] = useState<NewProjectHubSubmissionState>(
@@ -214,7 +219,25 @@ export function NewProjectHubDialog(props: {
   const defaultPath = getAddProjectInitialQuery(
     selectedEnvConfig?.settings.addProjectBaseDirectory,
   );
-  const workspacePath = pathOverride ?? defaultPath;
+  const draft =
+    folderDraft && selectedEnv && folderDraft.environmentId === selectedEnv.environmentId
+      ? folderDraft
+      : null;
+  const workspacePath = draft?.workspacePath ?? defaultPath;
+  const paths = draft?.paths ?? [];
+  const editFolder = (index: number | null, value: string | null) => {
+    if (!selectedEnv) return;
+    setFolderDraft(
+      editNewHubFolder(
+        { environmentId: selectedEnv.environmentId, workspacePath, paths },
+        index,
+        value,
+      ),
+    );
+    if (submissionState._tag === "create_project_failed") {
+      setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
+    }
+  };
 
   const canEnableSelectedExisting = useAtomValue(
     serverEnvironment.projectHubEnable.permissionAtom(selectedCandidate?.environmentId ?? null),
@@ -296,7 +319,7 @@ export function NewProjectHubDialog(props: {
     });
   };
 
-  const handlePickFolder = async () => {
+  const handlePickFolder = async (index: number | null) => {
     if (!canPickFolder || isPickingFolder || isBusy || selectedEnv === null) return;
     const api = readLocalApi();
     if (!api) return;
@@ -314,7 +337,9 @@ export function NewProjectHubDialog(props: {
         desktopInstanceId: selectedDesktopInstanceId,
         wslConfiguration: wslState,
       });
-      const initialPath = workspacePath.trim();
+      const initialPath = (
+        index === null ? workspacePath : paths[index]?.path || workspacePath
+      ).trim();
       const pickerOptions = {
         ...(initialPath.length > 0 ? { initialPath } : {}),
         ...(targetEnvironmentId ? { targetEnvironmentId } : {}),
@@ -327,16 +352,11 @@ export function NewProjectHubDialog(props: {
       return;
     }
     setIsPickingFolder(false);
-    if (picked) {
-      setPathOverride(picked);
-      if (submissionState._tag === "create_project_failed") {
-        setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
-      }
-    }
+    if (picked) editFolder(index, picked);
   };
 
   const handleSubmit = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || isPickingFolder) return;
 
     if (submissionState._tag === "enable_created_failed") {
       await enableCreatedProject(submissionState.created);
@@ -380,6 +400,18 @@ export function NewProjectHubDialog(props: {
       return;
     }
 
+    const trackedFolders = newHubTrackedFolders(
+      resolved.path,
+      paths.map(({ path }) => path),
+      platform,
+    );
+    if (!trackedFolders) {
+      setSubmissionState({
+        _tag: "create_project_failed",
+        message: gt`Enter an absolute path for each additional folder.`,
+      });
+      return;
+    }
     const existing = findExistingAddProject({
       projects,
       environmentId: selectedEnv.environmentId,
@@ -390,6 +422,13 @@ export function NewProjectHubDialog(props: {
         setSubmissionState({
           _tag: "create_project_failed",
           message: gt`A Project Hub is already enabled for this folder.`,
+        });
+        return;
+      }
+      if (trackedFolders.length > 0) {
+        setSubmissionState({
+          _tag: "create_project_failed",
+          message: gt`Choose a new project folder to include additional folders.`,
         });
         return;
       }
@@ -433,6 +472,7 @@ export function NewProjectHubDialog(props: {
         projectId,
         title,
         workspaceRoot: resolved.path,
+        ...(trackedFolders.length ? { trackedFolders } : {}),
         createWorkspaceRootIfMissing: true,
         defaultModelSelection: null,
       },
@@ -589,7 +629,7 @@ export function NewProjectHubDialog(props: {
                                 ) : null}
                               </div>
                               <p className="truncate text-xs text-muted-foreground">
-                                {candidate.project.workspaceRoot}
+                                {newHubFolderSummary(candidate.project)}
                               </p>
                             </div>
                             {isSelected ? (
@@ -610,11 +650,11 @@ export function NewProjectHubDialog(props: {
                       </Label>
                       <Select
                         value={selectedEnv?.environmentId ?? ""}
-                        disabled={isBusy || pendingCreated !== null}
+                        disabled={isBusy || isPickingFolder || pendingCreated !== null}
                         onValueChange={(value) => {
                           if (!value) return;
                           setSelectedEnvIdOverride(value as EnvironmentId);
-                          setPathOverride(null);
+                          setFolderDraft(null);
                           if (submissionState._tag === "create_project_failed") {
                             setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
                           }
@@ -642,14 +682,9 @@ export function NewProjectHubDialog(props: {
                       <Input
                         id={pathId}
                         value={pendingCreated ? pendingCreated.workspaceRoot : workspacePath}
-                        disabled={isBusy || pendingCreated !== null}
+                        disabled={isBusy || isPickingFolder || pendingCreated !== null}
                         placeholder={defaultPath || "/path/to/project"}
-                        onChange={(event) => {
-                          setPathOverride(event.target.value);
-                          if (submissionState._tag === "create_project_failed") {
-                            setSubmissionState(INITIAL_NEW_PROJECT_HUB_SUBMISSION_STATE);
-                          }
-                        }}
+                        onChange={(event) => editFolder(null, event.target.value)}
                       />
                       {canPickFolder ? (
                         <Button
@@ -657,13 +692,61 @@ export function NewProjectHubDialog(props: {
                           variant="outline"
                           size="sm"
                           disabled={isBusy || isPickingFolder}
-                          onClick={() => void handlePickFolder()}
+                          onClick={() => void handlePickFolder(null)}
                         >
                           <FolderOpenIcon aria-hidden />
                           <T>Browse</T>
                         </Button>
                       ) : null}
                     </div>
+                    {pendingCreated === null ? (
+                      <>
+                        {paths.map(({ id, path }, index) => (
+                          <div key={id} className="flex items-center gap-2">
+                            <Input
+                              aria-label={gt`Folder path`}
+                              placeholder={gt`Folder path`}
+                              value={path}
+                              disabled={isBusy || isPickingFolder}
+                              onChange={(event) => editFolder(index, event.target.value)}
+                            />
+                            {canPickFolder ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={isBusy || isPickingFolder}
+                                onClick={() => void handlePickFolder(index)}
+                              >
+                                <FolderOpenIcon aria-hidden />
+                                <T>Browse</T>
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={gt`Remove folder`}
+                              disabled={isBusy || isPickingFolder}
+                              onClick={() => editFolder(index, null)}
+                            >
+                              <XIcon />
+                            </Button>
+                          </div>
+                        ))}
+                        {paths.length < PROJECT_TRACKED_FOLDERS_MAX ? (
+                          <div>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={isBusy || isPickingFolder}
+                              onClick={() => editFolder(paths.length, "")}
+                            >{gt`Add another folder`}</Button>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : null}
                   </div>
                 </div>
               )}
@@ -705,7 +788,7 @@ export function NewProjectHubDialog(props: {
             <Button type="button" variant="outline" disabled={isBusy} onClick={props.onClose}>
               <T>Cancel</T>
             </Button>
-            <Button type="submit" disabled={!canSubmit}>
+            <Button type="submit" disabled={!canSubmit || isPickingFolder}>
               {submitLabel}
             </Button>
           </DialogFooter>
