@@ -1364,7 +1364,8 @@ it("opens Hub directly onto Inbox when unread alerts exist, suppresses duplicate
 
   // Switching to Threads reveals Coordinator questions in the Coordinator pane.
   const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
-  await userEvent.click(screen.getByRole("button", { name: /Threads/ }));
+  const threadsTab = tabGroup.getByRole("button", { name: /Threads/ });
+  await userEvent.click(threadsTab);
   await expect.element(screen.getByRole("region", { name: "Coordinator questions" })).toBeVisible();
 
   // Pinned Hub settings gear opens Hub Settings sheet (with Project Goal) from Threads without switching tabs.
@@ -1373,9 +1374,9 @@ it("opens Hub directly onto Inbox when unread alerts exist, suppresses duplicate
   await expect.element(page.getByLabelText("Project goal")).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(page.getByText("Hub Settings")).not.toBeInTheDocument();
-  await expect
-    .element(tabGroup.getByRole("button", { name: /Inbox/ }))
-    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(threadsTab).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(tabGroup.getByRole("button", { name: /Inbox/ }));
+  await expect.element(screen.getByText("Approve Option C rollout")).toBeVisible();
 });
 
 it("defaults to Inbox after clearing unread, ignores stale focus requests and honors Threads links", async () => {
@@ -1468,7 +1469,10 @@ it("defaults to Inbox after clearing unread, ignores stale focus requests and ho
       </RegistryContext.Provider>,
     );
     await expect.element(screen.getByTestId("threads-tab")).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Back to Inbox" })).toBeVisible();
+    await expect
+      .element(tabGroup.getByRole("button", { name: /Threads/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Back to Inbox" }).query()).toBeNull();
 
     // 3. While already on Threads, a new unread alert arrives and clicking the Hub / unread badge
     //    navigates to ?tab=inbox -> switches directly to Inbox.

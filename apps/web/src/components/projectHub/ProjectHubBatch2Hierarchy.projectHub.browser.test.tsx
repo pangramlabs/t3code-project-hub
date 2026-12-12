@@ -421,13 +421,15 @@ it("renders neutral Hub tab counts as muted numerals and keeps Coordinator butto
 
   const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
   const inboxTab = tabGroup.getByRole("button", { name: /Inbox/ }).element();
-  const threadsTab = screen.getByRole("button", { name: /Threads/ }).element();
+  const threadsTab = tabGroup.getByRole("button", { name: /Threads/ }).element();
   const boardTab = tabGroup.getByRole("button", { name: /Board/ }).element();
   const memoryTab = tabGroup.getByRole("button", { name: /Memory/ }).element();
   const automationTab = tabGroup.getByRole("button", { name: /Automation/ }).element();
 
-  // Inbox sits in slot #1 (first tab button).
-  expect(tabGroup.element().querySelectorAll("button")[0]).toBe(inboxTab);
+  const tabs = tabGroup.element().querySelectorAll("button");
+  expect(tabs).toHaveLength(6);
+  expect(tabs[0]).toBe(inboxTab);
+  expect(tabs[1]).toBe(threadsTab);
 
   // Neutral counts (active workers, ready tasks, pending inbox) use muted text, not Badge pills.
   expect(threadsTab.querySelector('[data-slot="badge"]')).toBeNull();

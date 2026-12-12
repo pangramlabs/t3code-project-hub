@@ -65,9 +65,10 @@ describe("projectHubUtils (web)", () => {
     expect(timerKindLabel("dream")).toBe("Dream");
   });
 
-  it("places Inbox first in PROJECT_HUB_TABS and aliases legacy overview tab links to inbox", () => {
+  it("places Threads after Inbox and aliases legacy overview tab links to inbox", () => {
     expect(PROJECT_HUB_TABS.map((tab) => tab.value)).toEqual([
       "inbox",
+      "threads",
       "board",
       "artifacts",
       "memory",

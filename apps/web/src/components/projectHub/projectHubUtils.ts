@@ -90,6 +90,7 @@ export const PROJECT_HUB_TABS: ReadonlyArray<{
   readonly label: string | Msg;
 }> = [
   { value: "inbox", label: msg({ context: "Project Hub tab" })`Inbox` },
+  { value: "threads", label: msg({ context: "Project Hub tab" })`Threads` },
   { value: "board", label: msg({ context: "Project Hub tab" })`Board` },
   { value: "artifacts", label: msg({ context: "Project Hub tab" })`Artifacts` },
   { value: "memory", label: msg({ context: "Project Hub tab" })`Memory` },
