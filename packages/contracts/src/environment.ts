@@ -251,6 +251,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
   /** Serves `projectHub.*` RPCs for shared memory, board, artifacts, and coordinator threads. */
   projectHub: Schema.optionalKey(Schema.Boolean),
+  projectHubHomeV1: Schema.optionalKey(Schema.Boolean),
   /** Serves Project Hub federation events (`cross_project_message`) when requested by subscribe input. */
   projectHubFederation: Schema.optionalKey(Schema.Boolean),
   /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */

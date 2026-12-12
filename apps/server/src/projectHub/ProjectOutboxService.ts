@@ -1450,6 +1450,12 @@ const make = Effect.gen(function* () {
         const rows = yield* db.sql<OutboxRow>`
           SELECT * FROM hub_outbox_messages
           WHERE project_id = ${input.projectId} AND id = ${input.messageId}
+            AND (${input.expectedRevision === undefined ? 1 : 0} OR (
+              status IN ('pending', 'delivered', 'read') AND EXISTS (
+                SELECT 1 FROM hub_projects WHERE project_id = ${input.projectId}
+                  AND enabled = 1 AND handoff_tombstone_json IS NULL
+              )
+            ))
           LIMIT 1
         `.pipe(
           Effect.mapError(
@@ -1462,11 +1468,6 @@ const make = Effect.gen(function* () {
             entity: "OutboxMessage",
             id: input.messageId,
           });
-        }
-        // A guarded answer comes from a push the user may have dismissed meanwhile. The check is
-        // atomic with dismiss, which takes the same write permit.
-        if (input.expectedRevision !== undefined && row.status === "dismissed") {
-          return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: row.id });
         }
         const options = decodeOutboxOptions(row.options_json);
         if (options.length === 0) {

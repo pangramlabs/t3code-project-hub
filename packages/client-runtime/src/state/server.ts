@@ -55,6 +55,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
+  runAtomCommand,
   createAtomCommandScheduler,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
@@ -71,9 +72,12 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
+import { createProjectHubHome, supportsProjectHubHome } from "../projectHubHome.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
 import {
+  EnvironmentRpcUnavailableError,
   currentSession,
   isRpcClientError,
   request,
@@ -1939,6 +1943,69 @@ export function createServerEnvironmentAtoms<R, E>(
     subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSummariesSubscribe>) =>
       subscribeProjectHubSummaries(input),
   });
+  const projectHubHomePage = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:project-hub:home-page",
+    tag: WS_METHODS.projectHubHomePage,
+    execute: (input, registry, environmentId) =>
+      supportsProjectHubHome(registry.get(configValueAtom(environmentId))?.environment.capabilities)
+        ? requestGuarded(WS_METHODS.projectHubHomePage, input)
+        : Effect.fail(
+            new EnvironmentRpcUnavailableError({
+              environmentId,
+              message: WS_METHODS.projectHubHomePage,
+            }),
+          ),
+  });
+  const projectHubOutboxAnswer = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:project-hub:outbox-answer",
+    tag: WS_METHODS.projectHubOutboxAnswer,
+  });
+  const sessions = createEnvironmentSessionAtoms(runtime);
+  const projectHubHomeAccess = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => {
+      const session = get(sessions.sessionStateValueAtom(id));
+      if (
+        !session?.authenticated ||
+        !get(projectHubHomePage.permissionAtom(id)) ||
+        !supportsProjectHubHome(get(configValueAtom(id))?.environment.capabilities)
+      )
+        return null;
+      return {
+        epoch: session.sessionId ?? id,
+        online: Option.isSome(
+          AsyncResult.getOrElse(get(sessions.transportSessionAtom(id)), Option.none),
+        ),
+        operate: get(projectHubOutboxAnswer.permissionAtom(id)),
+      };
+    }),
+  );
+  const projectHubHome = Atom.make((get) => {
+    const registry = get.registry;
+    const home = createProjectHubHome({
+      watchAccess: (id, update) =>
+        registry.subscribe(projectHubHomeAccess(id), update, { immediate: true }),
+      watchSummaries: (environmentId, invalidate) =>
+        registry.subscribe(projectHubSummariesLive({ environmentId, input: {} }), (result) => {
+          if (AsyncResult.isSuccess(result) && !result.waiting) invalidate();
+        }),
+      read: (environmentId, input) =>
+        runAtomCommand(
+          registry,
+          projectHubHomePage,
+          { environmentId, input },
+          { reportFailure: false },
+        ),
+      answer: (environmentId, input) =>
+        runAtomCommand(
+          registry,
+          projectHubOutboxAnswer,
+          { environmentId, input },
+          { reportFailure: false },
+        ),
+    });
+    get.addFinalizer(() => home.show([]));
+    return home;
+  });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
@@ -2211,6 +2278,9 @@ export function createServerEnvironmentAtoms<R, E>(
     workflowsLiveAcross,
     projectHubLive,
     projectHubSummariesLive,
+    projectHubHomePage,
+    projectHubHome,
+    projectHubOutboxAnswer,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,
@@ -2947,10 +3017,6 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:read",
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>) =>
         readProjectHubInCurrentSession(input),
-    }),
-    projectHubOutboxAnswer: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:project-hub:outbox-answer",
-      tag: WS_METHODS.projectHubOutboxAnswer,
     }),
     projectHubDreamTrigger: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:dream-trigger",

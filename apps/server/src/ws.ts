@@ -3449,6 +3449,8 @@ export const layerWsRpc = (
               includeCrossProjectEvents: input.includeCrossProjectEvents === true,
             })
             .pipe(Stream.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHomePage]: (input) =>
+          projectHub.homePage(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubSummariesSubscribe]: (_input) =>
           projectHub.watchSummaries.pipe(Stream.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubEnable]: (input) =>

@@ -288,6 +288,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeServerLifecycle]: "server",
   [WS_METHODS.subscribeAuthAccess]: "auth",
   [WS_METHODS.projectHubSubscribe]: "projectHub",
+  [WS_METHODS.projectHubHomePage]: "projectHub",
   [WS_METHODS.projectHubSummariesSubscribe]: "projectHub",
   [WS_METHODS.projectHubEnable]: "projectHub",
   [WS_METHODS.projectHubDisable]: "projectHub",

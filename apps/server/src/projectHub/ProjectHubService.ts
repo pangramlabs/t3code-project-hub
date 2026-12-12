@@ -50,6 +50,8 @@ import {
   type ProjectHubScheduleUpstreamWatchdogInput,
   type ProjectHubScheduleUpstreamWatchdogResult,
   type ProjectHubSnapshot,
+  type ProjectHubHomeInput,
+  type ProjectHubHomePage,
   type ProjectHubSummary,
   type ProjectHubTimer,
   type ProjectHubTimerKind,
@@ -121,6 +123,7 @@ import {
   ProjectHubStorageError,
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
+import { homePage } from "./ProjectHubHome.ts";
 import { resolveReviewScope } from "./projectReviewCap.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -388,6 +391,9 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       options?: ProjectHubSnapshotOptions,
     ) => Stream.Stream<ProjectHubSnapshot, ProjectHubStorageError>;
+    readonly homePage: (
+      input: ProjectHubHomeInput,
+    ) => Effect.Effect<ProjectHubHomePage, ProjectHubDomainError>;
     readonly listSummaries: () => Effect.Effect<
       ReadonlyArray<ProjectHubSummary>,
       ProjectHubStorageError
@@ -3734,6 +3740,9 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  if (Option.isSome(serverEnvironmentOpt)) {
+    yield* serverEnvironmentOpt.value.registerProjectHubHome ?? Effect.void;
+  }
   return ProjectHubService.of({
     isEnabled: configService.isEnabled,
     getHubExposureStateSync: configService.getHubExposureStateSync,
@@ -3756,6 +3765,9 @@ const make = Effect.gen(function* () {
     rotateCoordinator,
     getSnapshot,
     watchSnapshot,
+    homePage: Effect.fnUntraced(function* (input) {
+      return yield* homePage(db, input, (id) => assertLiveProject(id, "homePage"));
+    }),
     listSummaries,
     watchSummaries,
     memory,
@@ -4023,7 +4035,14 @@ const make = Effect.gen(function* () {
     dismissOutbox: outbox.dismiss,
     // Under the project lock, so a drain or rotation sees an answer entirely before or after it.
     answerOutbox: Effect.fn("ProjectHubService.answerOutbox")(function* (input) {
-      const answered = yield* rotation.withProjectLock(input.projectId, outbox.answer(input));
+      const answered = yield* rotation.withProjectLock(
+        input.projectId,
+        input.expectedRevision === undefined
+          ? outbox.answer(input)
+          : assertLiveProject(input.projectId, "answerOutbox").pipe(
+              Effect.andThen(outbox.answer(input)),
+            ),
+      );
       if (Option.isSome(devOpsLoopsOpt) && isProjectHubMaintainerReviewOutboxMessage(answered)) {
         yield* devOpsLoopsOpt.value
           .onMaintainerReviewOutboxAnswered({
@@ -4128,6 +4147,9 @@ export const layerDisabled = Layer.succeed(
       return yield* Effect.succeed(emptySnapshot(projectId));
     }),
     watchSnapshot: (projectId) => Stream.make(emptySnapshot(projectId)),
+    homePage: Effect.fn("ProjectHubService.disabled.homePage")(function* () {
+      return { asOf: yield* nowIso, hubs: [] };
+    }),
     listSummaries: Effect.fn("ProjectHubService.disabled.listSummaries")(function* () {
       return yield* Effect.succeed([]);
     }),

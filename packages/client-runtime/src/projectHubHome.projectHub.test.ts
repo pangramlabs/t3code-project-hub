@@ -1,0 +1,204 @@
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProjectHubRequestError,
+  type ProjectHubHomePage,
+  type ProjectOutboxMessage,
+  PROJECT_OUTBOX_OTHER_OPTION_ID,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { vi } from "vite-plus/test";
+import { createProjectHubHome, supportsProjectHubHome } from "./projectHubHome.ts";
+
+const a = EnvironmentId.make("a");
+const b = EnvironmentId.make("b");
+const projectId = ProjectId.make("same");
+const target = { environmentId: a, projectId, messageId: "q", answerRevision: 7 };
+const asOf = "2026-01-01T00:00:00.000Z";
+const access = { online: true, operate: true, epoch: "session" };
+const page: ProjectHubHomePage = {
+  asOf,
+  hubs: [
+    {
+      projectId,
+      nextQ: { createdAt: asOf, id: "q" },
+      nextT: { seq: 1, priority: 1 },
+      motion: [],
+      needs: [
+        {
+          id: "q",
+          createdAt: asOf,
+          title: "Ship?",
+          bodyPreview: "",
+          truncated: false,
+          answerRevision: 7,
+          level: "urgent",
+          action: {
+            kind: "inline",
+            options: [
+              { id: "y", label: "Yes" },
+              { id: "n", label: "No" },
+            ],
+          },
+        },
+      ],
+    },
+  ],
+};
+
+type Bindings = Parameters<typeof createProjectHubHome>[0];
+function setup() {
+  const sessions = new Map<EnvironmentId, Parameters<Bindings["watchAccess"]>[1]>();
+  const summaries = new Map<EnvironmentId, () => void>();
+  const read = vi.fn<Bindings["read"]>().mockResolvedValue(AsyncResult.success(page));
+  const answer = vi.fn<Bindings["answer"]>();
+  const home = createProjectHubHome({
+    watchAccess(id, update) {
+      sessions.set(id, update);
+      update(access);
+      return () => sessions.delete(id);
+    },
+    watchSummaries(id, update) {
+      summaries.set(id, update);
+      return () => summaries.delete(id);
+    },
+    read,
+    answer,
+  });
+  return { home, sessions, summaries, answer, read };
+}
+
+it("needs both capabilities, mounts only visible refs, and shares one summary listener per host", async () => {
+  expect(supportsProjectHubHome({ repositoryIdentity: false, projectHub: true })).toBe(false);
+  expect(supportsProjectHubHome({ repositoryIdentity: false, projectHubHomeV1: true })).toBe(false);
+  const { home, read, summaries, sessions } = setup();
+  expect(sessions.size).toBe(0);
+  expect(read).not.toHaveBeenCalled();
+  const refs = Array.from({ length: 9 }, (_, i) => ({
+    environmentId: i < 8 ? a : b,
+    projectId: ProjectId.make(String(i)),
+  }));
+  home.show(refs);
+  home.show([...refs]);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls[0]?.[1].hubs).toHaveLength(8);
+  expect(summaries.size).toBe(1);
+  home.show(refs, 8);
+  expect(read.mock.calls[1]?.[0]).toBe(b);
+  home.show([]);
+  await read.mock.results[0]?.value;
+  expect(home.page(a).kind).toBe("idle");
+  expect(summaries.size + sessions.size).toBe(0);
+});
+
+it("limits simultaneous reads to two, discards old epochs and ignores late replies after revocation", async () => {
+  const { home, read, sessions } = setup();
+  const pending = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(pending.promise);
+  home.show([a, b, EnvironmentId.make("c")].map((environmentId) => ({ ...target, environmentId })));
+  expect(read).toHaveBeenCalledTimes(2);
+  sessions.get(a)!({ ...access, epoch: "new" });
+  const ready = Promise.withResolvers<void>();
+  home.subscribe(() => {
+    if (home.page(a).kind === "ready") ready.resolve();
+  });
+  await ready.promise;
+  expect(read).toHaveBeenCalledTimes(4);
+  pending.resolve(AsyncResult.success({ ...page, hubs: [] }));
+  await pending.promise;
+  expect(home.page(a)).toEqual({ kind: "ready", page });
+  home.refresh(a);
+  sessions.get(a)!(null);
+  await read.mock.results.at(-1)?.value;
+  expect(home.page(a).kind).toBe("idle");
+});
+
+it("coalesces bursts, replaces a single lane and marks deeper results stale without draining", async () => {
+  vi.useFakeTimers();
+  try {
+    const { home, read, summaries } = setup();
+    home.show([target]);
+    const invalidate = summaries.get(a)!;
+    invalidate();
+    invalidate();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockResolvedValueOnce(
+      AsyncResult.success({
+        asOf,
+        hubs: [{ projectId, needs: [], motion: [], nextQ: null, nextT: null }],
+      }),
+    );
+    home.more(target, "needs");
+    await read.mock.results[2]?.value;
+    invalidate();
+    expect(home.page(a)).toMatchObject({
+      kind: "stale",
+      page: { hubs: [{ needs: [], nextT: page.hubs[0]!.nextT }] },
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("freezes one tap per host and rejects a second tap until receipt and refresh", async () => {
+  const { home, answer, read } = setup();
+  const other = { ...target, environmentId: b };
+  home.show([target, other]);
+  await read.mock.results[1]?.value;
+  const receipt = Promise.withResolvers<Awaited<ReturnType<Bindings["answer"]>>>();
+  answer.mockReturnValueOnce(receipt.promise);
+  await home.send({ ...target, answerRevision: 6 }, "y");
+  expect(answer).not.toHaveBeenCalled();
+  const pending = home.send(target, "y");
+  home.refresh(a);
+  expect(read).toHaveBeenCalledTimes(2);
+  await home.send(target, "n");
+  expect(home.canAnswer(target)).toBe(false);
+  expect(home.canAnswer(other)).toBe(true);
+  expect(answer.mock.calls).toEqual([
+    [a, { projectId, messageId: "q", expectedRevision: 7, optionId: "y", answerChannel: "in_app" }],
+  ]);
+  const refresh = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(refresh.promise);
+  receipt.resolve(AsyncResult.success({ id: "q" } as ProjectOutboxMessage));
+  await pending;
+  expect(home.answer(target).kind).toBe("acknowledged");
+  refresh.resolve(AsyncResult.success(page));
+  await refresh.promise;
+  expect(home.answer(target).kind).toBe("idle");
+});
+
+it.each([
+  ["conflict", "stale"],
+  ["invalid_request", "editing"],
+  ["lost", "uncertain"],
+] as const)("retains Other on %s, never resending on reconnect", async (code, kind) => {
+  const { home, answer, read, sessions } = setup();
+  home.show([target]);
+  await read.mock.results[0]?.value;
+  const error =
+    code === "lost" ? new Error("offline") : new ProjectHubRequestError({ code, message: code });
+  answer.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(error)));
+  for (const text of ["  ", "x".repeat(2001), " reply "]) {
+    home.edit(target, text);
+    await home.send(target, PROJECT_OUTBOX_OTHER_OPTION_ID);
+  }
+  expect(answer).toHaveBeenCalledWith(
+    a,
+    expect.objectContaining({ expectedRevision: 7, customText: "reply", optionId: "__other__" }),
+  );
+  sessions.get(a)!({ ...access, online: false });
+  expect(home.canAnswer(target)).toBe(false);
+  sessions.get(a)!(access);
+  expect(home.answer(target)).toEqual({ kind, revision: 7, draft: " reply " });
+  expect(answer).toHaveBeenCalledTimes(1);
+  sessions.get(a)!(null);
+  expect(home.answer(target).kind).toBe("idle");
+});

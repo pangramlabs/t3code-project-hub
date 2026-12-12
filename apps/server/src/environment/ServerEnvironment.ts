@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -54,6 +55,7 @@ export class ServerEnvironment extends Context.Service<
   ServerEnvironment,
   {
     readonly getEnvironmentId: Effect.Effect<EnvironmentId>;
+    readonly registerProjectHubHome?: Effect.Effect<void, never, Scope.Scope>;
     readonly getDescriptor: Effect.Effect<ExecutionEnvironmentDescriptor>;
   }
 >()("t3/environment/ServerEnvironment") {}
@@ -382,7 +384,17 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => lastEnvironmentName),
   );
 
+  let projectHubHomeV1 = false;
   return ServerEnvironment.of({
+    registerProjectHubHome: Effect.acquireRelease(
+      Effect.sync(() => {
+        projectHubHomeV1 = true;
+      }),
+      () =>
+        Effect.sync(() => {
+          projectHubHomeV1 = false;
+        }),
+    ),
     getEnvironmentId: Effect.succeed(environmentId),
     getDescriptor: Effect.gen(function* () {
       const [{ label: machineLabel, machine }, { agentActivityPublishing, alwaysOn }, name] =
@@ -398,7 +410,11 @@ export const make = Effect.gen(function* () {
           ...(machine === null ? {} : { machine }),
         },
         ...(alwaysOn === undefined ? {} : { alwaysOn }),
-        capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
+        capabilities: {
+          ...baseDescriptor.capabilities,
+          agentActivityPublishing,
+          ...(projectHubHomeV1 ? { projectHubHomeV1 } : {}),
+        },
       };
     }),
   });

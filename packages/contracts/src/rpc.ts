@@ -61,6 +61,8 @@ import {
   ProjectHubProvisionalHabitPruneStaleInput,
   ProjectHubProvisionalHabitPruneStaleResult,
   ProjectHubOutboxActionInput,
+  ProjectHubHomeInput,
+  ProjectHubHomePage,
   ProjectHubOutboxAnswerInput,
   ProjectHubOutboxListInput,
   ProjectHubOutboxListResult,
@@ -813,6 +815,7 @@ export const WS_METHODS = {
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
   projectHubSubscribe: "projectHub.subscribe",
+  projectHubHomePage: "projectHub.homePage",
   projectHubSummariesSubscribe: "projectHub.summariesSubscribe",
   projectHubEnable: "projectHub.enable",
   projectHubDisable: "projectHub.disable",
@@ -2807,6 +2810,12 @@ const WsProjectHubSubscribeRpc = Rpc.make(WS_METHODS.projectHubSubscribe, {
   stream: true,
 });
 
+const WsProjectHubHomePageRpc = Rpc.make(WS_METHODS.projectHubHomePage, {
+  payload: ProjectHubHomeInput,
+  success: ProjectHubHomePage,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubSummariesSubscribeRpc = Rpc.make(WS_METHODS.projectHubSummariesSubscribe, {
   payload: ProjectHubSummariesSubscribeInput,
   success: ProjectHubSummariesSnapshot,
@@ -3612,6 +3621,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
   WsProjectHubSubscribeRpc,
+  WsProjectHubHomePageRpc,
   WsProjectHubSummariesSubscribeRpc,
   WsProjectHubEnableRpc,
   WsProjectHubDisableRpc,

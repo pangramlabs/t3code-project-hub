@@ -2223,6 +2223,99 @@ export const ProjectHubOutboxMarkAllReadResult = Schema.Struct({
 });
 export type ProjectHubOutboxMarkAllReadResult = typeof ProjectHubOutboxMarkAllReadResult.Type;
 
+const homeEncoder = new TextEncoder();
+const homeBytes = (limit: number) =>
+  Schema.makeFilter((value: unknown) => homeEncoder.encode(JSON.stringify(value)).length <= limit, {
+    expected: `at most ${limit} JSON bytes`,
+  });
+const HomeId = Schema.String.check(
+  Schema.isTrimmed(),
+  Schema.isNonEmpty(),
+  homeBytes(256),
+  Schema.makeFilter((id) => !/[\u0000\uD800-\uDFFF]/u.test(id)),
+);
+const isHomeId = Schema.is(HomeId);
+const HomeProjectId = Schema.toType(ProjectId).check(Schema.makeFilter(isHomeId));
+const HomeTime = IsoDateTime.check(
+  Schema.isMaxLength(40),
+  Schema.makeFilter((time) => /^\d{4}-\d\d-\d\dT/.test(time) && Number.isFinite(Date.parse(time))),
+);
+const HomeTitle = Schema.String.check(homeBytes(160));
+
+export const ProjectHubHomeQCursor = Schema.Struct({ createdAt: HomeTime, id: HomeId });
+export const ProjectHubHomeTCursor = Schema.Struct({
+  priority: ProjectBoardTaskPriority,
+  seq: PositiveInt,
+});
+export const ProjectHubHomeInput = Schema.Unknown.check(homeBytes(8192)).pipe(
+  Schema.decodeTo(
+    Schema.Struct({
+      environmentId: Schema.optionalKey(Schema.Never),
+      hubs: Schema.Array(
+        Schema.Struct({
+          environmentId: Schema.optionalKey(Schema.Never),
+          projectId: HomeProjectId,
+          afterQ: Schema.optionalKey(ProjectHubHomeQCursor),
+          afterT: Schema.optionalKey(ProjectHubHomeTCursor),
+        }),
+      ).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(8),
+        Schema.makeFilter((hubs) => new Set(hubs.map((h) => h.projectId)).size === hubs.length),
+      ),
+    }),
+  ),
+);
+export type ProjectHubHomeInput = typeof ProjectHubHomeInput.Type;
+
+export const ProjectHubHomeQuestion = Schema.Struct({
+  id: HomeId,
+  createdAt: HomeTime,
+  level: ProjectOutboxLevel,
+  answerRevision: NonNegativeInt,
+  title: HomeTitle,
+  bodyPreview: Schema.String.check(homeBytes(384)),
+  truncated: Schema.Boolean,
+  action: Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("inline"),
+      options: Schema.Array(ProjectOutboxOption).check(
+        Schema.isMinLength(MIN_PROJECT_OUTBOX_OPTIONS),
+        Schema.isMaxLength(MAX_PROJECT_OUTBOX_OPTIONS),
+        Schema.makeFilter((options) => options.every(({ id }) => isHomeId(id))),
+      ),
+    }),
+    Schema.Struct({ kind: Schema.Literal("openHub") }),
+  ]),
+}).check(
+  homeBytes(4096),
+  Schema.makeFilter((q) => !q.truncated || q.action.kind === "openHub"),
+);
+export type ProjectHubHomeQuestion = typeof ProjectHubHomeQuestion.Type;
+
+export const ProjectHubHomeMotion = Schema.Struct({
+  id: HomeId,
+  seq: PositiveInt,
+  title: HomeTitle,
+  truncated: Schema.Boolean,
+  updatedAt: HomeTime,
+  leaseExpiresAt: HomeTime,
+}).check(homeBytes(768));
+
+export const ProjectHubHomePage = Schema.Struct({
+  asOf: HomeTime,
+  hubs: Schema.Array(
+    Schema.Struct({
+      projectId: HomeProjectId,
+      needs: Schema.Array(ProjectHubHomeQuestion).check(Schema.isMaxLength(3)),
+      motion: Schema.Array(ProjectHubHomeMotion).check(Schema.isMaxLength(2)),
+      nextQ: Schema.NullOr(ProjectHubHomeQCursor),
+      nextT: Schema.NullOr(ProjectHubHomeTCursor),
+    }).check(homeBytes(7 * 1024)),
+  ).check(Schema.isMaxLength(8)),
+}).check(homeBytes(64 * 1024));
+export type ProjectHubHomePage = typeof ProjectHubHomePage.Type;
+
 export const ProjectHubOutboxAnswerInput = Schema.Struct({
   projectId: ProjectId,
   messageId: TrimmedNonEmptyString,
