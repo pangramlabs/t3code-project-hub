@@ -208,12 +208,15 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
       return { key, name, projectRef, hub, retained, state, ready: state.kind === "ready" };
     }),
   );
-  const complete =
+  const windowComplete =
     !paged &&
-    entries.length <= windowSize &&
     !failed.length &&
     (shell.kind === "one" || shell.kind === "many") &&
-    rows.every(({ ready, hub }) => ready && hub && !hub.nextQ && !hub.nextT);
+    rows.every(
+      ({ state, hub }) =>
+        (state.kind === "ready" || state.kind === "loading") && hub && !hub.nextQ && !hub.nextT,
+    );
+  const emptyScope = !windowComplete ? "none" : entries.length <= windowSize ? "all" : "window";
   const more: LaneProps["more"] = (row, lane) => {
     home.more(row.projectRef, lane);
     if (home.page(row.projectRef.environmentId).kind === "loading") setPaged(true);
@@ -246,7 +249,7 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
           </div>
         ) : null}
         {rows.map(({ key, name, projectRef, state, hub }) => {
-          if (state.kind === "ready" && hub) return null;
+          if ((state.kind === "ready" || state.kind === "loading") && hub) return null;
           const { environmentId } = projectRef;
           const config = configs.get(environmentId);
           const unsupported = config && !supportsProjectHubHome(config.environment.capabilities);
@@ -290,8 +293,8 @@ function HubActivity({ entries }: { entries: SidebarHubEntry[] }) {
         })}
       </div>
       <div className="grid gap-6 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @3xl:gap-10">
-        <NeedsYouList rows={rows} complete={complete} more={more} home={home} retain={retain} />
-        <InMotionList rows={rows} complete={complete} more={more} />
+        <NeedsYouList rows={rows} emptyScope={emptyScope} more={more} home={home} retain={retain} />
+        <InMotionList rows={rows} emptyScope={emptyScope} more={more} />
       </div>
       <div className="flex flex-wrap gap-2 empty:hidden">
         {offset > 0 ? (

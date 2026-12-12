@@ -18,14 +18,14 @@ export interface HomeRow {
 
 export interface LaneProps {
   rows: HomeRow[];
-  complete: boolean;
+  emptyScope: "none" | "all" | "window";
   more: (row: HomeRow, lane: "needs" | "motion") => void;
 }
 
 export function NeedsYouList({
   rows,
   home,
-  complete,
+  emptyScope,
   more,
   retain,
 }: LaneProps & {
@@ -63,7 +63,7 @@ export function NeedsYouList({
                     disabled={!row.ready}
                     onClick={() => more(row, "needs")}
                   >
-                    <T>Load more</T>
+                    <T>Older questions</T>
                   </Button>
                 </div>
               ) : null}
@@ -71,9 +71,10 @@ export function NeedsYouList({
           );
         })}
       </div>
-      {complete && rows.every((row) => !row.hub?.needs.length && !row.retained.length) ? (
+      {emptyScope !== "none" &&
+      rows.every((row) => !row.hub?.needs.length && !row.retained.length) ? (
         <p className="py-3 text-sm text-muted-foreground">
-          <T>No open questions</T>
+          {emptyScope === "all" ? <T>No open questions</T> : <T>No open questions in these Hubs</T>}
         </p>
       ) : null}
     </section>

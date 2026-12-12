@@ -181,7 +181,7 @@ it("pages sparse windows only on demand, preserves the other lane and requires r
     .mockResolvedValueOnce(success({ ...hub, needs: [question] }));
   await using screen = await render(app.ui);
   expect(screen.getByText("No open questions").query()).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+  await userEvent.click(screen.getByRole("button", { name: "Older questions" }));
   expect(app.read).toHaveBeenLastCalledWith(lab, { hubs: [{ projectId, afterQ: nextQ }] });
   await expect.element(screen.getByText("Ship the new search?")).toBeVisible();
   await expect.element(screen.getByRole("link", { name: /Index documents/ })).toBeVisible();
@@ -227,6 +227,8 @@ it("bounds the visible window and never presents truncated questions as decision
   await using screen = await render(app.ui);
   expect(app.read).toHaveBeenCalledTimes(8);
   expect(screen.getByText("No open questions").query()).toBeNull();
+  await expect.element(screen.getByText("No open questions in these Hubs")).toBeVisible();
+  await expect.element(screen.getByText("No active tasks in these Hubs")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Next Hubs" }));
   await expect.element(screen.getByText("Ship the new search?")).toBeVisible();
   expect(screen.getByRole("group", { name: "Answer options" }).query()).toBeNull();
@@ -234,4 +236,18 @@ it("bounds the visible window and never presents truncated questions as decision
   expect([...app.subscriptions.keys()]).toEqual([ids[8]]);
   await userEvent.click(screen.getByRole("button", { name: "Previous Hubs" }));
   expect(app.subscriptions.has(ids[8]!)).toBe(false);
+});
+
+it("keeps loaded lanes quiet during background refresh", async () => {
+  using app = setup([lab]);
+  const refresh = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  app.read.mockResolvedValueOnce(success(hub)).mockReturnValueOnce(refresh.promise);
+  await using screen = await render(app.ui);
+  await expect.element(screen.getByText("No open questions")).toBeVisible();
+  await act(() => app.home.refresh(lab));
+  expect(app.home.page(lab).kind).toBe("loading");
+  expect(screen.getByText(/Checking for updates…/).query()).toBeNull();
+  await expect.element(screen.getByText("No open questions")).toBeVisible();
+  await expect.element(screen.getByText("No active tasks")).toBeVisible();
+  await act(() => refresh.resolve(success(hub)));
 });

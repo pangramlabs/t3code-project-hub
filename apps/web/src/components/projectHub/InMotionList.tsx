@@ -4,7 +4,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import type { LaneProps } from "./NeedsYouList";
 
-export function InMotionList({ rows, complete, more }: LaneProps) {
+export function InMotionList({ rows, emptyScope, more }: LaneProps) {
   return (
     <section className="min-w-0">
       <h2 className="border-b pb-2 text-base font-semibold">
@@ -46,16 +46,16 @@ export function InMotionList({ rows, complete, more }: LaneProps) {
                   disabled={!row.ready}
                   onClick={() => more(row, "motion")}
                 >
-                  <T>Load more</T>
+                  <T>Older tasks</T>
                 </Button>
               ) : null}
             </div>
           );
         })}
       </div>
-      {complete && rows.every((row) => !row.hub?.motion.length) ? (
+      {emptyScope !== "none" && rows.every((row) => !row.hub?.motion.length) ? (
         <p className="py-3 text-sm text-muted-foreground">
-          <T>No active tasks</T>
+          {emptyScope === "all" ? <T>No active tasks</T> : <T>No active tasks in these Hubs</T>}
         </p>
       ) : null}
     </section>
