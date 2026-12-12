@@ -364,6 +364,7 @@ export class CandidateFixVerifier extends Context.Service<
     /** The live checkout's HEAD commit: the only base a loop's worktree and diff gate trust. */
     readonly resolveTrustedBase: (input: {
       readonly repoRoot: string | null;
+      readonly preferDefaultBranch?: boolean | undefined;
     }) => Effect.Effect<string | null, ProjectHubStorageError>;
     readonly verifyCandidateFix: (
       input: CandidateFixVerificationInput,
@@ -1242,22 +1243,30 @@ const makeDefaultDevOpsStageDispatcher = Effect.gen(function* () {
         cause: "The loop's trusted base commit could not be pinned; refusing to launch.",
       });
     }
-    const tracked =
+    const trackedMatch =
       !isDiagnose && input.repository && Option.isSome(projectServiceOpt)
         ? yield* projectServiceOpt.value.listShells({ projectIds: [input.projectId] }).pipe(
             Effect.map(([project]) =>
               matchDevOpsRepository(project?.trackedFolders, input.repository),
             ),
-            Effect.orElseSucceed(() => undefined),
+            Effect.orElseSucceed((): DevOpsRepositoryMatch => ({ kind: "none" })),
           )
-        : undefined;
+        : ({ kind: "none" } satisfies DevOpsRepositoryMatch);
+    if (trackedMatch.kind === "ambiguous") {
+      return yield* new ProjectHubStorageError({
+        operation: `devopsLoops.dispatchStage.${input.stage}.ambiguousRepository`,
+        cause: `Multiple tracked folders match repository "${input.repository ?? ""}"; refusing to launch.`,
+      });
+    }
+    const tracked = trackedMatch.kind === "matched" ? trackedMatch.folder : undefined;
     const workspaceStrategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy = isDiagnose
       ? { type: "root" }
       : {
           type: "worktree",
-          // TaskFolders uses baseRef in the primary checkout. The pinned SHA belongs
-          // to the selected repository and is checked there by the verifier.
+          // TaskFolders uses baseRef in the primary checkout and repositoryStart(default branch)
+          // for tracked checkouts; keep startFromOrigin false so it stays on the pinned local ref.
           baseRef: tracked ? "HEAD" : pinnedBase,
+          startFromOrigin: false,
           ...(tracked ? { repositories: [{ path: tracked.path }] } : {}),
           branch: `t3/devops-fix-${input.loopKey}`,
         };
@@ -1380,12 +1389,37 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
   )(function* (input) {
     const repoRoot = input.repoRoot?.trim() ?? "";
     if (Option.isNone(spawnerOpt) || repoRoot.length === 0) return null;
-    const res = yield* runGitIn(
-      spawnerOpt.value,
-      repoRoot,
-    )(["rev-parse", "--verify", "HEAD^{commit}"]);
-    const sha = res.stdout.trim();
-    return !res.timedOut && res.exitCode === 0 && isFullCommitSha(sha) ? sha : null;
+    const run = runGitIn(spawnerOpt.value, repoRoot);
+    const resolveCommit = (ref: string) =>
+      run(["rev-parse", "--verify", `${ref}^{commit}`]).pipe(
+        Effect.map((res) => {
+          const sha = res.stdout.trim();
+          return !res.timedOut && res.exitCode === 0 && isFullCommitSha(sha) ? sha : null;
+        }),
+      );
+    // Match TaskFolders.repositoryStart when launching a tracked-repo worktree from baseRef "HEAD".
+    if (input.preferDefaultBranch) {
+      const originHead = yield* run([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--symbolic-full-name",
+        "refs/remotes/origin/HEAD",
+      ]);
+      const prefix = "refs/remotes/origin/";
+      const rawRef = originHead.stdout.trim();
+      const defaultBranch =
+        !originHead.timedOut && originHead.exitCode === 0 && rawRef.startsWith(prefix)
+          ? rawRef.slice(prefix.length)
+          : null;
+      if (defaultBranch) {
+        const local = yield* resolveCommit(`refs/heads/${defaultBranch}`);
+        if (local !== null) return local;
+        const remote = yield* resolveCommit(`refs/remotes/origin/${defaultBranch}`);
+        if (remote !== null) return remote;
+      }
+    }
+    return yield* resolveCommit("HEAD");
   });
 
   const verifyCandidateFix: CandidateFixVerifier["Service"]["verifyCandidateFix"] = Effect.fn(
@@ -1902,22 +1936,60 @@ const readOptionalDiagnosticArtifactActivity = Effect.fn(
   });
 });
 
+type DevOpsRepositoryMatch =
+  | {
+      readonly kind: "matched";
+      readonly folder: NonNullable<OrchestrationProjectShell["trackedFolders"]>[number];
+    }
+  | { readonly kind: "ambiguous" }
+  | { readonly kind: "none" };
+
+function pickUniqueFolder(
+  folders: NonNullable<OrchestrationProjectShell["trackedFolders"]>,
+  predicate: (folder: NonNullable<OrchestrationProjectShell["trackedFolders"]>[number]) => boolean,
+): DevOpsRepositoryMatch {
+  const matches = folders.filter(predicate);
+  if (matches.length === 1) return { kind: "matched", folder: matches[0]! };
+  if (matches.length > 1) return { kind: "ambiguous" };
+  return { kind: "none" };
+}
+
 function matchDevOpsRepository(
   folders: OrchestrationProjectShell["trackedFolders"],
   repository: string | null | undefined,
-) {
+): DevOpsRepositoryMatch {
   const slug = repository
     ?.trim()
     .toLowerCase()
     .replace(/\.git$/, "");
-  if (!slug || !folders) return undefined;
+  if (!slug || !folders || folders.length === 0) return { kind: "none" };
   const name = slug.split("/").at(-1);
-  return (
-    folders.find((folder) => folder.name.toLowerCase() === slug) ??
-    folders.find((folder) => folder.name.toLowerCase() === name) ??
-    folders.find((folder) => fileBasename(folder.path).toLowerCase() === name)
-  );
+  const bySlug = pickUniqueFolder(folders, (folder) => folder.name.toLowerCase() === slug);
+  if (bySlug.kind !== "none") return bySlug;
+  const byName = pickUniqueFolder(folders, (folder) => folder.name.toLowerCase() === name);
+  if (byName.kind !== "none") return byName;
+  return pickUniqueFolder(folders, (folder) => fileBasename(folder.path).toLowerCase() === name);
 }
+
+const resolveWorkspaceTarget = Effect.fn("ProjectHubDevOpsLoops.resolveWorkspaceTarget")(function* (
+  projectServiceOpt: Option.Option<ProjectService.ProjectService["Service"]>,
+  projectId: ProjectId,
+  repository: string | null,
+  branch?: string | null,
+) {
+  if (Option.isNone(projectServiceOpt)) return { repoRoot: null, isTracked: false };
+  const shells = yield* projectServiceOpt.value
+    .listShells({ projectIds: [projectId] })
+    .pipe(Effect.orElseSucceed(() => []));
+  const project = shells[0];
+  if (!project) return { repoRoot: null, isTracked: false };
+  const repoRoot = devOpsRepositoryRoot(project, repository, branch);
+  const trackedMatch = matchDevOpsRepository(project.trackedFolders, repository);
+  return {
+    repoRoot,
+    isTracked: repoRoot !== null && trackedMatch.kind === "matched",
+  };
+});
 
 const resolveWorkspaceRoot = Effect.fn("ProjectHubDevOpsLoops.resolveWorkspaceRoot")(function* (
   projectServiceOpt: Option.Option<ProjectService.ProjectService["Service"]>,
@@ -1925,11 +1997,8 @@ const resolveWorkspaceRoot = Effect.fn("ProjectHubDevOpsLoops.resolveWorkspaceRo
   repository: string | null,
   branch?: string | null,
 ) {
-  if (Option.isNone(projectServiceOpt)) return null;
-  const shells = yield* projectServiceOpt.value
-    .listShells({ projectIds: [projectId] })
-    .pipe(Effect.orElseSucceed(() => []));
-  return shells[0] ? devOpsRepositoryRoot(shells[0], repository, branch) : null;
+  const target = yield* resolveWorkspaceTarget(projectServiceOpt, projectId, repository, branch);
+  return target.repoRoot;
 });
 
 export function devOpsRepositoryRoot(
@@ -1937,17 +2006,26 @@ export function devOpsRepositoryRoot(
   repository: string | null,
   branch?: string | null,
 ) {
-  const tracked = matchDevOpsRepository(project.trackedFolders, repository);
+  const trackedMatch = matchDevOpsRepository(project.trackedFolders, repository);
+  if (trackedMatch.kind === "ambiguous") return null;
+  const tracked = trackedMatch.kind === "matched" ? trackedMatch.folder : undefined;
   const root = tracked?.path ?? project.workspaceRoot.trim();
   const qualifier = parseProjectBoardBranch(branch).repository;
   if (!qualifier) return root || null;
 
   // The delivery may name the trigger's repository, but cannot redirect verification.
-  const qualified = matchDevOpsRepository(project.trackedFolders, qualifier);
+  const qualifiedMatch = matchDevOpsRepository(project.trackedFolders, qualifier);
+  if (qualifiedMatch.kind === "ambiguous") return null;
+  const qualified = qualifiedMatch.kind === "matched" ? qualifiedMatch.folder : undefined;
   if (qualified || tracked) return qualified?.path === root ? root : null;
-  return qualifier === fileBasename(root) ||
-    qualifier === repository ||
-    qualifier === repository?.split("/").at(-1)
+  const qualifierLower = qualifier.toLowerCase();
+  const repoLower = repository
+    ?.trim()
+    .toLowerCase()
+    .replace(/\.git$/, "");
+  return qualifierLower === fileBasename(root).toLowerCase() ||
+    qualifierLower === repoLower ||
+    qualifierLower === repoLower?.split("/").at(-1)
     ? root
     : null;
 }
@@ -1962,12 +2040,15 @@ const resolveTrustedBaseActivity = Effect.fn("ProjectHubDevOpsLoops.activity.res
       success: Schema.NullOr(Schema.String),
       error: ProjectHubWorkflowBridge.ProjectHubWorkflowError,
       execute: Effect.gen(function* () {
-        const repoRoot = yield* resolveWorkspaceRoot(
+        const target = yield* resolveWorkspaceTarget(
           projectServiceOpt,
           input.projectId,
           input.repository,
         );
-        return yield* verifier.resolveTrustedBase({ repoRoot });
+        return yield* verifier.resolveTrustedBase({
+          repoRoot: target.repoRoot,
+          ...(target.isTracked ? { preferDefaultBranch: true } : {}),
+        });
       }),
     });
   },

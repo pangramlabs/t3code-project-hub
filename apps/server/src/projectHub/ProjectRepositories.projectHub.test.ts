@@ -12,7 +12,11 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
 import { detectProjectMemoryCodeDrift } from "./ProjectDreamCodeDrift.ts";
 import { runHardenedGit } from "./UpstreamSyncDryRun.ts";
-import { devOpsRepositoryRoot } from "./ProjectHubDevOpsLoops.ts";
+import {
+  CandidateFixVerifier,
+  devOpsRepositoryRoot,
+  layerDefaultCandidateFixVerifier,
+} from "./ProjectHubDevOpsLoops.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 
@@ -71,7 +75,7 @@ it.effect("the Coordinator gets bounded, single-line repositories from the proje
     const context = yield* builder.buildTurnContext({ projectId, threadId });
     expect(context).toContain("### Workspace Repositories");
     expect(context).toContain(
-      "main (primary): /work/main\n- web: /work/pangram-web\n- api: /work/backend",
+      "main: /work/main (primary)\n- web: /work/pangram-web\n- api: /work/backend",
     );
     expect(context).not.toContain("other11");
     expect(context.match(/<\/t3_project_context>/g)).toHaveLength(1);
@@ -192,4 +196,94 @@ it("selects only configured folders by webhook slug, alias or path basename", ()
 it("a qualified delivery cannot redirect the webhook to another checkout", () => {
   expect(devOpsRepositoryRoot(project, "org/pangram-web", "web:fix")).toBe("/work/pangram-web");
   expect(devOpsRepositoryRoot(project, "org/pangram-web", "api:fix")).toBeNull();
+  expect(devOpsRepositoryRoot(project, "org/not-tracked", "MAIN:fix")).toBe("/work/main");
 });
+
+it("fails closed when multiple tracked folders match the webhook repository", () => {
+  const ambiguous = {
+    workspaceRoot: "/work/main",
+    trackedFolders: [
+      { name: "web", path: "/work/a/pangram-web" },
+      { name: "web", path: "/work/b/pangram-web" },
+    ],
+  };
+  expect(devOpsRepositoryRoot(ambiguous, "pangramlabs/web")).toBeNull();
+  expect(devOpsRepositoryRoot(ambiguous, "pangramlabs/pangram-web")).toBeNull();
+});
+
+it.effect("a tracked folder named like a primary directory does not hide primary citations", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped();
+    const workspaceRoot = path.join(root, "main");
+    const docsRepo = path.join(root, "docs-repo");
+    yield* fs.makeDirectory(path.join(workspaceRoot, "docs"), { recursive: true });
+    yield* fs.makeDirectory(docsRepo, { recursive: true });
+    yield* fs.writeFileString(path.join(workspaceRoot, "docs", "guide.md"), "");
+    yield* fs.writeFileString(path.join(docsRepo, "readme.md"), "");
+    const findings = yield* detectProjectMemoryCodeDrift({
+      workspaceRoot,
+      trackedFolders: [{ name: "docs", path: docsRepo }],
+      memoryFiles: [
+        {
+          relPath: "MEMORY.md",
+          content: "`docs/guide.md` `docs/readme.md` `docs/missing.md`",
+        },
+      ],
+    });
+    expect(findings.map((f) => f.citedPath)).toEqual(["docs/missing.md"]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "resolveTrustedBase pins origin default branch when tracked checkout is on a feature branch",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const git = Effect.fnUntraced(function* (...args: string[]) {
+        const result = yield* runHardenedGit({ cwd, args, timeoutMs: 5000 });
+        expect(result.exitCode, result.stderr).toBe(0);
+        return result.stdout.trim();
+      });
+      yield* git("init", "-b", "main");
+      yield* fs.writeFileString(path.join(cwd, "a.txt"), "base\n");
+      yield* git("add", ".");
+      yield* git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "main",
+      );
+      const mainSha = yield* git("rev-parse", "HEAD");
+      yield* git("update-ref", "refs/remotes/origin/main", mainSha);
+      yield* git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      yield* git("checkout", "-b", "feat/wip");
+      yield* fs.writeFileString(path.join(cwd, "b.txt"), "wip\n");
+      yield* git("add", ".");
+      yield* git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "wip",
+      );
+      const wipSha = yield* git("rev-parse", "HEAD");
+      expect(wipSha).not.toBe(mainSha);
+
+      const verifier = yield* CandidateFixVerifier;
+      expect(yield* verifier.resolveTrustedBase({ repoRoot: cwd, preferDefaultBranch: true })).toBe(
+        mainSha,
+      );
+      expect(yield* verifier.resolveTrustedBase({ repoRoot: cwd })).toBe(wipSha);
+    }).pipe(
+      Effect.provide(layerDefaultCandidateFixVerifier.pipe(Layer.provideMerge(NodeServices.layer))),
+    ),
+);

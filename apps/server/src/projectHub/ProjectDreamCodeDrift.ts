@@ -876,16 +876,21 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
     return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
   }
 
-  // A qualified path belongs only to its named checkout. For an unqualified path, a
-  // positive match in any checkout wins, including over another repo's deletion history.
+  // Check the prefix-stripped path in a matching repository, and also allow the full
+  // path across checkouts so a tracked folder named e.g. `docs` doesn't hide `docs/...`
+  // inside another repository.
   const missing = new Set([...sortedCitations, ...sortedHistoryCandidates]);
   const historical = new Set<string>();
   for (const [index, root] of roots.entries()) {
-    const paths = new Map<string, string>();
+    const paths = new Map<string, ReadonlyArray<string>>();
     for (const citation of missing) {
       const prefix = citationRepository(citation, repositories);
-      if (prefix !== null && prefix !== folders[index]!.name) continue;
-      paths.set(citation, prefix === null ? citation : citation.slice(prefix.length + 1));
+      paths.set(
+        citation,
+        prefix === folders[index]!.name
+          ? [citation.slice(prefix.length + 1), citation]
+          : [citation],
+      );
     }
     if (paths.size === 0) continue;
     if (!root) {
@@ -898,10 +903,10 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
         spawnerOpt.value,
         root.canonicalRoot,
         root.git.prefix,
-        [...new Set(paths.values())],
+        [...new Set([...paths.values()].flat())],
       );
-      for (const [citation, relative] of paths) {
-        if (!absent?.has(relative)) missing.delete(citation);
+      for (const [citation, relatives] of paths) {
+        if (relatives.some((relative) => !absent?.has(relative))) missing.delete(citation);
       }
       const candidates = sortedHistoryCandidates.filter(
         (citation) => missing.has(citation) && !historical.has(citation),
@@ -914,9 +919,14 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
       );
       for (const citation of committed) historical.add(citation);
     } else {
-      for (const [citation, relative] of paths) {
-        const check = yield* verifyRelativeSegmentsInCanonicalRoot(root.canonicalRoot, relative);
-        if (check.status !== "missing" && check.status !== "escaped") missing.delete(citation);
+      for (const [citation, relatives] of paths) {
+        for (const relative of relatives) {
+          const check = yield* verifyRelativeSegmentsInCanonicalRoot(root.canonicalRoot, relative);
+          if (check.status !== "missing" && check.status !== "escaped") {
+            missing.delete(citation);
+            break;
+          }
+        }
       }
     }
   }

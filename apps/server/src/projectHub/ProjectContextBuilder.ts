@@ -772,7 +772,7 @@ const make = Effect.gen(function* () {
           appendCompleteRows(
             "### Workspace Repositories\nUse `repo:branch` for Board `linkedBranch`.",
             [
-              row(`${fileBasename(project.workspaceRoot)} (primary)`, project.workspaceRoot),
+              `${row(fileBasename(project.workspaceRoot), project.workspaceRoot)} (primary)`,
               ...folders.map(({ name, path }) => row(name, path)),
             ],
             Math.min(600, remainingBeforeBoard - 2),
