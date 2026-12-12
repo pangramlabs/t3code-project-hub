@@ -17,8 +17,13 @@ import {
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { useRef, useState } from "react";
+import { Platform, Pressable, View } from "react-native";
+import {
+  KeyboardAwareScrollView,
+  type KeyboardAwareScrollViewProps,
+  type KeyboardAwareScrollViewRef,
+} from "react-native-keyboard-controller";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -28,6 +33,32 @@ import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
+
+// The controller measures from the caret, which can be on the first line above the action row.
+const REPLY_CLEARANCE = 64 + 8 + 40 + 8;
+
+export function OutboxScrollView({
+  followEndOnShrink,
+  ...props
+}: Omit<KeyboardAwareScrollViewProps, "onLayout"> & { readonly followEndOnShrink?: boolean }) {
+  const scroll = useRef<KeyboardAwareScrollViewRef>(null);
+  const lastHeight = useRef(0);
+  return (
+    <KeyboardAwareScrollView
+      {...props}
+      ref={scroll}
+      onLayout={({ nativeEvent: { layout } }) => {
+        // Android FormSheet resizes its own dialog window outside the activity's keyboard provider.
+        if (Platform.OS === "android" && followEndOnShrink && layout.height < lastHeight.current) {
+          scroll.current?.scrollToEnd({ animated: false });
+        }
+        lastHeight.current = layout.height;
+      }}
+      bottomOffset={REPLY_CLEARANCE}
+      keyboardShouldPersistTaps="handled"
+    />
+  );
+}
 
 /** One-tap and free-form "Other" answers for an Outbox question. Picking another option changes the answer. */
 export function OutboxQuestionChoices(props: {
@@ -478,10 +509,10 @@ export function CoordinatorOutboxQuestions(props: {
 
       {!isCollapsed ? (
         <View className="max-h-56 overflow-hidden">
-          <ScrollView
+          <OutboxScrollView
+            enabled={customDraftsById.size > 0}
             nestedScrollEnabled
             scrollsToTop={false}
-            keyboardShouldPersistTaps="handled"
             className="grow-0"
             contentContainerClassName="gap-3 px-3 pb-2.5 pt-1"
           >
@@ -578,7 +609,7 @@ export function CoordinatorOutboxQuestions(props: {
                 </View>
               );
             })}
-          </ScrollView>
+          </OutboxScrollView>
         </View>
       ) : null}
     </View>

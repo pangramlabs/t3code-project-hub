@@ -60,6 +60,10 @@ vi.mock("react-native", () => {
   return { Platform: { OS: "ios" }, Pressable, ScrollView, Text: View, View };
 });
 
+vi.mock("react-native-keyboard-controller", async () => ({
+  KeyboardAwareScrollView: (await import("react-native")).ScrollView,
+}));
+
 vi.mock("../ui/AppSymbol", () => ({
   SymbolView: () => null,
 }));

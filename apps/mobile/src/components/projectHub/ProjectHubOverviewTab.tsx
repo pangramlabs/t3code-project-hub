@@ -36,7 +36,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -49,7 +49,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { Sheet } from "../ui/Sheet";
-import { OutboxQuestionChoices } from "./OutboxQuestion";
+import { OutboxQuestionChoices, OutboxScrollView } from "./OutboxQuestion";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 import type { ProjectHubBoardStatusFilter } from "./projectHubLayout";
@@ -918,10 +918,10 @@ export function ProjectHubOverviewTab(props: {
         null);
 
   return (
-    <ScrollView
+    <OutboxScrollView
+      enabled={customDraftsById.size > 0 && readingOutboxMessage === null}
       className="flex-1 bg-screen"
       contentContainerClassName="gap-4 px-3 py-4 pb-10"
-      keyboardShouldPersistTaps="handled"
       scrollsToTop={props.scrollsToTop ?? true}
     >
       {catchUpBrief !== null ? (
@@ -1698,11 +1698,11 @@ export function ProjectHubOverviewTab(props: {
           dismissDisabled={busyOutboxId === readingOutboxMessage.id}
           onClose={() => setReadingOutboxId(null)}
         >
-          <ScrollView
+          <OutboxScrollView
+            followEndOnShrink={customDraftsById.get(readingOutboxMessage.id)?.open === true}
             className="flex-1 bg-sheet"
             contentContainerClassName="gap-4 px-4 py-4 pb-12"
             contentInsetAdjustmentBehavior="automatic"
-            keyboardShouldPersistTaps="handled"
           >
             <View className="flex-row flex-wrap items-center justify-between gap-2">
               <View className="flex-row flex-wrap items-center gap-1.5">
@@ -1779,9 +1779,9 @@ export function ProjectHubOverviewTab(props: {
                 />
               ) : null}
             </View>
-          </ScrollView>
+          </OutboxScrollView>
         </Sheet>
       ) : null}
-    </ScrollView>
+    </OutboxScrollView>
   );
 }

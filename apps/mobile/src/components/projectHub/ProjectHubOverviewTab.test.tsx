@@ -208,7 +208,8 @@ vi.mock("./ProjectHubMarkdown", () => ({
     <div data-markdown={compact ? "compact" : "full"}>{markdown}</div>
   ),
 }));
-vi.mock("./OutboxQuestion", () => ({
+vi.mock("./OutboxQuestion", async () => ({
+  OutboxScrollView: (await import("react-native")).ScrollView,
   OutboxQuestionChoices: ({
     message,
     customReplyDraft,

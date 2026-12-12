@@ -208,8 +208,17 @@ vi.mock("./ProjectHubAutomationsSection", () => ({
 vi.mock("./ProjectHubMarkdown", () => ({
   ProjectHubMarkdown: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
 }));
-vi.mock("./OutboxQuestion", () => ({
-  OutboxQuestionChoices: () => null,
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAwareScrollView: ({
+    children,
+    bottomOffset,
+    enabled = true,
+    keyboardShouldPersistTaps,
+  }: import("react-native-keyboard-controller").KeyboardAwareScrollViewProps) => (
+    <div data-clearance={enabled ? bottomOffset : undefined} data-taps={keyboardShouldPersistTaps}>
+      {children}
+    </div>
+  ),
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => mockSettingsState.serverConfig,
@@ -228,6 +237,7 @@ vi.mock("../../state/server", () => {
     serverEnvironment: {
       projectHubUpdateConfig: { __mockKind: "updateConfig", permissionAtom: updatePerm },
       projectHubDisable: { __mockKind: "disableHub", permissionAtom: () => allow },
+      projectHubOutboxAnswer: { permissionAtom: () => allow },
       projectHubOutboxList: { __mockKind: "listOutbox", permissionAtom: () => allow },
       projectHubOutboxMarkRead: { __mockKind: "markRead", permissionAtom: () => allow },
       projectHubOutboxMarkAllRead: { __mockKind: "markAllRead", permissionAtom: () => allow },
@@ -414,6 +424,68 @@ it("edits Project Goal, flattened Quiet Hours, toggles DND, and turns off Projec
       environmentId: ENV_ID,
       input: { projectId: PROJECT_ID },
     });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps Other and its actions in a keyboard-aware scroller in both Inbox and Read full brief", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(),
+    supportsOutboxCustomAnswer: true,
+    outbox: [
+      {
+        id: "question",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Ship this build?",
+        body: "Rollout details.\n".repeat(8),
+        options: [{ id: "ship", label: "Ship now" }],
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        createdAt: "2026-12-09T10:00:00.000Z",
+        deliveredAt: "2026-12-09T10:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+  const button = (scope: Element, label: string) =>
+    Array.from(scope.querySelectorAll("button")).find((item) => item.textContent === label)!;
+  const checkReply = (scope: Element) => {
+    act(() => button(scope, "Other…").click());
+    const input = scope.querySelector('input[aria-label="Custom reply to Coordinator question"]');
+    const scroller = input?.closest<HTMLElement>("[data-clearance]");
+    expect(scope.contains(scroller ?? null)).toBe(true);
+    expect(scroller?.dataset.taps).toBe("handled");
+    expect(Number(scroller?.dataset.clearance)).toBeGreaterThanOrEqual(64 + 8 + 40);
+    expect(scroller?.contains(button(scope, "Send reply"))).toBe(true);
+    const cancel = button(scope, "Cancel");
+    expect(scroller?.contains(cancel)).toBe(true);
+    act(() => cancel.click());
+  };
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    checkReply(container);
+    act(() => button(container, "Read full brief").click());
+    checkReply(container.querySelector('[role="dialog"]')!);
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
