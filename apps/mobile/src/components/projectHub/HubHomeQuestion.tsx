@@ -94,8 +94,8 @@ export function HubHomeQuestion({
         <Pressable
           accessibilityRole="button"
           onPress={onOpen}
-          hitSlop={6}
-          className="min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
+          hitSlop={8}
+          className="min-h-8 min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
         >
           {project ? (
             <ProjectFavicon

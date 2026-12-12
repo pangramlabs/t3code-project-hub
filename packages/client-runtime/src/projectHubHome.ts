@@ -61,18 +61,24 @@ export function formatHomeBodyPreview(text: string): string {
   const lines: string[] = [];
   for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
     if (FENCE_LINE.test(rawLine) || HR_LINE.test(rawLine)) continue;
-    let line = rawLine;
+    let line = rawLine.replace(/\u0000/g, "");
     let prev: string;
     do {
       prev = line;
       line = line.replace(BLOCK_PREFIX, "");
     } while (line !== prev);
+    const codeSpans: string[] = [];
+    const stashCode = (_match: string, code: string) => {
+      const index = codeSpans.push(code) - 1;
+      return `\u0000${index}\u0000`;
+    };
     line = line
       .replace(TRAILING_HEADING_HASHES, "")
+      .replace(/`{2,}([^`\n]+)`{2,}/g, stashCode)
+      .replace(/`([^`\n]+)`/g, stashCode)
+      .replace(/`([^`\n]+)$/g, stashCode)
       .replace(/!\[([^\]]*)\]\((?:[^()\n]|\([^)\n]*\))*(?:\)|$)/g, "$1")
       .replace(/\[([^\]]+)\]\((?:[^()\n]|\([^)\n]*\))*(?:\)|$)/g, "$1")
-      .replace(/`{2,}([^`\n]+)`{2,}/g, "$1")
-      .replace(/`([^`\n]+)`/g, "$1")
       .replace(/\*\*([^\n]+?)\*\*/g, "$1")
       .replace(/(?<!\w)__([^_\n]+)__(?!\w)/g, "$1")
       .replace(/~~([^~\n]+)~~/g, "$1")
@@ -80,6 +86,7 @@ export function formatHomeBodyPreview(text: string): string {
       .replace(/(?<!\w)_([^\s_](?:[^_\n]*[^\s_])?)_(?!\w)/g, "$1")
       .replace(/\*\*/g, "")
       .replace(/`/g, "")
+      .replace(/\u0000(\d+)\u0000/g, (_match, index) => codeSpans[Number(index)] ?? "")
       .replace(/[ \t]+/g, " ")
       .trim();
     if (line) lines.push(line);

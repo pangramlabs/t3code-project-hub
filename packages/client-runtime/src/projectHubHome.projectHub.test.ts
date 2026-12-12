@@ -320,6 +320,8 @@ it("formats Markdown home previews into clean plain text without mangling identi
     "> ~~old~~ and [truncated](https://example.com/lo",
     "---",
     "Keep 2 * 3 * 4 and hub_outbox_messages intact.",
+    "Updated `__init__.py` and `**/*.ts` with `*args, **kwargs` and **`__main__`**.",
+    "Truncated code `src/__init",
   ].join("\n");
   expect(formatHomeBodyPreview(raw)).toBe(
     [
@@ -328,6 +330,8 @@ it("formats Markdown home previews into clean plain text without mangling identi
       "PR #3684 (Graphite): deploy first for answer_option_id",
       "old and truncated",
       "Keep 2 * 3 * 4 and hub_outbox_messages intact.",
+      "Updated __init__.py and **/*.ts with *args, **kwargs and __main__.",
+      "Truncated code src/__init",
     ].join("\n"),
   );
   expect(formatHomeBodyPreview("   \n---\n```ts\n```\n")).toBe("");
