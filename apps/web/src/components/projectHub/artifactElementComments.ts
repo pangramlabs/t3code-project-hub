@@ -28,6 +28,7 @@ export function elementPins(
       pins.push({
         id: anchor.id,
         selector: anchor.elementSelector,
+        quote: anchor.quote,
         number: anchor.resolvedAt ? null : ++number,
       });
     }
@@ -121,7 +122,7 @@ export function useElementComments(
   });
   const focus = useStableCallback(() => {
     const pin = comments?.pins.find((pin) => pin.id === comments.scrollTarget?.threadId);
-    if (pin) port.current?.postMessage({ type: "focus", selector: pin.selector });
+    if (pin) port.current?.postMessage({ type: "focus", selector: pin.selector, quote: pin.quote });
   });
   const receive = useStableCallback((event: MessageEvent) => {
     if (comments) handleElementMessage(event.data, comments);

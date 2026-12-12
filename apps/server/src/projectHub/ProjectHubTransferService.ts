@@ -59,6 +59,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -1671,7 +1672,9 @@ const findMissingDestinationSchemaFeatures = (
   }
   if (
     !destSchema.anchorColumns.has("anchor_kind") &&
-    prepared.artifactCommentAnchors.some((a) => a.anchorKind === "document")
+    prepared.artifactCommentAnchors.some(
+      (a) => a.anchorKind === "document" || a.anchorKind === "element",
+    )
   )
     missing.push("hub_artifact_comment_anchors.anchor_kind");
   if (
@@ -2826,6 +2829,18 @@ const make = Effect.gen(function* () {
         artifactCommentReplyRows,
       } = snapshot;
 
+      if (
+        (targetSchemaVersion === 12 || targetSchemaVersion === 13) &&
+        artifactCommentAnchorRows.some(
+          (row) => ProjectArtifactService.readCommentAnchorKind(row) !== "text_range",
+        )
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "targetSchemaVersion",
+          reason: `schema version ${targetSchemaVersion} does not support element or document comment anchors`,
+        });
+      }
+
       const memoryRoot = db.memoryDir(projectId);
       const memoryFiles: Array<ProjectHubBundleMemoryFile> = [];
       for (const row of memoryFileRows) {
@@ -3270,8 +3285,8 @@ const make = Effect.gen(function* () {
                 artifactVersion: Number(row.artifact_version),
                 rootPostId: row.root_post_id,
                 // Older importers strip unknown fields before verifying the bundle checksum.
-                ...(row.anchor_kind && row.anchor_kind !== "text_range"
-                  ? { anchorKind: row.anchor_kind }
+                ...(ProjectArtifactService.readCommentAnchorKind(row) !== "text_range"
+                  ? { anchorKind: ProjectArtifactService.readCommentAnchorKind(row) }
                   : {}),
                 ...(row.element_selector ? { elementSelector: row.element_selector } : {}),
                 quote: row.quote,
@@ -4350,8 +4365,11 @@ const make = Effect.gen(function* () {
                       ["updated_at", anchor.updatedAt],
                     ];
                     if (anchor.anchorKind && anchor.anchorKind !== "text_range")
-                      columns.push(["anchor_kind", anchor.anchorKind]);
-                    if (anchor.elementSelector)
+                      columns.push([
+                        "anchor_kind",
+                        ProjectArtifactService.storedCommentAnchorKind(anchor.anchorKind),
+                      ]);
+                    if (anchor.elementSelector && destSchema.anchorColumns.has("element_selector"))
                       columns.push(["element_selector", anchor.elementSelector]);
                     yield* insertDynamicRow(db.sql, "hub_artifact_comment_anchors", columns);
                     importedArtifactCommentAnchorCount += 1;

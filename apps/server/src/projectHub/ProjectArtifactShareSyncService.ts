@@ -595,7 +595,7 @@ const make = Effect.gen(function* () {
                     created_at, updated_at
                   ) VALUES (
                     ${anchorId}, ${projectId}, ${share.artifact_id}, ${resolvedVersion}, ${postId},
-                    ${anchorKind}, ${anchorKind === "element" ? (comment.elementSelector ?? null) : null}, ${comment.quote}, ${comment.prefixContext}, ${comment.suffixContext},
+                    ${ProjectArtifactService.storedCommentAnchorKind(anchorKind)}, ${anchorKind === "element" ? (comment.elementSelector ?? null) : null}, ${comment.quote}, ${comment.prefixContext}, ${comment.suffixContext},
                     ${startOffset}, ${endOffset}, ${comment.resolvedAt}, ${comment.resolvedBy},
                     ${comment.createdAt}, ${comment.updatedAt}
                   )

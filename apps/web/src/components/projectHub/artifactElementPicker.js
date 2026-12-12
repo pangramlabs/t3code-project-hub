@@ -1,7 +1,18 @@
 // Injected before artifact scripts. Keep the port and its bound sender private to this closure.
 document.currentScript.remove();
 const { port1, port2 } = new MessageChannel();
-const send = port1.postMessage.bind(port1);
+const send = MessagePort.prototype.postMessage.bind(port1);
+const readData = Function.prototype.call.bind(
+  Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get,
+);
+const defer = window.setTimeout.bind(window);
+const cancelTimer = window.clearTimeout.bind(window);
+const preventDefault = Function.prototype.call.bind(Event.prototype.preventDefault);
+const stopImmediate = Function.prototype.call.bind(Event.prototype.stopImmediatePropagation);
+const stop = Function.prototype.call.bind(Event.prototype.stopPropagation);
+const closest = Function.prototype.call.bind(Element.prototype.closest);
+const query = document.querySelector.bind(document);
+const queryAll = document.querySelectorAll.bind(document);
 window.parent.postMessage(handshake, "*", [port2]);
 
 const overlay = document.createElement("div");
@@ -29,12 +40,12 @@ function targetOf(event) {
   const el = event.target;
   if (
     !(el instanceof Element) ||
-    el.closest("[data-t3-comment-overlay]") ||
+    closest(el, "[data-t3-comment-overlay]") ||
     el === document.documentElement ||
     el === document.body
   )
     return null;
-  return el.closest("button,a,label,select,[role=button],[role=tab]") || el.closest("svg") || el;
+  return closest(el, "button,a,label,select,[role=button],[role=tab]") || closest(el, "svg") || el;
 }
 
 function selectorFor(el) {
@@ -46,7 +57,7 @@ function selectorFor(el) {
       const key =
         attr === "id" ? "#" + CSS.escape(value) : "[" + attr + '="' + CSS.escape(value) + '"]';
       const selector = [key, ...path].join(" > ");
-      if (selector.length <= 512 && document.querySelectorAll(key).length === 1) return selector;
+      if (selector.length <= 512 && queryAll(key).length === 1) return selector;
     }
     let index = 1;
     for (
@@ -71,14 +82,32 @@ function selectorFor(el) {
   return path.join(" > ");
 }
 
-function match(selector) {
+function quoteFor(el) {
+  const text = (
+    el.getAttribute("aria-label") ||
+    el.getAttribute("alt") ||
+    el.innerText ||
+    el.textContent ||
+    ""
+  )
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 180);
+  return (el.localName + (text ? " “" + text + "”" : "")).slice(0, 240);
+}
+
+function match(selector, quote) {
   try {
-    const el = document.querySelector(selector);
+    const el = query(selector);
+    // An identifier on an ancestor still leaves a positional path to the target.
+    const positional =
+      selector.includes(" > ") || !(selector.startsWith("#") || selector.startsWith("["));
     if (
       el &&
       el.getClientRects().length &&
       (el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ??
-        getComputedStyle(el).visibility === "visible")
+        getComputedStyle(el).visibility === "visible") &&
+      (!positional || quoteFor(el) === quote)
     )
       return el;
   } catch {
@@ -105,8 +134,8 @@ function draw() {
 
   const missing = [];
   const positions = new Map();
-  const targets = pins.map(({ selector }) => {
-    const el = match(selector);
+  const targets = pins.map(({ selector, quote }) => {
+    const el = match(selector, quote);
     return { el, rect: el?.getBoundingClientRect() };
   });
   for (const [index, { id, button }] of pins.entries()) {
@@ -174,8 +203,8 @@ for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
     type,
     (event) => {
       if (mode !== "commenting" || event.target === overlay) return;
-      event.stopImmediatePropagation();
-      if (type === "mousedown") event.preventDefault();
+      stopImmediate(event);
+      if (type === "mousedown") preventDefault(event);
     },
     true,
   );
@@ -185,24 +214,14 @@ window.addEventListener(
   "click",
   (event) => {
     if (mode !== "commenting" || event.target === overlay) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
+    preventDefault(event);
+    stopImmediate(event);
     if (!event.isTrusted) return;
     const el = targetOf(event);
     if (!el) return;
     const selector = selectorFor(el);
     if (!selector || selector.length > 512) return;
-    const text = (
-      el.getAttribute("aria-label") ||
-      el.getAttribute("alt") ||
-      el.innerText ||
-      el.textContent ||
-      ""
-    )
-      .trim()
-      .replace(/\s+/g, " ")
-      .slice(0, 180);
-    const quote = (el.localName + (text ? " “" + text + "”" : "")).slice(0, 240);
+    const quote = quoteFor(el);
     send({ type: "pick", selector, quote });
   },
   true,
@@ -211,58 +230,66 @@ window.addEventListener(
   "keydown",
   (event) => {
     if (mode === "interact" || event.key !== "Escape" || !event.isTrusted) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
+    preventDefault(event);
+    stopImmediate(event);
     send({ type: "cancel" });
   },
   true,
 );
 
-port1.onmessage = ({ data }) => {
-  if (data.type === "focus") {
-    const el = match(data.selector);
-    if (!el) return;
-    el.scrollIntoView({
-      block: "center",
-      inline: "nearest",
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-    });
-    highlight = el;
-    clearTimeout(timeout);
-    timeout = setTimeout(() => {
-      highlight = null;
-      draw();
-    }, 1300);
-  } else {
-    if (mode !== data.mode) {
-      clearTimeout(timeout);
-      highlight = null;
-      mode = data.mode;
-    }
-    focused = data.focused;
-    for (const pin of pins) pin.button?.remove();
-    pins = data.pins.map(({ id, selector, number }) => {
-      if (number === null) return { id, selector };
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = String(number);
-      button.style.cssText =
-        "position:absolute;pointer-events:auto;cursor:pointer;color:white;border:1.5px solid white;border-radius:50%;min-width:21px;height:21px;padding:0 3px;box-shadow:0 1px 4px #0004;font:600 11px system-ui";
-      button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        if (event.isTrusted) send({ type: "select", id });
-      });
-      root.append(button);
-      return { id, selector, button };
-    });
-    observer.disconnect();
-    if (pins.length)
-      observer.observe(document.documentElement, {
-        subtree: true,
-        childList: true,
-        attributes: true,
-        characterData: true,
-      });
-  }
-  draw();
+// Until dispatch returns, even a DOM hook can see the private port via window.event.
+port1.onmessage = (event) => {
+  const data = readData(event);
+  if (data.type === "focus") defer(focusPin, 0, data.selector, data.quote);
+  else defer(syncPins, 0, data.mode, data.focused, data.pins);
 };
+
+function focusPin(selector, quote) {
+  const el = match(selector, quote);
+  if (!el) return;
+  el.scrollIntoView({
+    block: "center",
+    inline: "nearest",
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+  });
+  highlight = el;
+  cancelTimer(timeout);
+  timeout = defer(() => {
+    highlight = null;
+    draw();
+  }, 1300);
+  draw();
+}
+
+function syncPins(nextMode, nextFocused, nextPins) {
+  if (mode !== nextMode) {
+    cancelTimer(timeout);
+    highlight = null;
+    mode = nextMode;
+  }
+  focused = nextFocused;
+  for (const pin of pins) pin.button?.remove();
+  pins = nextPins.map(({ id, selector, quote, number }) => {
+    if (number === null) return { id, selector, quote };
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = String(number);
+    button.style.cssText =
+      "position:absolute;pointer-events:auto;cursor:pointer;color:white;border:1.5px solid white;border-radius:50%;min-width:21px;height:21px;padding:0 3px;box-shadow:0 1px 4px #0004;font:600 11px system-ui";
+    button.addEventListener("click", (event) => {
+      stop(event);
+      if (event.isTrusted) send({ type: "select", id });
+    });
+    root.append(button);
+    return { id, selector, quote, button };
+  });
+  observer.disconnect();
+  if (pins.length)
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+  draw();
+}

@@ -164,6 +164,19 @@ export interface ArtifactCommentRoutingContext {
   readonly isReply: boolean;
 }
 
+// Pre-v26 servers treat every non-document row as a nonempty text range on rollback.
+export function storedCommentAnchorKind(kind: ProjectArtifactCommentAnchorKind) {
+  return kind === "element" ? "document" : kind;
+}
+
+export function readCommentAnchorKind(row: {
+  readonly anchor_kind?: ProjectArtifactCommentAnchorKind | undefined;
+  readonly element_selector?: string | null;
+}) {
+  if (row.element_selector) return "element";
+  return row.anchor_kind === "element" ? "document" : (row.anchor_kind ?? "text_range");
+}
+
 const decodeArtifactCommentAnchor = (
   row: ArtifactCommentAnchorRow,
 ): ProjectArtifactCommentAnchor => ({
@@ -172,7 +185,7 @@ const decodeArtifactCommentAnchor = (
   artifactId: row.artifact_id,
   artifactVersion: Number(row.artifact_version),
   rootPostId: row.root_post_id,
-  anchorKind: row.anchor_kind ?? "text_range",
+  anchorKind: readCommentAnchorKind(row),
   ...(row.element_selector ? { elementSelector: row.element_selector } : {}),
   quote: row.quote,
   prefixContext: row.prefix_context,
@@ -1301,7 +1314,7 @@ const make = Effect.gen(function* () {
           ${input.artifactId},
           ${input.artifactVersion},
           ${input.rootPostId},
-          ${anchorKind}, ${input.elementSelector ?? null},
+          ${storedCommentAnchorKind(anchorKind)}, ${input.elementSelector ?? null},
           ${input.quote},
           ${input.prefixContext},
           ${input.suffixContext},
