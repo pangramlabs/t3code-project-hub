@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
   EnvironmentId,
@@ -952,7 +953,20 @@ export function isValidArtifactCommentAnchor(anchor: {
     : quote.trim().length > 0 && startOffset >= 0 && endOffset > startOffset;
 }
 
-export const ProjectArtifactCommentAnchor = Schema.Struct({
+function isValidArtifactCommentAnchorWire(anchor: {
+  readonly anchorKind?: ProjectArtifactCommentAnchorKind | undefined;
+  readonly elementSelector?: string | undefined;
+  readonly quote: string;
+  readonly startOffset: number;
+  readonly endOffset: number;
+}) {
+  if (anchor.elementSelector !== undefined && anchor.anchorKind === "document") {
+    return isValidArtifactCommentAnchor({ ...anchor, anchorKind: "element" });
+  }
+  return isValidArtifactCommentAnchor(anchor);
+}
+
+const ProjectArtifactCommentAnchorFields = {
   id: TrimmedNonEmptyString,
   projectId: ProjectId,
   artifactId: TrimmedNonEmptyString,
@@ -969,8 +983,29 @@ export const ProjectArtifactCommentAnchor = Schema.Struct({
   resolvedBy: Schema.NullOr(Schema.String),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
-}).check(
+};
+
+export const ProjectArtifactCommentAnchorStruct = Schema.Struct(ProjectArtifactCommentAnchorFields);
+
+const ProjectArtifactCommentAnchorDecoded = ProjectArtifactCommentAnchorStruct.check(
   Schema.makeFilter(isValidArtifactCommentAnchor, { expected: "a valid artifact comment anchor" }),
+);
+
+// Encode element anchors as document + elementSelector so pre-v26 clients decode comment lists cleanly.
+export const ProjectArtifactCommentAnchor = ProjectArtifactCommentAnchorStruct.check(
+  Schema.makeFilter(isValidArtifactCommentAnchorWire, {
+    expected: "a valid artifact comment anchor",
+  }),
+).pipe(
+  Schema.decodeTo(
+    Schema.toType(ProjectArtifactCommentAnchorDecoded),
+    SchemaTransformation.transform({
+      decode: (wire) =>
+        wire.elementSelector !== undefined ? { ...wire, anchorKind: "element" as const } : wire,
+      encode: (anchor) =>
+        anchor.anchorKind === "element" ? { ...anchor, anchorKind: "document" as const } : anchor,
+    }),
+  ),
 );
 export type ProjectArtifactCommentAnchor = typeof ProjectArtifactCommentAnchor.Type;
 

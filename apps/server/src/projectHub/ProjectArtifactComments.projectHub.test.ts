@@ -135,6 +135,19 @@ it.effect("downgrades element threads to document comments only with explicit co
       });
       expect(thread?.anchor).not.toHaveProperty("elementSelector");
     }).pipe(Effect.provide(layer(base + "/dst")));
+    yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService;
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      yield* db.sql`ALTER TABLE hub_artifact_comment_anchors DROP COLUMN element_selector`;
+      yield* db.sql`ALTER TABLE hub_artifact_comment_anchors DROP COLUMN anchor_kind`;
+      expect(
+        yield* Effect.flip(hub.importBundle(projectId, bundle, { allowLossyDowngrade: true })),
+      ).toMatchObject({
+        _tag: "ProjectHubValidationError",
+        field: "schema",
+        reason: expect.stringContaining("anchor_kind"),
+      });
+    }).pipe(Effect.provide(layer(base + "/dst-pre-v21")));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

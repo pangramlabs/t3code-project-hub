@@ -10,7 +10,8 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectArtifactKind,
-  ProjectArtifactCommentAnchor,
+  type ProjectArtifactCommentAnchor,
+  ProjectArtifactCommentAnchorStruct,
   isValidArtifactCommentAnchor,
   ProjectBoardAuthorKind,
   ProjectBoardPostKind,
@@ -354,7 +355,7 @@ const ProjectHubBundleDreamRunFile = Schema.Struct({
   beforePinned: Schema.NullOr(Schema.Boolean),
 });
 
-const ProjectHubBundleArtifactCommentAnchor = ProjectArtifactCommentAnchor.mapFields(
+const ProjectHubBundleArtifactCommentAnchor = ProjectArtifactCommentAnchorStruct.mapFields(
   Struct.omit(["projectId"]),
 );
 type ProjectHubBundleArtifactCommentAnchor = typeof ProjectHubBundleArtifactCommentAnchor.Type;
@@ -3380,6 +3381,13 @@ const make = Effect.gen(function* () {
           precheckSchema,
           prepared,
         );
+        if (precheckMissingSchema.includes("hub_artifact_comment_anchors.anchor_kind")) {
+          return yield* new ProjectHubValidationError({
+            field: "schema",
+            reason:
+              "destination Project Hub database is missing hub_artifact_comment_anchors.anchor_kind; document and element comments cannot be imported into pre-v21 databases even with allowLossyDowngrade",
+          });
+        }
         if (precheckMissingSchema.length > 0 && !allowLossyDowngrade) {
           const hasV9PlusFields = precheckMissingSchema.some(
             (entry) =>
@@ -3664,6 +3672,13 @@ const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 const destSchema = yield* inspectHubSchema(db.sql);
                 const missingSchema = findMissingDestinationSchemaFeatures(destSchema, prepared);
+                if (missingSchema.includes("hub_artifact_comment_anchors.anchor_kind")) {
+                  return yield* new ProjectHubValidationError({
+                    field: "schema",
+                    reason:
+                      "destination Project Hub database is missing hub_artifact_comment_anchors.anchor_kind; document and element comments cannot be imported into pre-v21 databases even with allowLossyDowngrade",
+                  });
+                }
                 if (missingSchema.length > 0 && !allowLossyDowngrade) {
                   const hasV9PlusFields = missingSchema.some(
                     (entry) =>
