@@ -265,3 +265,42 @@ it("keeps typing in Other during a refresh while sending stays disabled", async 
   expect(answer).not.toHaveBeenCalled();
   expect(home.answer(target)).toEqual({ kind: "editing", revision: 7, draft: "during" });
 });
+
+it("preserves an in-flight Other answer and blocks duplicate sends when paging away and back", async () => {
+  const { home, read, answer } = setup();
+  const hostB = { environmentId: b, projectId: ProjectId.make("p-b") };
+  home.show([target]);
+  await read.mock.results[0]?.value;
+  const receipt = Promise.withResolvers<Awaited<ReturnType<Bindings["answer"]>>>();
+  answer.mockReturnValueOnce(receipt.promise);
+  home.edit(target, "ship it");
+  const pending = home.send(target, PROJECT_OUTBOX_OTHER_OPTION_ID);
+  home.show([hostB]);
+  home.show([target]);
+  expect(home.answer(target)).toMatchObject({ kind: "sending", draft: "ship it" });
+  expect(home.canAnswer(target)).toBe(false);
+  await home.send(target, PROJECT_OUTBOX_OTHER_OPTION_ID);
+  expect(answer).toHaveBeenCalledTimes(1);
+  const refresh = Promise.withResolvers<Awaited<ReturnType<Bindings["read"]>>>();
+  read.mockReturnValueOnce(refresh.promise);
+  receipt.resolve(AsyncResult.success({ id: "q" } as ProjectOutboxMessage));
+  await pending;
+  expect(home.answer(target).kind).toBe("acknowledged");
+  refresh.resolve(AsyncResult.success(page));
+  await refresh.promise;
+  expect(home.answer(target).kind).toBe("idle");
+});
+
+it("clears the previous Hub page when advancing to the next Hub window while offline", async () => {
+  const { home, read, sessions } = setup();
+  const ninth = { environmentId: a, projectId: ProjectId.make("p-9") };
+  home.show([target]);
+  await read.mock.results[0]?.value;
+  sessions.get(a)!({ ...access, online: false });
+  expect(home.page(a)).toEqual({ kind: "stale", reason: "offline", page });
+  home.show([ninth]);
+  expect(home.page(a)).toEqual({ kind: "failed", reason: "offline" });
+  sessions.get(a)!(access);
+  await read.mock.results.at(-1)?.value;
+  expect(read.mock.calls.at(-1)?.[1].hubs).toEqual([{ projectId: ninth.projectId }]);
+});

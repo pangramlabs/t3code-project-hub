@@ -75,6 +75,18 @@ function replaceLane(page: Page, reply: Page, projectId: ProjectId, lane: Lane):
 
 export function createProjectHubHome(bindings: Bindings) {
   const hosts = new Map<EnvironmentId, ReturnType<typeof mount>>();
+  const answerStores = new Map<
+    EnvironmentId,
+    { epoch: string | undefined; entries: Map<string, AnswerState> }
+  >();
+  function answersFor(id: EnvironmentId) {
+    let store = answerStores.get(id);
+    if (!store) {
+      store = { epoch: undefined, entries: new Map() };
+      answerStores.set(id, store);
+    }
+    return store;
+  }
   const listeners = new Set<() => void>();
   let version = 0;
   function changed() {
@@ -98,7 +110,8 @@ export function createProjectHubHome(bindings: Bindings) {
 
   function mount(id: EnvironmentId, projects: ProjectId[]) {
     const head = () => ({ hubs: projects.map((projectId) => ({ projectId })) });
-    const answers = new Map<string, AnswerState>();
+    const answerStore = answersFor(id);
+    const answers = answerStore.entries;
     let access: Grant | undefined;
     let state: PageState = idle;
     let depth: "head" | "more" = "head";
@@ -115,12 +128,15 @@ export function createProjectHubHome(bindings: Bindings) {
       trailing = undefined;
       queue.delete(id);
     }
-    function reset() {
+    function reset(clearAnswers = true) {
       cancel();
       stopSummaries?.();
       stopSummaries = undefined;
       access = undefined;
-      answers.clear();
+      if (clearAnswers) {
+        answers.clear();
+        answerStore.epoch = undefined;
+      }
       update(idle);
     }
     function stale(reason: "offline" | "changed" | "failed") {
@@ -184,15 +200,16 @@ export function createProjectHubHome(bindings: Bindings) {
     }
 
     const stopAccess = bindings.watchAccess(id, (next) => {
-      if (next.kind === "revoked") return reset();
+      if (next.kind === "revoked") return reset(true);
       if (next.kind === "unknown") {
         if (access) access = { ...access, online: false };
         cancel();
         return stale("offline");
       }
-      if (access && access.epoch !== next.epoch) reset();
+      if (answerStore.epoch !== undefined && answerStore.epoch !== next.epoch) reset(true);
+      answerStore.epoch = next.epoch;
       const reconnect = !access?.online;
-      if (access?.operate && !next.operate) answers.clear();
+      if (!next.operate) answers.clear();
       access = next;
       if (!next.online) {
         cancel();
@@ -264,17 +281,18 @@ export function createProjectHubHome(bindings: Bindings) {
       changed();
       const result = await bindings.answer(id, input);
       if (answers.get(k) !== sending) return;
+      const liveHost = hosts.get(id);
       if (result._tag === "Success") {
         answers.set(k, { kind: "acknowledged", receipt: result.value });
-        load();
+        liveHost?.refresh();
       } else if (outboxAnswerStaleCode(result.cause)) {
         answers.set(k, { kind: "stale", revision, draft });
-        load();
+        liveHost?.refresh();
       } else {
         const error = Cause.squash(result.cause);
         const rejected = isRejected(error) || isDenied(error);
         answers.set(k, { kind: rejected ? "editing" : "uncertain", revision, draft });
-        if (trailing === "afterSend") load();
+        if (trailing === "afterSend") liveHost?.refresh();
       }
       changed();
     }
@@ -283,7 +301,14 @@ export function createProjectHubHome(bindings: Bindings) {
         if (JSON.stringify(next) === JSON.stringify(projects)) return;
         projects = next;
         depth = "head";
+        cancel();
+        if (!access?.online) {
+          update(access ? { kind: "failed", reason: "offline" } : idle);
+          return;
+        }
+        state = idle;
         load();
+        if (state === idle) changed();
       },
       answers,
       state: () => state,
@@ -295,7 +320,7 @@ export function createProjectHubHome(bindings: Bindings) {
       focus: invalidate,
       dispose() {
         stopAccess();
-        reset();
+        reset(false);
       },
     };
   }
@@ -336,12 +361,12 @@ export function createProjectHubHome(bindings: Bindings) {
     more: (ref: Ref, lane: Lane) => hosts.get(ref.environmentId)?.more(ref.projectId, lane),
     canAnswer: (target: Target) => hosts.get(target.environmentId)?.sendable(target) !== undefined,
     answer: (target: Target): AnswerState =>
-      hosts.get(target.environmentId)?.answers.get(key(target)) ?? idle,
+      answerStores.get(target.environmentId)?.entries.get(key(target)) ?? idle,
     edit: (target: Target, draft: string) => hosts.get(target.environmentId)?.edit(target, draft),
     send: (target: Target, optionId: string) =>
       hosts.get(target.environmentId)?.send(target, optionId),
     discardAfterReview(target: Target) {
-      const answers = hosts.get(target.environmentId)?.answers;
+      const answers = answerStores.get(target.environmentId)?.entries;
       if (answers?.get(key(target))?.kind !== "sending" && answers?.delete(key(target))) changed();
     },
   };
