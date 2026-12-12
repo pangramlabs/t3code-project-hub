@@ -1,4 +1,5 @@
 import {
+  DEFAULT_RESOLVED_KEYBINDINGS,
   compileResolvedKeybindingsConfig,
   mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
@@ -29,6 +30,7 @@ it("resolves configured Hub jumps and labels without restoring an overridden def
     mergeWithDefaultKeybindings(
       compileResolvedKeybindingsConfig([{ command: "thread.jump.2", key: "mod+j" }]),
     ),
+    true,
   );
   const options = { platform: "Linux", context: { isDesktop: false, modelPickerOpen: false } };
   const resolve = (key: string) =>
@@ -42,3 +44,26 @@ it("resolves configured Hub jumps and labels without restoring an overridden def
   expect(threadJumpIndexFromCommand(resolve("j") ?? "")).toBe(1);
   expect(shortcutLabelForCommand(config, "thread.jump.2", options)).toBe("Ctrl+J");
 });
+
+it.each([
+  { host: "browser tab", isDesktop: false, standalone: false, enabled: false },
+  { host: "Electron", isDesktop: true, standalone: false, enabled: true },
+  { host: "standalone PWA", isDesktop: false, standalone: true, enabled: true },
+])(
+  "only exposes default sidebar number jumps in app windows ($host)",
+  ({ isDesktop, standalone, enabled }) => {
+    const config = hubKeybindings(DEFAULT_RESOLVED_KEYBINDINGS, standalone);
+    const options = { platform: "Linux", context: { isDesktop, modelPickerOpen: false } };
+    for (let n = 1; n <= 9; n++) {
+      const command = resolveShortcutCommand(
+        { key: String(n), ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        config,
+        options,
+      );
+      expect(command).toBe(enabled ? `thread.jump.${n}` : null);
+    }
+    expect(shortcutLabelForCommand(config, "thread.jump.1", options)).toBe(
+      enabled ? "Ctrl+1" : null,
+    );
+  },
+);

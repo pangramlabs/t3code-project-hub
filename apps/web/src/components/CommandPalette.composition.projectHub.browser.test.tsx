@@ -61,6 +61,9 @@ vi.mock("../state/assets", async (original) => ({
   ...(await original<typeof import("../state/assets")>()),
   projectFaviconUrlAtom: () => FAVICON_ATOM_SENTINEL,
 }));
+vi.mock("./projectHub/hubDiscovery", () => ({
+  useHubDiscovery: () => ({ hubs: [], hubFirst: false }),
+}));
 vi.mock("@effect/atom-react", async (original) => ({
   ...(await original<typeof import("@effect/atom-react")>()),
   useAtomValue: (atom: unknown) =>

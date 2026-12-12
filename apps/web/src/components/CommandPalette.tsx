@@ -306,8 +306,13 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
+import { commandLabel } from "./settings/KeybindingsSettings.logic";
 import { useHubNavigation } from "../hooks/useHubNavigation";
-import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
+import {
+  resolveShortcutCommand,
+  shortcutLabelForCommand,
+  threadJumpIndexFromCommand,
+} from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
@@ -2246,12 +2251,19 @@ function OpenCommandPaletteDialog(props: {
               entry.environmentLabel ?? "",
             ]
           : ["all hubs"]),
-        ...(command ? [gt`Thread: Jump: ${{ n: command.slice("thread.jump.".length) }}`] : []),
+        ...(command
+          ? [
+              commandLabel(command, messages),
+              gt`Thread: Jump: ${{ n: command.slice("thread.jump.".length) }}`,
+            ]
+          : []),
       ],
       title: entry?.group.displayName ?? gt`All Hubs`,
       description: entry
         ? (entry.environmentLabel ?? entry.member.workspaceRoot)
-        : gt`Number shortcuts open Hubs, or threads when there are no Hubs.`,
+        : shortcutLabelForCommand(hubBindings, command)
+          ? gt`Number shortcuts open Hubs, or threads when there are no Hubs.`
+          : null,
       icon: entry ? (
         <ProjectFavicon project={entry.member} className={ITEM_ICON_CLASS} />
       ) : (

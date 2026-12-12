@@ -7,7 +7,7 @@ export type ProjectHubShell =
   | { kind: "many"; refs: readonly ScopedProjectRef[] }
   | { kind: "unavailable" };
 
-export type HubDiscovery = "pending" | "ready" | "failed" | "intermittent";
+export type HubDiscovery = "pending" | "ready" | "hub-failed" | "failed" | "intermittent";
 
 export function resolveProjectHubShell(
   hosts: readonly HubDiscovery[],
@@ -20,7 +20,7 @@ export function resolveProjectHubShell(
   const refs = [...unique.values()];
   if (refs.length > 1) return { kind: "many", refs };
   if (refs[0]) return { kind: "one", ref: refs[0] };
-  if (hosts.includes("failed") || (hosts.length > 0 && !hosts.includes("ready"))) {
+  if (hosts.includes("hub-failed") || (hosts.length > 0 && !hosts.includes("ready"))) {
     return { kind: "unavailable" };
   }
   return { kind: "none" };

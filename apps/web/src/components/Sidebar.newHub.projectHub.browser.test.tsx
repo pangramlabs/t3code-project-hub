@@ -4,15 +4,20 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   ProjectId,
+  RunId,
   ThreadId,
   type ProjectHubSummary,
 } from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../test/render";
+import { resolveHubDiscovery, useHubDiscovery } from "./projectHub/hubDiscovery";
+import { act, render } from "../../test/render";
 import "../index.css";
+import { planAdvanceToNextThread } from "../advanceToNextThread";
+import { settleAndAdvance } from "../settleAndAdvance";
+import { useThreadActions } from "../hooks/useThreadActions";
 import { makeThreadFixture } from "../test-fixtures";
 import { AppSidebarLayout } from "./AppSidebarLayout";
 import { AllHubsPage } from "./projectHub/AllHubsPage";
@@ -20,6 +25,7 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import {
+  readThreadShell,
   useProjects,
   useQuietThreadShell,
   useQuietThreadShells,
@@ -44,6 +50,8 @@ import Sidebar from "./Sidebar";
 import { HubFirstSidebar } from "./sidebar/HubFirstSidebar";
 import { SidebarProvider } from "./ui/sidebar";
 
+vi.mock("./projectHub/hubDiscovery", { spy: true });
+vi.mock("../hooks/useThreadActions", { spy: true });
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useProjectHubRouteKey", { spy: true });
@@ -110,6 +118,13 @@ function setup(input: {
     ],
   } as unknown as ReturnType<typeof useEnvironments>);
   vi.mocked(useProjects).mockReturnValue([...(input.projects ?? [])]);
+  vi.mocked(useHubDiscovery).mockReturnValue(
+    resolveHubDiscovery(
+      input.projects ?? [],
+      new Map(input.summaries),
+      new Map([[local, "ready"]]),
+    ),
+  );
   vi.mocked(useQuietThreadShells).mockReturnValue([]);
   vi.mocked(useQuietThreadShell).mockReturnValue(null);
   vi.mocked(useServerConfigs).mockReturnValue(new Map([[local, config]]));
@@ -225,6 +240,12 @@ it("jumps by saved Hub order with the drawer open, ignoring stale, archived and 
       (id) => [`local:${id}`, { enabled: true } as ProjectHubSummary] as const,
     ),
   });
+  const matchMedia = window.matchMedia.bind(window);
+  using _standalone = vi
+    .spyOn(window, "matchMedia")
+    .mockImplementation((query) =>
+      matchMedia(query === "(display-mode: standalone)" ? "all" : query),
+    );
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   localStorage.setItem(directKey, JSON.stringify("open"));
   useUiStateStore.setState({ hubOrder: ["local:missing", "local:archived", "local:beta"] });
@@ -299,4 +320,101 @@ it("reveals a direct deep link without changing the saved drawer choice", async 
   expect(localStorage.getItem(directKey)).toBeNull();
   await userEvent.click(toggle);
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
+it("keeps a filtered Hub worker in place on settle and yields send-and-next to the composer", async () => {
+  const thread = makeThreadFixture({ environmentId: local, projectId: ProjectId.make("alpha") });
+  const ref = { environmentId: local, threadId: thread.id };
+  using _setup = setup({
+    projects: [project("alpha")],
+    summaries: [["local:alpha", { enabled: true } as ProjectHubSummary]],
+  });
+  localStorage.setItem(directKey, JSON.stringify("open"));
+  vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: ref });
+  vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
+  vi.mocked(readThreadShell).mockReturnValue({ ...thread, settledOverride: "settled" });
+  const settleThread = vi.fn(async () => AsyncResult.success(undefined));
+  vi.mocked(useThreadActions).mockReturnValue({ settleThread } as unknown as ReturnType<
+    typeof useThreadActions
+  >);
+  await using screen = await renderShell();
+  const router = screen.router!;
+  Object.assign(router.state.matches.at(-1)!.params, ref);
+  const navigate = vi.spyOn(router, "navigate").mockResolvedValue(undefined);
+  expect(planAdvanceToNextThread(ref)).toBeNull();
+  await act(() => settleAndAdvance(ref));
+  expect(settleThread).toHaveBeenCalledWith(ref);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it.each(["resolving", "unavailable"] as const)(
+  "keeps setup hidden on /all-hubs while %s",
+  async (kind) => {
+    using _setup = setup({ canEnableHub: true });
+    vi.mocked(useHubDiscovery).mockReturnValue({
+      shell: { kind },
+      hubs: [],
+      hubFirst: true,
+      failed: [],
+    });
+    await using screen = await render(<AllHubsPage />, { router: "/all-hubs" });
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent(kind === "resolving" ? "Loading…" : "Could not load Hubs");
+    expect(screen.getByText("Set up a Hub").query()).toBeNull();
+    if (kind === "unavailable")
+      await expect.element(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Threads" }));
+    expect(screen.router!.state.location).toMatchObject({
+      pathname: "/",
+      state: { showThreads: true },
+    });
+  },
+);
+
+it("shows only attention and failure dots on Coordinator rows without urgent messages", async () => {
+  const id = ThreadId.make("coordinator");
+  using _setup = setup({
+    projects: [project("alpha")],
+    summaries: [
+      [
+        "local:alpha",
+        { enabled: true, coordinatorThreadId: id, urgentUnreadCount: 0 } as ProjectHubSummary,
+      ],
+    ],
+  });
+  const base = makeThreadFixture({ id, projectId: ProjectId.make("alpha"), environmentId: local });
+  const runtime = {
+    activeRunId: null,
+    providerInstanceId: base.providerInstanceId,
+    providerName: "codex",
+    lastError: null,
+    updatedAt: base.updatedAt,
+  };
+  const unread = {
+    ...base,
+    runtime: null,
+    lastVisitedAt: "2026-01-01T00:00:00Z",
+    latestRun: {
+      runId: RunId.make("run"),
+      status: "completed" as const,
+      requestedAt: base.createdAt,
+      startedAt: base.createdAt,
+      completedAt: "2026-02-01T00:00:00Z",
+      assistantMessageId: null,
+    },
+  };
+  for (const [thread, label] of [
+    [{ ...base, hasPendingApprovals: true }, ", needs you"],
+    [{ ...base, runtime: { ...runtime, status: "failed" } }, ", failed"],
+    [{ ...base, runtime: { ...runtime, status: "running" } }, null],
+    [unread, null],
+  ] as const) {
+    vi.mocked(useQuietThreadShell).mockImplementation((ref) =>
+      ref?.threadId === id ? thread : null,
+    );
+    await using screen = await renderShell();
+    const dot = screen.getByTestId("sidebar-hub-row").element().querySelector(".sr-only");
+    expect(dot?.textContent ?? null).toBe(label);
+  }
 });

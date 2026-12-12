@@ -10,8 +10,7 @@ it("waits for discovery, skips intermittent machines and never treats failure as
   expect(resolveProjectHubShell(["ready", "pending"], [ref]).kind).toBe("resolving");
   expect(resolveProjectHubShell(["ready", "intermittent"], []).kind).toBe("none");
   expect(resolveProjectHubShell(["intermittent"], []).kind).toBe("unavailable");
-  expect(resolveProjectHubShell(["ready", "failed"], []).kind).toBe("unavailable");
-  expect(resolveProjectHubShell(["ready", "failed"], [ref, ref])).toEqual({ kind: "one", ref });
+  expect(resolveProjectHubShell(["ready", "hub-failed"], [ref, ref])).toEqual({ kind: "one", ref });
 });
 
 it("keeps equal project ids on distinct machines and filters exact ownership only", () => {
@@ -31,4 +30,10 @@ it("keeps equal project ids on distinct machines and filters exact ownership onl
   expect(direct({ ...loose, ...ref })).toBe(false);
   expect(direct({ ...loose, id: coordinator })).toBe(false);
   expect(direct({ ...other, id: coordinator })).toBe(true);
+});
+
+it("lets a ready classic host ignore an unrelated offline machine but preserves Hub failures", () => {
+  expect(resolveProjectHubShell(["ready", "failed"], []).kind).toBe("none");
+  expect(resolveProjectHubShell(["failed"], []).kind).toBe("unavailable");
+  expect(resolveProjectHubShell(["ready", "hub-failed"], []).kind).toBe("unavailable");
 });

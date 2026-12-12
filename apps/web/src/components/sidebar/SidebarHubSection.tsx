@@ -2,8 +2,9 @@ import { DndContext, closestCenter, useSensor, useSensors, type DragEndEvent } f
 import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useLocation } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { OrbitIcon, PlusIcon } from "lucide-react";
 import { memo } from "react";
 import { useHubJumps, type HubTarget, type useHubNavigation } from "../../hooks/useHubNavigation";
@@ -13,6 +14,9 @@ import { useSidebarMobile } from "../ui/sidebar";
 import { cn } from "~/lib/utils";
 import type { SidebarHubEntry } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
+import { useQuietThreadShell } from "../../state/entities";
+import { resolveSidebarFolderDot } from "../Sidebar.logic";
+import { FOLDER_DOT_CLASS_NAME, FOLDER_DOT_LABEL } from "./SidebarProjectFolderHeader";
 import { SidebarPointerSensor } from "../Sidebar.pointer";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Badge } from "../ui/badge";
@@ -31,7 +35,13 @@ export function SidebarHubSection({
   const { targets, entries, canCreateNewHub } = navigation;
   const { open, hint } = useHubJumps(navigation);
   const activeKey = useProjectHubRouteKey();
-  const allActive = useLocation({ select: (location) => location.pathname === "/all-hubs" });
+  const allActive = useLocation({
+    select: (location) =>
+      location.pathname === "/all-hubs" ||
+      (location.pathname === "/" &&
+        !location.state.showThreads &&
+        (navigation.shell.kind === "one" || navigation.shell.kind === "many")),
+  });
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const reorderHubs = useUiStateStore((store) => store.reorderHubs);
   const sensors = useSensors(useSensor(SidebarPointerSensor, HUB_SENSOR_OPTIONS));
@@ -106,7 +116,14 @@ const SidebarHubRow = memo(function SidebarHubRow(props: {
   onOpen: (target: HubTarget) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { entry } = props;
+  const coordinator = useQuietThreadShell(
+    entry.coordinatorThreadId
+      ? scopeThreadRef(entry.projectRef.environmentId, entry.coordinatorThreadId)
+      : null,
+  );
+  const status = coordinator ? resolveSidebarFolderDot([coordinator]) : null;
   // Pointer only: the sidebar's other sortable lists have no keyboard reordering either.
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({
     id: entry.key,
@@ -141,6 +158,11 @@ const SidebarHubRow = memo(function SidebarHubRow(props: {
             <span className="text-sidebar-muted-foreground"> · {entry.environmentLabel}</span>
           ) : null}
         </span>
+        {status === "attention" || status === "failed" ? (
+          <span className={cn("size-1.5 shrink-0 rounded-full", FOLDER_DOT_CLASS_NAME[status])}>
+            <span className="sr-only">{m(FOLDER_DOT_LABEL[status])}</span>
+          </span>
+        ) : null}
         {props.hint ? (
           <span className="text-xs text-sidebar-muted-foreground">{props.hint}</span>
         ) : entry.urgentCount > 0 ? (

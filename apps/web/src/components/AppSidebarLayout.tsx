@@ -41,6 +41,7 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+import { hubDiscoveryAtom } from "./projectHub/hubDiscovery";
 import { HubLandingSession } from "./projectHub/HubLanding";
 import { HubFirstSidebar } from "./sidebar/HubFirstSidebar";
 import ThreadSidebar from "./Sidebar";
@@ -429,7 +430,9 @@ export function AppSidebarLayout({
   showSidebar?: boolean;
 }) {
   const gt = useGT();
-  const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
+  const hubFirst = useAtomValue(hubDiscoveryAtom, (state) => state.hubFirst);
+  const sidebarLabel = hubFirst ? gt`Project Hubs` : gt`Threads`;
+  const sidebarArea = workspaceAreaProps("sidebar", 0, sidebarLabel);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
     pendingKey: null,
@@ -492,7 +495,6 @@ export function AppSidebarLayout({
               data-app-sidebar=""
               {...sidebarArea}
               role="navigation"
-              aria-label={gt`Threads`}
               resizable={{
                 collapseOnResize: true,
                 maxWidth: sidebarMaximumWidth,

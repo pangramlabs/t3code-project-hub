@@ -5,6 +5,7 @@ import { T, useGT } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { openCommandPalette } from "../../commandPaletteBus";
 import { isElectron } from "../../env";
 import { useHubNavigation } from "../../hooks/useHubNavigation";
@@ -22,7 +23,7 @@ type ThreadList = (direct?: ReturnType<typeof directThreadFilter>) => ReactNode;
 
 export function HubFirstSidebar({ children }: { children: ThreadList }) {
   const navigation = useHubNavigation();
-  if (!navigation.entries.length) return children();
+  if (!navigation.hubFirst) return children();
   return <HubSidebar navigation={navigation}>{children}</HubSidebar>;
 }
 
@@ -39,11 +40,17 @@ function HubSidebar({
   const [saved, save] = useLocalStorage(DIRECT_OPEN_KEY, "closed", drawerState);
   const route = useThreadRouteTarget();
   const thread = useQuietThreadShell(route?.kind === "server" ? route.threadRef : null);
+  const draft = useComposerDraftStore((store) =>
+    route?.kind === "draft" ? store.getDraftSession(route.draftId) : null,
+  );
   const isDirect = directThreadFilter(navigation.entries);
   const path = useLocation({ select: (location) => location.pathname });
   const [closedPath, setClosedPath] = useState<string | null>(null);
   if (closedPath !== null && closedPath !== path) setClosedPath(null);
-  const reveal = route?.kind === "draft" || (thread !== null && isDirect(thread));
+  const reveal =
+    navigation.entries.length > 0 &&
+    ((draft !== null && isDirect({ ...draft, id: draft.threadId })) ||
+      (thread !== null && isDirect(thread)));
   const open = saved === "open" || (reveal && closedPath !== path);
   const toggle = () => {
     save(open ? "closed" : "open");

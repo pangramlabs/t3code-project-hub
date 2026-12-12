@@ -54,6 +54,9 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   scopes.waitForProject.mockReset().mockResolvedValue(undefined);
 };
 
+vi.mock("./projectHub/hubDiscovery", () => ({
+  useHubDiscovery: () => ({ hubs: [], hubFirst: false }),
+}));
 vi.mock("@effect/atom-react", async (original) => ({
   ...(await original<typeof import("@effect/atom-react")>()),
   useAtomValue: (atom: unknown) =>

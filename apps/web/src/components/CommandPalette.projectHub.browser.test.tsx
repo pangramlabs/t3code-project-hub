@@ -1,7 +1,8 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type ProjectHubSummary } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
+import { resolveHubDiscovery, useHubDiscovery } from "./projectHub/hubDiscovery";
 import { render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useCommandPaletteStore } from "../commandPaletteStore";
@@ -25,6 +26,7 @@ const entities = vi.hoisted(() => ({
   canReadShare: true,
   canManageShare: true,
 }));
+vi.mock("./projectHub/hubDiscovery", { spy: true });
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
   const { Atom } = await import("effect/reactivity");
@@ -66,24 +68,6 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
       activeThread: entities.activeThread,
       handleNewThread: entities.handleNewThread,
     }),
-  };
-});
-vi.mock("./projectHub/projectHubUtils", async (original) => {
-  const actual = await original<typeof import("./projectHub/projectHubUtils")>();
-  const { Atom } = await import("effect/reactivity");
-  return {
-    ...actual,
-    projectHubSummariesAcrossAtom: ((key: string) => {
-      const envIds = new Set(JSON.parse(key) as string[]);
-      const map = new Map<string, { readonly enabled: boolean }>();
-      for (const hubKey of entities.enabledHubKeys) {
-        const [envId] = hubKey.split(":");
-        if (envId && envIds.has(envId)) {
-          map.set(hubKey, { enabled: true });
-        }
-      }
-      return Atom.make(map);
-    }) as never,
   };
 });
 vi.mock("../state/environments", async (original) => {
@@ -157,6 +141,17 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.canListShares = state.canListShares ?? true;
   entities.canReadShare = state.canReadShare ?? true;
   entities.canManageShare = state.canManageShare ?? true;
+  const connected = entities.connectedEnvironmentIds ??
+    entities.projectHubEnvironmentIds ?? [EnvironmentId.make("local")];
+  vi.mocked(useHubDiscovery).mockReturnValue(
+    resolveHubDiscovery(
+      entities.projects.filter((project) => connected.includes(project.environmentId)),
+      new Map(
+        [...entities.enabledHubKeys].map((key) => [key, { enabled: true } as ProjectHubSummary]),
+      ),
+      new Map(connected.map((id) => [id, "ready"])),
+    ),
+  );
   entities.handleNewThread.mockClear();
 }
 

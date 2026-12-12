@@ -13,6 +13,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import { resolveHubDiscovery, useHubDiscovery } from "./projectHub/hubDiscovery";
 import { act, render } from "../../test/render";
 import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
@@ -34,6 +35,7 @@ import Sidebar from "./Sidebar";
 import { HubFirstSidebar } from "./sidebar/HubFirstSidebar";
 import { SidebarProvider } from "./ui/sidebar";
 
+vi.mock("./projectHub/hubDiscovery", { spy: true });
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useProjectHubRouteKey", { spy: true });
@@ -100,6 +102,9 @@ function setup(input: {
   vi.mocked(usePrimaryEnvironmentId).mockReturnValue(local);
   vi.mocked(useConnectedEnvironmentIds).mockReturnValue([local]);
   vi.mocked(useProjects).mockReturnValue([...input.projects]);
+  vi.mocked(useHubDiscovery).mockReturnValue(
+    resolveHubDiscovery(input.projects, new Map(input.summaries), new Map([[local, "ready"]])),
+  );
   vi.mocked(useQuietThreadShells).mockReturnValue([]);
   vi.mocked(useQuietThreadShell).mockImplementation(
     (ref) => input.coordinators?.find((thread) => thread.id === ref?.threadId) ?? null,
@@ -245,16 +250,12 @@ describe("sidebar Hubs section", () => {
     ]);
 
     // Reading a Hub and a new Hub appearing leave the saved rows where the user put them.
-    vi.mocked(useProjects).mockReturnValue([
-      project("alpha"),
-      project("beta"),
-      project("gamma"),
-      project("aardvark"),
-    ]);
-    vi.mocked(projectHubSummariesAcrossAtom).mockReturnValue(
-      Atom.make(
-        new Map([summary("alpha"), summary("beta"), summary("gamma"), summary("aardvark")]),
-      ),
+    const projects = ["alpha", "beta", "gamma", "aardvark"].map(project);
+    const summaries = new Map(projects.map(({ id }) => summary(id)));
+    vi.mocked(useProjects).mockReturnValue(projects);
+    vi.mocked(projectHubSummariesAcrossAtom).mockReturnValue(Atom.make(summaries));
+    vi.mocked(useHubDiscovery).mockReturnValue(
+      resolveHubDiscovery(projects, summaries, new Map([[local, "ready"]])),
     );
     await screen.rerender(
       <SidebarProvider>

@@ -67,7 +67,7 @@ describe("sidebar toggle shortcut", () => {
       );
 
       const triggerIcon = screen.container.querySelector<SVGElement>(
-        '[data-sidebar="trigger"] svg',
+        '[data-sidebar-control] [data-sidebar="trigger"] svg',
       )!;
       const footerIcon = screen.container.querySelector<SVGElement>('[data-testid="footer-icon"]')!;
 

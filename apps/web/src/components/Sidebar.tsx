@@ -515,6 +515,7 @@ function useSidebarThreads(input: {
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
+  readonly direct: boolean;
   // Set in boring mode: the project groups to fold active threads into, in order.
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
@@ -646,13 +647,17 @@ function useSidebarThreads(input: {
             canShowLess: showAll && hidden.length > 0,
           };
         });
-  const folderKeys = new Set(
-    folderGroups?.flatMap((group) =>
-      group.memberProjectRefs.map((ref) => projectHubSummaryKey(ref.environmentId, ref.projectId)),
-    ),
-  );
+  const folderKeys = input.direct
+    ? new Set(
+        folderGroups?.flatMap((group) =>
+          group.memberProjectRefs.map((ref) =>
+            projectHubSummaryKey(ref.environmentId, ref.projectId),
+          ),
+        ),
+      )
+    : null;
   const looseRows =
-    projectFolders === null
+    folderKeys === null
       ? []
       : activeThreads.filter(
           (thread) => !folderKeys.has(projectHubSummaryKey(thread.environmentId, thread.projectId)),
@@ -1560,6 +1565,7 @@ export default function Sidebar({
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
+    direct: Boolean(direct),
     threads: direct ? listedThreads.filter(direct) : listedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -1916,6 +1922,7 @@ export default function Sidebar({
     const snoozedKeys = snoozedThreadKeysRef.current;
     const anchorKey = routeThreadKey === threadKey ? routeRowThreadKey : null;
     const currentIndex = orderedKeys.indexOf(anchorKey ?? threadKey);
+    if (direct && (!shell || currentIndex === -1)) return null;
     const nextCardRefs =
       currentIndex === -1
         ? []
@@ -1995,7 +2002,8 @@ export default function Sidebar({
   // Send-and-next stops at the end of the list (new thread) instead of wrapping to the top.
   const planNextThreadStable = useStableCallback(
     (threadRef: ScopedThreadRef) =>
-      planForwardNavigation(scopedThreadKey(threadRef), undefined, false) ?? (() => {}),
+      planForwardNavigation(scopedThreadKey(threadRef), undefined, false) ??
+      (direct ? null : () => {}),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's list order in the module-level advanceToNextThread registry
   useEffect(() => registerAdvanceToNextThread(planNextThreadStable), [planNextThreadStable]);
