@@ -12,6 +12,21 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261212.41 — 2026-12-12
+
+Mobile & Web All Hubs polish, multi-repo selection when creating a Project Hub from existing repositories, and restored total unread badges across Web and Mobile.
+
+### Improved
+
+- **Multi-repo selection in New Project Hub (Mobile, Web & Desktop)**: Select multiple existing repositories on the same host in one step (or attach additional folders on the New project tab) to combine them into a single multi-repo Project Hub, preserving already-attached folders and respecting folder limits and operate permissions.
+- **Native mobile Hub Home navigation & badge contrast**: Replaced plain header links with a compact **All Hubs / Hubs / Direct** view switch and a **Hubs** section header with a compact `+` button, and upgraded mobile unread counts to high-contrast themed pills readable on pure-black OLED displays.
+
+### Fixed
+
+- **iOS floating-rail & Duo safe-area clearance on Mobile Hub Home**: Applied native horizontal safe-area, bottom dock, and Duo hinge clearance to Hub Home so header controls and unread pills never collide with the floating action rail.
+- **Per-host older-server notices in All Hubs (Mobile & Web)**: Collapsed older-server fallback notices to one concise notice per unsupported host instead of duplicating every Hub, and hid empty **Needs you** / **In motion** headings when no visible host supports cross-Hub previews.
+- **Restored unread badges in the Web Hubs sidebar & All Hubs directory**: All unread Hub messages (urgent and non-urgent) now appear in both the Web sidebar and the All Hubs directory while preserving `⌘/Ctrl+1–9` jump hints.
+
 ## v0.1.15-nightly.20261212.40 — 2026-12-12
 
 Hub-first navigation and All Hubs inline triage across Web, Desktop, Mobile, and iPhone Duo (Program A), click-to-comment directly on elements in HTML artifacts, `⌘/Ctrl+1–9` Hub jump shortcuts, multi-repo Project Hubs, inline `+` New Project Hub creation, reliable Codex dreaming with higher budgets and automatic multi-pass continuation, plus mobile Inbox keyboard and Board toolbar fixes.

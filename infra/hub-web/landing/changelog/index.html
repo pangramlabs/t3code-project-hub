@@ -401,7 +401,7 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.15-nightly.20261212.40">v0.1.15-nightly.20261212.40</a>
+            <a class="release-bar-tag" href="#v0.1.15-nightly.20261212.41">v0.1.15-nightly.20261212.41</a>
             <span class="badge badge-nightly">Nightly</span>
             <time datetime="2026-12-12">Dec 12, 2026</time>
           </div>
@@ -409,6 +409,38 @@
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.15-nightly.20261212.41">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.15-nightly.20261212.41">v0.1.15-nightly.20261212.41</a>
+                  <a class="permalink" href="#v0.1.15-nightly.20261212.41" aria-label="Permalink to v0.1.15-nightly.20261212.41">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-12">Dec 12, 2026</time>
+            </header>
+            <p class="release-summary">Mobile &amp; Web All Hubs polish, multi-repo selection when creating a Project Hub from existing repositories, and restored total unread badges across Web and Mobile.</p>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Multi-repo selection in New Project Hub (Mobile, Web &amp; Desktop)</strong>: Select multiple existing repositories on the same host in one step (or attach additional folders on the New project tab) to combine them into a single multi-repo Project Hub, preserving already-attached folders and respecting folder limits and operate permissions.</li>
+                <li><strong>Native mobile Hub Home navigation &amp; badge contrast</strong>: Replaced plain header links with a compact <strong>All Hubs / Hubs / Direct</strong> view switch and a <strong>Hubs</strong> section header with a compact <code>+</code> button, and upgraded mobile unread counts to high-contrast themed pills readable on pure-black OLED displays.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>iOS floating-rail &amp; Duo safe-area clearance on Mobile Hub Home</strong>: Applied native horizontal safe-area, bottom dock, and Duo hinge clearance to Hub Home so header controls and unread pills never collide with the floating action rail.</li>
+                <li><strong>Per-host older-server notices in All Hubs (Mobile &amp; Web)</strong>: Collapsed older-server fallback notices to one concise notice per unsupported host instead of duplicating every Hub, and hid empty <strong>Needs you</strong> / <strong>In motion</strong> headings when no visible host supports cross-Hub previews.</li>
+                <li><strong>Restored unread badges in the Web Hubs sidebar &amp; All Hubs directory</strong>: All unread Hub messages (urgent and non-urgent) now appear in both the Web sidebar and the All Hubs directory while preserving <code>⌘/Ctrl+1–9</code> jump hints.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.15-nightly.20261212.41">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.15-nightly.20261212.40">
             <header class="release-header">
               <div class="release-title">
