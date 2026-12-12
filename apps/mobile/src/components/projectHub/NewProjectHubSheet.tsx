@@ -516,7 +516,7 @@ export function NewProjectHubSheet(props: {
                       <View
                         className={cn(
                           "size-5 items-center justify-center",
-                          canSelectMultiple && "rounded border border-border",
+                          canSelectMultiple && "rounded border border-foreground-muted",
                           isSelected && "border-foreground",
                         )}
                       >

@@ -2,8 +2,16 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { ProjectHubHomeInput, type ProjectHubHomePage } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react-native";
-import { use, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
+import { forwardRef, use, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+  type ScrollViewInstance,
+} from "react-native";
+import Animated, { type AnimatedScrollViewProps } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { environmentCatalog } from "../../connection/catalog";
@@ -22,10 +30,12 @@ import {
 } from "../../native/native-layout-metrics";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { NativeScrollViewMarker } from "../../native/NativeScrollViewMarker";
+import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { AppBar } from "../ui/AppBar";
 import { Button } from "../ui/Button";
+import { usePaneRole } from "../ui/Pane";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { useContentTopInset } from "../ui/useBarInset";
 import { RefreshControl } from "../ui/RefreshControl";
@@ -155,6 +165,20 @@ function supportsPage(entry: HubEntry) {
   return entry.supportsHome && canRequest({ hubs: [{ projectId: entry.project.id }] });
 }
 
+// The marker needs a direct native scroll child. The keyboard controller mounts its
+// clipping view outside this slot and needs the animated scroll view's ref and props.
+const HubScrollView = forwardRef<ScrollViewInstance, AnimatedScrollViewProps>(
+  function HubScrollView(props, ref) {
+    const primary = use(NativePrimaryColumnContext);
+    const sidebar = usePaneRole() === "sidebar" && primary !== null;
+    return (
+      <NativeScrollViewMarker style={{ flex: 1 }}>
+        <Animated.ScrollView {...props} ref={ref} className={sidebar ? "bg-drawer" : "bg-screen"} />
+      </NativeScrollViewMarker>
+    );
+  },
+);
+
 function HubContent({
   state,
   home,
@@ -238,92 +262,91 @@ function HubContent({
   return (
     <>
       <AppBar embedded title={showTriage ? gt`All Hubs` : hubs} />
-      <NativeScrollViewMarker style={{ flex: 1 }}>
-        <OutboxScrollView
-          contentInsetAdjustmentBehavior="never"
-          contentContainerStyle={{
-            paddingTop: contentTopInset + (Platform.OS === "android" ? 8 : 0),
-            paddingLeft,
-            paddingRight,
-            paddingBottom: bottomClearance,
-          }}
-          refreshControl={
-            <RefreshControl
-              refreshing={false}
-              onRefresh={refresh}
-              progressViewOffset={contentTopInset}
+      <OutboxScrollView
+        {...(Platform.OS === "ios" && { ScrollViewComponent: HubScrollView })}
+        contentInsetAdjustmentBehavior="never"
+        contentContainerStyle={{
+          paddingTop: contentTopInset + (Platform.OS === "android" ? 8 : 0),
+          paddingLeft,
+          paddingRight,
+          paddingBottom: bottomClearance,
+        }}
+        refreshControl={
+          <RefreshControl
+            refreshing={false}
+            onRefresh={refresh}
+            progressViewOffset={contentTopInset}
+          />
+        }
+      >
+        {!isDetail ? (
+          <HomeSwitcher state={state} />
+        ) : !panes.primarySidebarVisible ? (
+          <View className="items-start px-4 py-2">
+            <Button size="compact" label={hubs} onPress={() => change("directory")} />
+          </View>
+        ) : null}
+        <DiscoveryRetry state={state} />
+        {showTriage ? (
+          <>
+            <Triage
+              home={home}
+              state={state}
+              entries={visibleEntries}
+              split={split}
+              paged={depth === "more"}
+              windowPartial={start > 0 || entries.length > HUB_PAGE_SIZE}
+              onMore={(ref, lane) => {
+                setDepth("more");
+                home.more(ref, lane);
+              }}
             />
-          }
-        >
-          {!isDetail ? (
-            <HomeSwitcher state={state} />
-          ) : !panes.primarySidebarVisible ? (
-            <View className="items-start px-4 py-2">
-              <Button size="compact" label={hubs} onPress={() => change("directory")} />
+            <View className="flex-row flex-wrap justify-between px-2">
+              {start > 0 ? (
+                <HomeAction
+                  label={gt`Previous Hubs`}
+                  onPress={() => change("allHubs", start - HUB_PAGE_SIZE)}
+                />
+              ) : null}
+              {start + HUB_PAGE_SIZE < entries.length ? (
+                <HomeAction
+                  label={gt`Next Hubs`}
+                  onPress={() => change("allHubs", start + HUB_PAGE_SIZE)}
+                />
+              ) : null}
             </View>
-          ) : null}
-          <DiscoveryRetry state={state} />
-          {showTriage ? (
-            <>
-              <Triage
-                home={home}
-                state={state}
-                entries={visibleEntries}
-                split={split}
-                paged={depth === "more"}
-                windowPartial={start > 0 || entries.length > HUB_PAGE_SIZE}
-                onMore={(ref, lane) => {
-                  setDepth("more");
-                  home.more(ref, lane);
-                }}
-              />
-              <View className="flex-row flex-wrap justify-between px-2">
-                {start > 0 ? (
-                  <HomeAction
-                    label={gt`Previous Hubs`}
-                    onPress={() => change("allHubs", start - HUB_PAGE_SIZE)}
-                  />
-                ) : null}
-                {start + HUB_PAGE_SIZE < entries.length ? (
-                  <HomeAction
-                    label={gt`Next Hubs`}
-                    onPress={() => change("allHubs", start + HUB_PAGE_SIZE)}
+          </>
+        ) : null}
+        {!isDetail ? (
+          <>
+            <View className="min-h-12 flex-row items-center gap-3 pr-2 pl-4">
+              <Text accessibilityRole="header" textRole="headline" className="font-t3-semibold">
+                {hubs}
+              </Text>
+              <View className="min-w-0 flex-1">
+                {!showTriage ? (
+                  <AppTextInput
+                    accessibilityLabel={gt`Search Hubs`}
+                    placeholder={gt`Search Hubs`}
+                    value={search}
+                    onChangeText={setSearch}
+                    autoCorrect={false}
+                    clearButtonMode="while-editing"
+                    returnKeyType="search"
+                    className="min-h-11 py-2"
                   />
                 ) : null}
               </View>
-            </>
-          ) : null}
-          {!isDetail ? (
-            <>
-              <View className="min-h-12 flex-row items-center gap-3 pr-2 pl-4">
-                <Text accessibilityRole="header" textRole="headline" className="font-t3-semibold">
-                  {hubs}
-                </Text>
-                <View className="min-w-0 flex-1">
-                  {!showTriage ? (
-                    <AppTextInput
-                      accessibilityLabel={gt`Search Hubs`}
-                      placeholder={gt`Search Hubs`}
-                      value={search}
-                      onChangeText={setSearch}
-                      autoCorrect={false}
-                      clearButtonMode="while-editing"
-                      returnKeyType="search"
-                      className="min-h-11 py-2"
-                    />
-                  ) : null}
-                </View>
-                {create}
-              </View>
-              <ProjectHubSidebarSection
-                entries={filtered}
-                activeHubKey={activeHubKey}
-                onOpenProjectHub={open}
-              />
-            </>
-          ) : null}
-        </OutboxScrollView>
-      </NativeScrollViewMarker>
+              {create}
+            </View>
+            <ProjectHubSidebarSection
+              entries={filtered}
+              activeHubKey={activeHubKey}
+              onOpenProjectHub={open}
+            />
+          </>
+        ) : null}
+      </OutboxScrollView>
     </>
   );
 }

@@ -5,6 +5,7 @@ import * as Cause from "effect/Cause";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import Animated from "react-native-reanimated";
 import { expect, it, vi } from "vite-plus/test";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { HubHome, type HomeThreadsProps } from "./HubHome";
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   save: vi.fn(),
   openTab: vi.fn(),
+  scrollRef: vi.fn(),
 }));
 vi.mock("@react-navigation/native", () => {
   const getState = () => ({ index: 0, routes: [{ name: mocks.route }] });
@@ -60,7 +62,13 @@ vi.mock("../../features/layout/useSplitPage", () => ({
 }));
 vi.mock("../../lib/appState", () => ({ subscribeAppActive: () => () => {} }));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
-vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollViewMarker: "div" }));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => ({ ViewPrototypes: { T3NativeControls_ScrollEdgeBleed: {} } }),
+  requireNativeView: () => "scroll-edge-bleed",
+}));
+vi.mock("react-native-screens", () => ({
+  ScrollViewMarker: ({ children }: { children: ReactNode }) => <div data-marker>{children}</div>,
+}));
 vi.mock("../../native/native-layout-metrics", () => ({
   useNativeColumnLayoutMetrics: () =>
     mocks.split && !mocks.android ? { safeArea: { left: 12, right: 80, bottom: 64 } } : null,
@@ -98,7 +106,7 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("../ui/AppBar", () => ({ AppBar: () => null }));
-vi.mock("../ui/RefreshControl", () => ({ RefreshControl: () => null }));
+vi.mock("../ui/RefreshControl", () => ({ RefreshControl: () => <div data-refresh /> }));
 vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../ui/AppText", () => ({
   AppTextInput: () => <input />,
@@ -137,21 +145,49 @@ vi.mock("expo-glass-effect", () => ({ GlassView: "div" }));
 vi.mock("uniwind", () => ({ withUniwind: () => "div" }));
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
 vi.mock("../../state/query", () => ({}));
+vi.mock("react-native-reanimated", () => ({
+  default: {
+    ScrollView: ({
+      children,
+      ref,
+      refreshControl,
+      animatedProps,
+    }: {
+      children: ReactNode;
+      ref: React.Ref<HTMLDivElement>;
+      refreshControl: ReactNode;
+      animatedProps: unknown;
+    }) => (
+      <div ref={ref} data-scroll-view data-insets={!!animatedProps}>
+        {refreshControl}
+        {children}
+      </div>
+    ),
+  },
+}));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAwareScrollView: ({
     children,
+    ScrollViewComponent,
+    refreshControl,
     contentContainerStyle,
     bottomOffset,
     keyboardShouldPersistTaps,
-  }: import("react-native-keyboard-controller").KeyboardAwareScrollViewProps) => (
-    <div
-      style={contentContainerStyle as React.CSSProperties}
-      data-clearance={bottomOffset}
-      data-taps={keyboardShouldPersistTaps}
-    >
-      {children}
-    </div>
-  ),
+  }: import("react-native-keyboard-controller").KeyboardAwareScrollViewProps) => {
+    const ScrollView = ScrollViewComponent ?? Animated.ScrollView;
+    return (
+      <div
+        data-clipping
+        style={contentContainerStyle as React.CSSProperties}
+        data-clearance={bottomOffset}
+        data-taps={keyboardShouldPersistTaps}
+      >
+        <ScrollView ref={mocks.scrollRef} animatedProps={{}} refreshControl={refreshControl}>
+          {children}
+        </ScrollView>
+      </div>
+    );
+  },
 }));
 vi.mock("../ProjectFavicon", () => ({ ProjectFavicon: () => null }));
 vi.mock("./NewProjectHubSheet", () => ({ NewProjectHubSheet: () => <div>Hub setup</div> }));
@@ -304,6 +340,21 @@ async function setup(
     },
   };
 }
+
+it("registers the animated iOS scroll view inside the keyboard clipping wrapper", async () => {
+  using screen = await setup(2);
+  const { container } = screen;
+  expect(container.querySelector("[data-marker] [data-clipping]")).toBeNull();
+  const scroll = container.querySelector(
+    mocks.android
+      ? "[data-clipping] > [data-scroll-view]"
+      : "[data-clipping] > scroll-edge-bleed > [data-marker] > [data-scroll-view]:only-child",
+  );
+  expect(scroll).not.toBeNull();
+  expect(mocks.scrollRef).toHaveBeenCalledWith(scroll);
+  expect(scroll?.getAttribute("data-insets")).toBe("true");
+  expect(scroll?.querySelector("[data-refresh]")).not.toBeNull();
+});
 
 it("keeps classic Home during discovery and after zero Hubs, without redirecting on later enable", async () => {
   using screen = await setup(-1);
