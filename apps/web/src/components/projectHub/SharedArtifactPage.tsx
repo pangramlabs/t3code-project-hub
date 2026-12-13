@@ -900,7 +900,9 @@ export function SharedArtifactPageContent({
       readyShare.effectiveRole === "owner" ||
       commentThreads.length > 0),
   );
-  const commentScopeKey = readyShare ? `${readyShare.shareId}:${authSessionKey}` : "";
+  const commentScopeKey = readyShare
+    ? `${readyShare.shareId}:${readyShare.snapshotSeq}:${authSessionKey}`
+    : "";
   const activeComment =
     commentState.mode !== "interact" && commentState.scopeKey === commentScopeKey
       ? commentState
@@ -1066,6 +1068,7 @@ export function SharedArtifactPageContent({
 
   const handleSubmitDraft = async (body: string): Promise<boolean> => {
     if (!readyShare || !pendingDraftAnchor) return false;
+    const submittedComment = activeComment;
     const isElementAnchor = pendingDraftAnchor.elementSelector !== undefined;
     return submitTopLevelComment(
       isElementAnchor
@@ -1090,7 +1093,7 @@ export function SharedArtifactPageContent({
             endOffset: pendingDraftAnchor.endOffset,
             body,
           },
-      () => setCommentState({ mode: "interact" }),
+      () => setCommentState((prev) => (prev === submittedComment ? { mode: "interact" } : prev)),
     );
   };
 
@@ -1252,7 +1255,7 @@ export function SharedArtifactPageContent({
         {readyShare ? (
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
             {ugcNotice}
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {readyShare.kind === "html" && (canCommentNow || requiresSignInToComment) ? (
                 <Button
                   size="xs"
@@ -1470,12 +1473,17 @@ export function SharedArtifactPageContent({
               </ScrollArea>
             )}
 
-            {showCommentsSection && commentsPanelOpen ? (
+            {showCommentsSection ? (
               <aside
                 ref={commentsRailRef}
                 tabIndex={-1}
+                hidden={!commentsPanelOpen}
                 aria-label={gt`Shared artifact comments`}
-                className="flex h-[45%] min-h-0 w-full shrink-0 flex-col border-t border-border outline-none lg:h-full lg:w-96 lg:border-t-0 lg:border-l"
+                className={
+                  commentsPanelOpen
+                    ? "flex h-[45%] min-h-0 w-full shrink-0 flex-col border-t border-border outline-none lg:h-full lg:w-96 lg:border-t-0 lg:border-l"
+                    : "hidden"
+                }
               >
                 <ArtifactCommentRail
                   mode="shared"

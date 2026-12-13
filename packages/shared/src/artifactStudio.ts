@@ -828,22 +828,41 @@ export function buildStandaloneArtifactStudioSrcDoc(input: {
   return `${trustedPrefix}${stripLeadingDocumentPreamble(input.html)}`;
 }
 
-// Only strip standard opening document tags at byte 0 so untrusted markup can never precede CSP.
-function stripLeadingDocumentPreamble(html: string): string {
+function parseLeadingDocumentPreamble(html: string): {
+  readonly doctype: string;
+  readonly htmlOpen: string;
+  readonly headOpen: string;
+  readonly rest: string;
+} {
   let rest = html.replace(/^\uFEFF/, "");
-  const doctypeMatch = /^\s*<!doctype\b[^>]*>/i.exec(rest);
+  const leadingIgnorable = /^(?:\s|<!--[\s\S]*?-->)*/;
+  rest = rest.replace(leadingIgnorable, "");
+  let doctype = "<!DOCTYPE html>";
+  const doctypeMatch = /^<!doctype\b[^>]*>/i.exec(rest);
   if (doctypeMatch) {
-    rest = rest.slice(doctypeMatch[0].length);
+    doctype = doctypeMatch[0];
+    rest = rest.slice(doctypeMatch[0].length).replace(leadingIgnorable, "");
   }
-  const htmlOpenMatch = /^\s*<html(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(rest);
+  let htmlOpen = "<html>";
+  const htmlOpenMatch = /^<html(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(rest);
   if (htmlOpenMatch) {
-    rest = rest.slice(htmlOpenMatch[0].length);
+    htmlOpen = htmlOpenMatch[0];
+    rest = rest.slice(htmlOpenMatch[0].length).replace(leadingIgnorable, "");
   }
-  const headOpenMatch = /^\s*<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>/i.exec(rest);
+  let headOpen = "<head>";
+  const headOpenMatch = /^<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>/i.exec(rest);
   if (headOpenMatch) {
+    if (!headOpenMatch[0].endsWith("/>")) {
+      headOpen = headOpenMatch[0];
+    }
     rest = rest.slice(headOpenMatch[0].length);
   }
-  return rest;
+  return { doctype, htmlOpen, headOpen, rest };
+}
+
+// Only strip standard opening document tags at byte 0 so untrusted markup can never precede CSP.
+function stripLeadingDocumentPreamble(html: string): string {
+  return parseLeadingDocumentPreamble(html).rest;
 }
 
 function buildCommentBootstrapTag(commentBootstrap: string, bridgeToken: string): string {
@@ -853,21 +872,24 @@ function buildCommentBootstrapTag(commentBootstrap: string, bridgeToken: string)
 /**
  * Wraps a shared HTML artifact document with ONLY the isolated element-comment picker bootstrap
  * (never the Studio live-data or intent bridge) before untrusted markup runs inside the opaque
- * cross-eTLD+1 sandbox frame.
+ * cross-eTLD+1 sandbox frame, while preserving root `<html>` / `<head>` attributes (dir/lang/class/style).
  */
 export function buildSharedArtifactCommentHtml(input: {
   readonly html: string;
   readonly commentBootstrap: string;
   readonly bridgeToken: string;
 }): string {
+  const preamble = parseLeadingDocumentPreamble(input.html);
   const trustedPrefix = [
-    "<!DOCTYPE html><html><head>",
+    preamble.doctype,
+    preamble.htmlOpen,
+    preamble.headOpen,
     '<meta charset="utf-8">',
     '<meta name="referrer" content="no-referrer">',
     buildCommentBootstrapTag(input.commentBootstrap, input.bridgeToken),
   ].join("");
 
-  return `${trustedPrefix}${stripLeadingDocumentPreamble(input.html)}`;
+  return `${trustedPrefix}${preamble.rest}`;
 }
 
 /**

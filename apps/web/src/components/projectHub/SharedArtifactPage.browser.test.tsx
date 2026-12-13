@@ -1812,7 +1812,7 @@ it("renders numbered pins and click-to-focus for read-only HTML viewers without 
 
     // Close the comments rail, then click pin 1 in the iframe -> rail reopens and focuses the thread!
     await userEvent.click(screen.getByRole("button", { name: "Comments (1)" }));
-    await expect.element(screen.getByText("Verify launch copy")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Verify launch copy")).not.toBeVisible();
     const frame = screen.container.querySelector("iframe")!;
     await userEvent.click(frame, { position: { x: 200, y: 50 } });
     const card = screen.getByRole("button", { name: /1 Element comment/ });
@@ -1872,5 +1872,178 @@ it("renders numbered pins and click-to-focus for read-only HTML viewers without 
     await expect.element(commentBtn).toBeVisible();
     await userEvent.click(commentBtn);
     expect(signIn).toHaveBeenCalledOnce();
+  }
+});
+
+it("preserves root <html> attributes, draft text across rail collapse, newer drafts during slow POST, clears stale anchors on snapshot refresh, and wraps mobile toolbar at 320px", async () => {
+  const prevViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(320, 720);
+  const sandboxBlobUrl = URL.createObjectURL(
+    new Blob([buildSharedArtifactSandboxFrameHtml([window.location.origin])], {
+      type: "text/html",
+    }),
+  );
+  const rootAttrs: Array<{ dir: string; lang: string; cls: string }> = [];
+  const onMsg = (event: MessageEvent) => {
+    if (event.data?.type === "test:root-attrs") {
+      rootAttrs.push({
+        dir: String(event.data.dir ?? ""),
+        lang: String(event.data.lang ?? ""),
+        cls: String(event.data.cls ?? ""),
+      });
+    }
+  };
+  window.addEventListener("message", onMsg);
+
+  let version = 1;
+  let snapshotSeq = 1;
+  const firstPost = Promise.withResolvers<Response>();
+  const postedBodies: Array<Record<string, unknown>> = [];
+  const storedComments: Array<RelayPublicShareComment> = [];
+  const makeHtmlDoc = (label: string) =>
+    `<!DOCTYPE html><html dir="rtl" lang="ar" class="dark"><head><style>html,body{margin:0;padding:0}#cta{position:fixed;left:16px;top:16px;width:120px;height:40px}</style></head><body><button id="cta">${label}</button><script>window.parent.postMessage({type:"test:root-attrs",dir:document.documentElement.dir,lang:document.documentElement.lang,cls:document.documentElement.className},"*");</script></body></html>`;
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method === "GET" && url.endsWith("/v1/shares/tok-html-r1")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            shareId: "share-html-r1",
+            title: "RTL HTML Share",
+            kind: "html",
+            mimeType: "text/html",
+            effectiveRole: "commenter",
+            publishedVersion: version,
+            snapshotSeq,
+            content: makeHtmlDoc(version === 1 ? "Save" : "Discard"),
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (method === "GET" && url.endsWith("/v1/shares/tok-html-r1/comments")) {
+      return new Response(
+        JSON.stringify({
+          shareId: "share-html-r1",
+          effectiveRole: "commenter",
+          canComment: true,
+          isSignedIn: true,
+          comments: storedComments,
+        } satisfies RelayPublicShareCommentsListResponse),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (method === "POST" && url.endsWith("/v1/shares/tok-html-r1/comments")) {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      postedBodies.push(payload);
+      if (postedBodies.length === 1) {
+        return firstPost.promise;
+      }
+      return new Response(
+        JSON.stringify({
+          reason: "version_mismatch",
+          publishedVersion: 2,
+          message: "Artifact updated",
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  try {
+    await using screen = await render(
+      <SharedArtifactPageContent
+        shareToken="tok-html-r1"
+        auth={makeAuth({ isSignedIn: true })}
+        relayUrl={RELAY_URL}
+        sandboxFrameUrl={sandboxBlobUrl}
+        fetchImpl={fetchImpl}
+      />,
+    );
+
+    // 1. Preserves root <html> attributes (dir, lang, class) inside sandboxed HTML.
+    await vi.waitFor(() => expect(rootAttrs.length).toBeGreaterThanOrEqual(1));
+    expect(rootAttrs[0]).toEqual({ dir: "rtl", lang: "ar", cls: "dark" });
+
+    // 2. At 320px viewport, Report abuse wraps cleanly inside the viewport.
+    const reportBtn = screen.getByRole("button", { name: "Report abuse" });
+    await expect.element(reportBtn).toBeVisible();
+    const reportRect = reportBtn.element().getBoundingClientRect();
+    expect(reportRect.right).toBeLessThanOrEqual(320);
+
+    // 3. Pick #cta, type draft text, collapse & reopen Comments -> draft text is preserved.
+    await userEvent.click(screen.getByRole("button", { name: "Comment on element" }));
+    const frame = screen.container.querySelector("iframe")!;
+    await userEvent.click(frame, { position: { x: 60, y: 36 } });
+    const textarea = screen.getByPlaceholder("Write a comment on this selection...");
+    await expect.element(textarea).toBeVisible();
+    await userEvent.type(textarea, "Draft survives collapse");
+    await userEvent.click(screen.getByRole("button", { name: "Comments (0)" }));
+    await expect.element(textarea).not.toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Comments (0)" }));
+    await expect.element(textarea).toBeVisible();
+    expect((textarea.element() as HTMLTextAreaElement).value).toBe("Draft survives collapse");
+
+    // 4. Slow POST completion does NOT clear a newer draft started after exiting comment mode.
+    await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+    await vi.waitFor(() => expect(postedBodies).toHaveLength(1));
+    await userEvent.click(screen.getByRole("button", { name: "Exit comment mode" }));
+    await userEvent.click(screen.getByRole("button", { name: "Comment on element" }));
+    await userEvent.click(frame, { position: { x: 60, y: 36 } });
+    const secondTextarea = screen.getByPlaceholder("Write a comment on this selection...");
+    await userEvent.type(secondTextarea, "Newer draft");
+    const createdComment: RelayPublicShareComment = {
+      id: "c-late",
+      shareId: "share-html-r1",
+      parentCommentId: null,
+      seq: 1,
+      origin: "external",
+      artifactVersion: 1,
+      anchorKind: "element",
+      elementSelector: "#cta",
+      quote: "Save",
+      prefixContext: "",
+      suffixContext: "",
+      startOffset: 0,
+      endOffset: 0,
+      body: "Draft survives collapse",
+      authorDisplayName: "Ben",
+      authorEmail: "ben@example.com",
+      isOwnerAuthor: true,
+      isOwnComment: true,
+      resolvedAt: null,
+      resolvedBy: null,
+      hiddenAt: null,
+      hiddenBy: null,
+      createdAt: "2026-12-13T16:10:00.000Z",
+      updatedAt: "2026-12-13T16:10:00.000Z",
+    };
+    storedComments.push(createdComment);
+    firstPost.resolve(
+      new Response(JSON.stringify(createdComment), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: "Comments (1)" }).query()).not.toBeNull(),
+    );
+    expect((secondTextarea.element() as HTMLTextAreaElement).value).toBe("Newer draft");
+
+    // 5. Snapshot refresh (v1 -> v2) invalidates stale v1 element draft cleanly.
+    version = 2;
+    snapshotSeq = 2;
+    await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+    await vi.waitFor(() => expect(postedBodies).toHaveLength(2));
+    await expect
+      .element(screen.getByPlaceholder("Write a comment on this selection..."))
+      .not.toBeInTheDocument();
+  } finally {
+    window.removeEventListener("message", onMsg);
+    URL.revokeObjectURL(sandboxBlobUrl);
+    await page.viewport(prevViewport.width, prevViewport.height);
   }
 });
