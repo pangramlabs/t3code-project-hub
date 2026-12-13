@@ -2047,3 +2047,92 @@ it("preserves root <html> attributes, draft text across rail collapse, newer dra
     await page.viewport(prevViewport.width, prevViewport.height);
   }
 });
+
+it("preserves unsent Markdown inline comment drafts across a version_mismatch snapshot refresh", async () => {
+  let version = 1;
+  let snapshotSeq = 1;
+  let postAttempts = 0;
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method === "GET" && url.endsWith("/v1/shares/tok-md-refresh")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            shareId: "share-md-refresh",
+            title: "Markdown Refresh Share",
+            kind: "markdown",
+            mimeType: "text/markdown",
+            effectiveRole: "commenter",
+            publishedVersion: version,
+            snapshotSeq,
+            content:
+              version === 1
+                ? "# Spec\n\nAlpha rollout target stays steady.\n"
+                : "# Spec\n\nAlpha rollout target stays steady with v2 notes.\n",
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (method === "GET" && url.endsWith("/v1/shares/tok-md-refresh/comments")) {
+      return new Response(
+        JSON.stringify({
+          shareId: "share-md-refresh",
+          effectiveRole: "commenter",
+          canComment: true,
+          isSignedIn: true,
+          comments: [],
+        } satisfies RelayPublicShareCommentsListResponse),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (method === "POST" && url.endsWith("/v1/shares/tok-md-refresh/comments")) {
+      postAttempts += 1;
+      version = 2;
+      snapshotSeq = 2;
+      return new Response(
+        JSON.stringify({
+          reason: "version_mismatch",
+          publishedVersion: 2,
+          message: "Artifact updated",
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  await using screen = await render(
+    <SharedArtifactPageContent
+      shareToken="tok-md-refresh"
+      auth={makeAuth({ isSignedIn: true })}
+      relayUrl={RELAY_URL}
+      fetchImpl={fetchImpl}
+    />,
+  );
+
+  await expect.element(screen.getByText(/Alpha rollout target/)).toBeVisible();
+  const paragraph = screen.getByText(/Alpha rollout target/).element();
+  const textNode = paragraph.firstChild!;
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, 13);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(range);
+  document.dispatchEvent(new Event("selectionchange"));
+  paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+  await userEvent.click(screen.getByRole("button", { name: "Add inline comment on selection" }));
+  const textarea = screen.getByPlaceholder("Write a comment on this selection...");
+  await expect.element(textarea).toBeVisible();
+  await userEvent.type(textarea, "Keep my Markdown draft text");
+
+  await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+  await vi.waitFor(() => expect(postAttempts).toBe(1));
+  await expect.element(screen.getByText(/updated to v2/i)).toBeVisible();
+  await expect.element(textarea).toBeVisible();
+  expect((textarea.element() as HTMLTextAreaElement).value).toBe("Keep my Markdown draft text");
+});

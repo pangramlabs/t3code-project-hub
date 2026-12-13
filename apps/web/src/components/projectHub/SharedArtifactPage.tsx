@@ -901,7 +901,9 @@ export function SharedArtifactPageContent({
       commentThreads.length > 0),
   );
   const commentScopeKey = readyShare
-    ? `${readyShare.shareId}:${readyShare.snapshotSeq}:${authSessionKey}`
+    ? readyShare.kind === "html"
+      ? `${readyShare.shareId}:${readyShare.snapshotSeq}:${authSessionKey}`
+      : `${readyShare.shareId}:${authSessionKey}`
     : "";
   const activeComment =
     commentState.mode !== "interact" && commentState.scopeKey === commentScopeKey
