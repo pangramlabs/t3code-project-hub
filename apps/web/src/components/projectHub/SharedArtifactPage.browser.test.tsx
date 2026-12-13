@@ -1399,3 +1399,478 @@ it("renders full-bleed HTML viewport below compact banner, reveals metadata in d
   await expect.element(page.getByText("Owner", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Version v4")).toBeVisible();
 });
+
+it("supports HTML element commenting in opaque sandbox: renders pins, picks components, posts element anchor, focuses threads, tracks missing elements, and omits Studio bridge", async () => {
+  const prevViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1280, 720);
+  const sandboxHtml = buildSharedArtifactSandboxFrameHtml([window.location.origin]);
+  const sandboxBlobUrl = URL.createObjectURL(new Blob([sandboxHtml], { type: "text/html" }));
+
+  const events: Array<string> = [];
+  let studioExposure: { readonly hasStudio: boolean; readonly hasData: boolean } | null = null;
+  const onMessage = (event: MessageEvent) => {
+    const data = event.data as {
+      readonly type?: unknown;
+      readonly status?: unknown;
+      readonly hasStudio?: unknown;
+      readonly hasData?: unknown;
+    } | null;
+    if (data?.type !== "test:shared-el") return;
+    if (typeof data.status === "string") events.push(data.status);
+    if (typeof data.hasStudio === "boolean" && typeof data.hasData === "boolean") {
+      studioExposure = { hasStudio: data.hasStudio, hasData: data.hasData };
+    }
+  };
+  window.addEventListener("message", onMessage);
+
+  await using _cleanup = {
+    [Symbol.asyncDispose]: async () => {
+      window.removeEventListener("message", onMessage);
+      URL.revokeObjectURL(sandboxBlobUrl);
+      await page.viewport(prevViewport.width, prevViewport.height);
+    },
+  };
+
+  const artifactHtml = `<!doctype html>
+<html>
+  <head>
+    <style>
+      body { margin: 0; height: 2400px; }
+      nav { position: fixed; top: 0; left: 0; display: flex; }
+      nav button { width: 80px; height: 24px; padding: 0; border: 0; }
+      #existing { position: absolute; top: 50px; left: 40px; width: 160px; height: 40px; }
+      #start { position: absolute; top: 140px; left: 40px; width: 160px; height: 40px; }
+    </style>
+  </head>
+  <body>
+    <nav><button id="toggle">Toggle</button><button id="scroll">Scroll</button></nav>
+    <section id="scene">
+      <button id="existing">Existing CTA</button>
+      <button id="start">Start standup</button>
+    </section>
+    <script>
+      function report(status, extra) {
+        window.parent.postMessage(Object.assign({ type: "test:shared-el", status: status }, extra || {}), "*");
+      }
+      document.querySelector("#start").addEventListener("click", function () { report("clicked"); });
+      document.querySelector("#toggle").addEventListener("click", function () {
+        var scene = document.querySelector("#scene");
+        scene.hidden = !scene.hidden;
+      });
+      document.querySelector("#scroll").addEventListener("click", function () { window.scrollTo(0, 1200); });
+      function observe() {
+        var root = document.querySelector("[data-t3-comment-overlay]") && document.querySelector("[data-t3-comment-overlay]").shadowRoot;
+        if (!root) return;
+        if (root.firstElementChild && root.firstElementChild.style.display === "block") report("highlight");
+        var buttons = Array.from(root.querySelectorAll("button"));
+        if (buttons.length > 0) {
+          var visible = buttons.filter(function (b) { return !b.hidden; }).map(function (b) { return b.textContent; });
+          report(visible.length > 0 ? "pins:" + visible.join(",") : "pins:hidden");
+        }
+      }
+      new MutationObserver(function () {
+        var root = document.querySelector("[data-t3-comment-overlay]") && document.querySelector("[data-t3-comment-overlay]").shadowRoot;
+        if (root) new MutationObserver(observe).observe(root, { attributes: true, subtree: true, childList: true });
+        observe();
+      }).observe(document.documentElement, { childList: true });
+      window.addEventListener("scroll", function () {
+        if (window.scrollY === 0) report("top");
+        else if (window.scrollY >= 1200) report("down");
+      });
+      report("ready", {
+        hasStudio: "__T3_ARTIFACT_STUDIO__" in window,
+        hasData: "__T3_ARTIFACT_DATA__" in window,
+      });
+    </script>
+  </body>
+</html>`;
+
+  const postedPayloads: Array<Record<string, unknown>> = [];
+  const comments: Array<RelayPublicShareComment> = [
+    {
+      id: "cloud-el-1",
+      shareId: "share-html-el",
+      seq: 1,
+      parentCommentId: null,
+      origin: "external",
+      anchorKind: "element",
+      elementSelector: "#existing",
+      artifactVersion: 2,
+      quote: "button “Existing CTA”",
+      prefixContext: "",
+      suffixContext: "",
+      startOffset: 0,
+      endOffset: 0,
+      authorDisplayName: "Alice",
+      authorEmail: null,
+      isOwnComment: false,
+      isOwnerAuthor: false,
+      body: "Existing element note",
+      resolvedAt: null,
+      resolvedBy: null,
+      hiddenAt: null,
+      hiddenBy: null,
+      createdAt: "2026-12-13T10:00:00.000Z",
+      updatedAt: "2026-12-13T10:00:00.000Z",
+    },
+  ];
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/v1/shares/tok-html-el") && (!init?.method || init.method === "GET")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            shareId: "share-html-el",
+            slug: "proto-html",
+            title: "Shared HTML Prototype",
+            kind: "html",
+            mimeType: "text/html",
+            effectiveRole: "commenter",
+            publishedVersion: 2,
+            snapshotSeq: 2,
+            content: artifactHtml,
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (
+      url.endsWith("/v1/shares/tok-html-el/comments") &&
+      (!init?.method || init.method === "GET")
+    ) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-html-el",
+        effectiveRole: "commenter",
+        canComment: true,
+        isSignedIn: true,
+        publishedVersion: 2,
+        snapshotSeq: 2,
+        comments: [...comments],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/shares/tok-html-el/comments") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+      postedPayloads.push(body);
+      const created: RelayPublicShareComment = {
+        id: `cloud-el-${comments.length + 1}`,
+        shareId: "share-html-el",
+        seq: comments.length + 1,
+        parentCommentId: null,
+        origin: "external",
+        anchorKind: body.anchorKind as "element" | "document" | "text_range",
+        ...(typeof body.elementSelector === "string"
+          ? { elementSelector: body.elementSelector }
+          : {}),
+        artifactVersion: 2,
+        quote: String(body.quote ?? ""),
+        prefixContext: String(body.prefixContext ?? ""),
+        suffixContext: String(body.suffixContext ?? ""),
+        startOffset: Number(body.startOffset ?? 0),
+        endOffset: Number(body.endOffset ?? 0),
+        authorDisplayName: "Dana",
+        authorEmail: null,
+        isOwnComment: true,
+        isOwnerAuthor: false,
+        body: String(body.body ?? ""),
+        resolvedAt: null,
+        resolvedBy: null,
+        hiddenAt: null,
+        hiddenBy: null,
+        createdAt: "2026-12-13T10:05:00.000Z",
+        updatedAt: "2026-12-13T10:05:00.000Z",
+      };
+      comments.push(created);
+      return new Response(JSON.stringify(created), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  await using screen = await render(
+    <SharedArtifactPageContent
+      shareToken="tok-html-el"
+      auth={makeAuth({
+        isSignedIn: true,
+        sessionKey: "user_dana:sess_1",
+        getToken: async () => "dana-jwt",
+      })}
+      relayUrl={RELAY_URL}
+      sandboxFrameUrl={sandboxBlobUrl}
+      fetchImpl={fetchImpl}
+    />,
+  );
+
+  const waitEvent = (status: string) => vi.waitFor(() => expect(events).toContain(status));
+  await waitEvent("ready");
+  // Security invariant: Studio live-data / intent bridge is NEVER exposed in shared HTML artifacts.
+  expect(studioExposure).toEqual({ hasStudio: false, hasData: false });
+
+  // Existing element comment renders numbered pin 1 inside the opaque sandbox.
+  await waitEvent("pins:1");
+  const frame = screen.container.querySelector("iframe")!;
+  const clickFrame = (x: number, y: number) => userEvent.click(frame, { position: { x, y } });
+
+  // Clicking pin 1 inside the HTML focuses the thread card in ArtifactCommentRail.
+  await clickFrame(200, 50);
+  const existingThreadCard = screen.getByRole("button", { name: /1 Element comment/ });
+  await expect.element(existingThreadCard).toHaveFocus();
+
+  // Normal interact mode clicks reach the HTML artifact.
+  await clickFrame(120, 160);
+  await waitEvent("clicked");
+
+  // Enter comment mode, click #start, verify Escape cancels cleanly without triggering #start click.
+  const toggleButton = screen.getByRole("button", { name: "Comment on element" });
+  await userEvent.click(toggleButton);
+  await expect.element(screen.getByRole("button", { name: "Exit comment mode" })).toBeVisible();
+  await clickFrame(120, 160);
+  const composer = screen.getByLabelText("Inline comment text");
+  await expect.element(composer).toBeVisible();
+  await expect.element(composer).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(composer).not.toBeInTheDocument();
+  await expect.element(toggleButton).toBeVisible();
+
+  // Re-enter comment mode, pick #start, submit an element-anchored comment.
+  await userEvent.click(toggleButton);
+  await clickFrame(120, 160);
+  await userEvent.type(composer, "Tighten button padding");
+  await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+
+  await vi.waitFor(() => expect(postedPayloads).toHaveLength(1));
+  expect(postedPayloads[0]).toEqual({
+    anchorKind: "element",
+    elementSelector: "#start",
+    artifactVersion: 2,
+    quote: "button “Start standup”",
+    prefixContext: "",
+    suffixContext: "",
+    startOffset: 0,
+    endOffset: 0,
+    body: "Tighten button padding",
+  });
+  await expect.element(toggleButton).toBeVisible();
+  await waitEvent("pins:1,2");
+  expect(events.filter((e) => e === "clicked")).toHaveLength(1);
+
+  // Scroll the iframe down, then click the thread card in the rail to scroll back and highlight.
+  await clickFrame(120, 12);
+  await waitEvent("down");
+  events.length = 0;
+  await userEvent.click(existingThreadCard);
+  await waitEvent("top");
+  await waitEvent("highlight");
+
+  // Hiding the anchored section surfaces "Not in current view"; showing it clears the notice.
+  await clickFrame(40, 12);
+  await waitEvent("pins:hidden");
+  const missingNotice = screen.getByText("Not in current view").first();
+  await expect.element(missingNotice).toBeVisible();
+  events.length = 0;
+  await clickFrame(40, 12);
+  await waitEvent("pins:1,2");
+  await expect.element(screen.getByText("Not in current view")).not.toBeInTheDocument();
+});
+
+it("renders numbered pins and click-to-focus for read-only HTML viewers without comment mode, and prompts sign-in for signed-out commenters", async () => {
+  const prevViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1280, 720);
+  const sandboxHtml = buildSharedArtifactSandboxFrameHtml([window.location.origin]);
+  const sandboxBlobUrl = URL.createObjectURL(new Blob([sandboxHtml], { type: "text/html" }));
+
+  const events: Array<string> = [];
+  const onMessage = (event: MessageEvent) => {
+    const data = event.data as { readonly type?: unknown; readonly status?: unknown } | null;
+    if (data?.type === "test:shared-el-ro" && typeof data.status === "string") {
+      events.push(data.status);
+    }
+  };
+  window.addEventListener("message", onMessage);
+
+  await using _cleanup = {
+    [Symbol.asyncDispose]: async () => {
+      window.removeEventListener("message", onMessage);
+      URL.revokeObjectURL(sandboxBlobUrl);
+      await page.viewport(prevViewport.width, prevViewport.height);
+    },
+  };
+
+  const artifactHtml = `<!doctype html>
+<html>
+  <head>
+    <style>
+      body { margin: 0; height: 2000px; }
+      #cta { position: absolute; top: 50px; left: 40px; width: 160px; height: 40px; }
+    </style>
+  </head>
+  <body>
+    <button id="cta">Launch</button>
+    <script>
+      function report(status) { window.parent.postMessage({ type: "test:shared-el-ro", status: status }, "*"); }
+      function observe() {
+        var root = document.querySelector("[data-t3-comment-overlay]") && document.querySelector("[data-t3-comment-overlay]").shadowRoot;
+        if (!root) return;
+        if (root.firstElementChild && root.firstElementChild.style.display === "block") report("highlight");
+        var pin = root.querySelector("button");
+        if (pin && !pin.hidden) report("pin-" + pin.textContent);
+      }
+      new MutationObserver(function () {
+        var root = document.querySelector("[data-t3-comment-overlay]") && document.querySelector("[data-t3-comment-overlay]").shadowRoot;
+        if (root) new MutationObserver(observe).observe(root, { attributes: true, subtree: true, childList: true });
+        observe();
+      }).observe(document.documentElement, { childList: true });
+      report("ready");
+    </script>
+  </body>
+</html>`;
+
+  const existingComment: RelayPublicShareComment = {
+    id: "cloud-ro-el-1",
+    shareId: "share-html-ro",
+    seq: 1,
+    parentCommentId: null,
+    origin: "external",
+    anchorKind: "element",
+    elementSelector: "#cta",
+    artifactVersion: 1,
+    quote: "button “Launch”",
+    prefixContext: "",
+    suffixContext: "",
+    startOffset: 0,
+    endOffset: 0,
+    authorDisplayName: "Ben",
+    authorEmail: null,
+    isOwnComment: false,
+    isOwnerAuthor: true,
+    body: "Verify launch copy",
+    resolvedAt: null,
+    resolvedBy: null,
+    hiddenAt: null,
+    hiddenBy: null,
+    createdAt: "2026-12-13T10:00:00.000Z",
+    updatedAt: "2026-12-13T10:00:00.000Z",
+  };
+
+  // Case 1: Read-only viewer sees pins and can click pin -> open & focus thread, with no Comment on element button.
+  {
+    const fetchReadOnly = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/shares/tok-html-ro")) {
+        return new Response(
+          JSON.stringify(
+            makeShare({
+              shareId: "share-html-ro",
+              title: "Read-only HTML Share",
+              kind: "html",
+              mimeType: "text/html",
+              effectiveRole: "viewer",
+              publishedVersion: 1,
+              snapshotSeq: 1,
+              content: artifactHtml,
+            }),
+          ),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/shares/tok-html-ro/comments")) {
+        const payload: RelayPublicShareCommentsListResponse = {
+          shareId: "share-html-ro",
+          effectiveRole: "viewer",
+          canComment: false,
+          isSignedIn: false,
+          comments: [existingComment],
+        };
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    await using screen = await render(
+      <SharedArtifactPageContent
+        shareToken="tok-html-ro"
+        auth={makeAuth()}
+        relayUrl={RELAY_URL}
+        sandboxFrameUrl={sandboxBlobUrl}
+        fetchImpl={fetchReadOnly}
+      />,
+    );
+
+    await vi.waitFor(() => expect(events).toContain("pin-1"));
+    await expect
+      .element(screen.getByRole("button", { name: "Comment on element" }))
+      .not.toBeInTheDocument();
+
+    // Close the comments rail, then click pin 1 in the iframe -> rail reopens and focuses the thread!
+    await userEvent.click(screen.getByRole("button", { name: "Comments (1)" }));
+    await expect.element(screen.getByText("Verify launch copy")).not.toBeInTheDocument();
+    const frame = screen.container.querySelector("iframe")!;
+    await userEvent.click(frame, { position: { x: 200, y: 50 } });
+    const card = screen.getByRole("button", { name: /1 Element comment/ });
+    await expect.element(card).toBeVisible();
+    await expect.element(card).toHaveFocus();
+  }
+
+  // Case 2: Signed-out viewer on commenter-enabled HTML share gets Comment on element -> prompts sign-in.
+  {
+    const signIn = vi.fn();
+    const fetchSignedOutCommenter = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/v1/shares/tok-html-anon")) {
+        return new Response(
+          JSON.stringify(
+            makeShare({
+              shareId: "share-html-anon",
+              title: "Public Commenter HTML Share",
+              kind: "html",
+              mimeType: "text/html",
+              effectiveRole: "commenter",
+              publishedVersion: 1,
+              snapshotSeq: 1,
+              content: artifactHtml,
+            }),
+          ),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/shares/tok-html-anon/comments")) {
+        const payload: RelayPublicShareCommentsListResponse = {
+          shareId: "share-html-anon",
+          effectiveRole: "commenter",
+          canComment: false,
+          isSignedIn: false,
+          comments: [],
+        };
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    await using screen = await render(
+      <SharedArtifactPageContent
+        shareToken="tok-html-anon"
+        auth={makeAuth({ signIn })}
+        relayUrl={RELAY_URL}
+        sandboxFrameUrl={sandboxBlobUrl}
+        fetchImpl={fetchSignedOutCommenter}
+      />,
+    );
+
+    const commentBtn = screen.getByRole("button", { name: "Comment on element" });
+    await expect.element(commentBtn).toBeVisible();
+    await userEvent.click(commentBtn);
+    expect(signIn).toHaveBeenCalledOnce();
+  }
+});

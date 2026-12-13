@@ -1,0 +1,1 @@
+ALTER TABLE "relay_artifact_share_comments" ADD COLUMN "element_selector" varchar(512);

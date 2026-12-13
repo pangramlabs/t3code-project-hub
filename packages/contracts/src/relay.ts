@@ -1868,8 +1868,8 @@ export type RelayPublicShareCommentsListResponse = typeof RelayPublicShareCommen
 
 export const RelayPublicShareCommentCreateRequest = Schema.Struct({
   parentCommentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  // Deployed relays accept only passage and document creation.
-  anchorKind: Schema.optional(Schema.Literals(["text_range", "document"])),
+  anchorKind: Schema.optional(ShareCommentAnchorKind),
+  elementSelector: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
   artifactVersion: Schema.optional(PositiveInt),
   quote: Schema.optional(
     Schema.String.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH)),

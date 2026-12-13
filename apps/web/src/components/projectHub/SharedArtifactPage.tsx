@@ -1,6 +1,5 @@
 import { useAuth, useClerk } from "@clerk/react";
 import {
-  type ArtifactCommentAnchorSelector,
   type ProjectArtifactCommentThread,
   ProjectId,
   type ResolvedArtifactCommentAnchor,
@@ -18,6 +17,10 @@ import {
   DEFAULT_SHARED_ARTIFACT_SANDBOX_ORIGIN,
   SHARED_ARTIFACT_SANDBOX_PATH,
 } from "@t3tools/shared/artifactFrame";
+import {
+  buildSharedArtifactCommentHtml,
+  createArtifactStudioBridgeToken,
+} from "@t3tools/shared/artifactStudio";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -28,16 +31,19 @@ import {
   LogInIcon,
   LogOutIcon,
   MessageSquareIcon,
+  MousePointerClickIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import {
   hasCloudPublicConfig,
   resolveCloudPublicConfig,
   resolveRelayClerkTokenOptions,
 } from "../../cloud/publicConfig";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -55,6 +61,13 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { ArtifactCommentRail, type SharedCommentCapability } from "./ArtifactCommentRail";
+import {
+  elementPins,
+  useElementComments,
+  type ArtifactDraftSelector,
+  type ElementComments,
+} from "./artifactElementComments";
+import commentBootstrap from "./artifactElementPicker.js?raw";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
 import {
   artifactKindLabel,
@@ -73,6 +86,16 @@ export interface SharedArtifactAuthController {
 }
 
 const SHARED_PLACEHOLDER_PROJECT_ID = ProjectId.make("shared-artifact");
+const EMPTY_MISSING_ELEMENTS: ReadonlySet<string> = new Set();
+
+type SharedCommentState =
+  | { readonly mode: "interact" }
+  | { readonly mode: "commenting"; readonly scopeKey: string }
+  | {
+      readonly mode: "draft";
+      readonly scopeKey: string;
+      readonly selector: ArtifactDraftSelector;
+    };
 
 const REPORT_REASONS: ReadonlyArray<{
   readonly value: ShareReportReason;
@@ -202,16 +225,30 @@ interface SharedHtmlSandboxFrameProps {
   readonly html: string;
   readonly title: string;
   readonly sandboxFrameUrl: string;
+  readonly comments?: ElementComments | undefined;
 }
 
-function SharedHtmlSandboxFrame({ html, title, sandboxFrameUrl }: SharedHtmlSandboxFrameProps) {
+function SharedHtmlSandboxFrame({
+  html,
+  title,
+  sandboxFrameUrl,
+  comments,
+}: SharedHtmlSandboxFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [nonce] = useState(generateMountNonce);
+  const [bridgeToken] = useState(createArtifactStudioBridgeToken);
   const frameSrc = `${sandboxFrameUrl}#nonce=${nonce}`;
+
+  useElementComments(iframeRef, bridgeToken, comments);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- completes the opaque-origin MessagePort handshake with the sandboxed iframe to mount untrusted HTML
   useEffect(() => {
     let mounted = false;
+    const mountHtml = buildSharedArtifactCommentHtml({
+      html,
+      commentBootstrap,
+      bridgeToken,
+    });
     const onMessage = (event: MessageEvent) => {
       if (mounted) return;
       const targetWindow = iframeRef.current?.contentWindow;
@@ -225,14 +262,14 @@ function SharedHtmlSandboxFrame({ html, title, sandboxFrameUrl }: SharedHtmlSand
       const port = event.ports[0];
       if (!port) return;
       mounted = true;
-      port.postMessage({ type: ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE, html });
+      port.postMessage({ type: ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE, html: mountHtml });
       port.close();
     };
     window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [html, nonce]);
+  }, [bridgeToken, html, nonce]);
 
   return (
     <iframe
@@ -642,12 +679,16 @@ export function SharedArtifactPageContent({
   const [commentsPanelOpen, setCommentsPanelOpen] = useState(true);
   const [showResolvedComments, setShowResolvedComments] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const commentsRailRef = useRef<HTMLDivElement | null>(null);
   const [scrollTarget, setScrollTarget] = useState<{
     readonly threadId: string;
     readonly nonce: number;
   } | null>(null);
-  const [pendingDraftAnchor, setPendingDraftAnchor] =
-    useState<ArtifactCommentAnchorSelector | null>(null);
+  const [commentState, setCommentState] = useState<SharedCommentState>({ mode: "interact" });
+  const [missingElementsState, setMissingElementsState] = useState<{
+    readonly key: string;
+    readonly ids: ReadonlySet<string>;
+  }>(() => ({ key: "", ids: EMPTY_MISSING_ELEMENTS }));
   const [resolvedAnchors, setResolvedAnchors] = useState<
     ReadonlyMap<string, ResolvedArtifactCommentAnchor>
   >(() => new Map());
@@ -859,6 +900,74 @@ export function SharedArtifactPageContent({
       readyShare.effectiveRole === "owner" ||
       commentThreads.length > 0),
   );
+  const commentScopeKey = readyShare ? `${readyShare.shareId}:${authSessionKey}` : "";
+  const activeComment =
+    commentState.mode !== "interact" && commentState.scopeKey === commentScopeKey
+      ? commentState
+      : null;
+  const pendingDraftAnchor = activeComment?.mode === "draft" ? activeComment.selector : null;
+  const elementMode =
+    readyShare?.kind === "html" && canCommentNow ? (activeComment?.mode ?? "interact") : "interact";
+  const htmlFrameKey = readyShare
+    ? `${sandboxFrameUrl}:${readyShare.shareId}:${readyShare.snapshotSeq}`
+    : "";
+  const missingElements =
+    missingElementsState.key === htmlFrameKey ? missingElementsState.ids : EMPTY_MISSING_ELEMENTS;
+  const htmlPins =
+    readyShare?.kind === "html" ? elementPins(commentThreads, showResolvedComments) : [];
+
+  const cancelElementComment = useStableCallback(() => {
+    setCommentState({ mode: "interact" });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Exits HTML element comment mode on Escape when focus is outside the iframe.
+  useEffect(() => {
+    if (elementMode === "interact") return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]',
+        ) !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      cancelElementComment();
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [elementMode, cancelElementComment]);
+
+  const handleMissingElements = (nextIds: ReadonlySet<string>) => {
+    setMissingElementsState((prev) => {
+      if (prev.key === htmlFrameKey && prev.ids.size === nextIds.size) {
+        let same = true;
+        for (const id of nextIds) {
+          if (!prev.ids.has(id)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return { key: htmlFrameKey, ids: nextIds };
+    });
+  };
+
+  const handleSelectElementPin = (anchorId: string) => {
+    flushSync(() => {
+      setActiveThreadId(anchorId);
+      setCommentsPanelOpen(true);
+    });
+    const rail = commentsRailRef.current;
+    const card = rail?.querySelector<HTMLElement>(
+      `[data-artifact-comment-card="${CSS.escape(anchorId)}"] button`,
+    );
+    (card ?? rail)?.focus();
+  };
 
   const authHeaders = async (withJson: boolean): Promise<Record<string, string>> => {
     const headers: Record<string, string> = { accept: "application/json" };
@@ -957,18 +1066,31 @@ export function SharedArtifactPageContent({
 
   const handleSubmitDraft = async (body: string): Promise<boolean> => {
     if (!readyShare || !pendingDraftAnchor) return false;
+    const isElementAnchor = pendingDraftAnchor.elementSelector !== undefined;
     return submitTopLevelComment(
-      {
-        anchorKind: "text_range",
-        artifactVersion: readyShare.publishedVersion,
-        quote: pendingDraftAnchor.quote,
-        prefixContext: pendingDraftAnchor.prefixContext,
-        suffixContext: pendingDraftAnchor.suffixContext,
-        startOffset: pendingDraftAnchor.startOffset,
-        endOffset: pendingDraftAnchor.endOffset,
-        body,
-      },
-      () => setPendingDraftAnchor(null),
+      isElementAnchor
+        ? {
+            anchorKind: "element",
+            elementSelector: pendingDraftAnchor.elementSelector,
+            artifactVersion: readyShare.publishedVersion,
+            quote: pendingDraftAnchor.quote,
+            prefixContext: "",
+            suffixContext: "",
+            startOffset: 0,
+            endOffset: 0,
+            body,
+          }
+        : {
+            anchorKind: "text_range",
+            artifactVersion: readyShare.publishedVersion,
+            quote: pendingDraftAnchor.quote,
+            prefixContext: pendingDraftAnchor.prefixContext,
+            suffixContext: pendingDraftAnchor.suffixContext,
+            startOffset: pendingDraftAnchor.startOffset,
+            endOffset: pendingDraftAnchor.endOffset,
+            body,
+          },
+      () => setCommentState({ mode: "interact" }),
     );
   };
 
@@ -1131,6 +1253,31 @@ export function SharedArtifactPageContent({
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
             {ugcNotice}
             <div className="flex shrink-0 items-center gap-1.5">
+              {readyShare.kind === "html" && (canCommentNow || requiresSignInToComment) ? (
+                <Button
+                  size="xs"
+                  variant={elementMode === "interact" ? "outline" : "secondary"}
+                  aria-pressed={canCommentNow ? elementMode !== "interact" : undefined}
+                  onClick={() => {
+                    if (requiresSignInToComment) {
+                      auth.signIn();
+                      return;
+                    }
+                    if (elementMode !== "interact") {
+                      cancelElementComment();
+                      return;
+                    }
+                    setCommentState({ mode: "commenting", scopeKey: commentScopeKey });
+                  }}
+                >
+                  <MousePointerClickIcon />
+                  {elementMode === "interact" ? (
+                    <T>Comment on element</T>
+                  ) : (
+                    <T>Exit comment mode</T>
+                  )}
+                </Button>
+              ) : null}
               {showCommentsSection ? (
                 <Button
                   size="xs"
@@ -1238,10 +1385,35 @@ export function SharedArtifactPageContent({
             {state.share.kind === "html" ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <SharedHtmlSandboxFrame
-                  key={`${sandboxFrameUrl}:${state.share.shareId}:${state.share.snapshotSeq}`}
+                  key={htmlFrameKey}
                   html={state.share.content ?? ""}
                   title={state.share.title}
                   sandboxFrameUrl={sandboxFrameUrl}
+                  comments={{
+                    mode: elementMode,
+                    pins: htmlPins,
+                    focused: activeThreadId,
+                    scrollTarget,
+                    onPick: (elementSelector, quote) => {
+                      if (!canCommentNow) return;
+                      setCommentState({
+                        mode: "draft",
+                        scopeKey: commentScopeKey,
+                        selector: {
+                          quote,
+                          elementSelector,
+                          prefixContext: "",
+                          suffixContext: "",
+                          startOffset: 0,
+                          endOffset: 0,
+                        },
+                      });
+                      setCommentsPanelOpen(true);
+                    },
+                    onCancel: cancelElementComment,
+                    onSelect: handleSelectElementPin,
+                    onMissing: handleMissingElements,
+                  }}
                 />
               </div>
             ) : state.share.kind === "image" ? (
@@ -1269,7 +1441,11 @@ export function SharedArtifactPageContent({
                     pendingDraftAnchor={pendingDraftAnchor}
                     canComment={canCommentNow}
                     onStartComment={(selector) => {
-                      setPendingDraftAnchor(selector);
+                      setCommentState({
+                        mode: "draft",
+                        scopeKey: commentScopeKey,
+                        selector,
+                      });
                       setCommentsPanelOpen(true);
                     }}
                     onSelectThread={(anchorId) => {
@@ -1296,8 +1472,10 @@ export function SharedArtifactPageContent({
 
             {showCommentsSection && commentsPanelOpen ? (
               <aside
+                ref={commentsRailRef}
+                tabIndex={-1}
                 aria-label={gt`Shared artifact comments`}
-                className="flex h-[45%] min-h-0 w-full shrink-0 flex-col border-t border-border lg:h-full lg:w-96 lg:border-t-0 lg:border-l"
+                className="flex h-[45%] min-h-0 w-full shrink-0 flex-col border-t border-border outline-none lg:h-full lg:w-96 lg:border-t-0 lg:border-l"
               >
                 <ArtifactCommentRail
                   mode="shared"
@@ -1309,8 +1487,11 @@ export function SharedArtifactPageContent({
                   showResolved={showResolvedComments}
                   onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
                   activeThreadId={activeThreadId}
+                  missingElements={state.share.kind === "html" ? missingElements : undefined}
+                  pins={htmlPins}
                   onFocusThread={(anchorId) => {
                     setActiveThreadId(anchorId);
+                    if (state.share.kind === "html" && missingElements.has(anchorId)) return;
                     setScrollTarget((prev) => ({
                       threadId: anchorId,
                       nonce: (prev?.nonce ?? 0) + 1,
@@ -1318,7 +1499,7 @@ export function SharedArtifactPageContent({
                   }}
                   pendingDraftAnchor={pendingDraftAnchor}
                   submittingDraft={submittingDraft}
-                  onCancelDraft={() => setPendingDraftAnchor(null)}
+                  onCancelDraft={() => setCommentState({ mode: "interact" })}
                   onSubmitDraft={handleSubmitDraft}
                   supportsDocumentComments={state.share.kind !== "markdown"}
                   onSubmitDocumentComment={handleSubmitDocumentComment}

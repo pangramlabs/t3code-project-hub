@@ -453,7 +453,7 @@ export function ArtifactCommentRail({
             <DraftCommentComposer
               key={
                 mode === "shared"
-                  ? `${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
+                  ? `${pendingDraftAnchor.elementSelector ?? ""}:${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
                   : `${viewingVersion}:${pendingDraftAnchor.elementSelector ?? ""}:${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
               }
               pendingDraftAnchor={pendingDraftAnchor}

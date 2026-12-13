@@ -3038,4 +3038,248 @@ describe("ArtifactShares service & URL redaction", () => {
         expect(bodyCancelled).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "supports element-anchored comments on HTML shares, rejects invalid/non-HTML element anchors, and inherits anchors on replies",
+    () =>
+      Effect.gen(function* () {
+        const { dbLayer } = yield* makePgliteTestDb;
+        const memoryR2 = SharedArtifactObjects.makeMemorySharedArtifactObjects();
+        const identities = new Map<string, RelayShareIdentityAuth.ShareIdentityResult>([
+          [
+            "user_owner",
+            {
+              status: "active",
+              userId: "user_owner",
+              displayName: "Ben",
+              verifiedEmails: new Set(["ben@b3hub.dev"]),
+              verifiedDomains: new Set(["b3hub.dev"]),
+            },
+          ],
+          [
+            "user_reviewer",
+            {
+              status: "active",
+              userId: "user_reviewer",
+              displayName: "Dana",
+              verifiedEmails: new Set(["dana@example.com"]),
+              verifiedDomains: new Set(["example.com"]),
+            },
+          ],
+        ]);
+        const shareLayer = ArtifactShares.layer.pipe(
+          Layer.provide(dbLayer),
+          Layer.provide(memoryR2.layer),
+          Layer.provide(
+            Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+              lookupUser: (userId) =>
+                Effect.succeed(identities.get(userId) ?? { status: "blocked" as const }),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        const caller = { environmentId: "env-el-1", environmentPublicKey: "pub-el-1" };
+
+        yield* Effect.gen(function* () {
+          const shares = yield* ArtifactShares.ArtifactShares;
+
+          const htmlShare = yield* shares.publish({
+            caller,
+            ownerUserId: "user_owner",
+            payload: {
+              sourceProjectHash: "proj-hash-el",
+              sourceArtifactId: "art-html-1",
+              slug: "prototype",
+              title: "Interactive Prototype",
+              kind: "html",
+              mimeType: "text/html",
+              summary: "HTML prototype",
+              tags: [],
+              ownerDisplayName: "Ben",
+              accessMode: "public",
+              defaultRole: "commenter",
+              grants: [],
+              publishedVersion: 2,
+              content: "<html><body><button id='start'>Start</button></body></html>",
+              contentEncoding: "utf8",
+            },
+          });
+
+          const mdShare = yield* shares.publish({
+            caller,
+            ownerUserId: "user_owner",
+            payload: {
+              sourceProjectHash: "proj-hash-el",
+              sourceArtifactId: "art-md-1",
+              slug: "spec",
+              title: "Markdown Spec",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "Spec",
+              tags: [],
+              ownerDisplayName: "Ben",
+              accessMode: "public",
+              defaultRole: "commenter",
+              grants: [],
+              publishedVersion: 1,
+              content: "# Spec\n\nBody text.",
+              contentEncoding: "utf8",
+            },
+          });
+
+          // Valid element comment on HTML share normalizes offsets and context to 0 / "".
+          const elementRoot = yield* shares.createCommentForViewer({
+            token: htmlShare.shareToken,
+            viewerUserId: "user_reviewer",
+            payload: {
+              anchorKind: "element",
+              elementSelector: "#start",
+              artifactVersion: 2,
+              quote: "button “Start”",
+              prefixContext: "should-be-cleared",
+              suffixContext: "should-be-cleared",
+              startOffset: 10,
+              endOffset: 25,
+              body: "Increase contrast on Start button",
+            },
+          });
+          expect(elementRoot.anchorKind).toBe("element");
+          expect(elementRoot.elementSelector).toBe("#start");
+          expect(elementRoot.quote).toBe("button “Start”");
+          expect(elementRoot.startOffset).toBe(0);
+          expect(elementRoot.endOffset).toBe(0);
+          expect(elementRoot.prefixContext).toBe("");
+          expect(elementRoot.suffixContext).toBe("");
+
+          // Document comment omits elementSelector even if supplied in payload.
+          const docRoot = yield* shares.createCommentForViewer({
+            token: htmlShare.shareToken,
+            viewerUserId: "user_reviewer",
+            payload: {
+              anchorKind: "document",
+              elementSelector: "#ignored",
+              artifactVersion: 2,
+              body: "Overall layout looks good",
+            },
+          });
+          expect(docRoot.anchorKind).toBe("document");
+          expect(docRoot.elementSelector).toBeUndefined();
+
+          // External reply inherits parent anchorKind and elementSelector.
+          const externalReply = yield* shares.createCommentForViewer({
+            token: htmlShare.shareToken,
+            viewerUserId: "user_reviewer",
+            payload: {
+              parentCommentId: elementRoot.id,
+              body: "Especially in dark mode",
+            },
+          });
+          expect(externalReply.anchorKind).toBe("element");
+          expect(externalReply.elementSelector).toBe("#start");
+
+          // Owner reply pushed from Hub inherits parent anchorKind and elementSelector.
+          const ownerReply = yield* shares.pushOwnerReplyForServer({
+            caller,
+            ownerUserId: "user_owner",
+            shareId: htmlShare.shareId,
+            payload: {
+              parentCommentId: elementRoot.id,
+              body: "Will bump contrast in v3",
+              authorDisplayName: "Ben",
+            },
+          });
+          expect(ownerReply.anchorKind).toBe("element");
+          expect(ownerReply.elementSelector).toBe("#start");
+
+          // Public list and server sync pull both return elementSelector on element rows and omit it on document rows.
+          const publicList = yield* shares.listCommentsForViewer({
+            token: htmlShare.shareToken,
+            viewerUserId: null,
+          });
+          const publicById = new Map(publicList.comments.map((c) => [c.id, c]));
+          expect(publicById.get(elementRoot.id)?.elementSelector).toBe("#start");
+          expect(publicById.get(externalReply.id)?.elementSelector).toBe("#start");
+          expect(publicById.get(ownerReply.id)?.elementSelector).toBe("#start");
+          expect("elementSelector" in (publicById.get(docRoot.id) ?? {})).toBe(false);
+
+          const pulled = yield* shares.pullCommentsForServer({
+            caller,
+            ownerUserId: "user_owner",
+            afterSeq: 0,
+            limit: 50,
+            shareId: htmlShare.shareId,
+          });
+          const pulledById = new Map(pulled.comments.map((c) => [c.id, c]));
+          expect(pulledById.get(elementRoot.id)?.anchorKind).toBe("element");
+          expect(pulledById.get(elementRoot.id)?.elementSelector).toBe("#start");
+          expect(pulledById.get(ownerReply.id)?.anchorKind).toBe("element");
+          expect(pulledById.get(ownerReply.id)?.elementSelector).toBe("#start");
+          expect("elementSelector" in (pulledById.get(docRoot.id) ?? {})).toBe(false);
+
+          // Non-HTML share rejects anchorKind: "element".
+          const nonHtmlErr = yield* Effect.flip(
+            shares.createCommentForViewer({
+              token: mdShare.shareToken,
+              viewerUserId: "user_reviewer",
+              payload: {
+                anchorKind: "element",
+                elementSelector: "#start",
+                artifactVersion: 1,
+                quote: "button “Start”",
+                body: "Invalid on markdown",
+              },
+            }),
+          );
+          expect(nonHtmlErr._tag).toBe("ArtifactShareValidationError");
+
+          // Missing, whitespace, control-char, or empty-quote element selectors are rejected.
+          for (const badPayload of [
+            {
+              anchorKind: "element" as const,
+              artifactVersion: 2,
+              quote: "button “Start”",
+              body: "Missing selector",
+            },
+            {
+              anchorKind: "element" as const,
+              elementSelector: "   ",
+              artifactVersion: 2,
+              quote: "button “Start”",
+              body: "Blank selector",
+            },
+            {
+              anchorKind: "element" as const,
+              elementSelector: "#start\n#evil",
+              artifactVersion: 2,
+              quote: "button “Start”",
+              body: "Control char selector",
+            },
+            {
+              anchorKind: "element" as const,
+              elementSelector: "#start",
+              artifactVersion: 2,
+              quote: "   ",
+              body: "Empty quote",
+            },
+            {
+              anchorKind: "element" as const,
+              elementSelector: "#start",
+              artifactVersion: 2,
+              quote: "x".repeat(241),
+              body: "Overlong quote",
+            },
+          ]) {
+            const err = yield* Effect.flip(
+              shares.createCommentForViewer({
+                token: htmlShare.shareToken,
+                viewerUserId: "user_reviewer",
+                payload: badPayload,
+              }),
+            );
+            expect(err._tag).toBe("ArtifactShareValidationError");
+          }
+        }).pipe(Effect.provide(shareLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

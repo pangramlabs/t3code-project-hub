@@ -846,6 +846,30 @@ function stripLeadingDocumentPreamble(html: string): string {
   return rest;
 }
 
+function buildCommentBootstrapTag(commentBootstrap: string, bridgeToken: string): string {
+  return `<script>(function(handshake){${commentBootstrap}})(${escapeJsonForInlineScript({ type: ARTIFACT_FRAME_COMMENTS_MESSAGE_TYPE, bridgeToken })})</script>`;
+}
+
+/**
+ * Wraps a shared HTML artifact document with ONLY the isolated element-comment picker bootstrap
+ * (never the Studio live-data or intent bridge) before untrusted markup runs inside the opaque
+ * cross-eTLD+1 sandbox frame.
+ */
+export function buildSharedArtifactCommentHtml(input: {
+  readonly html: string;
+  readonly commentBootstrap: string;
+  readonly bridgeToken: string;
+}): string {
+  const trustedPrefix = [
+    "<!DOCTYPE html><html><head>",
+    '<meta charset="utf-8">',
+    '<meta name="referrer" content="no-referrer">',
+    buildCommentBootstrapTag(input.commentBootstrap, input.bridgeToken),
+  ].join("");
+
+  return `${trustedPrefix}${stripLeadingDocumentPreamble(input.html)}`;
+}
+
 /**
  * Wraps an HTML artifact document with a strict Content-Security-Policy meta tag at byte 0,
  * live theme variables, and the lockdown + MessageChannel bootstrap script. Live data is never
@@ -868,9 +892,7 @@ export function buildArtifactStudioSrcDoc(input: {
     '<meta name="referrer" content="no-referrer">',
     `<style id="t3-studio-theme">${themeCss}</style>`,
     `<script>${buildStudioBootstrapScript(bridgeToken)}</script>`,
-    input.commentBootstrap
-      ? `<script>(function(handshake){${input.commentBootstrap}})(${escapeJsonForInlineScript({ type: ARTIFACT_FRAME_COMMENTS_MESSAGE_TYPE, bridgeToken })})</script>`
-      : "",
+    input.commentBootstrap ? buildCommentBootstrapTag(input.commentBootstrap, bridgeToken) : "",
   ].join("");
 
   return `${trustedPrefix}${stripLeadingDocumentPreamble(html)}`;

@@ -10,6 +10,7 @@ import {
   MAX_ARTIFACT_SHARES_PER_USER,
   PositiveInt,
   isShareableImageMimeType,
+  isValidArtifactCommentAnchor,
   normalizeShareGrant,
   type ActiveShareAccessMode,
   type ArtifactShareGrant,
@@ -88,6 +89,14 @@ export function matchesRasterImageSignature(mimeType: string, bytes: Uint8Array)
 
 const bytesToHex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+function hasControlChars(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 export const r2PrefixForOwner = (ownerUserId: string): string =>
   `${SHARE_PREFIX}${encodeURIComponent(ownerUserId)}/`;
@@ -622,6 +631,7 @@ const make = Effect.gen(function* () {
     parentCommentId: row.parentCommentId,
     origin: row.origin,
     anchorKind: row.anchorKind,
+    ...(row.elementSelector ? { elementSelector: row.elementSelector } : {}),
     artifactVersion: Number(row.artifactVersion),
     quote: row.anchorQuote,
     prefixContext: row.anchorPrefixContext,
@@ -652,6 +662,7 @@ const make = Effect.gen(function* () {
     parentCommentId: row.parentCommentId,
     origin: row.origin,
     anchorKind: row.anchorKind,
+    ...(row.elementSelector ? { elementSelector: row.elementSelector } : {}),
     artifactVersion: Number(row.artifactVersion),
     quote: row.anchorQuote,
     prefixContext: row.anchorPrefixContext,
@@ -1757,6 +1768,7 @@ const make = Effect.gen(function* () {
 
             const parentCommentId = input.payload.parentCommentId?.trim() || null;
             let anchorKind: ShareCommentAnchorKind;
+            let elementSelector: string | null = null;
             let artifactVersion = share.publishedVersion;
             let anchorQuote = "";
             let anchorPrefixContext = "";
@@ -1789,6 +1801,7 @@ const make = Effect.gen(function* () {
                 });
               }
               anchorKind = parent.anchorKind;
+              elementSelector = parent.elementSelector;
               artifactVersion = parent.artifactVersion;
               anchorQuote = parent.anchorQuote;
               anchorPrefixContext = parent.anchorPrefixContext;
@@ -1811,9 +1824,14 @@ const make = Effect.gen(function* () {
                 (share.kind === "markdown" && (input.payload.quote?.trim().length ?? 0) > 0
                   ? "text_range"
                   : "document");
-              if (share.kind !== "markdown" && requestedAnchorKind !== "document") {
+              if (requestedAnchorKind === "text_range" && share.kind !== "markdown") {
                 return yield* new ArtifactShareValidationError({
                   reason: "Inline text anchors are only supported on Markdown artifacts.",
+                });
+              }
+              if (requestedAnchorKind === "element" && share.kind !== "html") {
+                return yield* new ArtifactShareValidationError({
+                  reason: "Element anchors are only supported on HTML artifacts.",
                 });
               }
               anchorKind = requestedAnchorKind;
@@ -1845,6 +1863,30 @@ const make = Effect.gen(function* () {
                 );
                 anchorStartOffset = startOffset;
                 anchorEndOffset = endOffset;
+              } else if (anchorKind === "element") {
+                const selector = input.payload.elementSelector;
+                const quote = input.payload.quote ?? "";
+                if (
+                  selector === undefined ||
+                  hasControlChars(selector) ||
+                  !isValidArtifactCommentAnchor({
+                    anchorKind: "element",
+                    elementSelector: selector,
+                    quote,
+                    startOffset: 0,
+                    endOffset: 0,
+                  })
+                ) {
+                  return yield* new ArtifactShareValidationError({
+                    reason: "Element comments require a valid element selector and quote.",
+                  });
+                }
+                elementSelector = selector;
+                anchorQuote = quote;
+                anchorPrefixContext = "";
+                anchorSuffixContext = "";
+                anchorStartOffset = 0;
+                anchorEndOffset = 0;
               }
             }
 
@@ -1864,6 +1906,7 @@ const make = Effect.gen(function* () {
                 origin: "external",
                 artifactVersion,
                 anchorKind,
+                elementSelector,
                 anchorQuote,
                 anchorPrefixContext,
                 anchorSuffixContext,
@@ -2299,6 +2342,7 @@ const make = Effect.gen(function* () {
                 origin: "hub",
                 artifactVersion: parent.artifactVersion,
                 anchorKind: parent.anchorKind,
+                elementSelector: parent.elementSelector,
                 anchorQuote: parent.anchorQuote,
                 anchorPrefixContext: parent.anchorPrefixContext,
                 anchorSuffixContext: parent.anchorSuffixContext,

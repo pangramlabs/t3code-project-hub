@@ -141,20 +141,22 @@ const makeMockRelayLayer = (state: MockCloudState, envId: EnvironmentId) =>
       Effect.gen(function* () {
         state.pushedReplies.push({ shareId, payload });
         state.seqCounter += 1;
+        const parent = state.comments.find((c) => c.id === payload.parentCommentId);
         const created: RelayServerShareComment = {
           id: `cloud-hub-reply-${state.seqCounter}`,
           shareId,
-          sourceArtifactId: "art-md",
+          sourceArtifactId: parent?.sourceArtifactId ?? "art-md",
           seq: state.seqCounter,
           parentCommentId: payload.parentCommentId,
           origin: "hub",
-          anchorKind: "text_range",
-          artifactVersion: 1,
-          quote: "",
-          prefixContext: "",
-          suffixContext: "",
-          startOffset: 0,
-          endOffset: 0,
+          anchorKind: parent?.anchorKind ?? "text_range",
+          ...(parent?.elementSelector ? { elementSelector: parent.elementSelector } : {}),
+          artifactVersion: parent?.artifactVersion ?? 1,
+          quote: parent?.quote ?? "",
+          prefixContext: parent?.prefixContext ?? "",
+          suffixContext: parent?.suffixContext ?? "",
+          startOffset: parent?.startOffset ?? 0,
+          endOffset: parent?.endOffset ?? 0,
           authorUserId: "user_owner",
           authorDisplayName: payload.authorDisplayName ?? "You",
           authorEmail: "owner@example.com",
@@ -1453,6 +1455,177 @@ describe("ProjectArtifactShareSyncService", () => {
           expect(tombstoneRows[0]?.deleted_at).toBe("2026-12-08T10:25:00.000Z");
           expect(Number(tombstoneRows[0]?.relay_seq)).toBe(cloudState.seqCounter);
           expect(tombstoneRows[0]?.local_post_id).toBeNull();
+        }).pipe(Effect.provide(testLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "round-trips HTML element-anchored comments and owner replies while downgrading element anchors on non-HTML artifacts",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-share-el-sync-" });
+        const projectId = ProjectId.make("proj-share-el");
+        const envId = EnvironmentId.make("env-el-sync-1");
+
+        const cloudState: MockCloudState = {
+          comments: [],
+          pushedReplies: [],
+          pushedResolves: [],
+          pushedModerations: [],
+          connected: true,
+          seqCounter: 0,
+        };
+
+        const testLayer = makeTestLayer({ rootDir, state: cloudState, envId });
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          const sync = yield* ProjectArtifactShareSyncService.ProjectArtifactShareSyncService;
+
+          yield* config.upsert({ projectId, enabled: true, goal: "Test HTML element sync" });
+          const htmlArt = yield* artifacts.publish({
+            projectId,
+            slug: "proto-html",
+            title: "Interactive Prototype",
+            kind: "html",
+            content: '<html><body><button id="launch">Launch</button></body></html>',
+          });
+          const mdArt = yield* artifacts.publish({
+            projectId,
+            slug: "notes-md",
+            title: "Notes",
+            kind: "markdown",
+            content: "# Notes\n\nBody text.",
+          });
+
+          yield* db.sql`
+            INSERT INTO hub_artifact_shares (
+              artifact_id, project_id, share_id, share_url, access_mode, default_role,
+              grants_json, published_version, snapshot_seq, last_comment_sync_seq,
+              last_synced_at, notify_mode, show_owner_name, created_at, updated_at
+            ) VALUES
+              (
+                ${htmlArt.artifact.id}, ${projectId}, ${"share-html-el"}, ${"https://app.b3hub.dev/s/tok-html-el"},
+                ${"public"}, ${"commenter"}, ${"[]"}, ${1}, ${1}, ${0},
+                ${null}, ${"immediate"}, ${0}, ${"2026-12-13T10:00:00.000Z"}, ${"2026-12-13T10:00:00.000Z"}
+              ),
+              (
+                ${mdArt.artifact.id}, ${projectId}, ${"share-md-el"}, ${"https://app.b3hub.dev/s/tok-md-el"},
+                ${"public"}, ${"commenter"}, ${"[]"}, ${1}, ${1}, ${0},
+                ${null}, ${"immediate"}, ${0}, ${"2026-12-13T10:00:00.000Z"}, ${"2026-12-13T10:00:00.000Z"}
+              )
+          `;
+
+          cloudState.seqCounter = 2;
+          cloudState.comments.push(
+            {
+              id: "cloud-el-root-1",
+              shareId: "share-html-el",
+              sourceArtifactId: htmlArt.artifact.id,
+              seq: 1,
+              parentCommentId: null,
+              origin: "external",
+              anchorKind: "element",
+              elementSelector: "#launch",
+              artifactVersion: 1,
+              quote: "button “Launch”",
+              prefixContext: "",
+              suffixContext: "",
+              startOffset: 0,
+              endOffset: 0,
+              authorUserId: "user_dana",
+              authorDisplayName: "Dana",
+              authorEmail: "dana@example.com",
+              body: "Align this CTA with the header",
+              resolvedAt: null,
+              resolvedBy: null,
+              hiddenAt: null,
+              hiddenBy: null,
+              deletedAt: null,
+              deletedBy: null,
+              createdAt: "2026-12-13T10:01:00.000Z",
+              updatedAt: "2026-12-13T10:01:00.000Z",
+            },
+            {
+              id: "cloud-md-bad-el",
+              shareId: "share-md-el",
+              sourceArtifactId: mdArt.artifact.id,
+              seq: 2,
+              parentCommentId: null,
+              origin: "external",
+              anchorKind: "element",
+              elementSelector: "#should-downgrade",
+              artifactVersion: 1,
+              quote: "button “Oops”",
+              prefixContext: "",
+              suffixContext: "",
+              startOffset: 0,
+              endOffset: 0,
+              authorUserId: "user_dana",
+              authorDisplayName: "Dana",
+              authorEmail: "dana@example.com",
+              body: "Unexpected element anchor on markdown",
+              resolvedAt: null,
+              resolvedBy: null,
+              hiddenAt: null,
+              hiddenBy: null,
+              deletedAt: null,
+              deletedBy: null,
+              createdAt: "2026-12-13T10:02:00.000Z",
+              updatedAt: "2026-12-13T10:02:00.000Z",
+            },
+          );
+
+          const syncResult = yield* sync.syncNow();
+          expect(syncResult.syncedCount).toBe(2);
+
+          const htmlThreads = yield* artifacts.listComments(projectId, htmlArt.artifact.id, {
+            includeResolved: true,
+            includeHidden: true,
+          });
+          expect(htmlThreads).toHaveLength(1);
+          expect(htmlThreads[0]!.anchor.anchorKind).toBe("element");
+          expect(htmlThreads[0]!.anchor.elementSelector).toBe("#launch");
+          expect(htmlThreads[0]!.anchor.quote).toBe("button “Launch”");
+          expect(htmlThreads[0]!.anchor.startOffset).toBe(0);
+          expect(htmlThreads[0]!.anchor.endOffset).toBe(0);
+
+          const mdThreads = yield* artifacts.listComments(projectId, mdArt.artifact.id, {
+            includeResolved: true,
+            includeHidden: true,
+          });
+          expect(mdThreads).toHaveLength(1);
+          expect(mdThreads[0]!.anchor.anchorKind).toBe("document");
+          expect(mdThreads[0]!.anchor.elementSelector).toBeUndefined();
+
+          // Owner reply pushes to relay preserving parent element anchor and round-trips cleanly.
+          const afterReply = yield* sync.publishOwnerReply({
+            projectId,
+            anchorId: htmlThreads[0]!.anchor.id,
+            body: "Aligned in v2",
+            authorLabel: "You",
+          });
+          expect(afterReply.anchor.anchorKind).toBe("element");
+          expect(afterReply.anchor.elementSelector).toBe("#launch");
+          expect(afterReply.replies).toHaveLength(1);
+          expect(afterReply.replies[0]!.body).toBe("Aligned in v2");
+          expect(cloudState.comments.at(-1)?.anchorKind).toBe("element");
+          expect(cloudState.comments.at(-1)?.elementSelector).toBe("#launch");
+
+          // Re-syncing is idempotent and preserves the element anchor.
+          const resync = yield* sync.syncNow();
+          expect(resync.syncedCount).toBe(0);
+          const refreshed = yield* artifacts.getCommentThread(
+            projectId,
+            htmlThreads[0]!.anchor.id,
+            { includeHidden: true },
+          );
+          expect(refreshed.anchor.anchorKind).toBe("element");
+          expect(refreshed.anchor.elementSelector).toBe("#launch");
+          expect(refreshed.replies).toHaveLength(1);
         }).pipe(Effect.provide(testLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

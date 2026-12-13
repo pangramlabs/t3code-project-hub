@@ -331,7 +331,10 @@ export const relayArtifactShareComments = pgTable(
     parentCommentId: varchar("parent_comment_id", { length: 36 }),
     origin: varchar("origin", { length: 16 }).notNull().$type<"external" | "hub">(),
     artifactVersion: integer("artifact_version").notNull(),
-    anchorKind: varchar("anchor_kind", { length: 16 }).notNull().$type<"text_range" | "document">(),
+    anchorKind: varchar("anchor_kind", { length: 16 })
+      .notNull()
+      .$type<"text_range" | "document" | "element">(),
+    elementSelector: varchar("element_selector", { length: 512 }),
     anchorQuote: text("anchor_quote").notNull().default(""),
     anchorPrefixContext: text("anchor_prefix_context").notNull().default(""),
     anchorSuffixContext: text("anchor_suffix_context").notNull().default(""),

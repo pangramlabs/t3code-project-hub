@@ -1,0 +1,37 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "01dd83d0-b2ad-452a-8c6c-22bf6cd55316",
+  "prevIds": ["5f373052-c949-45c4-985e-267c0cce1cc8", "d1d96f84-d617-4b9b-8301-4849eb81cd21"],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": ["column", "public", "relay_artifact_share_comments", "element_selector"],
+      "writes": [
+        "s|col|public.relay_artifact_share_comments.element_selector",
+        "n|col|public.relay_artifact_share_comments.element_selector",
+        "e|col|public.relay_artifact_share_comments.element_selector"
+      ],
+      "reads": ["n|tbl|public.relay_artifact_share_comments", "n|sch|public"]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "element_selector",
+        "type": "varchar(512)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}
