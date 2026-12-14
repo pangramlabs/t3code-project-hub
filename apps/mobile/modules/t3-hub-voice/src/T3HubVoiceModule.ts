@@ -18,6 +18,7 @@ import type {
   HubVoicePlayoutChunk,
   HubVoiceRouteInfo,
   HubVoiceSessionState,
+  HubVoiceSuspendReason,
 } from "./T3HubVoice.types.ts";
 
 const UNAVAILABLE_CAPABILITIES: HubVoiceCapabilities = {
@@ -104,6 +105,16 @@ export interface HubVoiceController {
   ): HubVoiceNativeSubscription;
 }
 
+function isTerminalNativeError(code: string): boolean {
+  return (
+    code === "CAPTURE_READ_ERROR" ||
+    code.startsWith("CAPTURE_") ||
+    code.startsWith("SESSION_") ||
+    code.startsWith("ENGINE_") ||
+    code.startsWith("FATAL")
+  );
+}
+
 export function createHubVoiceController(
   options: {
     readonly nativeBridge?: HubVoiceNativeBridge | null;
@@ -120,8 +131,12 @@ export function createHubVoiceController(
     readonly id: number;
     readonly token: unknown;
     suspendedSub: HubVoiceNativeSubscription | null;
+    errorSub: HubVoiceNativeSubscription | null;
+    suspendedReason: HubVoiceSuspendReason | null;
     cancelled: boolean;
     nativeStarted: boolean;
+    nativeStartPromise: Promise<unknown> | null;
+    teardownPromise: Promise<void> | null;
   }
 
   let nextSessionId = 0;
@@ -138,39 +153,41 @@ export function createHubVoiceController(
     return result;
   };
 
-  const teardownActive = async (expectedId?: number): Promise<void> => {
-    const current = activeSession;
-    if (!current) {
-      if (expectedId === undefined && bridge && capabilities.available) {
-        await bridge.stop().catch(() => {});
+  // Direct per-session teardown avoids re-entering serialize(), preventing deadlocks when
+  // audioSession preemption cancels an active/starting session while a restart is queued.
+  const teardownSession = (session: ActiveSession): Promise<void> => {
+    if (session.teardownPromise) return session.teardownPromise;
+    session.cancelled = true;
+    session.suspendedSub?.remove();
+    session.suspendedSub = null;
+    session.errorSub?.remove();
+    session.errorSub = null;
+    const run = (async () => {
+      if (session.nativeStartPromise) {
+        await session.nativeStartPromise.catch(() => {});
       }
-      state = { phase: "idle" };
-      return;
-    }
-    if (expectedId !== undefined && current.id !== expectedId) {
-      return;
-    }
-    current.cancelled = true;
-    current.suspendedSub?.remove();
-    current.suspendedSub = null;
-    try {
-      await audioSession.release(current.token);
-    } finally {
-      if (activeSession?.id === current.id) {
-        activeSession = null;
-        state = { phase: "idle" };
+      try {
+        await audioSession.release(session.token);
+      } finally {
+        if (activeSession?.id === session.id) {
+          activeSession = null;
+          state = { phase: "idle" };
+        }
       }
-    }
+    })();
+    session.teardownPromise = run;
+    return run;
   };
 
   const stop = (): Promise<void> => {
     if (activeSession) activeSession.cancelled = true;
-    return serialize(() => teardownActive());
-  };
-
-  const cancelSession = (sessionId: number): Promise<void> => {
-    if (activeSession?.id === sessionId) activeSession.cancelled = true;
-    return serialize(() => teardownActive(sessionId));
+    return serialize(async () => {
+      if (!activeSession) {
+        state = { phase: "idle" };
+        return;
+      }
+      await teardownSession(activeSession);
+    });
   };
 
   return {
@@ -187,23 +204,27 @@ export function createHubVoiceController(
       }
       return serialize(async () => {
         if (getAppState() !== "active") throw new HubVoiceBackgroundStartError({});
-        if (activeSession) await teardownActive();
+        if (activeSession) await teardownSession(activeSession);
 
         const sessionId = ++nextSessionId;
         state = { phase: "starting" };
-        let nativeStarted = false;
+        let session!: ActiveSession;
         const token = audioSession.acquire(
-          () => cancelSession(sessionId),
+          () => (session ? teardownSession(session) : Promise.resolve()),
           async () => {
-            if (nativeStarted) await bridge.stop().catch(() => {});
+            if (session?.nativeStarted) await bridge.stop().catch(() => {});
           },
         );
-        const session: ActiveSession = {
+        session = {
           id: sessionId,
           token,
           suspendedSub: null,
+          errorSub: null,
+          suspendedReason: null,
           cancelled: false,
           nativeStarted: false,
+          nativeStartPromise: null,
+          teardownPromise: null,
         };
         activeSession = session;
 
@@ -217,19 +238,34 @@ export function createHubVoiceController(
           }
           session.suspendedSub = bridge.addListener("suspended", (event) => {
             if (activeSession?.id === sessionId && !session.cancelled) {
+              session.suspendedReason = event.reason;
               state = { phase: "suspended", reason: event.reason };
             }
           });
-          nativeStarted = true;
+          session.errorSub = bridge.addListener("error", (event) => {
+            if (
+              activeSession?.id === sessionId &&
+              !session.cancelled &&
+              isTerminalNativeError(event.code)
+            ) {
+              void teardownSession(session);
+            }
+          });
           session.nativeStarted = true;
-          const route = await bridge.start(resolveHubVoiceConfig(config));
+          const startPromise = bridge.start(resolveHubVoiceConfig(config));
+          session.nativeStartPromise = startPromise;
+          const route = await startPromise.finally(() => {
+            session.nativeStartPromise = null;
+          });
           if (session.cancelled || activeSession?.id !== sessionId) {
             throw new Error("Duplex session stopped during startup.");
           }
-          state = { phase: "live" };
+          state = session.suspendedReason
+            ? { phase: "suspended", reason: session.suspendedReason }
+            : { phase: "live" };
           return route;
         } catch (error) {
-          await teardownActive(sessionId);
+          await teardownSession(session);
           throw error;
         }
       });

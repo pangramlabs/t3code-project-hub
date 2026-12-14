@@ -76,7 +76,7 @@ private data class RouteInfo(
   )
 }
 
-private enum class SessionPhase { IDLE, LIVE, SUSPENDED }
+private enum class SessionPhase { IDLE, STARTING, LIVE, SUSPENDED }
 
 private sealed interface CaptureState {
   data object Muted : CaptureState
@@ -292,12 +292,13 @@ class T3HubVoiceModule : Module() {
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  // Strict lock hierarchy: lock -> decodeLock -> playoutLock (never acquire in reverse).
+  // Strict lock hierarchy: lock -> playoutLock, decodeLock -> playoutLock (playoutLock is leaf; lock and decodeLock never nest).
   private val lock = Any()
   private val decodeLock = Any()
   private val playoutLock = Any()
   private val playoutExec = Executors.newSingleThreadExecutor()
   private val mp3Decoder = StreamingMp3Decoder(SAMPLE_RATE)
+  private var decoderEpoch = -1L
 
   private var audioRecord: AudioRecord? = null
   private var audioTrack: AudioTrack? = null
@@ -307,7 +308,7 @@ class T3HubVoiceModule : Module() {
 
   // Guarded exclusively by playoutLock so AudioTrack.write and pause/flush never race.
   private var activeTrack: AudioTrack? = null
-  private var playoutEpoch = 0
+  private var playoutEpoch = 0L
   private var trackGen = 0
   private var writtenFrames = 0L
   private var headBaseFrames = 0L
@@ -353,13 +354,13 @@ class T3HubVoiceModule : Module() {
     AsyncFunction("start").Coroutine { raw: Map<String, Any?> ->
       withContext(Dispatchers.IO) { startSession(VoiceConfig.from(raw)) }
     }
-    AsyncFunction("stop").Coroutine { withContext(Dispatchers.IO) { stopSession() } }
+    AsyncFunction("stop").Coroutine { -> withContext(Dispatchers.IO) { stopSession() } }
     AsyncFunction("setMuted").Coroutine { muted: Boolean -> synchronized(lock) { applyMuteLocked(muted) } }
     AsyncFunction("enqueuePlayout").Coroutine { gen: Int, seq: Int, format: String, data: ByteArray ->
       withContext(Dispatchers.IO) { enqueuePlayoutChunk(gen, seq, format, data) }
     }
     AsyncFunction("cancelPlayout").Coroutine { gen: Int -> synchronized(lock) { cancelPlayoutLocked(gen) } }
-    AsyncFunction("getRouteInfo").Coroutine { currentRouteInfo(audioManager()).toMap() }
+    AsyncFunction("getRouteInfo").Coroutine { -> currentRouteInfo(audioManager()).toMap() }
     OnDestroy { stopSession(); playoutExec.shutdownNow(); scope.cancel() }
   }
 
@@ -378,10 +379,32 @@ class T3HubVoiceModule : Module() {
     val context = reactContext()
     val manager = audioManager()
     try {
+      synchronized(lock) {
+        config = nextConfig
+        phase = SessionPhase.STARTING
+        capture = CaptureState.Listening
+        playout = PlayoutState.Quiet
+        lastRouteWasPrivate = false
+        lastRouteWasHeadset = false
+        activeGen = 0
+        cancelledGens.clear()
+        pendingChunks = 0
+        playedMs = 0
+        preRoll.clear()
+        pendingBatch.clear()
+        frameSeq = 0
+      }
       requestFocus(manager)
       previousMode = manager.mode
       manager.mode = AudioManager.MODE_IN_COMMUNICATION
       configureRoute(manager, nextConfig)
+      val configuredRoute = currentRouteInfo(manager)
+      synchronized(lock) {
+        if (phase == SessionPhase.STARTING) {
+          lastRouteWasPrivate = configuredRoute.isPrivateRoute
+          lastRouteWasHeadset = configuredRoute.isPrivateHeadsetRoute
+        }
+      }
       registerRouteObservers(context, manager)
 
       // Assign every native resource immediately upon creation so stopSession() cleans up on any failure.
@@ -418,33 +441,26 @@ class T3HubVoiceModule : Module() {
         }
       }
       check(track.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack failed to initialize." }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching { track.setStartThresholdInFrames(1) }
+      }
 
       val initialRoute = currentRouteInfo(manager)
       synchronized(lock) {
-        config = nextConfig
-        phase = SessionPhase.LIVE
-        capture = CaptureState.Listening
-        playout = PlayoutState.Quiet
-        lastRouteWasPrivate = initialRoute.isPrivateRoute
-        lastRouteWasHeadset = initialRoute.isPrivateHeadsetRoute
-        activeGen = 0
-        cancelledGens.clear()
-        pendingChunks = 0
-        playedMs = 0
-        preRoll.clear()
-        pendingBatch.clear()
-        frameSeq = 0
-        synchronized(decodeLock) { mp3Decoder.reset() }
+        check(audioRecord === record && audioTrack === track) { "Session was stopped during startup." }
+        if (phase == SessionPhase.STARTING) {
+          phase = SessionPhase.LIVE
+          lastRouteWasPrivate = initialRoute.isPrivateRoute
+          lastRouteWasHeadset = initialRoute.isPrivateHeadsetRoute
+          synchronized(playoutLock) {
+            track.setVolume(1.0f)
+            track.play()
+            headBaseFrames = readHeadFramesLocked(track)
+          }
+          record.startRecording()
+          captureJob = scope.launch { captureLoop(record) }
+        }
       }
-
-      synchronized(playoutLock) {
-        track.setVolume(1.0f)
-        track.play()
-        headBaseFrames = readHeadFramesLocked(track)
-      }
-      record.startRecording()
-      val job = scope.launch { captureLoop(record) }
-      synchronized(lock) { captureJob = job }
     } catch (error: Throwable) {
       stopSession()
       throw error
@@ -460,6 +476,7 @@ class T3HubVoiceModule : Module() {
     val aecRef: AcousticEchoCanceler?
     val nsRef: NoiseSuppressor?
     val job: Job?
+    val stoppedEpoch: Long
     synchronized(lock) {
       (capture as? CaptureState.Utterance)?.let { u ->
         sendEvent("utterance", mapOf("utteranceId" to u.id, "reason" to "stopped", "durationMs" to u.durationMs))
@@ -483,13 +500,13 @@ class T3HubVoiceModule : Module() {
       aec = null
       nsRef = ns
       ns = null
-      synchronized(decodeLock) { mp3Decoder.reset() }
-      synchronized(playoutLock) {
+      stoppedEpoch = synchronized(playoutLock) {
         playoutEpoch += 1
         trackGen = 0
         writtenFrames = 0L
         headBaseFrames = 0L
         activeTrack = null
+        playoutEpoch
       }
     }
     job?.cancel()
@@ -499,6 +516,12 @@ class T3HubVoiceModule : Module() {
     runCatching { nsRef?.release() }
     synchronized(playoutLock) {
       runCatching { trk?.pause(); trk?.flush(); trk?.stop(); trk?.release() }
+    }
+    synchronized(decodeLock) {
+      if (decoderEpoch < stoppedEpoch) {
+        mp3Decoder.reset()
+        decoderEpoch = -1L
+      }
     }
     if (context != null && manager != null) {
       unregisterRouteObservers(context, manager)
@@ -707,6 +730,10 @@ class T3HubVoiceModule : Module() {
       synchronized(decodeLock) {
         val stillValid = synchronized(playoutLock) { playoutEpoch == epoch && trackGen == gen }
         if (!stillValid) return false
+        if (decoderEpoch != epoch) {
+          mp3Decoder.reset()
+          decoderEpoch = epoch
+        }
         mp3Decoder.decode(data)
       }
     } else {
@@ -743,7 +770,7 @@ class T3HubVoiceModule : Module() {
     return true
   }
 
-  private fun writeAndDrainPlayoutChunk(gen: Int, epoch: Int, pcm16: ByteArray) {
+  private fun writeAndDrainPlayoutChunk(gen: Int, epoch: Long, pcm16: ByteArray) {
     var offset = 0
     val totalBytes = pcm16.size and 1.inv()
     var writeFailed = false
@@ -775,6 +802,19 @@ class T3HubVoiceModule : Module() {
       }
     }
 
+    if (writeFailed) {
+      synchronized(lock) {
+        if (activeGen != gen || cancelledGens.contains(gen)) return
+        val stillSameEpoch = synchronized(playoutLock) { playoutEpoch == epoch && trackGen == gen }
+        if (!stillSameEpoch) return
+        val heardMs = synchronized(playoutLock) { heardMsUnderPlayoutLock() }
+        flushPlayoutLocked()
+        playedMs = heardMs
+        sendEvent("error", mapOf("code" to "PLAYOUT_WRITE_ERROR", "message" to "AudioTrack.write failed for generation $gen."))
+      }
+      return
+    }
+
     val shouldDrain = synchronized(lock) {
       if (activeGen != gen || cancelledGens.contains(gen)) return
       val stillSameEpoch = synchronized(playoutLock) { playoutEpoch == epoch && trackGen == gen }
@@ -793,7 +833,7 @@ class T3HubVoiceModule : Module() {
       ((writtenFrames - heard) * 1000L) / SAMPLE_RATE
     }
     if (initialRemainingMs < 0L) return
-    val maxWaitMs = (initialRemainingMs + 300L).coerceAtMost(10_000L)
+    val maxWaitMs = (initialRemainingMs + 500L).coerceIn(500L, 60_000L)
 
     while (true) {
       val remainingFrames = synchronized(lock) {
@@ -816,14 +856,29 @@ class T3HubVoiceModule : Module() {
 
     synchronized(lock) {
       if (activeGen != gen || cancelledGens.contains(gen) || pendingChunks > 0) return
-      val heardMs = synchronized(playoutLock) {
-        if (playoutEpoch != epoch || trackGen != gen) return
-        heardMsUnderPlayoutLock()
-      }
-      playedMs = heardMs
-      playout = PlayoutState.Quiet
-      if (!writeFailed || heardMs > 0) {
+      val result = synchronized(playoutLock) {
+        val t = activeTrack ?: return@synchronized null
+        if (playoutEpoch != epoch || trackGen != gen) return@synchronized null
+        val heardFrames = (readHeadFramesLocked(t) - headBaseFrames).coerceIn(0L, writtenFrames)
+        val remaining = writtenFrames - heardFrames
+        val heardMs = ((heardFrames * 1000L) / SAMPLE_RATE).toInt()
+        Pair(remaining, heardMs)
+      } ?: return
+      val (remaining, heardMs) = result
+      if (remaining == 0L) {
+        playedMs = heardMs
+        playout = PlayoutState.Quiet
         sendEvent("playoutDrained", mapOf("generation" to gen, "playedMs" to heardMs))
+      } else {
+        flushPlayoutLocked()
+        playedMs = heardMs
+        sendEvent(
+          "error",
+          mapOf(
+            "code" to "PLAYOUT_DRAIN_TIMEOUT",
+            "message" to "AudioTrack drain timed out for generation $gen ($remaining frames remaining)."
+          )
+        )
       }
     }
   }
@@ -852,7 +907,8 @@ class T3HubVoiceModule : Module() {
     playout = PlayoutState.Quiet
     pendingChunks = 0
     playedMs = 0
-    synchronized(decodeLock) { mp3Decoder.reset() }
+    // Bump playoutEpoch & pause/flush AudioTrack immediately without waiting on decodeLock.
+    // The streaming MP3 decoder lazily resets on next decode when decoderEpoch != playoutEpoch.
     synchronized(playoutLock) {
       playoutEpoch += 1
       trackGen = 0

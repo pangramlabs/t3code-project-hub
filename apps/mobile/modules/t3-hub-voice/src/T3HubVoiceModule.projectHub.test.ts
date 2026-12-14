@@ -19,6 +19,7 @@ vi.mock("expo-audio", () => ({
 import {
   acquireAudioSession,
   activateAudioSession,
+  getAudioSessionOwnerKind,
   isAudioSessionOwner,
   releaseAudioSession,
 } from "../../../src/lib/audioSession.ts";
@@ -324,5 +325,246 @@ describe("T3HubVoiceModule bridge & loopback harness", () => {
     expect(controller.getState()).toEqual({ phase: "idle" });
 
     await releaseAudioSession(takeover);
+  });
+
+  it("does not deadlock when dictation takes over a live session with a queued restart", async () => {
+    vi.clearAllMocks();
+    const { bridge } = createFakeNativeBridge();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+
+    await controller.start();
+    expect(controller.getState()).toEqual({ phase: "live" });
+
+    const order: Array<string> = [];
+    const nativeStopGate = Promise.withResolvers<void>();
+    vi.mocked(bridge.stop).mockImplementationOnce(async () => {
+      order.push("native:stop:start");
+      await nativeStopGate.promise;
+      order.push("native:stop:done");
+    });
+    expoAudio.setAudioModeAsync.mockImplementationOnce(async () => {
+      order.push("dictation:setAudioMode");
+    });
+
+    // Queue a restart, then immediately preempt with dictation before the restart microtask runs.
+    const restart = controller.start();
+    const dictation = acquireAudioSession("recording");
+    const activateDictation = activateAudioSession(dictation);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(["native:stop:start"]);
+    expect(expoAudio.setAudioModeAsync).not.toHaveBeenCalled();
+
+    nativeStopGate.resolve();
+    expect(await activateDictation).toBe(true);
+    await expect(restart).rejects.toThrow("preempted");
+    expect(order).toEqual(["native:stop:start", "native:stop:done", "dictation:setAudioMode"]);
+    expect(bridge.stop).toHaveBeenCalledTimes(1);
+    expect(controller.getState()).toEqual({ phase: "idle" });
+    expect(isAudioSessionOwner(dictation)).toBe(true);
+
+    await releaseAudioSession(dictation);
+  });
+
+  it("does not deadlock when dictation takes over during a pending native start with a queued restart", async () => {
+    vi.clearAllMocks();
+    const { bridge } = createFakeNativeBridge();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+
+    const order: Array<string> = [];
+    const startGate = Promise.withResolvers<HubVoiceRouteInfo>();
+    const startInvoked = Promise.withResolvers<void>();
+    vi.mocked(bridge.start).mockImplementationOnce(() => {
+      order.push("native:start:invoked");
+      startInvoked.resolve();
+      return startGate.promise;
+    });
+    vi.mocked(bridge.stop).mockImplementationOnce(async () => {
+      order.push("native:stop");
+    });
+    expoAudio.setAudioModeAsync.mockImplementationOnce(async () => {
+      order.push("dictation:setAudioMode");
+    });
+
+    const firstStart = controller.start();
+    await startInvoked.promise;
+
+    const queuedRestart = controller.start();
+    const dictation = acquireAudioSession("recording");
+    const activateDictation = activateAudioSession(dictation);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(["native:start:invoked"]);
+    expect(expoAudio.setAudioModeAsync).not.toHaveBeenCalled();
+
+    startGate.resolve(AIRPODS_ROUTE);
+
+    await expect(firstStart).rejects.toThrow("stopped during startup");
+    await expect(queuedRestart).rejects.toThrow("preempted");
+    expect(await activateDictation).toBe(true);
+    expect(order).toEqual(["native:start:invoked", "native:stop", "dictation:setAudioMode"]);
+    expect(bridge.start).toHaveBeenCalledTimes(1);
+    expect(bridge.stop).toHaveBeenCalledTimes(1);
+    expect(controller.getState()).toEqual({ phase: "idle" });
+    expect(isAudioSessionOwner(dictation)).toBe(true);
+
+    await releaseAudioSession(dictation);
+  });
+
+  it("makes idle controller stop() a no-op so A.start -> B.start -> A.stop never stops B", async () => {
+    vi.clearAllMocks();
+    const { bridge } = createFakeNativeBridge();
+    const controllerA = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+    const controllerB = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+
+    // Stopping a never-started controller never calls native stop.
+    await controllerA.stop();
+    expect(bridge.stop).not.toHaveBeenCalled();
+
+    await controllerA.start();
+    expect(controllerA.getState()).toEqual({ phase: "live" });
+    expect(bridge.start).toHaveBeenCalledTimes(1);
+    expect(bridge.stop).toHaveBeenCalledTimes(0);
+
+    await controllerB.start();
+    expect(controllerA.getState()).toEqual({ phase: "idle" });
+    expect(controllerB.getState()).toEqual({ phase: "live" });
+    expect(bridge.start).toHaveBeenCalledTimes(2);
+    expect(bridge.stop).toHaveBeenCalledTimes(1);
+
+    // Stale controller A calling stop() must NOT stop controller B's native engine.
+    await controllerA.stop();
+    expect(bridge.stop).toHaveBeenCalledTimes(1);
+    expect(controllerB.getState()).toEqual({ phase: "live" });
+    expect(getAudioSessionOwnerKind()).toBe("duplex");
+
+    await controllerB.stop();
+    expect(bridge.stop).toHaveBeenCalledTimes(2);
+    expect(controllerB.getState()).toEqual({ phase: "idle" });
+    expect(getAudioSessionOwnerKind()).toBeNull();
+  });
+
+  it("tears down and releases duplex ownership on terminal capture errors while ignoring non-terminal playout errors", async () => {
+    vi.clearAllMocks();
+    const { bridge, emit } = createFakeNativeBridge();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+
+    await controller.start();
+    expect(controller.getState()).toEqual({ phase: "live" });
+    expect(getAudioSessionOwnerKind()).toBe("duplex");
+
+    // Non-terminal playout drain timeout leaves the duplex capture session live.
+    emit("error", { code: "PLAYOUT_DRAIN_TIMEOUT", message: "drain timed out" });
+    await Promise.resolve();
+    expect(controller.getState()).toEqual({ phase: "live" });
+    expect(getAudioSessionOwnerKind()).toBe("duplex");
+    expect(bridge.stop).not.toHaveBeenCalled();
+
+    // Terminal capture read error tears down the session and releases duplex ownership.
+    emit("error", { code: "CAPTURE_READ_ERROR", message: "AudioRecord.read: -3" });
+    await vi.waitFor(() => {
+      expect(controller.getState()).toEqual({ phase: "idle" });
+      expect(getAudioSessionOwnerKind()).toBeNull();
+    });
+    expect(bridge.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a suspension event emitted during native start instead of overwriting with live", async () => {
+    vi.clearAllMocks();
+    const { bridge, emit } = createFakeNativeBridge();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+
+    const startGate = Promise.withResolvers<HubVoiceRouteInfo>();
+    const startInvoked = Promise.withResolvers<void>();
+    vi.mocked(bridge.start).mockImplementationOnce(() => {
+      startInvoked.resolve();
+      return startGate.promise;
+    });
+
+    const startPromise = controller.start();
+    await startInvoked.promise;
+
+    emit("suspended", { reason: "route", detail: "headsetRemoved" });
+    startGate.resolve(AIRPODS_ROUTE);
+
+    await expect(startPromise).resolves.toEqual(AIRPODS_ROUTE);
+    expect(controller.getState()).toEqual({ phase: "suspended", reason: "route" });
+    expect(
+      await controller.enqueuePlayout({
+        generation: 1,
+        seq: 1,
+        format: "pcm16",
+        data: new Uint8Array(640),
+      }),
+    ).toBe(false);
+
+    await controller.stop();
+    expect(controller.getState()).toEqual({ phase: "idle" });
+    expect(getAudioSessionOwnerKind()).toBeNull();
+  });
+
+  it("resets loopback harness counters and latency samples on restart", async () => {
+    const { bridge, emit } = createFakeNativeBridge();
+    const { arbiter } = createFakeArbiter();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      audioSession: arbiter,
+      getAppState: () => "active",
+    });
+    const harness = createDuplexLoopbackHarness(controller, { echoCapturedFramesToPlayout: true });
+
+    await harness.start();
+    await harness.injectTestPlayoutTone(20);
+    emit("bargeIn", { kind: "restored", generation: 1, cutoffLatencyMs: 30 });
+    emit("bargeIn", { kind: "confirmed", generation: 1, cutoffLatencyMs: 90 });
+    emit("captureFrame", {
+      utteranceId: "utt-1",
+      seq: 1,
+      pcm16: new Uint8Array(640),
+      durationMs: 20,
+      rmsDbfs: -20,
+      isPreRoll: false,
+    });
+    emit("suspended", { reason: "interruption", detail: "began" });
+    const firstReport = await harness.stop();
+    expect(firstReport.meetsBargeInTarget).toBe(true);
+    expect(firstReport.confirmedBargeIns).toBe(1);
+    expect(firstReport.capturedBatches).toBe(1);
+
+    // Second run with zero trials must start completely clean and never inherit meetsBargeInTarget.
+    await harness.start();
+    const secondReport = await harness.stop();
+    expect(secondReport.capturedBatches).toBe(0);
+    expect(secondReport.capturedBytes).toBe(0);
+    expect(secondReport.playoutEnqueued).toBe(0);
+    expect(secondReport.confirmedBargeIns).toBe(0);
+    expect(secondReport.falseTriggerRestores).toBe(0);
+    expect(secondReport.bargeInCutoffLatenciesMs).toEqual([]);
+    expect(secondReport.bargeInCutoffP50Ms).toBeNull();
+    expect(secondReport.bargeInCutoffP95Ms).toBeNull();
+    expect(secondReport.meetsBargeInTarget).toBe(false);
+    expect(secondReport.suspendedEvents).toEqual([]);
+    expect(secondReport.routeTransitions).toEqual([AIRPODS_ROUTE]);
+    expect(secondReport.leakedFramesWhileMuted).toBe(0);
   });
 });

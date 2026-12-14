@@ -100,6 +100,17 @@ export function createDuplexLoopbackHarness(
     async start(config?: HubVoiceConfig) {
       clearSubs();
       muted = false;
+      generation = 0;
+      seq = 0;
+      capturedBatches = 0;
+      capturedBytes = 0;
+      playoutEnqueued = 0;
+      confirmedBargeIns = 0;
+      falseTriggerRestores = 0;
+      leakedFramesWhileMuted = 0;
+      bargeInLatencies.length = 0;
+      suspendedEvents.length = 0;
+      routeTransitions.length = 0;
       subs.push(
         controller.addListener("captureFrame", (event) => {
           if (muted) {
@@ -132,9 +143,14 @@ export function createDuplexLoopbackHarness(
         controller.addListener("routeChange", (route) => routeTransitions.push(route)),
         controller.addListener("suspended", (event) => suspendedEvents.push(event)),
       );
-      const route = await controller.start(config);
-      routeTransitions.push(route);
-      return route;
+      try {
+        const route = await controller.start(config);
+        routeTransitions.push(route);
+        return route;
+      } catch (error) {
+        clearSubs();
+        throw error;
+      }
     },
     async setMuted(nextMuted: boolean) {
       muted = nextMuted;

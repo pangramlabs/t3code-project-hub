@@ -410,7 +410,7 @@ private final class HubVoiceCore: @unchecked Sendable {
   private var utteranceCounter = 0
   private var frameSeq = 0
 
-  func setEmitter(_ emitter: EventEmitter) {
+  func setEmitter(_ emitter: EventEmitter?) {
     queue.sync { self.emitter = emitter }
   }
 
@@ -887,10 +887,13 @@ public final class T3HubVoiceModule: Module {
 
   public func definition() -> ModuleDefinition {
     let core = self.core
-    core.setEmitter(EventEmitter(self))
 
     Name("T3HubVoice")
     Events("captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
+
+    OnCreate {
+      core.setEmitter(EventEmitter(self))
+    }
 
     Function("getCapabilities") { () -> [String: Any] in
       [
@@ -923,6 +926,9 @@ public final class T3HubVoiceModule: Module {
     }
     AsyncFunction("cancelPlayout") { (gen: Int) -> Int in core.cancelPlayout(gen) }
     AsyncFunction("getRouteInfo") { () -> [String: Any] in core.currentRouteInfo().toDictionary() }
-    OnDestroy { core.stopSession() }
+    OnDestroy {
+      core.setEmitter(nil)
+      core.stopSession()
+    }
   }
 }
