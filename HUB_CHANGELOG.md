@@ -12,6 +12,20 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261214.43 — 2026-12-14
+
+Semantic PR Stacks across All Hubs on Web, Desktop, Mobile, and iPhone Duo; hands-free Coordinator Voice calls on Web and Desktop (Program B1-B3); HTML element click-to-comment in shared artifact links; and TestFlight release-notes sanitization.
+
+### New
+
+- **Semantic PR Stacks on All Hubs (Server, Web, Desktop, Mobile & iPhone Duo)**: Visualize open Graphite and GitHub PR stacks across every Hub directly inside **All Hubs**, organized into cached semantic groups with stacked front cards showing peeking stack depth layers, **Mine / All** and **Stacks only** filters, one-click **Recategorize**, and a slide-over / native sheet Stack Inspector in top-to-bottom order (`Tip` down to `Base · merges first`) with direct Graphite, GitHub, and Hub links.
+- **Coordinator Voice Call on Web & Desktop (Program B1-B3)**: Start a hands-free read-only status call with a Project Hub Coordinator from the Hub header (**Talk**) or Command Palette (`Cmd/Ctrl+K`), powered by a provider-agnostic streaming speech cascade (local `SpeechService` or configured `CloudSpeech`), explicit live destination and consent disclosure, echo-cancelled AudioWorklet capture with instant barge-in interruption, **Mute / Interrupt / Repeat / End** controls, a persistent compact call dock while navigating, and bounded in-memory captions.
+- **HTML element click-to-comment in Shared Artifact links (Web & Relay)**: Reviewers opening a shared HTML artifact link (`app.b3hub.dev/s/...`) can now toggle **Comment on element**, click any component in the page, and post element-anchored comments with numbered pins that sync straight back to the Hub.
+
+### Fixed
+
+- **TestFlight external release notes sanitization**: Normalized and stripped Unicode symbols rejected by App Store Connect before TestFlight distribution so external beta submissions succeed cleanly on every release.
+
 ## v0.1.15-nightly.20261212.42 — 2026-12-12
 
 Clickable inline answers on truncated All Hubs questions, manage included repositories right inside Project Hub Settings, clean plain-text previews and Duo visual polish, zero layout shift across All Hubs navigation and discovery, restored Web Threads tab bar, and a native iOS Hub Home crash fix.
