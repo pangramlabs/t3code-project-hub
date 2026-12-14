@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect FileSystem has no lstat for symlink detection.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem has no lstat for symlink detection.
 import * as NodeFS from "node:fs";
 
 import {
@@ -1707,6 +1707,9 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       digester.digest(Digest.sha256, bytes).pipe(Effect.map(Hex.encode));
 
     const bundle = yield* decodeBundleUnknown(rawBundle).pipe(
+      Effect.tapError((cause) =>
+        Effect.logDebug("ProjectHub transfer bundle decode failed", { cause }),
+      ),
       Effect.mapError(
         () =>
           new ProjectHubValidationError({
@@ -2440,6 +2443,9 @@ export const validateProjectHubBundleFile = Effect.fn(
       ),
     );
   const parsed = yield* decodeUnknownJsonString(rawText).pipe(
+    Effect.tapError((cause) =>
+      Effect.logDebug("ProjectHub transfer bundle JSON decode failed", { cause }),
+    ),
     Effect.mapError(
       () =>
         new ProjectHubValidationError({

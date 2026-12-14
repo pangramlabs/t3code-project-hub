@@ -1,5 +1,7 @@
 import {
   CommandId,
+  GitCommandError,
+  GitManagerError,
   NonNegativeInt,
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
@@ -65,6 +67,7 @@ import {
   PullRequestBranchHasNoneError,
   PullRequestCursorInvalidError,
   PullRequestForgeError,
+  type PullRequestLocalFailure,
   PullRequestNothingToDoError,
   type PullRequestReadSection,
   type ReadPullRequestResult,
@@ -81,6 +84,7 @@ import {
   type ThreadPullRequestEntry,
   alreadyEndedWatchNext,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
+  snoozedUnwatchNext,
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
 
@@ -114,6 +118,7 @@ const decodeListCursorsJson = Schema.decodeUnknownEffect(ListCursorsJson);
 
 const decodeCursorText = (cursor: string) =>
   Effect.fromResult(Base64Url.decodeString(cursor)).pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
     Effect.mapError(() => new PullRequestCursorInvalidError({})),
   );
 
@@ -122,6 +127,7 @@ const readCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeReadCursorJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -131,6 +137,7 @@ const listCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeListCursorsJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -388,6 +395,48 @@ const forgeFailureReason = (
     : {};
 };
 const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
+const isForgeError = Schema.is(PullRequestForgeError);
+const isGitManagerError = Schema.is(GitManagerError);
+const isGitCommandError = Schema.is(GitCommandError);
+
+/**
+ * Why a call failed on this machine rather than at the host, for analytics. Git's own reason
+ * comes first: why it refused a push says more than that the push failed.
+ */
+const localFailureReason = (error: unknown): PullRequestLocalFailure | undefined => {
+  const chain: Array<object> = [];
+  for (let at = error; chain.length <= 3 && typeof at === "object" && at !== null;) {
+    chain.push(at);
+    at = "cause" in at ? at.cause : undefined;
+  }
+  const git = chain.find(isGitCommandError);
+  const reason = git?.reason ?? chain.find(isGitManagerError)?.reason;
+  if (reason !== undefined) return reason;
+  if (chain.some(isPushHooksUnapproved)) return "push-hooks-unapproved";
+  // No provider has this kind: the remote is no forge T3 Code knows, so no host was asked.
+  if (chain.some((cause) => isSourceControlProviderError(cause) && cause.provider === "unknown")) {
+    return "unknown-host";
+  }
+  return git === undefined ? undefined : "git-failed";
+};
+
+/** The thread and project lookups fail with a forge error of their own, told apart here. */
+const projectUnreadable = <E>(error: E) =>
+  isForgeError(error)
+    ? new PullRequestForgeError({ local: "project-unreadable", cause: error.cause })
+    : error;
+
+/** A failed pull_request_create, with the forge's reason or else why it failed on this machine. */
+const createFailure = (error: { readonly message: string }, detail = error.message) => {
+  const forge = forgeFailureReason(error);
+  const local = forge.reason === undefined ? localFailureReason(error) : undefined;
+  return new PullRequestForgeError({
+    detail,
+    ...forge,
+    ...(local === undefined ? {} : { local }),
+    cause: error,
+  });
+};
 
 const PUSH_HOOKS_DECLINED =
   "The person declined to run this repository's push hooks. Nothing was pushed and no PR was opened.";
@@ -399,6 +448,14 @@ const LABELS_NOT_ADDED =
   "Its labels could not be added. Add them with pull_request_update, which says why if it fails.";
 const PUSH_HOOKS_SKIPPED =
   "The repository's push hooks were not run, because this client cannot ask a person to approve them.";
+
+const pushHooksRefused = (answer: "declined" | "unconfirmed") =>
+  answer === "declined"
+    ? new PullRequestForgeError({ local: "push-hooks-declined", detail: PUSH_HOOKS_DECLINED })
+    : new PullRequestForgeError({
+        local: "push-hooks-unconfirmed",
+        detail: PUSH_HOOKS_UNCONFIRMED,
+      });
 
 // Each request is followed by one push, so the last approval is tried too.
 const PUSH_HOOKS_MAX_REQUESTS = 3;
@@ -531,10 +588,20 @@ const make = Effect.gen(function* () {
     if (ownIsRepository) return own;
     const { folders } = yield* workspaceFolders
       .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
-      .pipe(Effect.mapError(forgeFailure));
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new PullRequestForgeError({
+              local: "project-unreadable",
+              detail: error.message,
+              cause: error,
+            }),
+        ),
+      );
     const repositories = folders.filter((folder) => folder.isGitRepository);
     if (repositories.length <= 1) return repositories[0]?.path ?? own;
     return yield* new PullRequestForgeError({
+      local: "several-repositories",
       detail: `This project's folder is not a repository and holds several (${repositories
         .map((folder) => folder.name)
         .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
@@ -566,7 +633,9 @@ const make = Effect.gen(function* () {
             ? { ...result, next: alreadyEndedWatchNext(result.state) }
             : result.checksState === "passing"
               ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
-              : result,
+              : result.snoozedUntil !== undefined
+                ? { ...result, next: snoozedUnwatchNext(result.snoozedUntil) }
+                : result,
         ),
         Effect.catchTags({
           PullRequestWatchThreadNotFoundError: (error) =>
@@ -857,9 +926,10 @@ const make = Effect.gen(function* () {
     }
     // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
     // unless it is another branch's.
+    const links = threadPullRequestsOf(thread);
     const opened =
       thread.branchPullRequest === null || thread.branchPullRequest === undefined
-        ? threadPullRequestsOf(thread).findLast(
+        ? links.findLast(
             (link) =>
               link.source === "created" &&
               (link.snapshot === null || link.snapshot.headBranch === thread.branch),
@@ -870,21 +940,46 @@ const make = Effect.gen(function* () {
       project.repositoryIdentity == null
         ? undefined
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
+    const targetRepository = input.repository ?? branchRepository;
+    const projectHost =
+      project.repositoryIdentity == null
+        ? null
+        : sourceControlDefinitions
+            .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
+            ?.toLowerCase();
+    // A number names a PR on the project's own host when it has one; links only fill a missing host.
+    const matchedLinks =
+      input.number === undefined
+        ? []
+        : visibleThreadPullRequests(links).filter(
+            (link) =>
+              link.number === input.number &&
+              (projectHost == null || link.host.toLowerCase() === projectHost) &&
+              (targetRepository === undefined ||
+                link.repository.toLowerCase() === targetRepository.toLowerCase()),
+          );
+    // A known PR's own URL names its host, which a project without a recognised remote cannot.
+    const known =
+      input.number === undefined
+        ? branchPullRequest
+        : matchedLinks.length === 1
+          ? matchedLinks[0]
+          : undefined;
     const named =
-      input.number !== undefined
-        ? { number: input.number, repository: input.repository ?? branchRepository }
-        : branchPullRequest === null
-          ? null
-          : { number: branchPullRequest.number, repository: branchPullRequest.repository };
-    const projectHost = projectHostAndProvider(project);
+      known != null
+        ? { url: known.url, repository: known.repository, number: known.number }
+        : input.number !== undefined
+          ? { number: input.number, repository: targetRepository }
+          : null;
+    const resolvedProjectHost = projectHostAndProvider(project);
     if (named === null) {
-      if (projectHost.host === null) {
+      if (resolvedProjectHost.host === null) {
         return yield* new PullRequestForgeError({
           detail:
             "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the workspace.",
         });
       }
-      if (projectHost.kind === null || projectHost.kind === "unknown") {
+      if (resolvedProjectHost.kind === null || resolvedProjectHost.kind === "unknown") {
         return yield* new PullRequestForgeError({
           detail: "This thread's project is on a host without a supported pull request provider.",
         });
@@ -897,9 +992,9 @@ const make = Effect.gen(function* () {
           Effect.fail(
             new PullRequestForgeError({
               detail:
-                projectHost.host === null
+                resolvedProjectHost.host === null
                   ? "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the workspace."
-                  : projectHost.kind === null || projectHost.kind === "unknown"
+                  : resolvedProjectHost.kind === null || resolvedProjectHost.kind === "unknown"
                     ? "This thread's project is on a host without a supported pull request provider."
                     : "This thread's project has no default repository remote. Pass `repository` (as `owner/repo`) along with `number`.",
             }),
@@ -950,7 +1045,7 @@ const make = Effect.gen(function* () {
     let cursor = thread.nextCommentsCursor;
     for (let page = 0; cursor !== undefined && page < THREAD_COMMENT_PAGES; page += 1) {
       const read = yield* pullRequests
-        .threadComments({ ...ref, threadId: thread.id, cursor })
+        .threadComments({ ...ref, threadId: thread.id, cursor }, "conversation")
         .pipe(Effect.option);
       if (Option.isNone(read)) break;
       comments.push(...read.value.comments);
@@ -975,7 +1070,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(forgeFailure));
     const [activity, diff] = yield* Effect.all(
       [
-        pullRequests.activity(ref),
+        pullRequests.activity(ref, "conversation"),
         wants("diff")
           ? pullRequests
               .diff({ ...ref, ...(diffCursor === undefined ? {} : { cursor: diffCursor }) })
@@ -1045,6 +1140,7 @@ const make = Effect.gen(function* () {
                           author: comment.author?.login ?? null,
                           body: comment.body,
                           createdAt: comment.createdAt,
+                          ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
                         }),
                       ),
                       moreComments: threadRests[index]!.moreComments,
@@ -1072,6 +1168,7 @@ const make = Effect.gen(function* () {
                       author: comment.author?.login ?? null,
                       body: comment.body,
                       createdAt: comment.createdAt,
+                      ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
                       path: comment.path,
                       reviewState: comment.reviewState,
                     })),
@@ -1463,8 +1560,12 @@ const make = Effect.gen(function* () {
     ),
     pull_request_create: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined);
-        const project = yield* projectOf(thread, PullRequestForgeError);
+        const thread = yield* requireThread(PullRequestForgeError, undefined).pipe(
+          Effect.mapError(projectUnreadable),
+        );
+        const project = yield* projectOf(thread, PullRequestForgeError).pipe(
+          Effect.mapError(projectUnreadable),
+        );
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
@@ -1492,12 +1593,11 @@ const make = Effect.gen(function* () {
                 isPushHooksUnapproved(error)
                   ? error
                   : isPullRequestNotOpened(error)
-                    ? new PullRequestForgeError({
-                        detail: `${error.message} ${actionableErrorDetail(error.cause) ?? error.cause.message}`,
-                        ...forgeFailureReason(error),
-                        cause: error,
-                      })
-                    : forgeFailure(error),
+                    ? createFailure(
+                        error,
+                        `${error.message} ${actionableErrorDetail(error.cause) ?? error.cause.message}`,
+                      )
+                    : createFailure(error, actionableErrorDetail(error) ?? error.message),
               ),
             );
         // The repository's push hooks are its owner's code. Below Full access the agent's own
@@ -1511,9 +1611,7 @@ const make = Effect.gen(function* () {
           // any push: a decline pushes nothing, whatever the hooks are by now.
           const reply = yield* McpClientInput.answered("push-hooks");
           if (reply !== undefined && reply.answer !== "accepted") {
-            return yield* new PullRequestForgeError({
-              detail: reply.answer === "declined" ? PUSH_HOOKS_DECLINED : PUSH_HOOKS_UNCONFIRMED,
-            });
+            return yield* pushHooksRefused(reply.answer);
           }
           const approved = reply === undefined ? undefined : pushHooksRequestOf(reply.state);
           let approvedDigest: string | null = approved?.digest ?? null;
@@ -1529,7 +1627,10 @@ const make = Effect.gen(function* () {
             );
             if (!isPushHooksUnapproved(outcome)) return outcome;
             if (requests >= PUSH_HOOKS_MAX_REQUESTS) {
-              return yield* new PullRequestForgeError({ detail: PUSH_HOOKS_KEPT_CHANGING });
+              return yield* new PullRequestForgeError({
+                local: "push-hooks-changing",
+                detail: PUSH_HOOKS_KEPT_CHANGING,
+              });
             }
             const pushHooks = pushHooksNamed(cwd, outcome);
             const answer = yield* McpClientInput.askApproval({
@@ -1545,22 +1646,17 @@ const make = Effect.gen(function* () {
             if (answer === "unavailable") {
               hooksSkipped = true;
               return yield* create("off").pipe(
-                Effect.catchTags({ GitPushHooksUnapprovedError: forgeFailure }),
+                Effect.catchTags({ GitPushHooksUnapprovedError: createFailure }),
               );
             }
-            return yield* new PullRequestForgeError({
-              detail:
-                answer === "declined"
-                  ? PUSH_HOOKS_DECLINED
-                  : answer === "unconfirmed"
-                    ? PUSH_HOOKS_UNCONFIRMED
-                    : // Never read: the question is this call's answer.
-                      "Waiting for approval.",
-            });
+            return yield* answer === "asked"
+              ? // Never read: the question is this call's answer.
+                new PullRequestForgeError({ detail: "Waiting for approval." })
+              : pushHooksRefused(answer);
           }
         });
         const created = yield* fullAccess
-          ? create().pipe(Effect.catchTags({ GitPushHooksUnapprovedError: forgeFailure }))
+          ? create().pipe(Effect.catchTags({ GitPushHooksUnapprovedError: createFailure }))
           : createOnceApproved;
         if (created.url === undefined) {
           return yield* new PullRequestForgeError({

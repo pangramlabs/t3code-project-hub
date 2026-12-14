@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Static site build script for b3hub.dev/changelog.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Static site build script for b3hub.dev/changelog.
 //
 // Generates infra/hub-web/landing/changelog/index.html from repo-root HUB_CHANGELOG.md.
 //

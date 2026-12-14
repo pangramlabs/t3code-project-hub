@@ -4389,11 +4389,9 @@ const make = Effect.gen(function* () {
         if (parsed !== null) diagnosticsByRunId.set(auditRow.source_id, parsed);
       }
     }
-    const runs: Array<ProjectDreamRun> = [];
-    for (const row of rows) {
-      runs.push(yield* decodeDreamRunRow(row, diagnosticsByRunId.get(row.id) ?? null));
-    }
-    return runs;
+    return yield* Effect.forEach(rows, (row) =>
+      decodeDreamRunRow(row, diagnosticsByRunId.get(row.id) ?? null),
+    );
   });
 
   const revertDreamRun: ProjectDreamService["Service"]["revertDreamRun"] = Effect.fn(

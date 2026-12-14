@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - Bounded trailing refreshes for visible environments outside Effect.
+// oxlint-disable effecttsgo/global-timers -- Bounded trailing refreshes for visible environments outside Effect.
 import {
   type EnvironmentId,
   EnvironmentAuthorizationError,

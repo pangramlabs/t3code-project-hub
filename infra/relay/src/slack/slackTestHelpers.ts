@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- generateKeyPairSync has no Effect equivalent.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- generateKeyPairSync has no Effect equivalent.
 import * as NodeCrypto from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";

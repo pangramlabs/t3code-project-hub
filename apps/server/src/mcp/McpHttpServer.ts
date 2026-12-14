@@ -23,6 +23,7 @@ import {
   AuthSessionId,
   DeviceToolError,
   EnvironmentId,
+  managedCapabilityDenial,
   OrchestratorMcpFailure,
   PreviewAutomationError,
   ProjectId,
@@ -490,15 +491,6 @@ const withLinkLabel = (
     : { ...invocation, client: { ...invocation.client, label } };
 };
 
-// The Linked environments beta is off here: links wait until it is on again.
-const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
-  {
-    error: "linked_environments_off",
-    message: "Linked environments is off on this machine. Turn it on in its Settings → Labs.",
-  },
-  { status: 403, headers: { "cache-control": "no-store" } },
-);
-
 // Unanswered by then, the request goes on with forge tools listed, as when the lookup fails.
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 
@@ -508,15 +500,19 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const feedbackHasDestination = yield* AnalyticsService.telemetryDestinationConfigured;
+  const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
+  // A managed policy turns links off here: they wait until it no longer does.
+  const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
+    { error: "linked_environments_off", message: linksDisabled },
+    { status: 403, headers: { "cache-control": "no-store" } },
+  );
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
-      linkedEnvironments: settings.linkedEnvironmentsEnabled,
       agentFeedback: feedbackHasDestination ? settings.agentFeedback.mode : ("off" as const),
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
     })),
     Effect.orElseSucceed(() => ({
-      linkedEnvironments: false,
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
@@ -650,11 +646,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (withPeer === undefined) return invalidPeerDelivery;
     const asked = withModeLimit(withPeer, request);
     if (asked === undefined) return invalidModeLimit;
-    const { linkedEnvironments, agentFeedback, workflows, threadGroups } = yield* settingsFlags;
-    if (asked.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const federated = withFederationSource(asked, request);
     if (federated === undefined) return invalidFederationSource;
     const limited = McpInvocationContext.withRuntimeModeCeiling(federated, runtimeModeCeiling);
+    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
+    if (limited.client?.linked === true && linksDisabled !== undefined) {
+      return linkedEnvironmentsOff;
+    }
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     // A hung forge CLI must not hold the request past the client's connect timeout, and an
     // abandoned wait must not interrupt the lookup, or every retry starts it over.
@@ -671,6 +669,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined
         ? undefined
         : yield* readThreadProjectHub(limited.thread.threadId);
+    const linkedEnvironments = linksDisabled === undefined;
     const projectHubEnabled =
       limited.thread === undefined
         ? Option.isSome(projectHub)
@@ -690,7 +689,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
-      linkedEnvironments,
+      linkedEnvironments: linksDisabled === undefined,
       agentFeedback,
       workflows,
       threadGroups,

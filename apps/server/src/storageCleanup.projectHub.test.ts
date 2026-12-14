@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
@@ -449,6 +450,7 @@ const runCleanupTest = <A, E>(
   effect: Effect.Effect<
     A,
     E,
+    | ChildProcessSpawner.ChildProcessSpawner
     | FileSystem.FileSystem
     | Digest.Digest
     | ServerConfig.ServerConfig

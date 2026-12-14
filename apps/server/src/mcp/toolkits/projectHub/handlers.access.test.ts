@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- mkfifo and O_NONBLOCK assertions test POSIX nonblocking open behavior.
+// oxlint-disable effecttsgo/node-builtin-import -- mkfifo and O_NONBLOCK assertions test POSIX nonblocking open behavior.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import type * as NodeFSP from "node:fs/promises";

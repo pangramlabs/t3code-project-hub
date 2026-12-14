@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Drives the real shell script against stubbed host commands.
+// oxlint-disable effecttsgo/node-builtin-import -- Drives the real shell script against stubbed host commands.
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

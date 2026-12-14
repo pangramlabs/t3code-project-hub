@@ -762,6 +762,7 @@ const make = Effect.gen(function* () {
           response.status >= 200 && response.status < 300
             ? response.json.pipe(
                 Effect.mapError(
+                  // oxlint-disable-next-line t3code/require-error-cause -- strips raw HTTP body parse error so OAuth secrets never leak
                   () => new SlackOAuthUpstreamError({ reason: "invalid_oauth_json" }),
                 ),
               )
@@ -777,6 +778,7 @@ const make = Effect.gen(function* () {
       );
 
       const parsed = yield* decodeSlackOAuthAccessResponse(tokenJson).pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- strips raw schema error so OAuth token payload never leaks
         Effect.mapError(() => new SlackOAuthUpstreamError({ reason: "invalid_oauth_response" })),
       );
       if (!parsed.ok) {

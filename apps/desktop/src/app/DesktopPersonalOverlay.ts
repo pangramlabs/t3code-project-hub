@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Packaged personal overlay metadata is read once pre-ready before Effect FileSystem services exist.
+// oxlint-disable effecttsgo/node-builtin-import -- Packaged personal overlay metadata is read once pre-ready before Effect FileSystem services exist.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

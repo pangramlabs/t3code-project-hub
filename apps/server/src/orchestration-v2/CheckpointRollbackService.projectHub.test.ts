@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import {
@@ -33,7 +34,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
-import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 
 it.effect.each([
   { name: "refuses an inherited conversation", startedHere: false },
@@ -57,7 +58,7 @@ it.effect.each([
         ThreadCommandExecutor.layer,
         Layer.mock(CheckpointService.CheckpointServiceV2)({ restore }),
         Layer.mock(EventSink.EventSinkV2)({}),
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({ getThread, getCheckpointRollbackContext }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ open }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
@@ -216,10 +217,11 @@ it.effect.each([
                 return [];
               }),
           }),
-          IdAllocator.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
+            getCheckpointScopeCwds: () => Effect.succeed(new Map()),
             getShellSnapshot: () =>
               Effect.succeed({
                 schemaVersion: 1,
@@ -450,10 +452,11 @@ it.effect.each([
                 ),
             }),
             Layer.mock(EventSink.EventSinkV2)({ write: () => Effect.succeed([]) }),
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
+              getCheckpointScopeCwds: () => Effect.succeed(new Map()),
               getShellSnapshot: () =>
                 Effect.succeed({
                   schemaVersion: 1,

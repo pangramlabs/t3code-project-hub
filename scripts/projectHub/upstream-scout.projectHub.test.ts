@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Builds tiny throwaway git repos to test merge-tree dry-run and delta classifiers.
+// oxlint-disable effecttsgo/node-builtin-import -- Builds tiny throwaway git repos to test merge-tree dry-run and delta classifiers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

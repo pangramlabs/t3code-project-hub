@@ -579,7 +579,7 @@ it.effect(
           McpHttpServer.layerMcpTransport(projectHubToolkitLayer).pipe(
             Layer.provide(McpOAuth.layerMcpClientAuthenticator),
             Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
-            Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+            Layer.provide(ServerSettings.layerTest()),
           ),
           { disableListenLog: true, disableLogger: true },
         ).pipe(Layer.build);

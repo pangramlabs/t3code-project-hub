@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Deploy-time asset staging helper for b3hub.dev.
+// oxlint-disable effecttsgo/node-builtin-import -- Deploy-time asset staging helper for b3hub.dev.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

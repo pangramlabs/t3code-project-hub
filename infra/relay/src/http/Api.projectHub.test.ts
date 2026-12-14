@@ -13,7 +13,7 @@ import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as Devices from "../agentActivity/Devices.ts";
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
 import { createClerkClient, verifyToken } from "@clerk/backend";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";

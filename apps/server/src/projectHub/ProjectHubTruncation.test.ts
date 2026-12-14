@@ -1042,7 +1042,7 @@ it.effect(
           ),
           Layer.provideMerge(
             Layer.mock(PeerLinks.PeerLinks)({
-              enabled: Effect.succeed(true),
+              disabled: undefined,
               get: (envId) =>
                 Effect.succeed(
                   envId === remoteEnvId

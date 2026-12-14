@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot build tool over a throwaway worktree; synchronous Node APIs keep it small.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A one-shot build tool over a throwaway worktree; synchronous Node APIs keep it small.
 //
 // Rebrands a disposable build worktree from brand/brand.json. Trunk keeps upstream's "T3 Code"
 // source; only the overlaid copy says the fork's name. See the Hub artifact `rebrand-overlay-design`.
@@ -552,7 +552,7 @@ export async function writeContactSheet(brandDir: string, outDir: string): Promi
     if (target.path.startsWith("assets/nightly")) continue;
     const image = await target.render();
     NodeFS.writeFileSync(NodePath.join(outDir, target.path.replaceAll("/", "__")), image);
-    const { width = 0 } = await sharp(image).metadata();
+    const { width } = await sharp(image).metadata();
     cells.push({
       label: `${NodePath.basename(target.path)} (${width}px)`,
       image,
@@ -567,7 +567,7 @@ export async function writeContactSheet(brandDir: string, outDir: string): Promi
   const rows = Math.ceil(cells.length / columns);
   const composites = await Promise.all(
     cells.map(async (entry, index) => {
-      const { width = 0 } = await sharp(entry.image).metadata();
+      const { width } = await sharp(entry.image).metadata();
       const size = entry.pixelated ? Math.min(width * 6, 180) : Math.min(width, 180);
       const input = await sharp(entry.image)
         .resize(size, size, { kernel: entry.pixelated ? "nearest" : "lanczos3" })
@@ -959,7 +959,9 @@ export function verifyOverlay(
   const i18n = run(process.execPath, ["scripts/i18n-check.ts"], root, { allowFailure: true });
   if (i18n.status !== 0) problems.push(`i18n:check failed:\n${i18n.stdout}${i18n.stderr}`);
   if (options.typecheck) {
-    const typecheck = run("vp", ["run", "typecheck"], root, { allowFailure: true });
+    const typecheck = run("vp", ["exec", "effect-tsgo", "vp", "lint"], root, {
+      allowFailure: true,
+    });
     if (typecheck.status !== 0) {
       problems.push(
         `typecheck failed:\n${typecheck.stdout.slice(-8000)}${typecheck.stderr.slice(-4000)}`,

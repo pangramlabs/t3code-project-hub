@@ -4,8 +4,7 @@
  * Hub, then grades what memory holds afterwards. `--dry-run` swaps the model for a scripted
  * worker, so the harness and graders run without an API key.
  */
-// An eval script, not server code: it makes temp dirs and may import a baseline checkout.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- eval script creates temp dirs and may import a baseline checkout
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -24,6 +23,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -99,7 +99,7 @@ const ApiResponse = Schema.Struct({
 const decodeApiResponse = Schema.decodeEffect(Schema.fromJsonString(ApiResponse));
 
 const callModel = Effect.fn("evaluateDreaming.callModel")(function* (body: unknown) {
-  const apiKey = yield* Config.String("ANTHROPIC_API_KEY");
+  const apiKey = yield* Config.Redacted("ANTHROPIC_API_KEY");
   const client = (yield* HttpClient.HttpClient).pipe(
     HttpClient.retryTransient({
       retryOn: "errors-and-responses",
@@ -108,7 +108,10 @@ const callModel = Effect.fn("evaluateDreaming.callModel")(function* (body: unkno
     }),
   );
   const response = yield* HttpClientRequest.post("https://api.anthropic.com/v1/messages").pipe(
-    HttpClientRequest.setHeaders({ "x-api-key": apiKey, "anthropic-version": "2023-06-01" }),
+    HttpClientRequest.setHeaders({
+      "x-api-key": Redacted.value(apiKey),
+      "anthropic-version": "2023-06-01",
+    }),
     HttpClientRequest.bodyJson(body),
     Effect.flatMap(client.execute),
   );

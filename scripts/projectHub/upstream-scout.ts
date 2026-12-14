@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Read-only sync scout CLI; synchronous Node APIs keep it fast and self-contained.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Read-only sync scout CLI; synchronous Node APIs keep it fast and self-contained.
 //
 // Read-only upstream sync scout for B3 Project Hub.
 // Computes exact divergence, runs an in-memory `git merge-tree --write-tree` dry-run,

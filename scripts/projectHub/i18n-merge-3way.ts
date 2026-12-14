@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - One-shot sync CLI; synchronous Node APIs keep it small and runnable directly via `node`.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- One-shot sync CLI; synchronous Node APIs keep it small and runnable directly via `node`.
 //
 // Pure, deterministic 3-way semantic JSON object merger for i18n translation catalogs
 // (`apps/{web,mobile,desktop}/src/i18n/translations/*.json`).

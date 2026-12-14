@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - each test gets its own temporary memory directory.
+// oxlint-disable effecttsgo/node-builtin-import -- each test gets its own temporary memory directory.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

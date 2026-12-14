@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - One trailing invalidation per visible environment outside Effect.
+// oxlint-disable effecttsgo/global-timers -- One trailing invalidation per visible environment outside Effect.
 import {
   type EnvironmentId,
   EnvironmentAuthorizationError,

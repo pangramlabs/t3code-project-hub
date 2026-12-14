@@ -194,6 +194,9 @@ const makeForSecret = Effect.fnUntraced(function* (
         HttpClientRequest.bearerToken(Redacted.value(clerkSecretKey)),
         HttpClientRequest.acceptJson,
         httpClient.execute,
+        Effect.tapError((cause) =>
+          Effect.logDebug("Clerk share identity request failed", { userId, cause }),
+        ),
         Effect.mapError(
           () => new ClerkShareIdentityLookupError({ userId, reason: "request_failed" }),
         ),
@@ -211,11 +214,17 @@ const makeForSecret = Effect.fnUntraced(function* (
         });
       }
       const body = yield* response.json.pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug("Clerk share identity JSON decode failed", { userId, cause }),
+        ),
         Effect.mapError(
           () => new ClerkShareIdentityLookupError({ userId, reason: "invalid_response" }),
         ),
       );
       const user = yield* decodeClerkShareUser(body).pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug("Clerk share identity schema decode failed", { userId, cause }),
+        ),
         Effect.mapError(
           () => new ClerkShareIdentityLookupError({ userId, reason: "invalid_response" }),
         ),

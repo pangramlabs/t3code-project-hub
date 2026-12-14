@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- FileSystem.open lacks O_NONBLOCK to reject FIFOs without blocking.
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem.open lacks O_NONBLOCK to reject FIFOs without blocking.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import {

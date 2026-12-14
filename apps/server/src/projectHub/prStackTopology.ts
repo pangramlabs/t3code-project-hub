@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- pure synchronous SHA-256 fingerprint helper outside Effect.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- pure synchronous SHA-256 fingerprint helper outside Effect.
 import * as NodeCrypto from "node:crypto";
 import type {
   ProjectHubPrStack,

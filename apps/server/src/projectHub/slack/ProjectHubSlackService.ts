@@ -31,6 +31,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Signature from "effect/crypto/Signature";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -528,6 +530,11 @@ const make = Effect.gen(function* () {
   const connectReachabilityOpt = yield* Effect.serviceOption(
     ConnectReachability.ConnectReachability,
   );
+  const httpClientOpt = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const provideRelayHttp = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
+    Option.isSome(httpClientOpt)
+      ? Effect.provideService(effect, HttpClient.HttpClient, httpClientOpt.value)
+      : Effect.provide(effect, FetchHttpClient.layer);
 
   const inboundMutex = Semaphore.makeUnsafe(1);
   const socketControlMutex = Semaphore.makeUnsafe(1);
@@ -872,6 +879,7 @@ const make = Effect.gen(function* () {
       url: relayConfig.relayUrl,
       environmentCredential: relayConfig.environmentCredential,
     }).pipe(
+      provideRelayHttp,
       Effect.flatMap((client) => client.slackServer.getSlackStatus({})),
       Effect.timeout(Duration.millis(RELAY_STATUS_RECONCILE_TIMEOUT_MS)),
       Effect.option,
@@ -885,6 +893,7 @@ const make = Effect.gen(function* () {
       url: relayConfig.relayUrl,
       environmentCredential: relayConfig.environmentCredential,
     }).pipe(
+      provideRelayHttp,
       Effect.flatMap((client) => client.slackServer.disconnectSlackInstallation({})),
       Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
       Effect.ignore,
@@ -925,6 +934,7 @@ const make = Effect.gen(function* () {
       url: relayConfig.relayUrl,
       environmentCredential: relayConfig.environmentCredential,
     }).pipe(
+      provideRelayHttp,
       Effect.flatMap((client) =>
         client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
       ),
@@ -2805,6 +2815,7 @@ const make = Effect.gen(function* () {
           url: relayConfig.relayUrl,
           environmentCredential: relayConfig.environmentCredential,
         }).pipe(
+          provideRelayHttp,
           Effect.flatMap((client) =>
             client.slackServer.startSlackOAuth({
               payload: {
@@ -3692,6 +3703,7 @@ const make = Effect.gen(function* () {
               url: relayConfig.relayUrl,
               environmentCredential: relayConfig.environmentCredential,
             }).pipe(
+              provideRelayHttp,
               Effect.flatMap((client) =>
                 client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
               ),

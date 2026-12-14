@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- loopback HTTP/TCP test doubles for Slack API & Socket Mode
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- loopback HTTP/TCP test doubles for Slack API & Socket Mode
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- loopback HTTP test double for Slack Web API
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- loopback HTTP test double for Slack Web API
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 

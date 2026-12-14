@@ -17,7 +17,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
-import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
+import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const workerStatements = vi.hoisted(
@@ -73,7 +73,7 @@ const layerTest = Layer.mergeAll(
   IdAllocator.layer,
   layerProjectionMaintenanceProvided,
   layerProjectionReplayProvided,
-);
+).pipe(Layer.provide(NodeCrypto.layer));
 
 it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
   it.effect("a copied server claims only the effects its own process enqueued", () =>

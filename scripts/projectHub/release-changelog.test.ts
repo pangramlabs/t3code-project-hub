@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercises the CLI against scratch changelog files in a temp directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the CLI against scratch changelog files in a temp directory.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

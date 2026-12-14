@@ -277,7 +277,7 @@ it.effect(
             ),
         });
         const mockRemoteLinks = Layer.mock(PeerLinks.PeerLinks)({
-          enabled: Effect.succeed(true),
+          disabled: undefined,
           get: (envId) =>
             Effect.succeed(
               envId === remoteEnvId
@@ -1051,9 +1051,11 @@ it.effect(
                   } as unknown as ThreadManagementService.ThreadManagementSendResult;
                 }),
             }),
-            Layer.mock(PeerLinks.PeerLinks)({
-              enabled: Effect.sync(() => linksEnabled),
-              get: (envId) =>
+            Layer.succeed(PeerLinks.PeerLinks, {
+              get disabled() {
+                return linksEnabled ? undefined : "Linked environments are disabled.";
+              },
+              get: (envId: EnvironmentId) =>
                 Effect.succeed(
                   envId === remoteEnvId
                     ? Option.some({
@@ -1068,7 +1070,7 @@ it.effect(
                       })
                     : Option.none(),
                 ),
-            }),
+            } as unknown as PeerLinks.PeerLinks["Service"]),
             Layer.mock(PeerMcpClient.PeerMcpClient)({
               call: (input) =>
                 Effect.sync(() => {
@@ -2586,7 +2588,7 @@ it.effect(
               },
             }),
             Layer.mock(PeerLinks.PeerLinks)({
-              enabled: Effect.succeed(true),
+              disabled: undefined,
               get: (envId) =>
                 Effect.succeed(
                   envId === remoteEnvId
@@ -2751,7 +2753,7 @@ it.effect(
               },
             }),
             Layer.mock(PeerLinks.PeerLinks)({
-              enabled: Effect.succeed(true),
+              disabled: undefined,
               get: (envId) =>
                 Effect.succeed(
                   envId === remoteEnvId
@@ -3175,7 +3177,7 @@ it.effect(
               ),
           }),
           Layer.mock(PeerLinks.PeerLinks)({
-            enabled: Effect.succeed(true),
+            disabled: undefined,
             get: (envId) =>
               Effect.gen(function* () {
                 if (envId === remoteEnvId) {

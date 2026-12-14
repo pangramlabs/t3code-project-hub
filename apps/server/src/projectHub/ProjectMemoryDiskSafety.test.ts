@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - spies on NodeFSP.open/rmdir to verify staged FileHandle close ordering.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- spies on NodeFSP.open/rmdir to verify staged FileHandle close ordering.
 import type * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

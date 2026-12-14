@@ -40,13 +40,14 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-// @effect-diagnostics-next-line nodeBuiltinImport:off
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- uses Node fs/path for temporary test workspaces
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import { vi } from "vite-plus/test";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import { DispatchModeLimit as OrchestrationDispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -4795,6 +4796,7 @@ it.effect(
           }),
         ),
         Layer.provide(receiptsLayer),
+        Layer.provide(Layer.mock(CommandOutputHub.CommandOutputHub)({})),
       );
 
       const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(

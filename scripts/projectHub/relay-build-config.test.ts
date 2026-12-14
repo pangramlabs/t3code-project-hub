@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the CLI against a scratch .env.example, $GITHUB_OUTPUT and $GITHUB_ENV.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the CLI against a scratch .env.example, $GITHUB_OUTPUT and $GITHUB_ENV.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

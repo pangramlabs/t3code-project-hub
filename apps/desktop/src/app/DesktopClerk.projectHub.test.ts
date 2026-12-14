@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off - Hosted handoff test uses a real localhost listener without an OpenAI account.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- Hosted handoff test uses a real localhost listener without an OpenAI account.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -58,7 +58,12 @@ import * as DesktopClerk from "./DesktopClerk.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopPreReadyFileSystem from "./DesktopPreReadyFileSystem.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import { DesktopUserDataInitializationError } from "./DesktopUserData.ts";
+
+const ignoreDialog = {
+  showMessageBox: () => Effect.succeed({ response: 0 }),
+} as unknown as ElectronDialog.ElectronDialog["Service"];
 
 const ignoreWebLinks = DesktopWebLinks.DesktopWebLinks.of({
   receive: () => Effect.void,
@@ -83,9 +88,16 @@ const layerDesktopClerk = (
   personalOverlayUrlScheme: Option.Option<string> = Option.none(),
   personalOverlayExtraUrlSchemes: ReadonlyArray<string> = [],
 ) => {
+  const branding = DesktopEnvironment.resolveDesktopAppBranding({
+    isDevelopment,
+    appVersion: "0.1.15",
+  });
   const environment = DesktopEnvironment.DesktopEnvironment.of({
     stateDir,
     isDevelopment,
+    appVersion: "0.1.15",
+    branding,
+    displayName: branding.displayName,
     appDataDirectory: "/tmp/app-data",
     platform,
     personalOverlayUrlScheme,
@@ -97,10 +109,11 @@ const layerDesktopClerk = (
       Effect.sync(() => {
         events.push(`setPath:${name}:${value}`);
       }),
-    requestSingleInstanceLock: Effect.sync(() => {
-      events.push("requestSingleInstanceLock");
-      return requestSingleInstanceLockMock();
-    }),
+    requestSingleInstanceLock: () =>
+      Effect.sync(() => {
+        events.push("requestSingleInstanceLock");
+        return requestSingleInstanceLockMock();
+      }),
     quit: Effect.sync(() => {
       events.push("quit");
     }),
@@ -354,7 +367,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
         if (entry === "early-second-instance") {
           listeners.get("second-instance")?.({}, ["t3", link]);
         }
-        yield* clerk.configure;
+        yield* clerk.configure();
         if (entry === "open-url") {
           const event = { preventDefault: vi.fn() };
           listeners.get("open-url")!(event, link);
@@ -374,6 +387,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
           {} as ElectronWindow.ElectronWindow["Service"],
         ),
         Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
+        Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
       );
     }),
 );
@@ -396,7 +410,7 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
       "t3code-hub://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Ddef";
     yield* Effect.gen(function* () {
       const clerk = yield* DesktopClerk.DesktopClerk;
-      yield* clerk.configure;
+      yield* clerk.configure();
       const open = (url: string) => {
         const event = { preventDefault: vi.fn() };
         listeners.get("open-url")!(event, url);
@@ -439,6 +453,7 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
           setRendererReady: () => Effect.void,
         }),
       ),
+      Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
     );
   }),
 );
@@ -524,7 +539,7 @@ it.effect.each([
 
       yield* Effect.gen(function* () {
         const clerk = yield* DesktopClerk.DesktopClerk;
-        yield* clerk.configure;
+        yield* clerk.configure();
 
         // A scheme the build did not register is ignored.
         const ignoredEvent = { preventDefault: vi.fn() };
@@ -577,6 +592,7 @@ it.effect.each([
             setRendererReady: () => Effect.void,
           }),
         ),
+        Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
       );
     }),
 );

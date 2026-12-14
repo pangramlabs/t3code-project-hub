@@ -63,6 +63,8 @@ import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -251,6 +253,11 @@ export const layerDefaultRelayTransport = Layer.effect(
   Effect.gen(function* () {
     const serverEnvOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
     const secretStoreOpt = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+    const httpClientOpt = yield* Effect.serviceOption(HttpClient.HttpClient);
+    const provideRelayHttp = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
+      Option.isSome(httpClientOpt)
+        ? Effect.provideService(effect, HttpClient.HttpClient, httpClientOpt.value)
+        : Effect.provide(effect, FetchHttpClient.layer);
 
     const loadConnection = Effect.fn("ArtifactShareRelayTransport.loadConnection")(function* () {
       if (Option.isNone(secretStoreOpt)) {
@@ -273,6 +280,7 @@ export const layerDefaultRelayTransport = Layer.effect(
         });
       }
       return yield* makeRelayEnvironmentClient(connection).pipe(
+        provideRelayHttp,
         Effect.mapError(
           (error) =>
             new ArtifactShareRelayError({

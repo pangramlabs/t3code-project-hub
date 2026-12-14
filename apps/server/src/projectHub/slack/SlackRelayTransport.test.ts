@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no generateKeyPairSync
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- loopback HTTP test double for Slack relay endpoints
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- loopback HTTP test double for Slack relay endpoints
 import * as NodeHttp from "node:http";
 
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";

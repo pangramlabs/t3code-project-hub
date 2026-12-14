@@ -362,16 +362,6 @@ function moveIdsToTarget(
   return order;
 }
 
-export function reorderProjects(
-  state: UiState,
-  currentProjectOrder: readonly string[],
-  draggedProjectIds: readonly string[],
-  targetProjectIds: readonly string[],
-): UiState {
-  const projectOrder = moveIdsToTarget(currentProjectOrder, draggedProjectIds, targetProjectIds);
-  return projectOrder ? { ...state, projectOrder } : state;
-}
-
 /** `currentHubOrder` is every displayed Hub key, so the saved order drops Hubs that are gone. */
 function reorderHubs(
   state: UiState,
@@ -383,6 +373,40 @@ function reorderHubs(
   return hubOrder ? { ...state, hubOrder } : state;
 }
 
+type ProjectOrderGroup = {
+  readonly memberProjects: ReadonlyArray<{
+    readonly physicalProjectKey: string;
+    readonly workspaceRoot: string;
+  }>;
+};
+
+export function reorderProjects(
+  state: UiState,
+  groups: readonly ProjectOrderGroup[],
+  from: number,
+  to: number,
+): UiState {
+  const dragged = groups[from];
+  if (from === to || !dragged || !groups[to]) return state;
+  const members = groups
+    .toSpliced(from, 1)
+    .toSpliced(to, 0, dragged)
+    .flatMap((group) => group.memberProjects);
+  const ordered = members.map((member) => member.physicalProjectKey);
+  // Upgrade only paths we can resolve. Offline projects keep their saved slots.
+  const byPath = new Map(
+    members.map((member) => [
+      legacyProjectCwdPreferenceKey(member.workspaceRoot),
+      member.physicalProjectKey,
+    ]),
+  );
+  const saved = new Set(state.projectOrder.map((key) => byPath.get(key) ?? key));
+  const loaded = new Set(ordered);
+  let index = 0;
+  const projectOrder = Array.from(saved, (key) => (loaded.has(key) ? ordered[index++]! : key));
+  return { ...state, projectOrder: projectOrder.concat(ordered.slice(index)) };
+}
+
 interface UiStateStore extends UiState {
   markThreadVisited: (threadId: string, visitedAt: string) => void;
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
@@ -390,11 +414,7 @@ interface UiStateStore extends UiState {
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
-  reorderProjects: (
-    currentProjectOrder: readonly string[],
-    draggedProjectIds: readonly string[],
-    targetProjectIds: readonly string[],
-  ) => void;
+  reorderProjects: (groups: readonly ProjectOrderGroup[], from: number, to: number) => void;
   reorderHubs: (
     currentHubOrder: readonly string[],
     draggedHubKey: string,
@@ -415,10 +435,7 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),
-  reorderProjects: (currentProjectOrder, draggedProjectIds, targetProjectIds) =>
-    set((state) =>
-      reorderProjects(state, currentProjectOrder, draggedProjectIds, targetProjectIds),
-    ),
+  reorderProjects: (groups, from, to) => set((state) => reorderProjects(state, groups, from, to)),
   reorderHubs: (currentHubOrder, draggedHubKey, targetHubKey) =>
     set((state) => reorderHubs(state, currentHubOrder, draggedHubKey, targetHubKey)),
 }));

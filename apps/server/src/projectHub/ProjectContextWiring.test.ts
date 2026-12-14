@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import {
@@ -42,6 +43,7 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as CheckpointRollbackService from "../orchestration-v2/CheckpointRollbackService.ts";
+import * as BackgroundCompactionService from "../orchestration-v2/BackgroundCompactionService.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -51,7 +53,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "../orchestration-v2/ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "../orchestration-v2/ProviderTurnStartService.ts";
-import { layerNoTaskFolders } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RunExecutionService from "../orchestration-v2/RunExecutionService.ts";
 import * as RunFinalizationService from "../orchestration-v2/RunFinalizationService.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
@@ -418,7 +420,8 @@ const makeServerTopologyHarness = (input: {
       Layer.mergeAll(
         layerEventSink,
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
+        BackgroundCompactionService.layer,
         layerNoTaskFolders,
         Layer.mock(GitWorkflow.GitWorkflowService)({}),
         Layer.mock(ProjectService.ProjectService)({
@@ -940,7 +943,7 @@ it.effect(
                   ),
               }),
               Layer.mock(PeerLinks.PeerLinks)({
-                enabled: Effect.succeed(true),
+                disabled: undefined,
                 get: (envId) =>
                   Effect.succeed(
                     envId === remoteFastEnvId

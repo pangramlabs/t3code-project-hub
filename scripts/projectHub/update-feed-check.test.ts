@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Builds release directories on disk for the check to read.
+// oxlint-disable effecttsgo/node-builtin-import -- Builds release directories on disk for the check to read.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

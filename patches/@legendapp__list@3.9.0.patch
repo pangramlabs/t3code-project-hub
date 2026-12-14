@@ -22,7 +22,18 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..04ba245512a34113fe267f4f6dce86c2
      return;
    }
    const currentOffset = Platform.OS !== "web" && typeof state.lastNativeScroll === "number" && Number.isFinite(state.lastNativeScroll) ? state.lastNativeScroll : getObservedBootstrapInitialScrollOffset(state);
-@@ -8288,7 +8290,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7486,6 +7488,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+     if (state) {
+       const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
+       state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
++      const otherAxisFloor = peek$(ctx, "otherAxisSize");
++      if (!state.needsOtherAxisSize && otherAxisFloor && otherAxisSize < otherAxisFloor - 1) {
++        set$(ctx, "otherAxisSize", 0);
++      }
+     }
+     if (IS_DEV && measuredLength === 0) {
+       warnDevOnce(
+@@ -8288,7 +8294,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,
@@ -58,7 +69,18 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..7487a1c59e6972ab66492e17b9af05df
      return;
    }
    const currentOffset = Platform.OS !== "web" && typeof state.lastNativeScroll === "number" && Number.isFinite(state.lastNativeScroll) ? state.lastNativeScroll : getObservedBootstrapInitialScrollOffset(state);
-@@ -8267,7 +8269,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7465,6 +7467,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+     if (state) {
+       const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
+       state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
++      const otherAxisFloor = peek$(ctx, "otherAxisSize");
++      if (!state.needsOtherAxisSize && otherAxisFloor && otherAxisSize < otherAxisFloor - 1) {
++        set$(ctx, "otherAxisSize", 0);
++      }
+     }
+     if (IS_DEV && measuredLength === 0) {
+       warnDevOnce(
+@@ -8267,7 +8273,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot CI step helper; synchronous Node APIs keep it small.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A one-shot CI step helper; synchronous Node APIs keep it small.
 //
 // Fails a personal desktop release whose update feed electron-updater could not install from:
 //

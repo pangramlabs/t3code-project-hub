@@ -19,7 +19,6 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as CloudLink from "../cloud/CloudLink.ts";
@@ -35,7 +34,6 @@ import * as McpOAuthHttp from "./mcpOAuthHttp.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 
 class AuthTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.auth)
@@ -69,7 +67,7 @@ const makeLayerRoutes = (
       Layer.provide(
         McpOAuthHttp.layer.pipe(
           Layer.provide(McpOAuth.layer),
-          Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+          Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
             Layer.mock(CloudLink.CloudLink)({ linkState: () => Effect.succeed(linkState) }),
           ),
@@ -916,72 +914,3 @@ it("matches loopback redirects on everything but the port, and https redirects e
   expect(matches("https://bot.example/cb", "https://bot.example/cb?x=1")).toBe(false);
   expect(matches("https://bot.example/cb", "https://evil.example/cb")).toBe(false);
 });
-
-it.effect(
-  "records onboarding.mcp_connector.authorized without client names on code exchange",
-  () => {
-    const recorded: Array<{ readonly event: string; readonly properties: unknown }> = [];
-    const layerAnalytics = Layer.succeed(
-      AnalyticsService.AnalyticsService,
-      AnalyticsService.AnalyticsService.of({
-        record: (event, properties) =>
-          Effect.sync(() => {
-            recorded.push({ event, properties });
-            return true;
-          }),
-        flush: Effect.void,
-        recordOwners: () => Effect.void,
-      }),
-    );
-    const layerMcpOAuth = McpOAuth.layer.pipe(
-      Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
-      Layer.provide(layerAnalytics),
-      Layer.provideMerge(layerEnvironmentAuth),
-      Layer.provide(layerConfig),
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    );
-    return Effect.gen(function* () {
-      const oauth = yield* McpOAuth.McpOAuth;
-      const auth = yield* EnvironmentAuth.EnvironmentAuth;
-      const req = HttpServerRequest.fromWeb(at("/oauth/mcp/token"));
-      const urls = McpOAuth.requestUrls(req);
-      const client = yield* oauth.register({
-        client_name: "Private Secret MCP Client",
-        redirect_uris: ["http://localhost:51234/callback"],
-      });
-      const authorization = yield* oauth.validateAuthorization({
-        urls,
-        request: {
-          ...authorizeParams(client.clientId),
-          state: Redacted.make("state-1"),
-        },
-      });
-      const pairing = yield* auth.issuePairingCredential({ scopes: AuthStandardClientScopes });
-      const redirectTo = yield* oauth.approve({
-        request: req,
-        authorization,
-        decision: { _tag: "pairing-code", code: pairing.credential, access: "auto" },
-      });
-      const code = new URL(redirectTo).searchParams.get("code")!;
-      yield* oauth.exchangeCode({
-        request: req,
-        urls,
-        token: {
-          grant_type: "authorization_code",
-          code: Redacted.make(code),
-          redirect_uri: "http://localhost:51234/callback",
-          client_id: client.clientId,
-          code_verifier: Redacted.make(verifier),
-          resource: `${ORIGIN}/mcp`,
-        },
-      });
-      expect(recorded).toEqual([
-        {
-          event: "onboarding.mcp_connector.authorized",
-          properties: { access: "auto", peerLink: false },
-        },
-      ]);
-      expect(JSON.stringify(recorded)).not.toContain("Private Secret MCP Client");
-    }).pipe(Effect.provide(layerMcpOAuth));
-  },
-);

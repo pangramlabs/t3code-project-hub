@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Builds throwaway git repos to exercise the worktree guards.
+// oxlint-disable effecttsgo/node-builtin-import -- Builds throwaway git repos to exercise the worktree guards.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

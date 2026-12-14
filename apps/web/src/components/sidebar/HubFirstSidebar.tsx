@@ -107,7 +107,7 @@ function HubSidebar({
           ) : null}
         </div>
       </div>
-      <SidebarChromeFooter />
+      <SidebarChromeFooter isElectron={isElectron} />
     </>
   );
 }

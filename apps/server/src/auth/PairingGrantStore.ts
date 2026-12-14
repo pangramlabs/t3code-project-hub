@@ -821,13 +821,12 @@ const make = Effect.gen(function* () {
         const wasTrusted = yield* connectDevices
           .isTrusted(row.value.proofKeyThumbprint)
           .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
-        yield* connectDevices
-          .trust({
-            proofKeyThumbprint: row.value.proofKeyThumbprint,
-            client: row.value.requestedClient,
-            approvedAt: now,
-          })
+        const approved = yield* connectDevices
+          .trustFromActiveConnectRequest({ pairingLinkId, approvedAt: now })
           .pipe(Effect.mapError((cause) => new ConnectDevicesError({ operation: "trust", cause })));
+        if (!approved) {
+          return { approved: false } as const;
+        }
         yield* emitRemoved(pairingLinkId);
         yield* emitConnectDevicesChanged;
         return {

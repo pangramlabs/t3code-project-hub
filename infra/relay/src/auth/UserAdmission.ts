@@ -193,6 +193,9 @@ const makeForPolicy = Effect.fnUntraced(function* (
         HttpClientRequest.bearerToken(Redacted.value(policy.clerkSecretKey)),
         HttpClientRequest.acceptJson,
         httpClient.execute,
+        Effect.tapError((cause) =>
+          Effect.logDebug("Clerk admission request failed", { userId, cause }),
+        ),
         Effect.mapError(() => new ClerkAdmissionLookupError({ userId, reason: "request_failed" })),
       );
       if (response.status === 404) {
@@ -208,11 +211,17 @@ const makeForPolicy = Effect.fnUntraced(function* (
         });
       }
       const body = yield* response.json.pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug("Clerk admission JSON decode failed", { userId, cause }),
+        ),
         Effect.mapError(
           () => new ClerkAdmissionLookupError({ userId, reason: "invalid_response" }),
         ),
       );
       const user = yield* decodeClerkUser(body).pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug("Clerk admission schema decode failed", { userId, cause }),
+        ),
         Effect.mapError(
           () => new ClerkAdmissionLookupError({ userId, reason: "invalid_response" }),
         ),

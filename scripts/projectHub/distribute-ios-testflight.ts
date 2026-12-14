@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// @effect-diagnostics-next-line nodeBuiltinImport:off - ES256 JWT signing needs Node crypto.sign with ieee-p1363 encoding.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- ES256 JWT signing needs Node crypto.sign with ieee-p1363 encoding.
 import * as NodeCrypto from "node:crypto";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -69,6 +69,7 @@ export class AscDistributionError extends Schema.TaggedError<AscDistributionErro
   {
     step: Schema.String,
     message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}
 
@@ -1615,10 +1616,11 @@ export const runDistributeIosTestFlight = Effect.fn("projectHub.distributeIosTes
       }
       privateKeyPem = yield* fs.readFileString(options.ascApiKeyPath).pipe(
         Effect.mapError(
-          () =>
+          (cause) =>
             new AscDistributionError({
               step: "credentials",
               message: `Could not read App Store Connect API key file at "${options.ascApiKeyPath}".`,
+              cause,
             }),
         ),
       );

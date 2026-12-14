@@ -16,6 +16,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -589,7 +590,9 @@ it.effect(
           expect(destInbox.some((ev) => ev.id === exported.seeded.completedEvent.id)).toBe(false);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -764,7 +767,9 @@ it.effect(
           expect(yield* answerRevisions(destProjectId)).toEqual(["2:go", "3:wait", "4:go"]);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -846,7 +851,9 @@ it.effect(
           });
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -1225,7 +1232,9 @@ it.effect(
           );
         }).pipe(Effect.provide(firstImportEnv));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -1274,7 +1283,9 @@ it.effect(
           expect(artErr.message).toContain("stop or quiesce the source server");
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -1468,7 +1479,9 @@ it.effect(
           expect(summary.dreamRunCount).toBe(0);
         }).pipe(Effect.provide(makeIsolatedEnv(destV4Root)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -1725,7 +1738,9 @@ it.effect(
           );
         }).pipe(Effect.provide(makeIsolatedEnv(hubUnderSymlinkedUserdata)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -1944,7 +1959,9 @@ it.effect(
           );
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -2541,7 +2558,9 @@ it.effect(
           expect(tasks[0]?.claimedByThreadId).toBeNull();
         }).pipe(Effect.provide(buildDiskLayer(devboxHubRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -2679,7 +2698,9 @@ it.effect(
           expect((yield* config.get(destProjectId))?.coordinatorThreadId).toBeNull();
         }).pipe(Effect.provide(persistFailEnv));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -2914,7 +2935,9 @@ it.effect(
           );
         }).pipe(Effect.provide(makeIsolatedEnv(destLegacyRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -3156,7 +3179,9 @@ it.effect(
           }
         }).pipe(Effect.provide(makeIsolatedEnv(destBadRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -3379,7 +3404,9 @@ it.effect(
           expect(summary.taskCount).toBe(1);
         }).pipe(Effect.provide(makeIsolatedEnv(destV8Root)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -3501,7 +3528,9 @@ it.effect(
           expect(restoredVisit.brief).toEqual(originalVisit.brief);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -3547,7 +3576,9 @@ it.effect(
           expect(config.isEnabledSync(destProjectId)).toBe(true);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -3638,7 +3669,9 @@ it.effect(
           expect(Exit.isFailure(after)).toBe(true);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );
 
 it.effect(
@@ -3750,5 +3783,7 @@ it.effect(
           expect(msg?.answer?.answeredBy).toBeUndefined();
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );

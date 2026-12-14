@@ -35,13 +35,12 @@ import { makeAntigravityAdapterV2 } from "./AntigravityAdapterV2.ts";
 
 const layerSession = Layer.mergeAll(
   NodeServices.layer,
-  NodeCrypto.layer,
   IdAllocator.layer,
   McpProviderSessions.layer,
   TestProviderHost.layer().pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   ),
-);
+).pipe(Layer.provideMerge(NodeCrypto.layer));
 
 /**
  * A session whose prompt reports one running command and returns end_turn, as agy 1.5.11 does

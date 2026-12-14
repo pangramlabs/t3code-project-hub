@@ -479,6 +479,30 @@ describe("serverSettings helpers", () => {
     expect(Object.keys(removed.secretProviders)).toEqual([work]);
   });
 
+  it("applies a text generator update only while the generator exists", () => {
+    const id = ProviderInstanceId.make("openrouter");
+    const generator = {
+      kind: "openaiCompatible" as const,
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "",
+      enabled: true,
+    };
+    const saved = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      textGenerators: { [id]: generator },
+    });
+    const edited = applyServerSettingsPatch(saved, {
+      textGenerators: { [id]: { update: { ...generator, enabled: false } } },
+    });
+    expect(edited.textGenerators[id]?.enabled).toBe(false);
+
+    // Removed elsewhere while an editor was open: its save must not bring it back.
+    const removed = applyServerSettingsPatch(edited, { textGenerators: { [id]: null } });
+    const lateEdit = applyServerSettingsPatch(removed, {
+      textGenerators: { [id]: { update: generator } },
+    });
+    expect(lateEdit.textGenerators).toEqual({});
+  });
+
   it("stores background activity profiles as a versioned object and syncs legacy aliases", () => {
     const next = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       backgroundActivity: {
@@ -717,5 +741,67 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
       applyServerSettingsPatch(pinned, { speechPostProcessingModelSelection: null })
         .speechPostProcessingModelSelection,
     ).toBeNull();
+  });
+});
+
+describe("resolveReviewGuideModelSelection", () => {
+  it("falls back when the saved review guide provider cannot investigate a checkout", () => {
+    const writer = createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna");
+    const openCode = createModelSelection(ProviderInstanceId.make("opencode"), "gpt-5");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      sourceControlWriterModelSelection: writer,
+      reviewGuideModelSelection: openCode,
+      providerInstances: {
+        [writer.instanceId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          config: {},
+        },
+        [openCode.instanceId]: {
+          driver: ProviderDriverKind.make("opencode"),
+          enabled: true,
+          config: {},
+        },
+      },
+    };
+    const codexSnapshot = {
+      instanceId: writer.instanceId,
+      enabled: true,
+      installed: true,
+      investigatesCheckout: true,
+    };
+
+    expect(
+      resolveReviewGuideModelSelection(
+        settings,
+        [
+          codexSnapshot,
+          {
+            instanceId: openCode.instanceId,
+            enabled: true,
+            installed: true,
+            investigatesCheckout: false,
+          },
+        ] as never,
+        null,
+      ),
+    ).toBe(writer);
+
+    // Legacy servers omit investigatesCheckout; keep the saved selection until reported.
+    expect(
+      resolveReviewGuideModelSelection(
+        settings,
+        [
+          codexSnapshot,
+          {
+            instanceId: openCode.instanceId,
+            enabled: true,
+            installed: true,
+          },
+        ] as never,
+        null,
+      ),
+    ).toBe(openCode);
   });
 });

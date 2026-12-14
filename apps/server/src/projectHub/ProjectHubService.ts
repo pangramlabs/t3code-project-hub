@@ -3755,8 +3755,12 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  if (Option.isSome(serverEnvironmentOpt)) {
-    yield* serverEnvironmentOpt.value.registerProjectHubHome ?? Effect.void;
+  if (
+    Option.isSome(serverEnvironmentOpt) &&
+    Object.hasOwn(serverEnvironmentOpt.value, "registerProjectHubHome") &&
+    serverEnvironmentOpt.value.registerProjectHubHome !== undefined
+  ) {
+    yield* serverEnvironmentOpt.value.registerProjectHubHome;
   }
   return ProjectHubService.of({
     isEnabled: configService.isEnabled,

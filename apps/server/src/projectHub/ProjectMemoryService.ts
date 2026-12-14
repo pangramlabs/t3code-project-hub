@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- uses Node fs/path for atomic staged memory file operations
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 

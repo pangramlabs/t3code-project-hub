@@ -2385,10 +2385,9 @@ const make = Effect.gen(function* () {
       return { task: outcome.task, unblockedTasks: [] };
     }
 
-    const unblockedTasks: ProjectBoardTask[] = [];
-    for (const id of outcome.unblockedIds) {
-      unblockedTasks.push(yield* getTask(input.projectId, id));
-    }
+    const unblockedTasks = yield* Effect.forEach(outcome.unblockedIds, (id) =>
+      getTask(input.projectId, id),
+    );
 
     yield* emitEvent({
       type: "task_completed",

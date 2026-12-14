@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - Schedule math and labels for render, outside an Effect runtime.
+// oxlint-disable effecttsgo/global-date -- Schedule math and labels for render, outside an Effect runtime.
 import {
   isValidIanaTimezone,
   type ProjectHubTimer,

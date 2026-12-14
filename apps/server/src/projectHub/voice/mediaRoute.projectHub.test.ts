@@ -79,6 +79,7 @@ function makeMemorySocket() {
           Effect.map((item) => [item] as const),
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- synthetic Queue.Done maps to WebSocket close 1006 in memory socket test
               new Socket.SocketError({
                 reason: new Socket.SocketCloseError({ code: 1006 }),
               }),

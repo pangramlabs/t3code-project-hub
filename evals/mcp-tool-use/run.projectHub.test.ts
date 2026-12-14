@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- reads fixture files synchronously in eval test
 import * as NodeFS from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

@@ -277,6 +277,7 @@ const make = Effect.gen(function* () {
           text: `Your B3 environment (\`${safeLabel}\`) is currently offline. Start B3 and try again when ready.`,
         }),
         Effect.mapError(
+          // oxlint-disable-next-line t3code/require-error-cause -- strip body serialization error to keep Slack offline notice opaque
           () => new SlackOfflineNoticeError({ reason: "interactive_notice_serialization_failed" }),
         ),
       );
@@ -285,6 +286,7 @@ const make = Effect.gen(function* () {
         Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
         Effect.timeout(SLACK_OFFLINE_NOTICE_TIMEOUT),
         Effect.mapError(
+          // oxlint-disable-next-line t3code/require-error-cause -- strips raw HTTP error so Slack bearer response_url never leaks
           () => new SlackOfflineNoticeError({ reason: "interactive_notice_request_failed" }),
         ),
       );

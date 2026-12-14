@@ -256,14 +256,7 @@ export const verifyRemotePeerThread = Effect.fn("projectHubPeers.verifyRemotePee
     if (input.remoteProbe === null) {
       return { status: "ineligible", reason: "remote peer probe unavailable" };
     }
-    const linksEnabledResult = yield* input.remoteProbe.peerLinks.enabled.pipe(
-      Effect.map((enabled) => ({ ok: true as const, enabled })),
-      Effect.catchCause((cause) => Effect.succeed({ ok: false as const, cause })),
-    );
-    if (!linksEnabledResult.ok) {
-      return { status: "transient_error", reason: "failed to read linked environments setting" };
-    }
-    if (!linksEnabledResult.enabled) {
+    if (input.remoteProbe.peerLinks.disabled !== undefined) {
       return { status: "ineligible", reason: "linked environments disabled" };
     }
     const linkResult = yield* input.remoteProbe.peerLinks.get(input.targetEnvironmentId).pipe(

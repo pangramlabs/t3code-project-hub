@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Pure Node CLI shared by CI release assembly and the b3hub.dev changelog generator.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Pure Node CLI shared by CI release assembly and the b3hub.dev changelog generator.
 //
 // Parses and validates HUB_CHANGELOG.md and renders GitHub Release notes without external deps.
 //

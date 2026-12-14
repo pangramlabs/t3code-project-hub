@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Generates ephemeral EC P-256 keys to verify ES256 JWT signing in unit tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Generates ephemeral EC P-256 keys to verify ES256 JWT signing in unit tests.
 import * as NodeCrypto from "node:crypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

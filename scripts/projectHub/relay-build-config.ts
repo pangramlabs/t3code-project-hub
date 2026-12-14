@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot CI step helper; synchronous Node APIs keep it small.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A one-shot CI step helper; synchronous Node APIs keep it small.
 //
 // Picks the relay and Clerk identifiers each hub-release / hub-web-deploy build bakes in. The Plan
 // job resolves them once and pins them in its outputs; every build job applies its pinned entry,

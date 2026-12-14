@@ -446,7 +446,7 @@ describe("projectHubAutomationSchedule", () => {
       expect(automationDraftRunAt(opened)?.toISOString()).toBe(original);
 
       // A picker builds its date from the wall clock, which reads as the first 01:30 (EDT).
-      // @effect-diagnostics-next-line globalDate:off - Stands in for the Date a native picker returns.
+      // oxlint-disable-next-line effecttsgo/global-date -- Stands in for the Date a native picker returns.
       const confirmed = new Date(2027, 10, 7, 1, 30);
       expect(confirmed.toISOString()).toBe("2027-11-07T05:30:00.000Z");
       const sameMinute = { ...opened, runAtLocal: toDateTimeLocalInputValue(confirmed) };

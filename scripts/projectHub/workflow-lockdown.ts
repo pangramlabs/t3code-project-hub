@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot maintainer check around `gh`; synchronous Node APIs keep it small.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A one-shot maintainer check around `gh`; synchronous Node APIs keep it small.
 //
 // Keeps every upstream workflow disabled on the fork, so outside PRs, issues, comments and
 // schedules never run upstream's workflows against our secrets and tokens. Upstream's files stay

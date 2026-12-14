@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeOS from "node:os";
 
 import { expect, it } from "@effect/vitest";
@@ -13,7 +14,6 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -36,7 +36,6 @@ import * as Settings from "../serverSettings.ts";
 import * as Analytics from "../telemetry/AnalyticsService.ts";
 import {
   FEEDBACK_AWAITING_APPROVAL_NOTE,
-  FEEDBACK_NO_DESTINATION_MESSAGE,
   FeedbackInput,
   FeedbackStorageError,
 } from "./FeedbackReport.ts";
@@ -303,7 +302,7 @@ const harness = Effect.gen(function* () {
             } as unknown as ServerProvider,
           ]),
         }),
-        SecureRandom.layerWebCrypto,
+        NodeCrypto.layerSecureRandom,
         ToolFailures.layer,
       ),
     ),
@@ -400,26 +399,6 @@ it.effect("stores nothing and fails when agent feedback is off", () =>
       expect((yield* Effect.flip(listFeedbackReports))._tag).toBe("FeedbackOffError");
     }).pipe(Effect.provide(layer));
     expect(yield* Ref.get(events)).toEqual([]);
-  }),
-);
-
-it.effect("refuses every report and stores nothing without an ingest destination", () =>
-  Effect.gen(function* () {
-    const { events, cards, layer } = yield* harness;
-    yield* Effect.gen(function* () {
-      const feedback = yield* Feedback.FeedbackService;
-      for (const report of [input, requested]) {
-        const error = yield* Effect.flip(feedback.submit(report, fromThread));
-        expect(error._tag).toBe("FeedbackNoDestinationError");
-        expect(error.message).toBe(FEEDBACK_NO_DESTINATION_MESSAGE);
-      }
-      expect(yield* listFeedbackReports).toEqual([]);
-    }).pipe(
-      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
-      Effect.provide(layer),
-    );
-    expect(yield* Ref.get(events)).toEqual([]);
-    expect(yield* Queue.size(cards)).toBe(0);
   }),
 );
 

@@ -1412,7 +1412,7 @@ const makeCrossEnvFixture = (suffix: string) =>
         getEnvironmentId: Effect.succeed(macDesc.environmentId),
       }),
       Layer.mock(PeerLinks.PeerLinks)({
-        enabled: Effect.succeed(true),
+        disabled: undefined,
         get: (envId) =>
           Effect.succeed(
             envId === devboxDesc.environmentId
@@ -1960,82 +1960,76 @@ it.effect(
           client: undefined,
         });
 
-        const settingsCtx = yield* Layer.build(
-          ServerSettings.layerTest({ linkedEnvironmentsEnabled: false }),
-        );
-        const settings = Context.get(settingsCtx, ServerSettings.ServerSettingsService);
+        const buildServerLayer = (
+          settingsLayer: ReturnType<typeof ServerSettings.layerTest>,
+          hubCtx: Context.Context<ProjectHubService.ProjectHubService>,
+        ) =>
+          McpHttpServer.layerMcpTransport(projectHubToolkitLayer).pipe(
+            Layer.provide(settingsLayer),
+            Layer.provide(Layer.succeedContext(hubCtx)),
+            Layer.provide(
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: (id) =>
+                  Effect.succeed(
+                    id === remoteWorkerId
+                      ? remoteWorkerShell
+                      : id === localThreadId
+                        ? localShell
+                        : null,
+                  ),
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: (id) =>
+                  Effect.succeed(
+                    id === remoteWorkerId
+                      ? remoteWorkerShell
+                      : id === localThreadId
+                        ? localShell
+                        : null,
+                  ),
+                getThreadMcpAuthInfo: (id) => {
+                  const shell =
+                    id === remoteWorkerId
+                      ? remoteWorkerShell
+                      : id === localThreadId
+                        ? localShell
+                        : null;
+                  return Effect.succeed(
+                    shell === null
+                      ? null
+                      : {
+                          projectId: shell.projectId,
+                          runtimeMode: shell.runtimeMode,
+                          interactionMode: shell.interactionMode,
+                          archivedAt: shell.archivedAt === null ? null : String(shell.archivedAt),
+                          deletedAt: shell.deletedAt === null ? null : String(shell.deletedAt),
+                          hasLinkOrigin: shell.linkOrigin !== undefined,
+                          hasDelegatedFrom: shell.delegatedFrom !== undefined,
+                        },
+                  );
+                },
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                resolve: (token) =>
+                  Effect.succeed(
+                    token === "tok-local"
+                      ? scopeFor(localThreadId)
+                      : token === "tok-remote"
+                        ? scopeFor(remoteWorkerId)
+                        : undefined,
+                  ),
+              }),
+            ),
+          );
         const hubLayer = ProjectHubLayer.layerTest(rootDir).pipe(
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
         const hubCtx = yield* Layer.build(hubLayer);
-        const serverLayer = McpHttpServer.layerMcpTransport(projectHubToolkitLayer).pipe(
-          Layer.provide(Layer.succeedContext(settingsCtx)),
-          Layer.provide(Layer.succeedContext(hubCtx)),
-          Layer.provide(
-            Layer.mock(ThreadManagementService.ThreadManagementService)({
-              getThreadShell: (id) =>
-                Effect.succeed(
-                  id === remoteWorkerId
-                    ? remoteWorkerShell
-                    : id === localThreadId
-                      ? localShell
-                      : null,
-                ),
-            }),
-          ),
-          Layer.provide(
-            Layer.mock(ProjectionStore.ProjectionStoreV2)({
-              getThreadShell: (id) =>
-                Effect.succeed(
-                  id === remoteWorkerId
-                    ? remoteWorkerShell
-                    : id === localThreadId
-                      ? localShell
-                      : null,
-                ),
-              getThreadMcpAuthInfo: (id) => {
-                const shell =
-                  id === remoteWorkerId
-                    ? remoteWorkerShell
-                    : id === localThreadId
-                      ? localShell
-                      : null;
-                return Effect.succeed(
-                  shell === null
-                    ? null
-                    : {
-                        projectId: shell.projectId,
-                        runtimeMode: shell.runtimeMode,
-                        interactionMode: shell.interactionMode,
-                        archivedAt: shell.archivedAt === null ? null : String(shell.archivedAt),
-                        deletedAt: shell.deletedAt === null ? null : String(shell.deletedAt),
-                        hasLinkOrigin: shell.linkOrigin !== undefined,
-                        hasDelegatedFrom: shell.delegatedFrom !== undefined,
-                      },
-                );
-              },
-            }),
-          ),
-          Layer.provide(
-            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-              resolve: (token) =>
-                Effect.succeed(
-                  token === "tok-local"
-                    ? scopeFor(localThreadId)
-                    : token === "tok-remote"
-                      ? scopeFor(remoteWorkerId)
-                      : undefined,
-                ),
-            }),
-          ),
-        );
-        yield* HttpRouter.serve(serverLayer, {
-          disableListenLog: true,
-          disableLogger: true,
-        }).pipe(Layer.build);
-
-        const httpClient = yield* HttpClient.HttpClient;
-        const listTools = (token: string) =>
+        const listToolsWith = (httpClient: HttpClient.HttpClient, token: string) =>
           Effect.gen(function* () {
             const headers = {
               accept: "application/json, text/event-stream",
@@ -2068,15 +2062,39 @@ it.effect(
             ).result.tools.map((tool) => tool.name);
           });
 
-        // With linkedEnvironmentsEnabled=false, a local full-access/default thread sees only
+        // When managed policy denies linkedEnvironments, a local full-access/default thread sees only
         // project_hub (for self-project bootstrap_project), while the remote worker sees no Hub tools.
-        expect(yield* listTools("tok-local")).toEqual(["project_hub"]);
-        expect(yield* listTools("tok-remote")).toEqual([]);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* HttpRouter.serve(
+              buildServerLayer(
+                ServerSettings.layerTest(
+                  {},
+                  {
+                    organization: "Example Corp",
+                    lockedSettings: [],
+                    limits: { linkedEnvironments: false },
+                  },
+                ),
+                hubCtx,
+              ),
+              { disableListenLog: true, disableLogger: true },
+            ).pipe(Layer.build);
+            const deniedClient = yield* HttpClient.HttpClient;
+            expect(yield* listToolsWith(deniedClient, "tok-local")).toEqual(["project_hub"]);
+            expect(yield* listToolsWith(deniedClient, "tok-remote")).toEqual([]);
+          }),
+        ).pipe(Effect.provide(Layer.fresh(NodeHttpServer.layerTest)));
 
-        // Turning linkedEnvironmentsEnabled=true exposes all 4 Hub tools to remote-delegated workers only.
-        yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        expect(yield* listTools("tok-local")).toEqual(["project_hub"]);
-        expect((yield* listTools("tok-remote")).toSorted()).toEqual([
+        // When linkedEnvironments is allowed (default), all 4 Hub tools are exposed to remote-delegated workers only.
+        yield* HttpRouter.serve(buildServerLayer(ServerSettings.layerTest(), hubCtx), {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(Layer.build);
+
+        const httpClient = yield* HttpClient.HttpClient;
+        expect(yield* listToolsWith(httpClient, "tok-local")).toEqual(["project_hub"]);
+        expect((yield* listToolsWith(httpClient, "tok-remote")).toSorted()).toEqual([
           "project_artifact",
           "project_board",
           "project_hub",
@@ -4413,7 +4431,7 @@ it.effect(
           },
         });
         const mockPeerLinks = Layer.mock(PeerLinks.PeerLinks)({
-          enabled: Effect.succeed(true),
+          disabled: undefined,
           get: (envId) =>
             Effect.succeed(
               envId === remoteEnvId

@@ -651,7 +651,7 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
           if (Option.isNone(peerLinksOpt) || Option.isNone(peerMcpClientOpt)) {
             return { delivered: false, runId: null };
           }
-          if (!(yield* peerLinksOpt.value.enabled)) {
+          if (peerLinksOpt.value.disabled !== undefined) {
             return { delivered: false, runId: null };
           }
           if (senderShell?.linkOrigin !== undefined && linkOriginIsFenced(senderShell.linkOrigin)) {
@@ -6552,32 +6552,32 @@ const make = Effect.gen(function* () {
               if (status !== "completed" && status !== "failed") return;
               // Peer-only alerts should not wake the Coordinator when the triggered worker turn
               // finishes or fails (explicit @coordinator mentions or task updates still wake it).
-              const isPeerOnlyRun = yield* Effect.gen(function* () {
-                let currentRun: OrchestrationV2Run | undefined = event.payload;
-                for (let depth = 0; depth < 4 && currentRun !== undefined; depth += 1) {
-                  const matched = yield* inboxService
-                    .isPeerDeliveryRun({
-                      projectId: shell.projectId,
-                      threadId: event.threadId,
-                      runId: currentRun.id,
-                      userMessageId: currentRun.userMessageId,
-                    })
-                    .pipe(Effect.orElseSucceed(() => false));
-                  if (matched) return true;
-                  const parentRunId: RunId | undefined =
-                    currentRun.usageLimitContinuationOfRunId ??
-                    currentRun.restartContinuationOfRunId;
-                  if (parentRunId === undefined) return false;
-                  const records = yield* projectionStore
-                    .getThreadRecords(event.threadId, ["runs"])
-                    .pipe(Effect.orElseSucceed(() => null));
-                  const nextRun: OrchestrationV2Run | undefined = records?.runs.find(
-                    (candidate) => candidate.id === parentRunId,
-                  );
-                  currentRun = nextRun;
+              let isPeerOnlyRun = false;
+              let currentRun: OrchestrationV2Run | undefined = event.payload;
+              for (let depth = 0; depth < 4 && currentRun !== undefined; depth += 1) {
+                const matched = yield* inboxService
+                  .isPeerDeliveryRun({
+                    projectId: shell.projectId,
+                    threadId: event.threadId,
+                    runId: currentRun.id,
+                    userMessageId: currentRun.userMessageId,
+                  })
+                  .pipe(Effect.orElseSucceed(() => false));
+                if (matched) {
+                  isPeerOnlyRun = true;
+                  break;
                 }
-                return false;
-              });
+                const parentRunId: RunId | undefined =
+                  currentRun.usageLimitContinuationOfRunId ?? currentRun.restartContinuationOfRunId;
+                if (parentRunId === undefined) break;
+                const records = yield* projectionStore
+                  .getThreadRecords(event.threadId, ["runs"])
+                  .pipe(Effect.orElseSucceed(() => null));
+                const nextRun: OrchestrationV2Run | undefined = records?.runs.find(
+                  (candidate) => candidate.id === parentRunId,
+                );
+                currentRun = nextRun;
+              }
               if (isPeerOnlyRun) {
                 return;
               }
