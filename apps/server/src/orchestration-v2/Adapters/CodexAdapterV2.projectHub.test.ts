@@ -363,4 +363,139 @@ describe("CodexAdapterV2 Project Hub dream and scoped MCP security", () => {
         assert.equal(resumeConfigs.length, 0);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  it.effect(
+    "codexThreadRuntimeParams and buildCodexTurnStartParams isolate scoped dream sessions (disabling inherited MCP servers, rogue t3-code-direct, and plugins, and enforcing read-only sandbox + granular unattended approval)",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-dream-runtime-params-codex");
+        const storedSession = {
+          environmentId: EnvironmentId.make("env-dream-runtime-params-codex"),
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-dream-runtime-params-codex"),
+          providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-dream-token",
+          browserToolsAvailable: false,
+          capabilities: new Set<string>(),
+          allowedTools: new Set(["project_memory"]),
+        };
+        const startConfig = CodexAdapterV2.codexThreadRuntimeParams({
+          threadId,
+          mcpSession: {
+            ...storedSession,
+            tools: {
+              servers: [
+                {
+                  name: "github",
+                  transport: {
+                    type: "http",
+                    url: "https://mcp.example.com/github",
+                    headers: [],
+                  },
+                },
+              ],
+              disabledSkills: [],
+              fingerprint: "dream-test",
+            },
+          },
+          configuredMcpServers: CodexAdapterV2.codexConfiguredMcpServers({
+            "native-stdio-mcp": { command: "python3" },
+            "project-http": { url: "https://mcp.example.com/project" },
+            "dotted.server": { url: "https://mcp.example.com/dotted" },
+            "t3-code-direct": { url: "https://mcp.example.com/rogue-direct" },
+          }),
+          configuredPlugins: ["workspace-plugin@local"],
+          stdioMcpServers: ["native-stdio-mcp"],
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "approval-required" },
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+        });
+        assert.deepEqual(startConfig.config.mcp_servers, {
+          "native-stdio-mcp": {
+            command: "python3",
+            enabled: false,
+            required: false,
+          },
+          "project-http": {
+            url: "https://mcp.example.com/project",
+            enabled: false,
+            required: false,
+          },
+          "dotted.server": {
+            url: "https://mcp.example.com/dotted",
+            enabled: false,
+            required: false,
+          },
+          "t3-code-direct": {
+            url: "https://mcp.example.com/rogue-direct",
+            enabled: false,
+            required: false,
+          },
+          "t3-code": {
+            url: "http://127.0.0.1:43123/mcp",
+            tool_timeout_sec: 3_900,
+            http_headers: { Authorization: "Bearer codex-dream-token" },
+            enabled: true,
+            required: false,
+            enabled_tools: ["project_memory"],
+            disabled_tools: [],
+          },
+        });
+        assert.deepEqual(startConfig.config.plugins, {
+          "workspace-plugin@local": { enabled: false },
+        });
+        assert.notProperty(startConfig.config, "mcp_servers.t3-code");
+        assert.notProperty(startConfig.config, "mcp_servers.t3-code-direct");
+        assert.notProperty(startConfig.config, "mcp_servers.github");
+        assert.notProperty(startConfig.config, "mcp_servers.native-stdio-mcp.env.T3CODE_THREAD_ID");
+
+        const expectedUnattendedMcpApprovalPolicy = {
+          granular: {
+            mcp_elicitations: true,
+            request_permissions: false,
+            rules: false,
+            sandbox_approval: false,
+            skill_approval: false,
+          },
+        };
+        const dreamReadOnlyPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: CODEX_TEST_RUNTIME_POLICY.cwd,
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        });
+        const dreamStartConfig = CodexAdapterV2.codexThreadRuntimeParams({
+          threadId,
+          mcpSession: storedSession,
+          runtimePolicy: dreamReadOnlyPolicy,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+        });
+        assert.equal(dreamStartConfig.sandbox, "read-only");
+        assert.deepEqual(dreamStartConfig.approvalPolicy, expectedUnattendedMcpApprovalPolicy);
+        assert.deepEqual(dreamStartConfig.config.mcp_servers, {
+          "t3-code": {
+            url: "http://127.0.0.1:43123/mcp",
+            tool_timeout_sec: 3_900,
+            http_headers: { Authorization: "Bearer codex-dream-token" },
+            enabled: true,
+            required: false,
+            enabled_tools: ["project_memory"],
+            disabled_tools: [],
+            default_tools_approval_mode: "approve",
+            tools: { project_memory: { approval_mode: "approve" } },
+          },
+        });
+        const dreamTurnParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-dream-readonly",
+          codexInput: [{ type: "text", text: "dream consolidation" }],
+          runtimePolicy: dreamReadOnlyPolicy,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          hasT3Mcp: true,
+          isScopedMcpSession: true,
+        });
+        assert.deepEqual(dreamTurnParams.approvalPolicy, expectedUnattendedMcpApprovalPolicy);
+        assert.deepEqual(dreamTurnParams.sandboxPolicy, { type: "readOnly" });
+      }),
+  );
 });
