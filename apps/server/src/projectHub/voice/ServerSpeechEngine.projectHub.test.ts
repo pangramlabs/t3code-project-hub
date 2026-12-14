@@ -75,6 +75,14 @@ const PCM_FRAME = makePcm16Frame(320);
 function makeFakeLocalSpeechPorts(options?: {
   readonly failOnFeed?: boolean;
   readonly failOnFinish?: boolean;
+  readonly blockStartStreamOn?: {
+    readonly entered: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  };
+  readonly blockFeedOn?: {
+    readonly entered: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  };
   readonly blockFinishOn?: {
     readonly entered: Deferred.Deferred<void>;
     readonly release: Deferred.Deferred<void>;
@@ -109,53 +117,58 @@ function makeFakeLocalSpeechPorts(options?: {
           },
     ),
     startStream: () =>
-      Effect.acquireRelease(
-        Effect.suspend(() => {
-          if (busySlotHeld) {
-            return Effect.fail(new SpeechService.SpeechBusyError({ operation: "stream" }));
-          }
-          busySlotHeld = true;
-          streamOpenCount += 1;
-          let count = 0;
-          return Effect.succeed({
-            feed: (pcm: Uint8Array) =>
-              Effect.suspend(() => {
-                if (options?.failOnFeed) {
-                  return Effect.fail(
-                    new SpeechService.SpeechOperationError({
-                      operation: "feed",
-                      cause: new Error("feed failed"),
-                    }),
-                  );
-                }
-                count += 1;
-                fedFloat32Chunks.push(pcm);
-                return Effect.succeed({
-                  revision: count,
-                  text: { committed: "", tentative: `tentative-${count}` },
-                });
-              }),
-            finish: Effect.gen(function* () {
-              if (options?.blockFinishOn !== undefined) {
-                yield* Deferred.succeed(options.blockFinishOn.entered, undefined);
-                yield* Deferred.await(options.blockFinishOn.release);
-              }
-              if (options?.failOnFinish) {
-                return yield* new SpeechService.SpeechOperationError({
-                  operation: "finish",
-                  cause: new Error("finish failed"),
-                });
-              }
-              return `final status check (${count})`;
-            }),
-          } satisfies SpeechService.SpeechStream);
-        }),
-        () =>
+      Effect.gen(function* () {
+        if (busySlotHeld) {
+          return yield* new SpeechService.SpeechBusyError({ operation: "stream" });
+        }
+        busySlotHeld = true;
+        streamOpenCount += 1;
+        yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             busySlotHeld = false;
             streamReleaseCount += 1;
           }),
-      ),
+        );
+        if (options?.blockStartStreamOn !== undefined) {
+          yield* Deferred.succeed(options.blockStartStreamOn.entered, undefined);
+          yield* Deferred.await(options.blockStartStreamOn.release);
+        }
+        let count = 0;
+        return {
+          feed: (pcm: Uint8Array) =>
+            Effect.gen(function* () {
+              if (options?.blockFeedOn !== undefined) {
+                yield* Deferred.succeed(options.blockFeedOn.entered, undefined);
+                yield* Deferred.await(options.blockFeedOn.release);
+              }
+              if (options?.failOnFeed) {
+                return yield* new SpeechService.SpeechOperationError({
+                  operation: "feed",
+                  cause: new Error("feed failed"),
+                });
+              }
+              count += 1;
+              fedFloat32Chunks.push(pcm);
+              return {
+                revision: count,
+                text: { committed: "", tentative: `tentative-${count}` },
+              };
+            }),
+          finish: Effect.gen(function* () {
+            if (options?.blockFinishOn !== undefined) {
+              yield* Deferred.succeed(options.blockFinishOn.entered, undefined);
+              yield* Deferred.await(options.blockFinishOn.release);
+            }
+            if (options?.failOnFinish) {
+              return yield* new SpeechService.SpeechOperationError({
+                operation: "finish",
+                cause: new Error("finish failed"),
+              });
+            }
+            return `final status check (${count})`;
+          }),
+        } satisfies SpeechService.SpeechStream;
+      }),
   } as unknown as SpeechService.SpeechService["Service"];
 
   const localSynthesis = {
@@ -313,6 +326,49 @@ describe("ServerSpeechEngine cascade invariants", () => {
         expect(portsDispose.isBusy()).toBe(false);
         yield* Deferred.succeed(releaseDispose, undefined);
         yield* Fiber.await(finishDisposeFiber);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "releases the single busy STT slot immediately when cancel() interrupts blocked startStream or blocked feed",
+    () =>
+      Effect.gen(function* () {
+        // 1. Blocked startStream -> cancel() releases busy slot immediately.
+        const enteredStart = yield* Deferred.make<void>();
+        const releaseStart = yield* Deferred.make<void>();
+        const portsStart = makeFakeLocalSpeechPorts({
+          blockStartStreamOn: { entered: enteredStart, release: releaseStart },
+        });
+        const sessionStart =
+          yield* ServerSpeechEngine.makeServerSpeechEngine(portsStart).open(GRANT);
+        const startFeedFiber = yield* sessionStart
+          .feed({ epoch: 1, utteranceId: 20, seq: 1, pcm16: PCM_FRAME })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(enteredStart);
+        expect(portsStart.isBusy()).toBe(true);
+
+        yield* sessionStart.cancel(1, 0);
+        expect(portsStart.isBusy()).toBe(false);
+        yield* Deferred.succeed(releaseStart, undefined);
+        yield* Fiber.await(startFeedFiber);
+
+        // 2. Blocked feed -> cancel() releases busy slot immediately.
+        const enteredFeed = yield* Deferred.make<void>();
+        const releaseFeed = yield* Deferred.make<void>();
+        const portsFeed = makeFakeLocalSpeechPorts({
+          blockFeedOn: { entered: enteredFeed, release: releaseFeed },
+        });
+        const sessionFeed = yield* ServerSpeechEngine.makeServerSpeechEngine(portsFeed).open(GRANT);
+        const blockedFeedFiber = yield* sessionFeed
+          .feed({ epoch: 1, utteranceId: 21, seq: 1, pcm16: PCM_FRAME })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(enteredFeed);
+        expect(portsFeed.isBusy()).toBe(true);
+
+        yield* sessionFeed.cancel(2, 0);
+        expect(portsFeed.isBusy()).toBe(false);
+        yield* Deferred.succeed(releaseFeed, undefined);
+        yield* Fiber.await(blockedFeedFiber);
       }).pipe(Effect.scoped),
   );
 

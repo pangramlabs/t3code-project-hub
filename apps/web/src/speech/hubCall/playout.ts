@@ -40,6 +40,11 @@ export interface HubCallPlayoutOptions {
   readonly backend?: HubCallPlayoutBackend | undefined;
 }
 
+export interface HubCallPlayoutFlushResult {
+  readonly playedMs: number;
+  readonly clauseSeq?: number | undefined;
+}
+
 export interface HubCallPlayout {
   readonly enqueue: (chunk: HubCallPlayoutChunk) => Promise<void>;
   readonly appendChunk?: ((chunk: HubCallPlayoutChunk) => void) | undefined;
@@ -52,7 +57,7 @@ export interface HubCallPlayout {
     | undefined;
   readonly duck: () => void;
   readonly restore: () => void;
-  readonly flush: (cancelGeneration?: number) => number;
+  readonly flush: (cancelGeneration?: number) => HubCallPlayoutFlushResult;
   readonly isPlaying: () => boolean;
   readonly getActiveTurn: () => { readonly turnId: string; readonly generation: number } | null;
   readonly getPlayedMs: () => number;
@@ -157,12 +162,15 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
   let gain = FULL_GAIN;
   let cancelledGeneration = 0;
   let activeTurn: { readonly turnId: string; readonly generation: number } | null = null;
-  let turnStartTimeSeconds: number | null = null;
   let nextStartTimeSeconds = 0;
   let inFlightDecodes = 0;
   let playing = false;
   let decodeSerial: Promise<void> = Promise.resolve();
-  const activeSources = new Set<PlayoutScheduledSource>();
+  interface ScheduledPlayoutEntry {
+    readonly source: PlayoutScheduledSource;
+    readonly clauseSeq?: number | undefined;
+  }
+  const activeSources = new Set<ScheduledPlayoutEntry>();
   const bufferedClauseChunks = new Map<number, Array<Uint8Array>>();
   const deferredFailedClauses: Array<{
     readonly turnId: string;
@@ -176,15 +184,30 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
     options.onPlayoutStateChange?.(next);
   };
 
-  const computePlayedMs = (): number => {
-    if (turnStartTimeSeconds === null) return 0;
-    const elapsedSeconds = Math.max(0, backend.currentTimeSeconds() - turnStartTimeSeconds);
-    return Math.round(elapsedSeconds * 1_000);
+  const computeActivePlayback = (): HubCallPlayoutFlushResult => {
+    const now = backend.currentTimeSeconds();
+    let active: ScheduledPlayoutEntry | null = null;
+    for (const entry of activeSources) {
+      if (now > entry.source.startTimeSeconds) {
+        active = entry;
+      }
+    }
+    if (active === null) {
+      return { playedMs: 0, clauseSeq: undefined };
+    }
+    const playedMs = Math.round((now - active.source.startTimeSeconds) * 1_000);
+    if (playedMs <= 0) {
+      return { playedMs: 0, clauseSeq: undefined };
+    }
+    return {
+      playedMs,
+      clauseSeq: active.clauseSeq,
+    };
   };
 
   const stopAllSources = () => {
-    for (const source of Array.from(activeSources)) {
-      source.stop();
+    for (const entry of Array.from(activeSources)) {
+      entry.source.stop();
     }
     activeSources.clear();
     bufferedClauseChunks.clear();
@@ -197,8 +220,8 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
     backend.setGain(next);
   };
 
-  const flush = (cancelGeneration?: number): number => {
-    const playedMs = computePlayedMs();
+  const flush = (cancelGeneration?: number): HubCallPlayoutFlushResult => {
+    const result = computeActivePlayback();
     if (cancelGeneration !== undefined) {
       cancelledGeneration = Math.max(cancelledGeneration, cancelGeneration);
     } else if (activeTurn !== null) {
@@ -206,10 +229,9 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
     }
     stopAllSources();
     activeTurn = null;
-    turnStartTimeSeconds = null;
     setGain(FULL_GAIN);
     setPlaying(false);
-    return playedMs;
+    return result;
   };
 
   const drainDeferredFailedClauses = (turnId: string, generation: number) => {
@@ -245,16 +267,20 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
       ) {
         if (segment.generation < activeTurn.generation) return;
         stopAllSources();
-        turnStartTimeSeconds = null;
       }
       activeTurn = { turnId: segment.turnId, generation: segment.generation };
       inFlightDecodes += 1;
       let decodeFailed = false;
       try {
         const scheduledAt = Math.max(backend.currentTimeSeconds(), nextStartTimeSeconds);
-        let source: PlayoutScheduledSource | undefined;
-        source = await backend.decodeAndSchedule(segment.audio, scheduledAt, () => {
-          if (source !== undefined) activeSources.delete(source);
+        let entry: ScheduledPlayoutEntry | undefined;
+        let endedBeforeAdd = false;
+        const source = await backend.decodeAndSchedule(segment.audio, scheduledAt, () => {
+          if (entry !== undefined) {
+            activeSources.delete(entry);
+          } else {
+            endedBeforeAdd = true;
+          }
           if (
             closed ||
             activeTurn === null ||
@@ -285,12 +311,14 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
           source.stop();
           return;
         }
-        activeSources.add(source);
-        if (turnStartTimeSeconds === null) {
-          turnStartTimeSeconds = source.startTimeSeconds;
+        entry = { source, clauseSeq: segment.clauseSeq };
+        if (!endedBeforeAdd) {
+          activeSources.add(entry);
         }
         nextStartTimeSeconds = source.startTimeSeconds + source.durationSeconds;
-        setPlaying(true);
+        if (!endedBeforeAdd) {
+          setPlaying(true);
+        }
       } catch {
         decodeFailed = true;
       } finally {
@@ -380,7 +408,7 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
     flush,
     isPlaying: () => playing,
     getActiveTurn: () => activeTurn,
-    getPlayedMs: computePlayedMs,
+    getPlayedMs: () => computeActivePlayback().playedMs,
     getGain: () => gain,
     suspend: async () => {
       flush();

@@ -291,6 +291,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     number,
     { readonly speaker: ProjectHubVoiceHubRef; readonly text: string }
   >();
+  const failedClauseSeqs = new Set<number>();
 
   const interruptStatusFiber = Effect.suspend(() => {
     if (activeStatusFiber === null) return Effect.void;
@@ -422,12 +423,23 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   );
 
   const confirmHeardClause = Effect.fnUntraced(function* (generation: number, clauseSeq: number) {
-    if (generation !== activeTurnGeneration || clauseSeq <= lastConfirmedClauseSeq) return;
+    if (
+      generation !== activeTurnGeneration ||
+      clauseSeq <= lastConfirmedClauseSeq ||
+      failedClauseSeqs.has(clauseSeq)
+    ) {
+      return;
+    }
     let matchedSeq = 0;
     let matchedClause: { readonly speaker: ProjectHubVoiceHubRef; readonly text: string } | null =
       null;
     for (const [seq, clause] of pendingClauses.entries()) {
-      if (seq > lastConfirmedClauseSeq && seq <= clauseSeq && seq > matchedSeq) {
+      if (
+        !failedClauseSeqs.has(seq) &&
+        seq > lastConfirmedClauseSeq &&
+        seq <= clauseSeq &&
+        seq > matchedSeq
+      ) {
         matchedSeq = seq;
         matchedClause = clause;
       }
@@ -453,6 +465,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           highestDeliveredClauseSeq = 0;
           lastConfirmedClauseSeq = 0;
           pendingClauses.clear();
+          failedClauseSeqs.clear();
         } else if (eventBody.type === "turn.ended" && eventBody.reason === "interrupted") {
           cancelledGeneration = Math.max(cancelledGeneration, eventBody.generation);
         }
@@ -471,11 +484,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           const speaker = floorState.kind === "answering" ? floorState.speaker : lease.roster[0];
           if (speaker !== undefined && eventBody.generation === activeTurnGeneration) {
             const clauseSeq = eventBody.clauseSeq ?? (nextImplicitClauseSeq += 1);
-            pendingClauses.set(clauseSeq, { speaker, text: eventBody.text });
+            if (!failedClauseSeqs.has(clauseSeq)) {
+              pendingClauses.set(clauseSeq, { speaker, text: eventBody.text });
+            }
           }
         } else if (eventBody.type === "turn.ended") {
           if (eventBody.generation === activeTurnGeneration) {
             pendingClauses.clear();
+            failedClauseSeqs.clear();
           }
           yield* dispatchFloor({
             type: "turn_ended",
@@ -618,19 +634,37 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       }
       case "cancel": {
         // Prioritized cancel: advance repeat history only if the user actually heard audio (playedMs > 0).
-        if (
-          frame.playedMs > 0 &&
-          frame.generation === activeTurnGeneration &&
-          highestDeliveredClauseSeq > lastConfirmedClauseSeq
-        ) {
-          let activeSeq = 0;
-          for (const seq of pendingClauses.keys()) {
-            if (seq > lastConfirmedClauseSeq && seq <= highestDeliveredClauseSeq) {
-              if (activeSeq === 0 || seq < activeSeq) activeSeq = seq;
+        if (frame.playedMs > 0 && frame.generation === activeTurnGeneration) {
+          if (frame.clauseSeq !== undefined) {
+            if (
+              frame.clauseSeq > lastConfirmedClauseSeq &&
+              frame.clauseSeq <= highestDeliveredClauseSeq &&
+              pendingClauses.has(frame.clauseSeq) &&
+              !failedClauseSeqs.has(frame.clauseSeq)
+            ) {
+              const exactClause = pendingClauses.get(frame.clauseSeq)!;
+              lastConfirmedClauseSeq = frame.clauseSeq;
+              yield* dispatchFloor({
+                type: "clause_spoken",
+                generation: frame.generation,
+                speaker: exactClause.speaker,
+                text: exactClause.text,
+              });
             }
-          }
-          if (activeSeq > 0) {
-            yield* confirmHeardClause(frame.generation, activeSeq);
+          } else if (highestDeliveredClauseSeq > lastConfirmedClauseSeq) {
+            let activeSeq = 0;
+            for (const seq of pendingClauses.keys()) {
+              if (
+                !failedClauseSeqs.has(seq) &&
+                seq > lastConfirmedClauseSeq &&
+                seq <= highestDeliveredClauseSeq
+              ) {
+                if (activeSeq === 0 || seq < activeSeq) activeSeq = seq;
+              }
+            }
+            if (activeSeq > 0) {
+              yield* confirmHeardClause(frame.generation, activeSeq);
+            }
           }
         }
         cancelledGeneration = Math.max(cancelledGeneration, frame.generation);
@@ -644,6 +678,11 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         return;
       }
       case "utterance.end": {
+        if (frame.aborted === true) {
+          abortedUtteranceId = frame.utteranceId;
+          yield* flushInputBuffer(frame.utteranceId);
+          return;
+        }
         if (abortedUtteranceId === frame.utteranceId) {
           abortedUtteranceId = null;
           return;
@@ -677,13 +716,27 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       }
       case "playout.drained": {
         if (!lease.isLive() || frame.generation <= cancelledGeneration) return;
-        if (!frame.decodeFailed && frame.generation === activeTurnGeneration) {
-          const confirmedSeq =
-            frame.clauseSeq !== undefined
-              ? Math.min(frame.clauseSeq, highestDeliveredClauseSeq)
-              : highestDeliveredClauseSeq;
-          if (confirmedSeq > lastConfirmedClauseSeq) {
-            yield* confirmHeardClause(frame.generation, confirmedSeq);
+        if (frame.generation === activeTurnGeneration) {
+          if (frame.decodeFailed) {
+            if (frame.clauseSeq !== undefined) {
+              pendingClauses.delete(frame.clauseSeq);
+              failedClauseSeqs.add(frame.clauseSeq);
+            } else {
+              for (const seq of pendingClauses.keys()) {
+                if (seq > lastConfirmedClauseSeq) {
+                  failedClauseSeqs.add(seq);
+                  pendingClauses.delete(seq);
+                }
+              }
+            }
+          } else {
+            const confirmedSeq =
+              frame.clauseSeq !== undefined
+                ? Math.min(frame.clauseSeq, highestDeliveredClauseSeq)
+                : highestDeliveredClauseSeq;
+            if (confirmedSeq > lastConfirmedClauseSeq) {
+              yield* confirmHeardClause(frame.generation, confirmedSeq);
+            }
           }
         }
         yield* voiceSession

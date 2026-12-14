@@ -3433,6 +3433,7 @@ export const ProjectHubVoiceClientControlFrame = Schema.Union([
     seq: PositiveInt,
     generation: PositiveInt,
     playedMs: NonNegativeInt,
+    clauseSeq: Schema.optionalKey(PositiveInt),
   }),
   Schema.Struct({
     kind: Schema.Literal("repeat"),
@@ -3446,6 +3447,7 @@ export const ProjectHubVoiceClientControlFrame = Schema.Union([
     epoch: PositiveInt,
     seq: PositiveInt,
     utteranceId: PositiveInt,
+    aborted: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("playout.drained"),

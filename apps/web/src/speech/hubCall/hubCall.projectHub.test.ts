@@ -169,8 +169,8 @@ describe("createHubCallPlayout", () => {
     expect(currentGain).toBe(1);
 
     nowSec = 0.25;
-    const playedMs = playout.flush(1);
-    expect(playedMs).toBe(250);
+    const flushed = playout.flush(1);
+    expect(flushed).toEqual({ playedMs: 250, clauseSeq: undefined });
     expect(stoppedCount.value).toBe(1);
     expect(playout.isPlaying()).toBe(false);
 
@@ -281,6 +281,81 @@ describe("createHubCallPlayout", () => {
       decodeFailed: true,
     });
     expect(stateChanges).toEqual([true, false]);
+    await playout.close();
+  });
+
+  it("reports per-clause playedMs and clauseSeq from flush() only when a clause has started audible playback", async () => {
+    let nowSec = 0;
+    let failDecode = false;
+    let forceFutureStart: number | null = null;
+    const endedCallbacks: Array<() => void> = [];
+
+    const playout = createHubCallPlayout({
+      backend: {
+        currentTimeSeconds: () => nowSec,
+        setGain: () => {},
+        decodeAndSchedule: async (_audio, startTimeSeconds, onEnded) => {
+          if (failDecode) {
+            throw new Error("corrupt audio");
+          }
+          endedCallbacks.push(onEnded);
+          return {
+            durationSeconds: 0.5,
+            startTimeSeconds: forceFutureStart ?? startTimeSeconds,
+            stop: () => {},
+          };
+        },
+        suspend: async () => {},
+        resume: async () => {},
+        close: async () => {},
+      },
+    });
+
+    // Clause 1 plays from 0..0.5s and finishes cleanly.
+    playout.appendChunk?.({ turnId: "turn-1", generation: 1, seq: 1, audio: new Uint8Array([1]) });
+    await playout.commitClause?.({ turnId: "turn-1", generation: 1, clauseSeq: 1 });
+    nowSec = 0.5;
+    endedCallbacks[0]?.();
+
+    // Clause 2 is only partially buffered (not yet committed/started): flush must NOT report turn-wide elapsed time.
+    playout.appendChunk?.({ turnId: "turn-1", generation: 1, seq: 2, audio: new Uint8Array([2]) });
+    expect(playout.flush(1)).toEqual({ playedMs: 0, clauseSeq: undefined });
+
+    // Generation 2: clause 1 finishes; clause 2 is scheduled in the future (start = 2.0 while now = 1.0) -> 0ms.
+    nowSec = 0.5;
+    playout.appendChunk?.({ turnId: "turn-2", generation: 2, seq: 3, audio: new Uint8Array([3]) });
+    await playout.commitClause?.({ turnId: "turn-2", generation: 2, clauseSeq: 1 });
+    nowSec = 1.0;
+    endedCallbacks[1]?.();
+    forceFutureStart = 2.0;
+    playout.appendChunk?.({ turnId: "turn-2", generation: 2, seq: 4, audio: new Uint8Array([4]) });
+    await playout.commitClause?.({ turnId: "turn-2", generation: 2, clauseSeq: 2 });
+    expect(playout.flush(2)).toEqual({ playedMs: 0, clauseSeq: undefined });
+    forceFutureStart = null;
+
+    // Generation 3: clause 1 finishes; clause 2 fails decode -> 0ms.
+    nowSec = 2.0;
+    playout.appendChunk?.({ turnId: "turn-3", generation: 3, seq: 5, audio: new Uint8Array([5]) });
+    await playout.commitClause?.({ turnId: "turn-3", generation: 3, clauseSeq: 1 });
+    nowSec = 2.5;
+    endedCallbacks[3]?.();
+    failDecode = true;
+    playout.appendChunk?.({ turnId: "turn-3", generation: 3, seq: 6, audio: new Uint8Array([6]) });
+    await playout.commitClause?.({ turnId: "turn-3", generation: 3, clauseSeq: 2 });
+    expect(playout.flush(3)).toEqual({ playedMs: 0, clauseSeq: undefined });
+    failDecode = false;
+
+    // Generation 4: clause 1 finishes; clause 2 starts audible playback -> flush reports clause 2 playedMs & clauseSeq.
+    nowSec = 3.0;
+    playout.appendChunk?.({ turnId: "turn-4", generation: 4, seq: 7, audio: new Uint8Array([7]) });
+    await playout.commitClause?.({ turnId: "turn-4", generation: 4, clauseSeq: 1 });
+    nowSec = 3.5;
+    endedCallbacks[4]?.();
+    playout.appendChunk?.({ turnId: "turn-4", generation: 4, seq: 8, audio: new Uint8Array([8]) });
+    await playout.commitClause?.({ turnId: "turn-4", generation: 4, clauseSeq: 2 });
+    nowSec = 3.68;
+    expect(playout.flush(4)).toEqual({ playedMs: 180, clauseSeq: 2 });
+
     await playout.close();
   });
 });
@@ -419,7 +494,7 @@ describe("createHubCallCapture", () => {
       expect(fakeTrack.enabled).toBe(false);
       expect(postedCommands).toContainEqual({ type: "flush" });
 
-      await capture.resume();
+      await expect(capture.resume()).resolves.toBe(true);
       expect(fakeTrack.enabled).toBe(true);
 
       // Simulate minimized Electron / hidden window.
@@ -547,7 +622,7 @@ describe("createHubCallCapture", () => {
       await expect(capture.resume()).rejects.toThrow(HubCallCaptureError);
       failNextMic = false;
 
-      await capture.resume();
+      await expect(capture.resume()).resolves.toBe(true);
       expect(track2.enabled).toBe(true);
       expect(createMediaStreamSource).toHaveBeenCalledTimes(2);
       await capture.dispose();
@@ -643,6 +718,144 @@ describe("createHubCallCapture", () => {
       expect(micTrack.stop).toHaveBeenCalledTimes(1);
       expect(createAudioContext).not.toHaveBeenCalled();
       await capture.dispose();
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        value: origDoc,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("stops every acquired microphone track when audioWorklet.addModule rejects on start() and on resume()", async () => {
+    const playout = createHubCallPlayout({
+      backend: {
+        currentTimeSeconds: () => 0,
+        setGain: () => {},
+        decodeAndSchedule: async () => ({
+          durationSeconds: 0,
+          startTimeSeconds: 0,
+          stop: () => {},
+        }),
+        suspend: async () => {},
+        resume: async () => {},
+        close: async () => {},
+      },
+    });
+
+    // 1. start(): getUserMedia succeeds, then audioWorklet.addModule rejects -> every acquired track is stopped.
+    const startTrackA = {
+      enabled: true,
+      readyState: "live",
+      stop: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const startTrackB = {
+      enabled: true,
+      readyState: "live",
+      stop: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const failingStartCtx = {
+      state: "running",
+      destination: {},
+      audioWorklet: {
+        addModule: vi.fn(async () => {
+          throw new Error("worklet bundle load failed");
+        }),
+      },
+      createMediaStreamSource: vi.fn(),
+      suspend: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    } as unknown as AudioContext;
+
+    const startCapture = createHubCallCapture({
+      playout,
+      getMicrophoneId: async () => "",
+      getUserMedia: async () =>
+        ({ getTracks: () => [startTrackA, startTrackB] }) as unknown as MediaStream,
+      createAudioContext: () => failingStartCtx,
+      workletModuleUrl: "mock://worklet",
+      callbacks: {
+        onUtteranceStart: vi.fn(),
+        onPcm16Frame: vi.fn(),
+        onUtteranceEnd: vi.fn(),
+        onBargeInConfirmed: vi.fn(),
+        onSuspend: vi.fn(),
+        onError: vi.fn(),
+      },
+    });
+
+    await expect(startCapture.start(false)).rejects.toThrow(HubCallCaptureError);
+    expect(startTrackA.stop).toHaveBeenCalledTimes(1);
+    expect(startTrackB.stop).toHaveBeenCalledTimes(1);
+    await startCapture.dispose();
+
+    // 2. resume(): start suspended while hidden (so worklet is not yet initialized); later resume() acquires fresh mic
+    //    and audioWorklet.addModule rejects -> newly acquired track is stopped immediately.
+    let hidden = true;
+    const origDoc = globalThis.document;
+    Object.defineProperty(globalThis, "document", {
+      value: {
+        get hidden() {
+          return hidden;
+        },
+        get visibilityState() {
+          return hidden ? "hidden" : "visible";
+        },
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const resumeTrack = {
+      enabled: true,
+      readyState: "live",
+      stop: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const failingResumeCtx = {
+      state: "running",
+      destination: {},
+      audioWorklet: {
+        addModule: vi.fn(async () => {
+          throw new Error("resume worklet init failed");
+        }),
+      },
+      createMediaStreamSource: vi.fn(),
+      suspend: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    } as unknown as AudioContext;
+
+    try {
+      const resumeCapture = createHubCallCapture({
+        playout,
+        getMicrophoneId: async () => "",
+        getUserMedia: async () => ({ getTracks: () => [resumeTrack] }) as unknown as MediaStream,
+        createAudioContext: () => failingResumeCtx,
+        workletModuleUrl: "mock://worklet",
+        callbacks: {
+          onUtteranceStart: vi.fn(),
+          onPcm16Frame: vi.fn(),
+          onUtteranceEnd: vi.fn(),
+          onBargeInConfirmed: vi.fn(),
+          onSuspend: vi.fn(),
+          onError: vi.fn(),
+        },
+      });
+
+      await resumeCapture.start(false);
+      hidden = false;
+      await expect(resumeCapture.resume()).rejects.toThrow(HubCallCaptureError);
+      expect(resumeTrack.stop).toHaveBeenCalledTimes(1);
+      await resumeCapture.dispose();
     } finally {
       Object.defineProperty(globalThis, "document", {
         value: origDoc,

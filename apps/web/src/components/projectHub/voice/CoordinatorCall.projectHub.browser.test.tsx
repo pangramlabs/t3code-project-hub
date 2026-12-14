@@ -14,11 +14,12 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { getClientSettings, updateClientSettings } from "../../../hooks/useSettings";
 import { render } from "../../../../test/render";
 import {
+  createHubCallCapture,
   HubCallCaptureError,
   type HubCallCapture,
   type HubCallCaptureCallbacks,
 } from "../../../speech/hubCall/capture";
-import type { HubCallPlayout } from "../../../speech/hubCall/playout";
+import type { HubCallPlayout, HubCallPlayoutFlushResult } from "../../../speech/hubCall/playout";
 import { environmentPresentations } from "../../../state/presentation";
 import { serverEnvironment } from "../../../state/server";
 import { CoordinatorCallHost, CoordinatorTalkButton } from "./CoordinatorCall";
@@ -128,8 +129,11 @@ function makeFakeSocket() {
 function makeFakeAudioAdapters(options?: {
   readonly failMicDenied?: boolean;
   readonly failResume?: boolean;
+  readonly resumeResult?: boolean;
+  readonly disposePromise?: Promise<void>;
 }) {
   let failResume = options?.failResume ?? false;
+  let resumeResult = options?.resumeResult ?? true;
   let capturedCallbacks: HubCallCaptureCallbacks | null = null;
   const start = vi.fn(async () => {
     if (options?.failMicDenied) {
@@ -140,13 +144,21 @@ function makeFakeAudioAdapters(options?: {
   const setPlayoutActive = vi.fn();
   const flushUtterance = vi.fn();
   const suspend = vi.fn(async () => {});
-  const resume = vi.fn(async () => {
+  const resume = vi.fn(async (): Promise<boolean> => {
     if (failResume) {
       throw new HubCallCaptureError({ code: "mic_unavailable" });
     }
+    return resumeResult;
   });
-  const dispose = vi.fn(async () => {});
-  const flushPlayout = vi.fn(() => 180);
+  const dispose = vi.fn(async () => {
+    if (options?.disposePromise) {
+      await options.disposePromise;
+    }
+  });
+  const flushPlayout = vi.fn((): HubCallPlayoutFlushResult => ({
+    playedMs: 180,
+    clauseSeq: undefined,
+  }));
   const closePlayout = vi.fn(async () => {});
 
   const capture: HubCallCapture = {
@@ -185,6 +197,9 @@ function makeFakeAudioAdapters(options?: {
     closePlayout,
     setFailResume: (next: boolean) => {
       failResume = next;
+    },
+    setResumeResult: (next: boolean) => {
+      resumeResult = next;
     },
     bindCaptureCallbacks: (callbacks: HubCallCaptureCallbacks) => {
       capturedCallbacks = callbacks;
@@ -727,14 +742,23 @@ it("keeps call suspended on resume failure, waits for server resumed ack before 
     });
     await vi.waitFor(() => expect(fakeAudio.start).toHaveBeenCalledTimes(1));
 
-    // 1. Network bufferedAmount overflow aborts utterance cleanly and sets localized retry prompt.
+    // 1. Network bufferedAmount overflow aborts utterance cleanly, notifies server via utterance.end(aborted: true), and sets localized retry prompt.
     const callbacks = fakeAudio.getCaptureCallbacks()!;
     callbacks.onUtteranceStart(1);
     fakeSocket.setBufferedAmount(32_000);
     const sentBeforeOverflow = fakeSocket.sent.length;
     callbacks.onPcm16Frame(1, new Uint8Array(640));
     callbacks.onUtteranceEnd(1, "endpoint");
-    expect(fakeSocket.sent.length).toBe(sentBeforeOverflow);
+    const sentAfterOverflow = fakeSocket.sent.slice(sentBeforeOverflow);
+    expect(sentAfterOverflow).toHaveLength(1);
+    expect(typeof sentAfterOverflow[0]).toBe("string");
+    expect(JSON.parse(sentAfterOverflow[0] as string)).toMatchObject({
+      kind: "utterance.end",
+      callId: "voice-call-res",
+      epoch: 1,
+      utteranceId: 1,
+      aborted: true,
+    });
     expect(fakeAudio.flushUtterance).toHaveBeenCalledTimes(1);
     expect(getCoordinatorCallSnapshot().error?.code).toBe("repeat_requested");
 
@@ -784,6 +808,282 @@ it("keeps call suspended on resume failure, waits for server resumed ack before 
     callbacks.onPcm16Frame(3, new Uint8Array(640));
     expect(fakeSocket.sent.length).toBe(sentBeforeServerResumed + 1);
   } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("does not let stale End disposal of Call A overwrite newly started Call B", async () => {
+  await resetCoordinatorCallStoreForTests();
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+  });
+
+  const disposeA = Promise.withResolvers<void>();
+  const socketA = makeFakeSocket();
+  const audioA = makeFakeAudioAdapters({ disposePromise: disposeA.promise });
+  const socketB = makeFakeSocket();
+  const audioB = makeFakeAudioAdapters();
+
+  const targetA = {
+    hubRef: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+    hubName: "Hub A",
+    environmentLabel: "Devbox",
+  };
+  const targetB = {
+    hubRef: {
+      environmentId: ENV_ID,
+      projectId: ProjectId.make("proj-beta"),
+      coordinatorThreadId: ThreadId.make("thread-beta"),
+    },
+    hubName: "Hub B",
+    environmentLabel: "Devbox",
+  };
+  const speech = { stt: { kind: "local" as const }, tts: { kind: "local" as const } };
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${targetB.hubRef.projectId}` },
+    );
+
+    // Start Call A and bring it live.
+    await startConsentedCoordinatorCall({
+      target: targetA,
+      speech,
+      deps: {
+        voiceOpen: async () => ({
+          callId: "voice-call-a",
+          epoch: 1,
+          grantToken: "grant-a",
+          expiresAt: "2026-12-14T03:00:00.000Z",
+          roster: [targetA.hubRef],
+          capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+        }),
+        getMediaUrl: async () => "ws://localhost/hub-a",
+        createWebSocket: () => socketA.socket,
+        createCapture: () => audioA.capture,
+        createPlayout: () => audioA.playout,
+      },
+    });
+    socketA.emitOpen();
+    socketA.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-a",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [targetA.hubRef],
+      heartbeatIntervalMs: 10_000,
+    });
+    await vi.waitFor(() => expect(audioA.start).toHaveBeenCalledTimes(1));
+
+    // Begin ending Call A while its mic disposal is still pending.
+    const endAPromise = endCoordinatorCall("user_ended");
+    expect(audioA.dispose).toHaveBeenCalledTimes(1);
+
+    // Start Call B before Call A's disposal resolves.
+    await startConsentedCoordinatorCall({
+      target: targetB,
+      speech,
+      deps: {
+        voiceOpen: async () => ({
+          callId: "voice-call-b",
+          epoch: 1,
+          grantToken: "grant-b",
+          expiresAt: "2026-12-14T03:00:00.000Z",
+          roster: [targetB.hubRef],
+          capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+        }),
+        getMediaUrl: async () => "ws://localhost/hub-b",
+        createWebSocket: () => socketB.socket,
+        createCapture: () => audioB.capture,
+        createPlayout: () => audioB.playout,
+      },
+    });
+    socketB.emitOpen();
+    socketB.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-b",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [targetB.hubRef],
+      heartbeatIntervalMs: 10_000,
+    });
+    await vi.waitFor(() => expect(audioB.start).toHaveBeenCalledTimes(1));
+
+    // Now resolve Call A's stale disposal: Call B must remain live with intact UI controls and session ownership!
+    disposeA.resolve();
+    await endAPromise;
+
+    expect(audioA.closePlayout).toHaveBeenCalledTimes(1);
+    expect(audioB.dispose).not.toHaveBeenCalled();
+    expect(getCoordinatorCallSnapshot().target?.hubName).toBe("Hub B");
+    expect(getCoordinatorCallSnapshot().call.lifecycle).toMatchObject({
+      kind: "live",
+      callId: "voice-call-b",
+    });
+    await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
+
+    // Ending Call B still disposes B's active session cleanly.
+    await endCoordinatorCall("user_ended");
+    expect(audioB.dispose).toHaveBeenCalledTimes(1);
+    expect(audioB.closePlayout).toHaveBeenCalledTimes(1);
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("idle");
+  } finally {
+    disposeA.resolve();
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("stops reacquired mic track and omits { kind: 'resume' } if document hides while acquireFreshMic is pending", async () => {
+  await resetCoordinatorCallStoreForTests();
+  const fakeSocket = makeFakeSocket();
+  const target = {
+    hubRef: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+    hubName: "Alpha Hub",
+    environmentLabel: "Devbox",
+  };
+
+  let hidden = false;
+  const hiddenSpy = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  const visibilitySpy = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockImplementation(() => (hidden ? "hidden" : "visible"));
+
+  const track1Listeners = new Map<string, () => void>();
+  const track1 = {
+    enabled: true,
+    readyState: "live" as "live" | "ended",
+    stop: vi.fn(() => {
+      track1.readyState = "ended";
+    }),
+    addEventListener: (event: string, listener: () => void) => {
+      track1Listeners.set(event, listener);
+    },
+    removeEventListener: (event: string) => {
+      track1Listeners.delete(event);
+    },
+  };
+  const track2 = {
+    enabled: true,
+    readyState: "live" as "live" | "ended",
+    stop: vi.fn(() => {
+      track2.readyState = "ended";
+    }),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+
+  let micCall = 0;
+  const enteredSecondMic = Promise.withResolvers<void>();
+  const releaseSecondMic = Promise.withResolvers<MediaStream>();
+
+  const origWorkletNode = globalThis.AudioWorkletNode;
+  class FakeAudioWorkletNode {
+    readonly port = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      postMessage: vi.fn(),
+      close: vi.fn(),
+    };
+    onprocessorerror: (() => void) | null = null;
+    connect = vi.fn();
+    disconnect = vi.fn();
+  }
+  Object.defineProperty(globalThis, "AudioWorkletNode", {
+    value: FakeAudioWorkletNode,
+    configurable: true,
+    writable: true,
+  });
+
+  const fakeCtx = {
+    state: "running",
+    destination: {},
+    audioWorklet: { addModule: vi.fn(async () => {}) },
+    createMediaStreamSource: () => ({ connect: vi.fn(), disconnect: vi.fn() }),
+    suspend: vi.fn(async () => {}),
+    resume: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+  } as unknown as AudioContext;
+
+  try {
+    await startConsentedCoordinatorCall({
+      target,
+      speech: { stt: { kind: "local" }, tts: { kind: "local" } },
+      deps: {
+        voiceOpen: async () => ({
+          callId: "voice-call-hide-resume",
+          epoch: 1,
+          grantToken: "grant-hide",
+          expiresAt: "2026-12-14T03:00:00.000Z",
+          roster: [target.hubRef],
+          capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+        }),
+        getMediaUrl: async () => "ws://localhost/ws/project-hub/voice?wsTicket=t",
+        createWebSocket: () => fakeSocket.socket,
+        createCapture: (opts) =>
+          createHubCallCapture({
+            ...opts,
+            getMicrophoneId: async () => "",
+            getUserMedia: () => {
+              micCall += 1;
+              if (micCall === 1) {
+                return Promise.resolve({ getTracks: () => [track1] } as unknown as MediaStream);
+              }
+              enteredSecondMic.resolve();
+              return releaseSecondMic.promise;
+            },
+            createAudioContext: () => fakeCtx,
+            workletModuleUrl: "mock://worklet",
+          }),
+        createPlayout: () => makeFakeAudioAdapters().playout,
+      },
+    });
+
+    fakeSocket.emitOpen();
+    fakeSocket.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-hide-resume",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [target.hubRef],
+      heartbeatIntervalMs: 10_000,
+    });
+    await vi.waitFor(() => expect(micCall).toBe(1));
+
+    // End initial track -> call suspends on route change.
+    track1.readyState = "ended";
+    track1Listeners.get("ended")?.();
+    await vi.waitFor(() =>
+      expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("suspended"),
+    );
+
+    // Start resuming (which reacquires mic) and hide document while getUserMedia is still pending.
+    const resumePromise = resumeCoordinatorCall();
+    await enteredSecondMic.promise;
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    releaseSecondMic.resolve({ getTracks: () => [track2] } as unknown as MediaStream);
+    await resumePromise;
+
+    expect(track2.stop).toHaveBeenCalledTimes(1);
+    expect(
+      fakeSocket.sent.some((raw) => typeof raw === "string" && raw.includes('"kind":"resume"')),
+    ).toBe(false);
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("suspended");
+  } finally {
+    hiddenSpy.mockRestore();
+    visibilitySpy.mockRestore();
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      value: origWorkletNode,
+      configurable: true,
+      writable: true,
+    });
     await resetCoordinatorCallStoreForTests();
   }
 });

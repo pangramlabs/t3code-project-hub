@@ -506,7 +506,6 @@ export function makeServerSpeechEngine(
     let captureEpoch = 0;
     let activeLocalScope: Scope.Closeable | null = null;
     let activeLocalWorkFiber: Fiber.Fiber<unknown, unknown> | null = null;
-    let finishingLocalUtterance = false;
     let speaking: CascadeSpeakingState = { kind: "idle" };
     let highestCancelledGeneration = 0;
     let highestStartedGeneration = 0;
@@ -525,7 +524,6 @@ export function makeServerSpeechEngine(
       activeLocalWorkFiber = null;
       const localScope = activeLocalScope;
       activeLocalScope = null;
-      finishingLocalUtterance = false;
       if (capture.kind === "speaking_local" || capture.kind === "speaking_cloud") {
         capture = { kind: "listening" };
       }
@@ -819,10 +817,8 @@ export function makeServerSpeechEngine(
             if (capture.kind === "speaking_local" && capture.utteranceId === frame.utteranceId) {
               const activeStream = capture.stream;
               const activeScope = capture.utteranceScope;
-              // Retain activeLocalScope & fiber ownership until finish settles so mute/abort/dispose free the STT slot immediately.
-              finishingLocalUtterance = true;
+              // Retain activeLocalScope & fiber ownership until finish settles so mute/abort/cancel/dispose free the STT slot immediately.
               const finishExit = yield* runTrackedLocalWork(activeStream.finish);
-              finishingLocalUtterance = false;
               if (capture.kind === "speaking_local" && capture.utteranceScope === activeScope) {
                 capture = { kind: "listening" };
               }
@@ -1145,7 +1141,7 @@ export function makeServerSpeechEngine(
     ) {
       if (disposed) return;
       highestCancelledGeneration = Math.max(highestCancelledGeneration, generation);
-      if (finishingLocalUtterance) {
+      if (activeLocalScope !== null || activeLocalWorkFiber !== null) {
         captureEpoch += 1;
         yield* closeActiveLocalStream();
       }

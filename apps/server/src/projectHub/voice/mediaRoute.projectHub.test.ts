@@ -1717,4 +1717,428 @@ describe("mediaRoute", () => {
         }).pipe(Effect.provide(makeCallDeps({ engine })));
       }),
   );
+
+  it.effect(
+    "never advances repeat history to an unheard partially-buffered or decode-failed clause on cancel",
+    () =>
+      Effect.gen(function* () {
+        const speechService = {
+          status: Effect.succeed({
+            supported: true as const,
+            state: "ready" as const,
+            modelId: "whisper-tiny",
+            model: "Whisper Tiny",
+            size: 100,
+            supportsStreaming: true,
+            supportsTranslation: false,
+            acceleration: "cpu" as const,
+            benchmarkTier: "cpu" as const,
+            modelUnloadTimeout: "min_15" as const,
+            gpuDevices: [],
+          }),
+          startStream: () =>
+            Effect.succeed({
+              feed: () => Effect.succeed({ revision: 1, text: null }),
+              finish: Effect.succeed("What is the status?"),
+            }),
+        } as unknown as import("../../speech/SpeechService.ts").SpeechService["Service"];
+
+        const localSynthesis = {
+          catalog: Effect.succeed({
+            defaultModel: "kokoro-82m",
+            apiKeyProvider: null,
+            supportsModelSelection: true,
+            supportsVoiceSelection: true,
+            speedAppliedByProvider: true,
+            models: [
+              {
+                id: "kokoro-82m",
+                name: "Kokoro",
+                voices: ["af_heart"],
+                install: { state: "installed" as const, size: 100 },
+              },
+            ],
+          }),
+          stream: (request: { readonly text: string }) =>
+            Stream.succeed(new TextEncoder().encode(`mp3:${request.text}`)),
+        } as unknown as import("../../speech/LocalSpeechSynthesis.ts").LocalSpeechSynthesis["Service"];
+
+        const { makeServerSpeechEngine } = yield* Effect.promise(
+          () => import("./ServerSpeechEngine.ts"),
+        );
+        const engine = makeServerSpeechEngine({ speechService, localSynthesis });
+
+        const readHubStatus = () =>
+          Effect.succeed({
+            hubName: "Alpha Hub",
+            asOfIso: "2026-12-14T02:15:00.000Z",
+            inProgressCount: 1,
+            inProgressTitles: ["Build voice call"],
+            readyCount: 1,
+            readyTitles: ["Ship mobile client"],
+            unreadOutboxCount: 0,
+          });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+          const mem = yield* makeMemorySocket();
+          const socketFiber = yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, engine, {
+            readHubStatus,
+          }).pipe(Effect.scoped, Effect.forkChild);
+
+          yield* mem.sendText({
+            kind: "auth",
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: 1,
+            deviceId: "d1",
+            seq: 1,
+          });
+          expect((yield* mem.nextControl()).kind).toBe("ready");
+
+          // Scenario A: Clause 1 drains, clause 2 audio is delivered (buffered, unstarted), client cancels with playedMs=0 -> repeat replays clause 1.
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 1,
+              seq: 1,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* mem.sendText({
+            kind: "utterance.end",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 2,
+            utteranceId: 1,
+          });
+
+          let clause1Text = "";
+          let clause2Text = "";
+          let turn1Id = "";
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (ctrl.kind === "event" && ctrl.event.type === "turn.text") {
+              turn1Id = ctrl.event.turnId;
+              if (ctrl.event.clauseSeq === 1) clause1Text = ctrl.event.text;
+              if (ctrl.event.clauseSeq === 2) clause2Text = ctrl.event.text;
+            } else if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.audio_end" &&
+              ctrl.event.clauseSeq === 2
+            ) {
+              break;
+            }
+          }
+          expect(clause1Text.length).toBeGreaterThan(0);
+          expect(clause2Text.length).toBeGreaterThan(0);
+
+          // Confirm clause 1 drained, then interrupt while clause 2 is only buffered (playedMs=0).
+          yield* mem.sendText({
+            kind: "playout.drained",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 3,
+            turnId: turn1Id,
+            generation: 1,
+            clauseSeq: 1,
+          });
+          yield* mem.sendText({
+            kind: "cancel",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 4,
+            generation: 1,
+            playedMs: 0,
+          });
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.ended" &&
+              ctrl.event.generation === 1
+            ) {
+              break;
+            }
+          }
+
+          yield* mem.sendText({ kind: "repeat", callId: opened.callId, epoch: 1, seq: 5 });
+          let repeatedA = "";
+          let repeatGenA = 0;
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.text" &&
+              ctrl.event.generation > 1
+            ) {
+              repeatedA = ctrl.event.text;
+              repeatGenA = ctrl.event.generation;
+              break;
+            }
+          }
+          expect(repeatedA).toBe(clause1Text);
+          expect(repeatedA).not.toBe(clause2Text);
+
+          yield* mem.sendText({
+            kind: "cancel",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 6,
+            generation: repeatGenA,
+            playedMs: 0,
+          });
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.ended" &&
+              ctrl.event.generation === repeatGenA
+            ) {
+              break;
+            }
+          }
+
+          // Scenario B: Clause 1 drains, clause 2 reports decodeFailed: true, then cancel arrives with playedMs > 0 -> repeat MUST STILL replay clause 1!
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 2,
+              seq: 2,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* mem.sendText({
+            kind: "utterance.end",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 7,
+            utteranceId: 2,
+          });
+
+          let turnBId = "";
+          let turnBGen = 0;
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.audio_end" &&
+              ctrl.event.generation > repeatGenA &&
+              ctrl.event.clauseSeq === 2
+            ) {
+              turnBId = ctrl.event.turnId;
+              turnBGen = ctrl.event.generation;
+              break;
+            }
+          }
+
+          yield* mem.sendText({
+            kind: "playout.drained",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 8,
+            turnId: turnBId,
+            generation: turnBGen,
+            clauseSeq: 1,
+          });
+          yield* mem.sendText({
+            kind: "playout.drained",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 9,
+            turnId: turnBId,
+            generation: turnBGen,
+            clauseSeq: 2,
+            decodeFailed: true,
+          });
+          yield* mem.sendText({
+            kind: "cancel",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 10,
+            generation: turnBGen,
+            playedMs: 120,
+            clauseSeq: 2,
+          });
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.ended" &&
+              ctrl.event.generation === turnBGen
+            ) {
+              break;
+            }
+          }
+
+          yield* mem.sendText({ kind: "repeat", callId: opened.callId, epoch: 1, seq: 11 });
+          let repeatedB = "";
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.text" &&
+              ctrl.event.generation > turnBGen
+            ) {
+              repeatedB = ctrl.event.text;
+              break;
+            }
+          }
+          expect(repeatedB).toBe(clause1Text);
+          expect(repeatedB).not.toBe(clause2Text);
+
+          yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 12 });
+          yield* Fiber.await(socketFiber);
+        }).pipe(Effect.provide(makeCallDeps({ engine })));
+      }),
+  );
+
+  it.effect(
+    "aborts partial server utterance and frees local STT busy slot without replying when client sends utterance.end(aborted: true)",
+    () =>
+      Effect.gen(function* () {
+        let busySlotHeld = false;
+        let finishCalls = 0;
+        const speechService = {
+          status: Effect.succeed({
+            supported: true as const,
+            state: "ready" as const,
+            modelId: "whisper-tiny",
+            model: "Whisper Tiny",
+            size: 100,
+            supportsStreaming: true,
+            supportsTranslation: false,
+            acceleration: "cpu" as const,
+            benchmarkTier: "cpu" as const,
+            modelUnloadTimeout: "min_15" as const,
+            gpuDevices: [],
+          }),
+          startStream: () =>
+            Effect.gen(function* () {
+              busySlotHeld = true;
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  busySlotHeld = false;
+                }),
+              );
+              return {
+                feed: () => Effect.succeed({ revision: 1, text: null }),
+                finish: Effect.sync(() => {
+                  finishCalls += 1;
+                  return "What is the status?";
+                }),
+              };
+            }),
+        } as unknown as import("../../speech/SpeechService.ts").SpeechService["Service"];
+
+        const localSynthesis = {
+          catalog: Effect.succeed({
+            defaultModel: "kokoro-82m",
+            apiKeyProvider: null,
+            supportsModelSelection: true,
+            supportsVoiceSelection: true,
+            speedAppliedByProvider: true,
+            models: [
+              {
+                id: "kokoro-82m",
+                name: "Kokoro",
+                voices: ["af_heart"],
+                install: { state: "installed" as const, size: 100 },
+              },
+            ],
+          }),
+          stream: (request: { readonly text: string }) =>
+            Stream.succeed(new TextEncoder().encode(`mp3:${request.text}`)),
+        } as unknown as import("../../speech/LocalSpeechSynthesis.ts").LocalSpeechSynthesis["Service"];
+
+        const { makeServerSpeechEngine } = yield* Effect.promise(
+          () => import("./ServerSpeechEngine.ts"),
+        );
+        const engine = makeServerSpeechEngine({ speechService, localSynthesis });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+          const mem = yield* makeMemorySocket();
+          const socketFiber = yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, engine, {
+            readHubStatus: () =>
+              Effect.succeed({
+                hubName: "Alpha Hub",
+                asOfIso: "2026-12-14T02:15:00.000Z",
+                inProgressCount: 0,
+                inProgressTitles: [],
+                readyCount: 0,
+                readyTitles: [],
+                unreadOutboxCount: 0,
+              }),
+          }).pipe(Effect.scoped, Effect.forkChild);
+
+          yield* mem.sendText({
+            kind: "auth",
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: 1,
+            deviceId: "d1",
+            seq: 1,
+          });
+          expect((yield* mem.nextControl()).kind).toBe("ready");
+
+          // Upload partial utterance -> server acquires local STT busy slot and emits capture(speaking).
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 1,
+              seq: 1,
+              payload: new Uint8Array(640),
+            }),
+          );
+          expect(yield* mem.nextControl()).toMatchObject({
+            kind: "event",
+            event: { type: "capture", state: "speaking" },
+          });
+          expect(busySlotHeld).toBe(true);
+
+          // Client overflow aborts utterance via utterance.end(aborted: true) -> frees STT slot immediately with NO transcription or reply.
+          yield* mem.sendText({
+            kind: "utterance.end",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 2,
+            utteranceId: 1,
+            aborted: true,
+          });
+          expect(yield* mem.nextControl()).toMatchObject({
+            kind: "event",
+            event: { type: "capture", state: "listening" },
+          });
+          expect(busySlotHeld).toBe(false);
+          expect(finishCalls).toBe(0);
+
+          // Heartbeat ack proves no spurious heard/turn.started was emitted for the aborted utterance.
+          yield* mem.sendText({ kind: "heartbeat", callId: opened.callId, epoch: 1, seq: 3 });
+          expect(yield* mem.nextControl()).toMatchObject({ kind: "heartbeat.ack" });
+
+          yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 4 });
+          yield* Fiber.await(socketFiber);
+        }).pipe(Effect.provide(makeCallDeps({ engine })));
+      }),
+  );
 });

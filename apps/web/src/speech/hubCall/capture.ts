@@ -32,7 +32,7 @@ export interface HubCallCaptureCallbacks {
   readonly onPcm16Frame: (utteranceId: number, bytes: Uint8Array) => void;
   readonly onUtteranceEnd: (utteranceId: number, reason: "endpoint" | "max_duration") => void;
   readonly onUtteranceAborted?: ((utteranceId: number) => void) | undefined;
-  readonly onBargeInConfirmed: (generation: number, playedMs: number) => void;
+  readonly onBargeInConfirmed: (generation: number, playedMs: number, clauseSeq?: number) => void;
   readonly onSuspend: (reason: ProjectHubVoiceSuspendReason) => void;
   readonly onError: (error: HubCallCaptureError) => void;
 }
@@ -55,7 +55,7 @@ export interface HubCallCapture {
   readonly setPlayoutActive: (active: boolean) => void;
   readonly flushUtterance?: (() => void) | undefined;
   readonly suspend: (reason: ProjectHubVoiceSuspendReason) => Promise<void>;
-  readonly resume: () => Promise<void>;
+  readonly resume: () => Promise<boolean>;
   readonly dispose: () => Promise<void>;
 }
 
@@ -155,14 +155,19 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
     lifecycleRegistered = false;
   };
 
+  const stopMediaStream = (target: MediaStream | null) => {
+    if (target === null) return;
+    for (const track of target.getTracks()) {
+      track.stop();
+    }
+  };
+
   const stopStream = () => {
     detachTrackListeners();
     sourceNode?.disconnect();
     sourceNode = null;
     if (stream) {
-      for (const track of stream.getTracks()) {
-        track.stop();
-      }
+      stopMediaStream(stream);
       stream = null;
     }
   };
@@ -274,91 +279,115 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
     }
     const ctx = options.createAudioContext ? options.createAudioContext() : new AudioContext();
     audioContext = ctx;
-    await ctx.audioWorklet.addModule(options.workletModuleUrl ?? workletUrl);
-    if (disposed) {
-      return null;
-    }
-    const node = new AudioWorkletNode(ctx, "t3-hub-call-capture", {
-      channelCount: 1,
-      processorOptions: options.vadOptions,
-    });
-    workletNode = node;
-    node.port.onmessage = ({ data }: MessageEvent<HubCallWorkletEvent>) => {
-      if (data && typeof data === "object" && "type" in data) {
-        handleWorkletEvent(data);
+    try {
+      await ctx.audioWorklet.addModule(options.workletModuleUrl ?? workletUrl);
+      if (disposed) {
+        return null;
       }
-    };
-    node.onprocessorerror = () => {
-      callbacks.onError(new HubCallCaptureError({ code: "audio_worklet_failed" }));
-    };
-    // Processor outputs silence so connecting keeps the worklet graph scheduled without feedback.
-    node.connect(ctx.destination);
-    return { ctx, node };
+      const node = new AudioWorkletNode(ctx, "t3-hub-call-capture", {
+        channelCount: 1,
+        processorOptions: options.vadOptions,
+      });
+      workletNode = node;
+      node.port.onmessage = ({ data }: MessageEvent<HubCallWorkletEvent>) => {
+        if (data && typeof data === "object" && "type" in data) {
+          handleWorkletEvent(data);
+        }
+      };
+      node.onprocessorerror = () => {
+        callbacks.onError(new HubCallCaptureError({ code: "audio_worklet_failed" }));
+      };
+      // Processor outputs silence so connecting keeps the worklet graph scheduled without feedback.
+      node.connect(ctx.destination);
+      return { ctx, node };
+    } catch (error) {
+      if (audioContext === ctx) {
+        audioContext = null;
+      }
+      if (ctx.state !== "closed") {
+        await ctx.close().catch(() => {});
+      }
+      throw error;
+    }
   };
 
-  const resume = async () => {
-    if (disposed) return;
+  const resume = async (): Promise<boolean> => {
+    if (disposed) return false;
     if (isDocumentHidden()) {
       throw new HubCallCaptureError({ code: "mic_unavailable" });
     }
     const priorSuspended = suspended;
-    // Temporarily keep suspended = true while reacquiring so failed reacquisition never leaks audio.
+    // Temporarily clear suspended while reacquiring; any abort or failure restores suspended = true.
     suspended = false;
+    let fresh: MediaStream | null = null;
     try {
-      const fresh = needsFreshStream() ? await acquireFreshMic() : null;
+      const needsFresh = needsFreshStream();
+      fresh = needsFresh ? await acquireFreshMic() : null;
       if (disposed) {
-        if (fresh) {
-          for (const track of fresh.getTracks()) track.stop();
-        }
-        return;
+        stopMediaStream(fresh);
+        return false;
       }
       if (suspended || isDocumentHidden()) {
-        if (fresh) {
-          for (const track of fresh.getTracks()) track.stop();
-        }
+        stopMediaStream(fresh);
         suspended = true;
         applyTrackEnabled();
-        return;
+        return false;
+      }
+      if (needsFresh && fresh === null) {
+        suspended = true;
+        applyTrackEnabled();
+        return false;
       }
       const pipeline = await ensureWorkletContext();
       if (disposed || pipeline === null) {
-        if (fresh) {
-          for (const track of fresh.getTracks()) track.stop();
-        }
-        return;
+        stopMediaStream(fresh);
+        return false;
       }
       if (suspended || isDocumentHidden()) {
-        if (fresh) {
-          for (const track of fresh.getTracks()) track.stop();
-        }
+        stopMediaStream(fresh);
         suspended = true;
         applyTrackEnabled();
         if (pipeline.ctx.state === "running") {
           await pipeline.ctx.suspend().catch(() => {});
         }
-        return;
+        return false;
       }
       if (fresh !== null) {
         attachStreamToWorklet(fresh, pipeline.ctx, pipeline.node);
+        fresh = null;
       }
       if (pipeline.ctx.state === "suspended") {
         await pipeline.ctx.resume();
       }
       if (disposed || suspended || isDocumentHidden()) {
-        if (isDocumentHidden()) {
+        if (!disposed && isDocumentHidden()) {
           suspended = true;
           applyTrackEnabled();
           if (pipeline.ctx.state === "running") {
             await pipeline.ctx.suspend().catch(() => {});
           }
         }
-        return;
+        return false;
       }
       applyTrackEnabled();
       postWorklet({ type: "mute", muted });
       postWorklet({ type: "playout", active: playout.isPlaying() });
       await playout.resume();
+      if (disposed || suspended || isDocumentHidden()) {
+        if (!disposed && isDocumentHidden()) {
+          suspended = true;
+          applyTrackEnabled();
+          if (pipeline.ctx.state === "running") {
+            await pipeline.ctx.suspend().catch(() => {});
+          }
+        }
+        return false;
+      }
+      return true;
     } catch (error) {
+      if (fresh !== null && fresh !== stream) {
+        stopMediaStream(fresh);
+      }
       suspended = priorSuspended || true;
       applyTrackEnabled();
       throw isHubCallCaptureError(error)
@@ -409,8 +438,8 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
       case "barge_in_confirmed": {
         const activeTurn = playout.getActiveTurn();
         if (activeTurn !== null) {
-          const playedMs = playout.flush(activeTurn.generation);
-          callbacks.onBargeInConfirmed(activeTurn.generation, playedMs);
+          const { playedMs, clauseSeq } = playout.flush(activeTurn.generation);
+          callbacks.onBargeInConfirmed(activeTurn.generation, playedMs, clauseSeq);
         } else {
           playout.restore();
         }
@@ -447,27 +476,33 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
       return;
     }
 
+    let acquired: MediaStream | null = null;
     try {
-      const captured = await acquireFreshMic();
-      if (disposed) return;
-      if (captured === null || suspended || isDocumentHidden()) {
+      acquired = await acquireFreshMic();
+      if (disposed) {
+        stopMediaStream(acquired);
+        return;
+      }
+      if (acquired === null || suspended || isDocumentHidden()) {
+        stopMediaStream(acquired);
         if (!suspended) await suspend("interruption");
         return;
       }
 
       const pipeline = await ensureWorkletContext();
       if (disposed) {
-        for (const track of captured.getTracks()) track.stop();
+        stopMediaStream(acquired);
         await dispose();
         return;
       }
       if (pipeline === null || suspended || isDocumentHidden()) {
-        for (const track of captured.getTracks()) track.stop();
+        stopMediaStream(acquired);
         if (!suspended) await suspend("interruption");
         return;
       }
 
-      attachStreamToWorklet(captured, pipeline.ctx, pipeline.node);
+      attachStreamToWorklet(acquired, pipeline.ctx, pipeline.node);
+      acquired = null;
       if (pipeline.ctx.state === "suspended") {
         await pipeline.ctx.resume();
       }
@@ -492,6 +527,9 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
       }
       postWorklet({ type: "playout", active: playout.isPlaying() });
     } catch (error) {
+      if (acquired !== null && acquired !== stream) {
+        stopMediaStream(acquired);
+      }
       await resetPipeline();
       throw isHubCallCaptureError(error)
         ? error

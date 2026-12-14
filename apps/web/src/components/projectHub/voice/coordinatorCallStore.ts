@@ -325,8 +325,10 @@ export async function endCoordinatorCall(
 ): Promise<void> {
   // Synchronously supersede any in-flight start attempt before awaiting media teardown.
   nextAttemptId += 1;
-  currentAttemptId = nextAttemptId;
+  const endAttemptId = nextAttemptId;
+  currentAttemptId = endAttemptId;
   await teardownActiveSession(reason === "user_ended");
+  if (currentAttemptId !== endAttemptId) return;
   const transition = transitionProjectHubCallState(snapshot.call, { type: "end", reason });
   // Captions are strictly in-memory and cleared immediately when a call ends.
   snapshot = {
@@ -497,6 +499,13 @@ export async function startConsentedCoordinatorCall(input: {
         if (!sent && sessionRef.socket.readyState === WS_OPEN && bytes.byteLength > 0) {
           sessionRef.abortedUtteranceId = utteranceId;
           sessionRef.capture.flushUtterance?.();
+          sendControlFrame(sessionRef, {
+            kind: "utterance.end",
+            callId: snapshot.call.lifecycle.callId,
+            epoch: snapshot.call.lifecycle.epoch,
+            utteranceId,
+            aborted: true,
+          } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
           const next = transitionProjectHubCallState(snapshot.call, {
             type: "capture.utterance_ended",
             utteranceId,
@@ -527,7 +536,7 @@ export async function startConsentedCoordinatorCall(input: {
           } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
         }
       },
-      onBargeInConfirmed: (generation, playedMs) => {
+      onBargeInConfirmed: (generation, playedMs, clauseSeq) => {
         if (!isCurrentSession() || sessionRef === null) return;
         const next = transitionProjectHubCallState(snapshot.call, {
           type: "playback.cancel",
@@ -545,6 +554,7 @@ export async function startConsentedCoordinatorCall(input: {
             epoch: next.state.lifecycle.epoch,
             generation,
             playedMs,
+            ...(clauseSeq === undefined ? {} : { clauseSeq }),
           } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
         }
       },
@@ -808,7 +818,10 @@ export function interruptCoordinatorCallSpeaking(): void {
     return;
   }
   const generation = snapshot.call.playback.generation;
-  const playedMs = activeSession?.playout.flush(generation) ?? 0;
+  const { playedMs, clauseSeq } = activeSession?.playout.flush(generation) ?? {
+    playedMs: 0,
+    clauseSeq: undefined,
+  };
   const next = transitionProjectHubCallState(snapshot.call, {
     type: "playback.cancel",
     generation,
@@ -825,6 +838,7 @@ export function interruptCoordinatorCallSpeaking(): void {
       epoch: snapshot.call.lifecycle.epoch,
       generation,
       playedMs,
+      ...(clauseSeq === undefined ? {} : { clauseSeq }),
     } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
   }
 }
@@ -842,16 +856,23 @@ export async function resumeCoordinatorCall(): Promise<void> {
   if (snapshot.call.lifecycle.kind !== "suspended" || activeSession === null) return;
   const session = activeSession;
   const token = session.sessionToken;
+  const resumeAttemptId = currentAttemptId;
   const { callId, epoch } = snapshot.call.lifecycle;
+  let resumed: boolean;
   try {
-    await session.capture.resume();
+    resumed = await session.capture.resume();
   } catch (err) {
-    if (activeSession?.sessionToken !== token) return;
+    if (currentAttemptId !== resumeAttemptId || activeSession?.sessionToken !== token) return;
     const code = isHubCallCaptureError(err) ? err.code : "mic_unavailable";
     updateSnapshot({ error: { code } });
     return;
   }
-  if (activeSession?.sessionToken !== token || snapshot.call.lifecycle.kind !== "suspended") {
+  if (
+    !resumed ||
+    currentAttemptId !== resumeAttemptId ||
+    activeSession?.sessionToken !== token ||
+    snapshot.call.lifecycle.kind !== "suspended"
+  ) {
     return;
   }
   // Keep call suspended locally until the server's `resumed` event confirms uplink can resume.
