@@ -2,13 +2,15 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
   CloudSpeechError,
   EnvironmentId,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
   ProjectId,
   SpeechSynthesisError,
   ThreadId,
-  type ProjectHubVoiceCallEventBody,
   type ProjectHubVoiceHubRef,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
@@ -18,7 +20,6 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
@@ -36,6 +37,10 @@ import * as CallService from "./CallService.ts";
 import * as FloorController from "./FloorController.ts";
 import * as ServerSpeechEngine from "./ServerSpeechEngine.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
+import {
+  collectVoiceSessionEvents as collectEvents,
+  runVoiceSessionEngineContractSuite,
+} from "./voiceSessionEngineContractSuite.ts";
 
 const ENV_ID = EnvironmentId.make("env-server-speech-test");
 const HUB_A: ProjectHubVoiceHubRef = {
@@ -67,47 +72,15 @@ function makePcm16Frame(samples = 320, amplitude = 8_000): Uint8Array {
 
 const PCM_FRAME = makePcm16Frame(320);
 
-function collectEvents(session: VoiceSessionEngine.VoiceSession, scope: Scope.Scope) {
-  return Effect.gen(function* () {
-    const events: Array<ProjectHubVoiceCallEventBody> = [];
-    const audio: Array<VoiceSessionEngine.VoiceDownlinkAudioChunk> = [];
-    const eventGate = yield* Queue.unbounded<ProjectHubVoiceCallEventBody>();
-    const audioGate = yield* Queue.unbounded<VoiceSessionEngine.VoiceDownlinkAudioChunk>();
-
-    yield* session.events.pipe(
-      Stream.runForEach((event) =>
-        Effect.sync(() => {
-          events.push(event);
-        }).pipe(Effect.andThen(Queue.offer(eventGate, event))),
-      ),
-      Effect.forkIn(scope),
-    );
-    yield* session.audio.pipe(
-      Stream.runForEach((chunk) =>
-        Effect.sync(() => {
-          audio.push(chunk);
-        }).pipe(Effect.andThen(Queue.offer(audioGate, chunk))),
-      ),
-      Effect.forkIn(scope),
-    );
-
-    const waitForEvent = (predicate: (event: ProjectHubVoiceCallEventBody) => boolean) =>
-      Effect.gen(function* () {
-        while (true) {
-          const next = yield* Queue.take(eventGate);
-          if (predicate(next)) return next;
-        }
-      });
-
-    const waitForAudio = () => Queue.take(audioGate);
-
-    return { events, audio, waitForEvent, waitForAudio };
-  });
-}
-
 function makeFakeLocalSpeechPorts(options?: {
   readonly failOnFeed?: boolean;
   readonly failOnFinish?: boolean;
+  readonly blockFinishOn?: {
+    readonly entered: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  };
+  readonly sttState?: "ready" | "missing-model" | "unsupported";
+  readonly ttsInstalled?: boolean;
   readonly synthesizeChunks?: (text: string) => ReadonlyArray<Uint8Array>;
   readonly onSynthesize?: (text: string) => void;
 }) {
@@ -118,6 +91,23 @@ function makeFakeLocalSpeechPorts(options?: {
   const synthesizedTexts: Array<string> = [];
 
   const speechService = {
+    status: Effect.succeed(
+      options?.sttState === "unsupported"
+        ? { supported: false as const, reason: "unsupported" }
+        : {
+            supported: true as const,
+            state: options?.sttState ?? ("ready" as const),
+            modelId: "whisper-tiny",
+            model: "Whisper Tiny",
+            size: 100,
+            supportsStreaming: true,
+            supportsTranslation: false,
+            acceleration: "cpu" as const,
+            benchmarkTier: "cpu" as const,
+            modelUnloadTimeout: "min_15" as const,
+            gpuDevices: [],
+          },
+    ),
     startStream: () =>
       Effect.acquireRelease(
         Effect.suspend(() => {
@@ -145,16 +135,18 @@ function makeFakeLocalSpeechPorts(options?: {
                   text: { committed: "", tentative: `tentative-${count}` },
                 });
               }),
-            finish: Effect.suspend(() => {
-              if (options?.failOnFinish) {
-                return Effect.fail(
-                  new SpeechService.SpeechOperationError({
-                    operation: "finish",
-                    cause: new Error("finish failed"),
-                  }),
-                );
+            finish: Effect.gen(function* () {
+              if (options?.blockFinishOn !== undefined) {
+                yield* Deferred.succeed(options.blockFinishOn.entered, undefined);
+                yield* Deferred.await(options.blockFinishOn.release);
               }
-              return Effect.succeed(`final status check (${count})`);
+              if (options?.failOnFinish) {
+                return yield* new SpeechService.SpeechOperationError({
+                  operation: "finish",
+                  cause: new Error("finish failed"),
+                });
+              }
+              return `final status check (${count})`;
             }),
           } satisfies SpeechService.SpeechStream);
         }),
@@ -167,6 +159,25 @@ function makeFakeLocalSpeechPorts(options?: {
   } as unknown as SpeechService.SpeechService["Service"];
 
   const localSynthesis = {
+    catalog: Effect.succeed({
+      defaultModel: "kokoro-82m",
+      apiKeyProvider: null,
+      supportsModelSelection: true,
+      supportsVoiceSelection: true,
+      speedAppliedByProvider: true,
+      models: [
+        {
+          id: "kokoro-82m",
+          name: "Kokoro",
+          voices: ["af_heart"],
+          install: {
+            state:
+              options?.ttsInstalled === false ? ("downloadable" as const) : ("installed" as const),
+            size: 100,
+          },
+        },
+      ],
+    }),
     stream: (request: { readonly text: string }) => {
       synthesizedTexts.push(request.text);
       options?.onSynthesize?.(request.text);
@@ -187,75 +198,23 @@ function makeFakeLocalSpeechPorts(options?: {
   };
 }
 
-describe("ServerSpeechEngine contract suite", () => {
+// Run B1's shared VoiceSessionEngine contract suite UNCHANGED against ServerSpeechEngine.
+runVoiceSessionEngineContractSuite("ServerSpeechEngine local cascade", (hooks) => {
+  const ports = makeFakeLocalSpeechPorts();
+  return ServerSpeechEngine.makeServerSpeechEngine(ports, hooks);
+});
+
+runVoiceSessionEngineContractSuite("ServerSpeechEngine native barge-in mode", (hooks) => {
+  const ports = makeFakeLocalSpeechPorts();
+  return ServerSpeechEngine.makeServerSpeechEngine(ports, {
+    capabilities: { nativeTurnDetection: true, nativeBargeIn: true, voices: "per-speaker" },
+    ...hooks,
+  });
+});
+
+describe("ServerSpeechEngine cascade invariants", () => {
   it.effect(
-    "emits tentative then exactly one final heard per utterance (ignoring duplicate finals)",
-    () =>
-      Effect.gen(function* () {
-        const scope = yield* Scope.Scope;
-        const ports = makeFakeLocalSpeechPorts();
-        const engine = ServerSpeechEngine.makeServerSpeechEngine(ports);
-        const session = yield* engine.open(GRANT);
-        const collector = yield* collectEvents(session, scope);
-
-        yield* session.feed({ epoch: 1, utteranceId: 1, seq: 1, pcm16: PCM_FRAME });
-        yield* collector.waitForEvent((e) => e.type === "heard" && !e.final);
-
-        yield* session.feed({
-          epoch: 1,
-          utteranceId: 1,
-          seq: 2,
-          pcm16: new Uint8Array(0),
-          endOfUtterance: true,
-        });
-        yield* collector.waitForEvent((e) => e.type === "capture" && e.state === "listening");
-
-        yield* session.feed({
-          epoch: 1,
-          utteranceId: 1,
-          seq: 3,
-          pcm16: PCM_FRAME,
-          endOfUtterance: true,
-        });
-
-        const finals = collector.events.filter(
-          (e) => e.type === "heard" && e.utteranceId === "1" && e.final,
-        );
-        expect(finals).toHaveLength(1);
-        expect(ports.isBusy()).toBe(false);
-        expect(ports.fedFloat32Chunks[0]?.byteLength).toBe(PCM_FRAME.byteLength * 2);
-      }).pipe(Effect.scoped),
-  );
-
-  it.effect("drops muted frames and releases the single busy STT slot immediately on mute", () =>
-    Effect.gen(function* () {
-      const scope = yield* Scope.Scope;
-      const ports = makeFakeLocalSpeechPorts();
-      const engine = ServerSpeechEngine.makeServerSpeechEngine(ports);
-      const session = yield* engine.open(GRANT);
-      const collector = yield* collectEvents(session, scope);
-
-      yield* session.feed({ epoch: 1, utteranceId: 1, seq: 1, pcm16: PCM_FRAME });
-      yield* collector.waitForEvent((e) => e.type === "heard" && !e.final);
-      expect(ports.isBusy()).toBe(true);
-
-      yield* session.mute(true);
-      yield* collector.waitForEvent((e) => e.type === "capture" && e.state === "muted");
-      expect(ports.isBusy()).toBe(false);
-
-      const fedBefore = ports.fedFloat32Chunks.length;
-      yield* session.feed({ epoch: 1, utteranceId: 2, seq: 2, pcm16: PCM_FRAME });
-      expect(ports.fedFloat32Chunks.length).toBe(fedBefore);
-
-      yield* session.mute(false);
-      yield* collector.waitForEvent((e) => e.type === "capture" && e.state === "listening");
-      yield* session.feed({ epoch: 1, utteranceId: 3, seq: 3, pcm16: PCM_FRAME });
-      yield* collector.waitForEvent((e) => e.type === "heard" && e.utteranceId === "3");
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect(
-    "releases the single busy STT slot on feed error, finish error, and abortUtterance",
+    "releases the single busy STT slot on feed error, abortUtterance, and pending finish interrupted by mute/abort/dispose",
     () =>
       Effect.gen(function* () {
         const portsFailFeed = makeFakeLocalSpeechPorts({ failOnFeed: true });
@@ -267,32 +226,101 @@ describe("ServerSpeechEngine contract suite", () => {
         expect(err1._tag).toBe("Failure");
         expect(portsFailFeed.isBusy()).toBe(false);
 
-        const portsAbort = makeFakeLocalSpeechPorts();
-        const engineAbort = ServerSpeechEngine.makeServerSpeechEngine(portsAbort);
-        const session2 = yield* engineAbort.open(GRANT);
-        yield* session2.feed({ epoch: 1, utteranceId: 4, seq: 1, pcm16: PCM_FRAME });
-        expect(portsAbort.isBusy()).toBe(true);
-        yield* session2.abortUtterance(4);
-        expect(portsAbort.isBusy()).toBe(false);
-        // Next utterance can immediately re-acquire the single busy slot.
-        yield* session2.feed({ epoch: 1, utteranceId: 5, seq: 2, pcm16: PCM_FRAME });
-        expect(portsAbort.isBusy()).toBe(true);
-        yield* session2.feed({
-          epoch: 1,
-          utteranceId: 5,
-          seq: 3,
-          pcm16: new Uint8Array(0),
-          endOfUtterance: true,
+        // Pending finish() must immediately release busy STT slot on mute(true).
+        const enteredMute = yield* Deferred.make<void>();
+        const releaseMute = yield* Deferred.make<void>();
+        const portsMute = makeFakeLocalSpeechPorts({
+          blockFinishOn: { entered: enteredMute, release: releaseMute },
         });
+        const sessionMute = yield* ServerSpeechEngine.makeServerSpeechEngine(portsMute).open(GRANT);
+        const collectorMute = yield* collectEvents(sessionMute, yield* Scope.Scope);
+        yield* sessionMute.feed({ epoch: 1, utteranceId: 10, seq: 1, pcm16: PCM_FRAME });
+        const finishMuteFiber = yield* sessionMute
+          .feed({
+            epoch: 1,
+            utteranceId: 10,
+            seq: 2,
+            pcm16: new Uint8Array(0),
+            endOfUtterance: true,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(enteredMute);
+        expect(portsMute.isBusy()).toBe(true);
+
+        yield* sessionMute.mute(true);
+        expect(portsMute.isBusy()).toBe(false);
+        yield* Deferred.succeed(releaseMute, undefined);
+        yield* Fiber.await(finishMuteFiber);
+        yield* Effect.yieldNow;
+        expect(collectorMute.events.filter((e) => e.type === "heard" && e.final)).toEqual([]);
+
+        // Pending finish() must immediately release busy STT slot on abortUtterance.
+        const enteredAbort = yield* Deferred.make<void>();
+        const releaseAbort = yield* Deferred.make<void>();
+        const portsAbort = makeFakeLocalSpeechPorts({
+          blockFinishOn: { entered: enteredAbort, release: releaseAbort },
+        });
+        const sessionAbort =
+          yield* ServerSpeechEngine.makeServerSpeechEngine(portsAbort).open(GRANT);
+        yield* sessionAbort.feed({ epoch: 1, utteranceId: 11, seq: 1, pcm16: PCM_FRAME });
+        const finishAbortFiber = yield* sessionAbort
+          .feed({
+            epoch: 1,
+            utteranceId: 11,
+            seq: 2,
+            pcm16: new Uint8Array(0),
+            endOfUtterance: true,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(enteredAbort);
+        expect(portsAbort.isBusy()).toBe(true);
+
+        yield* sessionAbort.abortUtterance(11);
         expect(portsAbort.isBusy()).toBe(false);
-        expect(portsAbort.getCounts()).toEqual({ streamOpenCount: 2, streamReleaseCount: 2 });
+        yield* Deferred.succeed(releaseAbort, undefined);
+        yield* Fiber.await(finishAbortFiber);
+
+        // Next utterance can immediately re-acquire the single busy slot.
+        yield* sessionAbort.feed({ epoch: 1, utteranceId: 12, seq: 3, pcm16: PCM_FRAME });
+        expect(portsAbort.isBusy()).toBe(true);
+        yield* sessionAbort.abortUtterance(12);
+        expect(portsAbort.isBusy()).toBe(false);
+
+        // Pending finish() must immediately release busy STT slot on scope dispose.
+        const enteredDispose = yield* Deferred.make<void>();
+        const releaseDispose = yield* Deferred.make<void>();
+        const portsDispose = makeFakeLocalSpeechPorts({
+          blockFinishOn: { entered: enteredDispose, release: releaseDispose },
+        });
+        const innerScope = yield* Scope.make();
+        const sessionDispose = yield* ServerSpeechEngine.makeServerSpeechEngine(portsDispose)
+          .open(GRANT)
+          .pipe(Scope.provide(innerScope));
+        yield* sessionDispose.feed({ epoch: 1, utteranceId: 13, seq: 1, pcm16: PCM_FRAME });
+        const finishDisposeFiber = yield* sessionDispose
+          .feed({
+            epoch: 1,
+            utteranceId: 13,
+            seq: 2,
+            pcm16: new Uint8Array(0),
+            endOfUtterance: true,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(enteredDispose);
+        expect(portsDispose.isBusy()).toBe(true);
+
+        yield* Scope.close(innerScope, Exit.void);
+        expect(portsDispose.isBusy()).toBe(false);
+        yield* Deferred.succeed(releaseDispose, undefined);
+        yield* Fiber.await(finishDisposeFiber);
       }).pipe(Effect.scoped),
   );
 
   it.effect(
-    "attributes speaker from say, enforces 1-clause-ahead bound, slices <=32 KiB chunks, and finishes after playoutDrained",
+    "gates synthesis strictly on client-acknowledged playout (max 1 clause ahead of client ack) and ignores stale clause drains",
     () =>
       Effect.gen(function* () {
+        const scope = yield* Scope.Scope;
         const oversizedAudio = new Uint8Array(PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES + 4_096);
         oversizedAudio.fill(0x42);
         const ports = makeFakeLocalSpeechPorts({
@@ -301,119 +329,88 @@ describe("ServerSpeechEngine contract suite", () => {
         const engine = ServerSpeechEngine.makeServerSpeechEngine(ports);
         const session = yield* engine.open(GRANT);
 
+        // Eager consumer drains session.audio immediately (just like mediaRoute's WS writer).
+        const collector = yield* collectEvents(session, scope);
+
         yield* session.say({
-          turnId: "turn-bounded",
+          turnId: "turn-client-bp",
           speaker: HUB_A,
           generation: 1,
-          textStream: Stream.fromIterable(["Clause one. ", "Clause two. ", "Clause three."]),
+          textStream: Stream.fromIterable([
+            "Clause one. ",
+            "Clause two. ",
+            "Clause three. ",
+            "Clause four.",
+          ]),
         });
 
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
-        expect(ports.synthesizedTexts).toEqual(["Clause one."]);
-
-        const firstClauseChunks = yield* session.audio.pipe(Stream.take(2), Stream.runCollect);
-        const chunkArray = Array.from(firstClauseChunks);
-        expect(chunkArray).toHaveLength(2);
-        for (const chunk of chunkArray) {
+        // Wait until clause 1 (2 chunks) and clause 2 (2 chunks) have been pulled eagerly.
+        for (let i = 0; i < 4; i += 1) {
+          const chunk = yield* collector.waitForAudio();
           expect(chunk.audio.byteLength).toBeLessThanOrEqual(
             PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
           );
         }
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
 
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
+        // Even with an eager consumer, clause 3 MUST NOT synthesize until client acks clause 1.
         expect(ports.synthesizedTexts).toEqual(["Clause one.", "Clause two."]);
 
-        yield* session.cancel(1, 0);
-      }).pipe(Effect.scoped),
-  );
+        // Ack clause 1 -> unblocks clause 3 ONLY (clause 4 stays blocked).
+        yield* session.playoutDrained("turn-client-bp", 1, 1);
+        yield* collector.waitForAudio();
+        yield* collector.waitForAudio();
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(ports.synthesizedTexts).toEqual(["Clause one.", "Clause two.", "Clause three."]);
 
-  it.effect(
-    "cancelling twice emits one interrupted terminal and superseding turn A with B has zero overlap",
-    () =>
-      Effect.gen(function* () {
-        const scope = yield* Scope.Scope;
-        const ports = makeFakeLocalSpeechPorts();
-        const engine = ServerSpeechEngine.makeServerSpeechEngine(ports);
-        const session = yield* engine.open(GRANT);
-        const collector = yield* collectEvents(session, scope);
-        const holdA = yield* Deferred.make<void>();
+        // Delayed duplicate drain for clause 1 MUST NOT ack clause 2 or unblock clause 4.
+        yield* session.playoutDrained("turn-client-bp", 1, 1);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(ports.synthesizedTexts).toEqual(["Clause one.", "Clause two.", "Clause three."]);
 
-        yield* session.say({
-          turnId: "turn-a",
-          speaker: HUB_A,
-          generation: 1,
-          textStream: Stream.concat(
-            Stream.succeed("Hub A speaking. "),
-            Stream.fromEffect(Deferred.await(holdA).pipe(Effect.as("Late A text."))),
-          ),
-        });
-        yield* collector.waitForEvent((e) => e.type === "turn.text" && e.turnId === "turn-a");
-
-        yield* session.say({
-          turnId: "turn-b",
-          speaker: HUB_B,
-          generation: 2,
-          textStream: Stream.succeed("Hub B taking floor."),
-        });
-        yield* collector.waitForEvent((e) => e.type === "turn.text" && e.turnId === "turn-b");
-
-        while (true) {
-          const chunk = yield* collector.waitForAudio();
-          if (chunk.turnId === "turn-b") break;
-        }
-        yield* session.playoutDrained("turn-b", 2);
-        yield* collector.waitForEvent((e) => e.type === "turn.ended" && e.turnId === "turn-b");
-        yield* Deferred.succeed(holdA, undefined);
-
-        const lifecycle = collector.events
-          .filter((e) => e.type === "turn.started" || e.type === "turn.ended")
-          .map((e) =>
-            e.type === "turn.started"
-              ? `start:${e.turnId}:${e.speaker.projectId}`
-              : `end:${e.turnId}:${e.reason}`,
-          );
-        expect(lifecycle).toEqual([
-          "start:turn-a:proj-a",
-          "end:turn-a:interrupted",
-          "start:turn-b:proj-b",
-          "end:turn-b:done",
+        // Ack clause 2 -> unblocks clause 4.
+        yield* session.playoutDrained("turn-client-bp", 1, 2);
+        yield* collector.waitForAudio();
+        yield* collector.waitForAudio();
+        expect(ports.synthesizedTexts).toEqual([
+          "Clause one.",
+          "Clause two.",
+          "Clause three.",
+          "Clause four.",
         ]);
 
-        // Cancel generation 2 twice -> already done, no duplicate terminal.
-        yield* session.cancel(2, 50);
-        yield* session.cancel(2, 50);
-        const bTerminals = collector.events.filter(
-          (e) => e.type === "turn.ended" && e.turnId === "turn-b",
-        );
-        expect(bTerminals).toHaveLength(1);
+        // Ack clause 3 -> turn.ended(done) still waits for clause 4.
+        yield* session.playoutDrained("turn-client-bp", 1, 3);
+        yield* Effect.yieldNow;
+        expect(collector.events.some((e) => e.type === "turn.ended")).toBe(false);
+
+        // Ack clause 4 -> turn.ended(done) fires.
+        yield* session.playoutDrained("turn-client-bp", 1, 4);
+        const ended = yield* collector.waitForEvent((e) => e.type === "turn.ended");
+        expect(ended).toEqual({
+          type: "turn.ended",
+          turnId: "turn-client-bp",
+          generation: 1,
+          reason: "done",
+        });
       }).pipe(Effect.scoped),
   );
 
-  it.effect("disposes scope cleanly and terminates event/audio streams without leaking", () =>
-    Effect.gen(function* () {
-      const disposed = yield* Deferred.make<void>();
-      const ports = makeFakeLocalSpeechPorts();
-      const innerScope = yield* Scope.make();
-      const engine = ServerSpeechEngine.makeServerSpeechEngine(ports, {
-        onDispose: () => Deferred.succeed(disposed, undefined).pipe(Effect.asVoid),
-      });
-      const session = yield* engine.open(GRANT).pipe(Scope.provide(innerScope));
+  it("flushes terminal sentence punctuation immediately without waiting for trailing whitespace or EOF", () => {
+    const immediate = ServerSpeechEngine.extractStableClauses("First clause.", false);
+    expect(immediate).toEqual({ clauses: ["First clause."], remainder: "" });
 
-      const eventsFiber = yield* Stream.runCollect(session.events).pipe(Effect.forkChild);
-      const audioFiber = yield* Stream.runCollect(session.audio).pipe(Effect.forkChild);
-
-      yield* session.feed({ epoch: 1, utteranceId: 1, seq: 1, pcm16: PCM_FRAME });
-      expect(ports.isBusy()).toBe(true);
-
-      yield* Scope.close(innerScope, Exit.void);
-      expect(yield* Deferred.isDone(disposed)).toBe(true);
-      expect(ports.isBusy()).toBe(false);
-      expect(Array.isArray(yield* Fiber.join(eventsFiber))).toBe(true);
-      expect(Array.isArray(yield* Fiber.join(audioFiber))).toBe(true);
-    }),
-  );
+    const decimal = ServerSpeechEngine.extractStableClauses("Version 2.", false);
+    expect(decimal).toEqual({ clauses: [], remainder: "Version 2." });
+    const continued = ServerSpeechEngine.extractStableClauses(
+      `${decimal.remainder}5 released.`,
+      false,
+    );
+    expect(continued).toEqual({ clauses: ["Version 2.5 released."], remainder: "" });
+  });
 });
 
 describe("ServerSpeechEngine cloud batch fallback and sanitizer", () => {
@@ -521,8 +518,13 @@ describe("ServerSpeechEngine cloud batch fallback and sanitizer", () => {
         transcribe: () =>
           Effect.fail(new CloudSpeechError({ provider: "openai", reason: "missing-key" })),
       } as unknown as CloudSpeech.CloudSpeech["Service"];
+      const ports = makeFakeLocalSpeechPorts();
 
-      const engine = ServerSpeechEngine.makeServerSpeechEngine({ speechService, cloudSpeech });
+      const engine = ServerSpeechEngine.makeServerSpeechEngine({
+        speechService,
+        localSynthesis: ports.localSynthesis,
+        cloudSpeech,
+      });
       const session = yield* engine.open({
         ...GRANT,
         speech: { stt: { kind: "cloud", provider: "openai" } },
@@ -543,32 +545,56 @@ describe("ServerSpeechEngine cloud batch fallback and sanitizer", () => {
     }).pipe(Effect.scoped),
   );
 
-  it("strips reasoning tags, tool bodies, credentials, raw URLs, and code blocks before TTS", () => {
+  it("strips reasoning tags, unterminated blocks, structured JSON credentials, Slack xapp tokens, raw URLs, and code blocks before TTS", () => {
     const raw = [
       "<thinking>internal secret chain</thinking>",
       '<tool_call>{"cmd":"rm -rf"}</tool_call>',
       "Build passed.",
       "```ts\nconst apiKey = 'sk-proj-1234567890abcdef123456';\n```",
-      "Do not speak sk-test1234567890abcd or ghp_1234567890abcdef1234567890 or Bearer eyJhbGciOiJIUzI1NiJ9.",
+      'Credentials {"password": "db_password_999", "apiKey": "camel_key_888", "token": "tok_777", "secret": "sec_666"}.',
+      "Tokens xapp-1-A0123456789-0123456789012-abcdef0123456789 xoxb-1234567890-abcdef123456 sk-test1234567890abcd ghp_1234567890abcdef1234567890 Bearer eyJhbGciOiJIUzI1NiJ9.",
       "See [Release notes](https://example.com/releases/1) and https://secret.internal/token=abc.",
+      "Safe prefix <thinking>unterminated truncated reasoning secret_leak_42",
     ].join("\n");
 
     const { clauses } = ServerSpeechEngine.extractStableClauses(raw, true);
     const spoken = clauses.join(" ");
     expect(spoken).toContain("Build passed.");
     expect(spoken).toContain("Release notes");
-    expect(spoken).not.toContain("internal secret chain");
-    expect(spoken).not.toContain("rm -rf");
-    expect(spoken).not.toContain("sk-");
-    expect(spoken).not.toContain("ghp_");
-    expect(spoken).not.toContain("Bearer");
-    expect(spoken).not.toContain("https://");
+    expect(spoken).toContain("Safe prefix");
+    for (const forbidden of [
+      "internal secret chain",
+      "rm -rf",
+      "db_password_999",
+      "camel_key_888",
+      "tok_777",
+      "sec_666",
+      "xapp-",
+      "xoxb-",
+      "sk-",
+      "ghp_",
+      "Bearer",
+      "https://",
+      "secret_leak_42",
+    ]) {
+      expect(spoken).not.toContain(forbidden);
+    }
+
+    // Direct sanitizeSpokenText also drops unterminated <tool_call> and <thinking> from SQL substr truncation.
+    expect(
+      ServerSpeechEngine.sanitizeSpokenText('Task A <tool_call>{"secret":"truncated_payload'),
+    ).toBe("Task A");
+    expect(
+      ServerSpeechEngine.sanitizeSpokenText(
+        'Task B {"password": "pw_secret_123"} xapp-1-A1234567890-abcdef123456',
+      ),
+    ).not.toMatch(/pw_secret_123|xapp-/);
   });
 });
 
 describe("FloorController single-Hub open/answering reducer & read-only status", () => {
   it.effect(
-    "reads bounded Board + Outbox status without mutations or unsolicited Outbox titles, and handles repeat/cancel",
+    "reads bounded Board + Outbox counts only without mutations or Outbox title disclosure on any prompt, and handles repeat/cancel",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -591,7 +617,7 @@ describe("FloorController single-Hub open/answering reducer & read-only status",
           yield* db.sql`
             INSERT INTO hub_tasks (id, project_id, channel_id, seq, title, description, status, priority, lease_expires_at, created_at, updated_at)
             VALUES
-              ('task-1', ${HUB_A.projectId}, 'chan-tasks', 1, 'Ship voice cascade', '', 'claimed', 1, ${future}, ${now}, ${now}),
+              ('task-1', ${HUB_A.projectId}, 'chan-tasks', 1, 'Ship voice cascade <thinking>unclosed secret tail', '', 'claimed', 1, ${future}, ${now}, ${now}),
               ('task-2', ${HUB_A.projectId}, 'chan-tasks', 2, 'Review mobile audio', '', 'ready', 2, NULL, ${now}, ${now})
           `;
           yield* db.sql`
@@ -599,43 +625,67 @@ describe("FloorController single-Hub open/answering reducer & read-only status",
             VALUES ('msg-1', ${HUB_A.projectId}, 'attention', 'Approve deploy token sk-secret1234567890', 'Sensitive body text', 'delivered', ${now})
           `;
 
-          // General status ask: must NOT read Outbox titles or body unsolicited.
+          for (const prompt of [
+            "What is the status?",
+            "How many unread inbox items?",
+            "I have a question about the build",
+            "Do not read my inbox",
+            "What is in my inbox?",
+          ]) {
+            const transition = FloorController.reduceFloorState(
+              FloorController.INITIAL_FLOOR_STATE,
+              {
+                type: "user_utterance",
+                utteranceId: `u-${prompt}`,
+                text: prompt,
+                roster: [HUB_A],
+              },
+            );
+            expect(transition.state.kind).toBe("answering");
+            expect(transition.effects).toEqual([
+              {
+                type: "fetch_hub_status",
+                speaker: HUB_A,
+                turnId: "turn-1",
+                generation: 1,
+              },
+            ]);
+          }
+
+          const status = yield* FloorController.readVoiceHubReadOnlyStatus(db.sql, {
+            projectId: HUB_A.projectId,
+            hubName: "Alpha Hub",
+            asOfIso: now,
+          });
+          expect(status).not.toBeNull();
+          const reply = FloorController.formatReadOnlyHubStatusReply(status!);
+          expect(reply).toContain("02:15 UTC");
+          expect(reply).toContain("Ship voice cascade");
+          expect(reply).not.toContain("unclosed secret tail");
+          expect(reply).toContain("1 task is ready: Review mobile audio.");
+          expect(reply).toContain(
+            "You have 1 unread inbox item. Open the Hub Inbox to review or answer.",
+          );
+          expect(reply).not.toContain("Approve deploy");
+          expect(reply).not.toContain("sk-secret");
+          expect(reply).not.toContain("Sensitive body text");
+
+          // Record confirmed spoken clause, complete turn, then verify "repeat" replays last heard clause.
           const t1 = FloorController.reduceFloorState(FloorController.INITIAL_FLOOR_STATE, {
             type: "user_utterance",
             utteranceId: "u-1",
             text: "What is the status?",
             roster: [HUB_A],
           });
-          expect(t1.state.kind).toBe("answering");
-          expect(t1.effects).toHaveLength(1);
-          expect(t1.effects[0]?.type).toBe("fetch_hub_status");
           const fetchEffect = t1.effects[0] as Extract<
             FloorController.FloorEffect,
             { readonly type: "fetch_hub_status" }
           >;
-          expect(fetchEffect.includeOutboxTitles).toBe(false);
-
-          const generalStatus = yield* FloorController.readVoiceHubReadOnlyStatus(db.sql, {
-            projectId: HUB_A.projectId,
-            hubName: "Alpha Hub",
-            asOfIso: now,
-            includeOutboxTitles: fetchEffect.includeOutboxTitles,
-          });
-          expect(generalStatus).not.toBeNull();
-          const generalReply = FloorController.formatReadOnlyHubStatusReply(generalStatus!);
-          expect(generalReply).toContain("02:15 UTC");
-          expect(generalReply).toContain("Ship voice cascade");
-          expect(generalReply).toContain("1 task is ready: Review mobile audio.");
-          expect(generalReply).toContain("1 unread inbox item.");
-          expect(generalReply).not.toContain("Approve deploy");
-          expect(generalReply).not.toContain("Sensitive body text");
-
-          // Record spoken clause, complete turn, then verify "repeat" replays last heard clause.
           const t2 = FloorController.reduceFloorState(t1.state, {
             type: "clause_spoken",
             generation: fetchEffect.generation,
             speaker: HUB_A,
-            text: generalReply,
+            text: reply,
           });
           const t3 = FloorController.reduceFloorState(t2.state, {
             type: "turn_ended",
@@ -655,28 +705,8 @@ describe("FloorController single-Hub open/answering reducer & read-only status",
           expect(tRepeat.effects[0]).toMatchObject({
             type: "speak_text",
             speaker: HUB_A,
-            text: generalReply,
+            text: reply,
           });
-
-          // Explicit inbox ask includes sanitized Outbox title (never body or secret).
-          const tInbox = FloorController.reduceFloorState(tRepeat.state, {
-            type: "user_utterance",
-            utteranceId: "u-3",
-            text: "What is in my inbox?",
-            roster: [HUB_A],
-          });
-          expect(tInbox.effects[0]?.type).toBe("cancel");
-          expect(tInbox.effects[1]?.type).toBe("fetch_hub_status");
-          const inboxStatus = yield* FloorController.readVoiceHubReadOnlyStatus(db.sql, {
-            projectId: HUB_A.projectId,
-            hubName: "Alpha Hub",
-            asOfIso: now,
-            includeOutboxTitles: true,
-          });
-          const inboxReply = FloorController.formatReadOnlyHubStatusReply(inboxStatus!);
-          expect(inboxReply).toContain("Approve deploy token");
-          expect(inboxReply).not.toContain("sk-secret");
-          expect(inboxReply).not.toContain("Sensitive body text");
         }).pipe(
           Effect.provide(
             ProjectHubConfigService.layer.pipe(Layer.provideMerge(ProjectHubDb.layerMemory(dir))),
@@ -686,7 +716,98 @@ describe("FloorController single-Hub open/answering reducer & read-only status",
   );
 });
 
-describe("ServerSpeechEngine capability gating", () => {
+describe("ServerSpeechEngine capability gating and readiness validation", () => {
+  it.effect(
+    "rejects CallService.open with actionable validation error when local models or cloud keys are unconfigured",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-voice-readiness-" });
+        const session: CallService.VoiceCallActorSession = {
+          sessionId: AuthSessionId.make("sess-readiness"),
+          subject: "browser",
+          method: "bearer-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+        };
+        const envLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(ENV_ID),
+          registerProjectHubVoice: Effect.void,
+        });
+        const configLayer = ProjectHubConfigService.layer.pipe(
+          Layer.provide(ProjectHubDb.layerMemory(dir)),
+        );
+
+        const missingLocalPorts = makeFakeLocalSpeechPorts({
+          sttState: "missing-model",
+          ttsInstalled: false,
+        });
+        const missingCloud = {
+          configured: Effect.succeed({
+            openai: false,
+            xai: false,
+            openrouter: false,
+            elevenlabs: false,
+          }),
+        } as unknown as CloudSpeech.CloudSpeech["Service"];
+
+        const unconfiguredEngine = ServerSpeechEngine.makeServerSpeechEngine({
+          speechService: missingLocalPorts.speechService,
+          localSynthesis: missingLocalPorts.localSynthesis,
+          cloudSpeech: missingCloud,
+        });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: HUB_A.projectId,
+            enabled: true,
+            coordinatorThreadId: HUB_A.coordinatorThreadId,
+          });
+
+          const localFail = yield* calls
+            .open(session, {
+              deviceId: "web-1",
+              roster: [HUB_A],
+              speech: { stt: { kind: "local" }, tts: { kind: "local" } },
+            })
+            .pipe(Effect.result);
+          expect(localFail._tag).toBe("Failure");
+          if (localFail._tag === "Failure") {
+            expect(localFail.failure._tag).toBe("ProjectHubValidationError");
+            expect(localFail.failure.message).toContain("Settings → Voice");
+          }
+
+          const cloudFail = yield* calls
+            .open(session, {
+              deviceId: "web-1",
+              roster: [HUB_A],
+              speech: {
+                stt: { kind: "cloud", provider: "openai" },
+                tts: { kind: "cloud", provider: "xai" },
+              },
+            })
+            .pipe(Effect.result);
+          expect(cloudFail._tag).toBe("Failure");
+          if (cloudFail._tag === "Failure") {
+            expect(cloudFail.failure._tag).toBe("ProjectHubValidationError");
+            expect(cloudFail.failure.message).toContain("Settings → Voice");
+          }
+          expect(yield* calls.getStats).toEqual({ activeCalls: 0, pendingGrants: 0 });
+        }).pipe(
+          Effect.provide(
+            CallService.layer.pipe(
+              Layer.provideMerge(
+                Layer.succeed(VoiceSessionEngine.VoiceSessionEngine, unconfiguredEngine),
+              ),
+              Layer.provideMerge(envLayer),
+              Layer.provideMerge(configLayer),
+              Layer.provide(NodeCrypto.layer),
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
   it.effect(
     "advertises projectHubVoiceV1 ONLY when real speech services are wired in layerIfAvailable",
     () =>

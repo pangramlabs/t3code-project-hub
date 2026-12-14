@@ -26102,5 +26102,10 @@
   "c3b0e6f455c724a9": "Impossible d’ouvrir l’appel vocal.",
   "b9212bbf7ee90474": "La connexion à l’environnement n’est pas prête.",
   "690b41489c236516": "Impossible d’authentifier le flux média vocal.",
-  "651e88a88eb4cc9a": "Connexion média vocale interrompue."
+  "651e88a88eb4cc9a": "Connexion média vocale interrompue.",
+  "ab1a0fd60237771f": "L’autorisation du microphone a été refusée. Autorisez l’accès au microphone pour démarrer un appel vocal.",
+  "8ab47c47786acdaf": "Impossible d’ouvrir le microphone pour cet appel vocal.",
+  "12fc6fac637f4d47": "Impossible d’initialiser la capture audio de l’appel.",
+  "b562c97155f9bba4": "L’envoi audio a pris du retard. Veuillez répéter ce que vous venez de dire.",
+  "5119b04721e209ea": "Je n’ai pas pu comprendre. Veuillez répéter ce que vous venez de dire."
 }

@@ -26000,5 +26000,10 @@
   "c3b0e6f455c724a9": "No se pudo abrir la llamada de voz.",
   "b9212bbf7ee90474": "La conexión con el entorno no está lista.",
   "690b41489c236516": "No se pudo autenticar el flujo de audio de voz.",
-  "651e88a88eb4cc9a": "Conexión de audio de voz interrumpida."
+  "651e88a88eb4cc9a": "Conexión de audio de voz interrumpida.",
+  "ab1a0fd60237771f": "Se denegó el permiso del micrófono. Permite el acceso al micrófono para iniciar una llamada de voz.",
+  "8ab47c47786acdaf": "No se pudo abrir el micrófono para esta llamada de voz.",
+  "12fc6fac637f4d47": "No se pudo inicializar la captura de audio de la llamada.",
+  "b562c97155f9bba4": "La carga de audio se retrasó. Repite lo que acabas de decir.",
+  "5119b04721e209ea": "No se pudo entender. Repite lo que acabas de decir."
 }

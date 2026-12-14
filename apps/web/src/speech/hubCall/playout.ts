@@ -29,12 +29,27 @@ export interface HubCallPlayoutBackend {
 
 export interface HubCallPlayoutOptions {
   readonly onPlayoutStateChange?: ((playing: boolean) => void) | undefined;
-  readonly onPlayoutDrained?: ((turnId: string, generation: number) => void) | undefined;
+  readonly onPlayoutDrained?:
+    | ((
+        turnId: string,
+        generation: number,
+        clauseSeq?: number,
+        meta?: { readonly decodeFailed?: boolean },
+      ) => void)
+    | undefined;
   readonly backend?: HubCallPlayoutBackend | undefined;
 }
 
 export interface HubCallPlayout {
   readonly enqueue: (chunk: HubCallPlayoutChunk) => Promise<void>;
+  readonly appendChunk?: ((chunk: HubCallPlayoutChunk) => void) | undefined;
+  readonly commitClause?:
+    | ((clause: {
+        readonly turnId: string;
+        readonly generation: number;
+        readonly clauseSeq: number;
+      }) => Promise<void>)
+    | undefined;
   readonly duck: () => void;
   readonly restore: () => void;
   readonly flush: (cancelGeneration?: number) => number;
@@ -122,10 +137,16 @@ function createWebAudioPlayoutBackend(): HubCallPlayoutBackend {
   };
 }
 
-function concatUint8(a: Uint8Array, b: Uint8Array): Uint8Array {
-  const combined = new Uint8Array(a.byteLength + b.byteLength);
-  combined.set(a, 0);
-  combined.set(b, a.byteLength);
+function concatManyUint8(chunks: ReadonlyArray<Uint8Array>): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!;
+  let total = 0;
+  for (const chunk of chunks) total += chunk.byteLength;
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
   return combined;
 }
 
@@ -139,10 +160,15 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
   let turnStartTimeSeconds: number | null = null;
   let nextStartTimeSeconds = 0;
   let inFlightDecodes = 0;
-  let pendingPartialBytes: Uint8Array | null = null;
   let playing = false;
   let decodeSerial: Promise<void> = Promise.resolve();
   const activeSources = new Set<PlayoutScheduledSource>();
+  const bufferedClauseChunks = new Map<number, Array<Uint8Array>>();
+  const deferredFailedClauses: Array<{
+    readonly turnId: string;
+    readonly generation: number;
+    readonly clauseSeq?: number | undefined;
+  }> = [];
 
   const setPlaying = (next: boolean) => {
     if (playing === next) return;
@@ -161,7 +187,8 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
       source.stop();
     }
     activeSources.clear();
-    pendingPartialBytes = null;
+    bufferedClauseChunks.clear();
+    deferredFailedClauses.length = 0;
     nextStartTimeSeconds = 0;
   };
 
@@ -185,50 +212,75 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
     return playedMs;
   };
 
-  const enqueue = (chunk: HubCallPlayoutChunk): Promise<void> => {
-    if (closed || chunk.audio.byteLength === 0 || chunk.generation <= cancelledGeneration) {
+  const drainDeferredFailedClauses = (turnId: string, generation: number) => {
+    while (deferredFailedClauses.length > 0) {
+      const failed = deferredFailedClauses.shift()!;
+      if (
+        !closed &&
+        failed.generation === generation &&
+        failed.turnId === turnId &&
+        failed.generation > cancelledGeneration
+      ) {
+        options.onPlayoutDrained?.(failed.turnId, failed.generation, failed.clauseSeq, {
+          decodeFailed: true,
+        });
+      }
+    }
+  };
+
+  const decodeAndScheduleSegment = (segment: {
+    readonly turnId: string;
+    readonly generation: number;
+    readonly clauseSeq?: number | undefined;
+    readonly audio: Uint8Array;
+  }): Promise<void> => {
+    if (closed || segment.audio.byteLength === 0 || segment.generation <= cancelledGeneration) {
       return Promise.resolve();
     }
     const run = async () => {
-      if (closed || chunk.generation <= cancelledGeneration) return;
+      if (closed || segment.generation <= cancelledGeneration) return;
       if (
         activeTurn !== null &&
-        (activeTurn.generation !== chunk.generation || activeTurn.turnId !== chunk.turnId)
+        (activeTurn.generation !== segment.generation || activeTurn.turnId !== segment.turnId)
       ) {
-        if (chunk.generation < activeTurn.generation) return;
+        if (segment.generation < activeTurn.generation) return;
         stopAllSources();
         turnStartTimeSeconds = null;
       }
-      activeTurn = { turnId: chunk.turnId, generation: chunk.generation };
-      const bytesToDecode =
-        pendingPartialBytes !== null ? concatUint8(pendingPartialBytes, chunk.audio) : chunk.audio;
+      activeTurn = { turnId: segment.turnId, generation: segment.generation };
       inFlightDecodes += 1;
+      let decodeFailed = false;
       try {
         const scheduledAt = Math.max(backend.currentTimeSeconds(), nextStartTimeSeconds);
         let source: PlayoutScheduledSource | undefined;
-        source = await backend.decodeAndSchedule(bytesToDecode, scheduledAt, () => {
+        source = await backend.decodeAndSchedule(segment.audio, scheduledAt, () => {
           if (source !== undefined) activeSources.delete(source);
           if (
             closed ||
             activeTurn === null ||
-            activeTurn.generation !== chunk.generation ||
-            activeTurn.turnId !== chunk.turnId ||
-            chunk.generation <= cancelledGeneration
+            activeTurn.generation !== segment.generation ||
+            activeTurn.turnId !== segment.turnId ||
+            segment.generation <= cancelledGeneration
           ) {
             return;
+          }
+          if (segment.clauseSeq !== undefined) {
+            options.onPlayoutDrained?.(segment.turnId, segment.generation, segment.clauseSeq);
           }
           if (activeSources.size === 0 && inFlightDecodes === 0) {
             const drainedTurnId = activeTurn.turnId;
             const drainedGeneration = activeTurn.generation;
             setPlaying(false);
-            options.onPlayoutDrained?.(drainedTurnId, drainedGeneration);
+            if (segment.clauseSeq === undefined) {
+              options.onPlayoutDrained?.(drainedTurnId, drainedGeneration);
+            }
+            drainDeferredFailedClauses(drainedTurnId, drainedGeneration);
           }
         });
-        pendingPartialBytes = null;
         if (
           closed ||
-          chunk.generation <= cancelledGeneration ||
-          activeTurn?.generation !== chunk.generation
+          segment.generation <= cancelledGeneration ||
+          activeTurn?.generation !== segment.generation
         ) {
           source.stop();
           return;
@@ -240,27 +292,81 @@ export function createHubCallPlayout(options: HubCallPlayoutOptions = {}): HubCa
         nextStartTimeSeconds = source.startTimeSeconds + source.durationSeconds;
         setPlaying(true);
       } catch {
-        // Hold partial MP3 frame bytes until the next chunk of the same generation arrives.
-        if (
-          !closed &&
-          chunk.generation > cancelledGeneration &&
-          activeTurn?.generation === chunk.generation &&
-          bytesToDecode.byteLength <= 128 * 1024
-        ) {
-          pendingPartialBytes = bytesToDecode;
-        } else {
-          pendingPartialBytes = null;
-        }
+        decodeFailed = true;
       } finally {
         inFlightDecodes = Math.max(0, inFlightDecodes - 1);
+        if (
+          decodeFailed &&
+          !closed &&
+          segment.generation > cancelledGeneration &&
+          activeTurn?.generation === segment.generation &&
+          activeTurn.turnId === segment.turnId
+        ) {
+          if (activeSources.size === 0 && inFlightDecodes === 0) {
+            setPlaying(false);
+            options.onPlayoutDrained?.(segment.turnId, segment.generation, segment.clauseSeq, {
+              decodeFailed: true,
+            });
+            drainDeferredFailedClauses(segment.turnId, segment.generation);
+          } else {
+            deferredFailedClauses.push({
+              turnId: segment.turnId,
+              generation: segment.generation,
+              clauseSeq: segment.clauseSeq,
+            });
+          }
+        }
       }
     };
     decodeSerial = decodeSerial.then(run, run);
     return decodeSerial;
   };
 
+  const enqueue = (chunk: HubCallPlayoutChunk): Promise<void> =>
+    decodeAndScheduleSegment({
+      turnId: chunk.turnId,
+      generation: chunk.generation,
+      audio: chunk.audio,
+    });
+
+  const appendChunk = (chunk: HubCallPlayoutChunk): void => {
+    if (closed || chunk.audio.byteLength === 0 || chunk.generation <= cancelledGeneration) {
+      return;
+    }
+    const existing = bufferedClauseChunks.get(chunk.generation);
+    if (existing !== undefined) {
+      existing.push(chunk.audio);
+    } else {
+      bufferedClauseChunks.set(chunk.generation, [chunk.audio]);
+    }
+  };
+
+  const commitClause = (clause: {
+    readonly turnId: string;
+    readonly generation: number;
+    readonly clauseSeq: number;
+  }): Promise<void> => {
+    const chunks = bufferedClauseChunks.get(clause.generation);
+    bufferedClauseChunks.delete(clause.generation);
+    if (closed || clause.generation <= cancelledGeneration) {
+      return Promise.resolve();
+    }
+    if (chunks === undefined || chunks.length === 0) {
+      options.onPlayoutDrained?.(clause.turnId, clause.generation, clause.clauseSeq);
+      return Promise.resolve();
+    }
+    return decodeAndScheduleSegment({
+      turnId: clause.turnId,
+      generation: clause.generation,
+      clauseSeq: clause.clauseSeq,
+      audio: concatManyUint8(chunks),
+    });
+  };
+
   return {
     enqueue,
+    appendChunk,
+    commitClause,
     duck: () => {
       if (!closed && playing) {
         setGain(DUCKED_GAIN);

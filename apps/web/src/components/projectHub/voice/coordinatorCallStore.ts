@@ -10,7 +10,9 @@ import {
   type ProjectHubCallState,
 } from "@t3tools/client-runtime/project-hub-call";
 import {
+  PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES,
   ProjectHubVoiceServerControlFrame,
+  type CloudSpeechKeys,
   type EnvironmentId,
   type ProjectHubVoiceClientControlFrame,
   type ProjectHubVoiceHubRef,
@@ -20,9 +22,7 @@ import {
   type ProjectHubVoiceSuspendReason,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
 import { randomUUID } from "~/lib/utils";
 import {
   createHubCallCapture,
@@ -58,7 +58,14 @@ export interface CoordinatorCallCaption {
 
 export interface CoordinatorCallError {
   readonly code: string;
-  readonly message: string;
+  readonly message?: string | undefined;
+}
+
+export interface CoordinatorCallSpeechReadiness {
+  readonly localSttReady: boolean;
+  readonly localTtsInstalledModels: ReadonlyArray<string>;
+  readonly localTtsDefaultModel: string;
+  readonly cloudKeys: CloudSpeechKeys | null;
 }
 
 export interface CoordinatorCallSnapshot {
@@ -74,58 +81,13 @@ export interface CoordinatorCallSnapshot {
 export interface CoordinatorCallSocketLike {
   binaryType: BinaryType;
   readonly readyState: number;
+  readonly bufferedAmount?: number | undefined;
   onopen: ((event: Event) => void) | null;
   onmessage: ((event: MessageEvent) => void) | null;
   onerror: ((event: Event) => void) | null;
   onclose: ((event: CloseEvent) => void) | null;
-  send: (data: string | Uint8Array) => void;
+  send: (data: string | Uint8Array<ArrayBuffer>) => void;
   close: (code?: number, reason?: string) => void;
-}
-
-function wrapBrowserWebSocket(ws: WebSocket): CoordinatorCallSocketLike {
-  return {
-    get binaryType() {
-      return ws.binaryType;
-    },
-    set binaryType(value) {
-      ws.binaryType = value;
-    },
-    get readyState() {
-      return ws.readyState;
-    },
-    get onopen() {
-      return ws.onopen as ((event: Event) => void) | null;
-    },
-    set onopen(handler) {
-      ws.onopen = handler ? (event) => handler(event) : null;
-    },
-    get onmessage() {
-      return ws.onmessage as ((event: MessageEvent) => void) | null;
-    },
-    set onmessage(handler) {
-      ws.onmessage = handler ? (event) => handler(event) : null;
-    },
-    get onerror() {
-      return ws.onerror as ((event: Event) => void) | null;
-    },
-    set onerror(handler) {
-      ws.onerror = handler ? (event) => handler(event) : null;
-    },
-    get onclose() {
-      return ws.onclose as ((event: CloseEvent) => void) | null;
-    },
-    set onclose(handler) {
-      ws.onclose = handler ? (event) => handler(event) : null;
-    },
-    send: (data) => {
-      if (typeof data === "string") {
-        ws.send(data);
-      } else {
-        ws.send(new Uint8Array(data));
-      }
-    },
-    close: (code, reason) => ws.close(code, reason),
-  };
 }
 
 export interface CoordinatorCallRuntimeDeps {
@@ -133,6 +95,9 @@ export interface CoordinatorCallRuntimeDeps {
     environmentId: EnvironmentId,
     input: ProjectHubVoiceOpenInput,
   ) => Promise<ProjectHubVoiceOpenOutput>;
+  readonly probeSpeechReadiness?:
+    | ((environmentId: EnvironmentId) => Promise<CoordinatorCallSpeechReadiness>)
+    | undefined;
   readonly getMediaUrl?: ((environmentId: EnvironmentId) => Promise<string>) | undefined;
   readonly createWebSocket?: ((url: string) => CoordinatorCallSocketLike) | undefined;
   readonly createCapture?: ((options: HubCallCaptureOptions) => HubCallCapture) | undefined;
@@ -177,11 +142,14 @@ export function appendBoundedCaption(
 }
 
 interface ActiveMediaSession {
+  readonly attemptId: number;
   readonly sessionToken: symbol;
   readonly deviceId: string;
   readonly socket: CoordinatorCallSocketLike;
   readonly playout: HubCallPlayout;
   readonly capture: HubCallCapture;
+  readonly segmentedGenerations: Set<number>;
+  abortedUtteranceId: number | null;
   controlSeq: number;
   audioSeq: number;
   heartbeatTimer: ReturnType<typeof setInterval> | null;
@@ -199,6 +167,8 @@ const INITIAL_SNAPSHOT: CoordinatorCallSnapshot = {
 
 let snapshot: CoordinatorCallSnapshot = INITIAL_SNAPSHOT;
 let activeSession: ActiveMediaSession | null = null;
+let nextAttemptId = 0;
+let currentAttemptId = 0;
 let testAdapters: Partial<CoordinatorCallRuntimeDeps> | null = null;
 const listeners = new Set<() => void>();
 
@@ -226,6 +196,10 @@ export function setCoordinatorCallTestAdapters(
   adapters: Partial<CoordinatorCallRuntimeDeps> | null,
 ): void {
   testAdapters = adapters;
+}
+
+export function getCoordinatorCallTestAdapters(): Partial<CoordinatorCallRuntimeDeps> | null {
+  return testAdapters;
 }
 
 export function isCoordinatorCallActive(state: ProjectHubCallState): boolean {
@@ -280,8 +254,14 @@ function sendUplinkAudio(
   epoch: number,
   utteranceId: number,
   pcm16: Uint8Array,
-): void {
-  if (session.socket.readyState !== WS_OPEN || pcm16.byteLength === 0) return;
+): boolean {
+  if (session.socket.readyState !== WS_OPEN || pcm16.byteLength === 0) return false;
+  if (
+    (session.socket.bufferedAmount ?? 0) + pcm16.byteLength >
+    PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES
+  ) {
+    return false;
+  }
   session.audioSeq += 1;
   const encoded = encodeProjectHubVoiceBinaryFrame({
     direction: "uplink_pcm16",
@@ -290,13 +270,14 @@ function sendUplinkAudio(
     seq: session.audioSeq,
     payload: pcm16,
   });
-  session.socket.send(encoded);
+  session.socket.send(new Uint8Array(encoded));
+  return true;
 }
 
-async function teardownActiveSession(sendEnd: boolean): Promise<void> {
+function detachActiveSessionSync(sendEnd: boolean): ActiveMediaSession | null {
   const session = activeSession;
   activeSession = null;
-  if (session === null) return;
+  if (session === null) return null;
   if (session.heartbeatTimer !== null) {
     clearInterval(session.heartbeatTimer);
     session.heartbeatTimer = null;
@@ -306,7 +287,8 @@ async function teardownActiveSession(sendEnd: boolean): Promise<void> {
     session.socket.readyState === WS_OPEN &&
     (snapshot.call.lifecycle.kind === "connecting" ||
       snapshot.call.lifecycle.kind === "live" ||
-      snapshot.call.lifecycle.kind === "suspended")
+      snapshot.call.lifecycle.kind === "suspended") &&
+    !snapshot.call.lifecycle.callId.startsWith("pending-")
   ) {
     sendControlFrame(session, {
       kind: "end",
@@ -323,14 +305,27 @@ async function teardownActiveSession(sendEnd: boolean): Promise<void> {
   } catch {
     // Socket may already be closing.
   }
+  return session;
+}
+
+async function disposeDetachedSession(session: ActiveMediaSession | null): Promise<void> {
+  if (session === null) return;
   await session.capture.dispose().catch(() => {});
   await session.playout.close().catch(() => {});
+}
+
+async function teardownActiveSession(sendEnd: boolean): Promise<void> {
+  const session = detachActiveSessionSync(sendEnd);
+  await disposeDetachedSession(session);
 }
 
 export async function endCoordinatorCall(
   reason: ProjectHubCallEndReason = "user_ended",
   error: CoordinatorCallError | null = null,
 ): Promise<void> {
+  // Synchronously supersede any in-flight start attempt before awaiting media teardown.
+  nextAttemptId += 1;
+  currentAttemptId = nextAttemptId;
   await teardownActiveSession(reason === "user_ended");
   const transition = transitionProjectHubCallState(snapshot.call, { type: "end", reason });
   // Captions are strictly in-memory and cleared immediately when a call ends.
@@ -366,19 +361,35 @@ export async function startConsentedCoordinatorCall(input: {
     ...testAdapters,
   };
 
-  await teardownActiveSession(true);
+  // Synchronously claim attempt ownership and enter connecting BEFORE any await so concurrent starts cannot leak.
+  nextAttemptId += 1;
+  const attemptId = nextAttemptId;
+  currentAttemptId = attemptId;
+  const isCurrentAttempt = () => currentAttemptId === attemptId;
 
+  const priorSession = detachActiveSessionSync(true);
   const deviceId = `web-${randomUUID()}`;
   const sessionToken = Symbol("coordinator-call");
+  const pendingConnect = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+    type: "connect",
+    callId: `pending-${attemptId}`,
+    epoch: 1,
+    roster: [target.hubRef],
+    startMuted: false,
+  });
 
   updateSnapshot({
     consentRequest: null,
     target,
+    call: pendingConnect.state,
     captions: [],
     error: null,
     hasRepeatableClause: false,
     expandedOverride: false,
   });
+
+  await disposeDetachedSession(priorSession);
+  if (!isCurrentAttempt()) return;
 
   let opened: ProjectHubVoiceOpenOutput;
   try {
@@ -388,12 +399,14 @@ export async function startConsentedCoordinatorCall(input: {
       speech,
     });
   } catch (err) {
+    if (!isCurrentAttempt()) return;
     await endCoordinatorCall("protocol_error", {
       code: "voice_open_failed",
-      message: err instanceof Error ? err.message : m(msg("Could not open the voice call.")),
+      ...(err instanceof Error && err.message ? { message: err.message } : {}),
     });
     return;
   }
+  if (!isCurrentAttempt()) return;
 
   let mediaUrl: string;
   try {
@@ -402,32 +415,32 @@ export async function startConsentedCoordinatorCall(input: {
     } else {
       const prepared = readPreparedConnection(target.hubRef.environmentId);
       if (prepared === null) {
-        throw new Error(m(msg("Environment connection is not ready.")));
+        throw new Error("environment_not_ready");
       }
       mediaUrl = await runEnvironmentSpeech(getProjectHubVoiceMediaUrl(prepared));
     }
   } catch (err) {
+    if (!isCurrentAttempt()) return;
+    const isNotReady = err instanceof Error && err.message === "environment_not_ready";
     await endCoordinatorCall("disconnected", {
-      code: "media_url_failed",
-      message:
-        err instanceof Error
-          ? err.message
-          : m(msg("Could not authenticate the voice media stream.")),
+      code: isNotReady ? "environment_not_ready" : "media_url_failed",
+      ...(!isNotReady && err instanceof Error && err.message ? { message: err.message } : {}),
     });
     return;
   }
+  if (!isCurrentAttempt()) return;
 
   const connectTransition = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
     type: "connect",
     callId: opened.callId,
     epoch: opened.epoch,
     roster: opened.roster,
-    startMuted: false,
+    startMuted: snapshot.call.localMuted,
   });
   updateSnapshot({ call: connectTransition.state });
 
   let sessionRef: ActiveMediaSession | null = null;
-  const isCurrentSession = () => activeSession?.sessionToken === sessionToken;
+  const isCurrentSession = () => isCurrentAttempt() && activeSession?.sessionToken === sessionToken;
 
   const playoutFactory = mergedDeps.createPlayout ?? createHubCallPlayout;
   const captureFactory = mergedDeps.createCapture ?? createHubCallCapture;
@@ -437,15 +450,20 @@ export async function startConsentedCoordinatorCall(input: {
       if (!isCurrentSession() || sessionRef === null) return;
       sessionRef.capture.setPlayoutActive(playing);
     },
-    onPlayoutDrained: (turnId, generation) => {
+    onPlayoutDrained: (turnId, generation, clauseSeq, meta) => {
       if (!isCurrentSession() || sessionRef === null) return;
       if (snapshot.call.lifecycle.kind !== "live") return;
+      if (!meta?.decodeFailed && !snapshot.hasRepeatableClause) {
+        updateSnapshot({ hasRepeatableClause: true });
+      }
       sendControlFrame(sessionRef, {
         kind: "playout.drained",
         callId: snapshot.call.lifecycle.callId,
         epoch: snapshot.call.lifecycle.epoch,
         turnId,
         generation,
+        ...(clauseSeq === undefined ? {} : { clauseSeq }),
+        ...(meta?.decodeFailed ? { decodeFailed: true } : {}),
       } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
     },
   });
@@ -454,21 +472,47 @@ export async function startConsentedCoordinatorCall(input: {
     playout,
     callbacks: {
       onUtteranceStart: (utteranceId) => {
-        if (!isCurrentSession()) return;
+        if (!isCurrentSession() || sessionRef === null) return;
+        if (sessionRef.abortedUtteranceId === utteranceId) {
+          sessionRef.abortedUtteranceId = null;
+        }
         const next = transitionProjectHubCallState(snapshot.call, {
           type: "capture.utterance_started",
           utteranceId,
         });
-        updateSnapshot({ call: next.state });
+        const clearRetryPrompt =
+          snapshot.error?.code === "repeat_requested" ||
+          snapshot.error?.code === "repeat_requested_decode";
+        updateSnapshot({
+          call: next.state,
+          ...(clearRetryPrompt ? { error: null } : {}),
+        });
       },
       onPcm16Frame: (utteranceId, bytes) => {
         if (!isCurrentSession() || sessionRef === null) return;
         if (!canProjectHubCallTransmitAudio(snapshot.call)) return;
         if (snapshot.call.lifecycle.kind !== "live") return;
-        sendUplinkAudio(sessionRef, snapshot.call.lifecycle.epoch, utteranceId, bytes);
+        if (sessionRef.abortedUtteranceId === utteranceId) return;
+        const sent = sendUplinkAudio(sessionRef, snapshot.call.lifecycle.epoch, utteranceId, bytes);
+        if (!sent && sessionRef.socket.readyState === WS_OPEN && bytes.byteLength > 0) {
+          sessionRef.abortedUtteranceId = utteranceId;
+          sessionRef.capture.flushUtterance?.();
+          const next = transitionProjectHubCallState(snapshot.call, {
+            type: "capture.utterance_ended",
+            utteranceId,
+          });
+          updateSnapshot({
+            call: next.state,
+            error: { code: "repeat_requested" },
+          });
+        }
       },
       onUtteranceEnd: (utteranceId) => {
         if (!isCurrentSession() || sessionRef === null) return;
+        if (sessionRef.abortedUtteranceId === utteranceId) {
+          sessionRef.abortedUtteranceId = null;
+          return;
+        }
         const next = transitionProjectHubCallState(snapshot.call, {
           type: "capture.utterance_ended",
           utteranceId,
@@ -490,7 +534,10 @@ export async function startConsentedCoordinatorCall(input: {
           generation,
           playedMs,
         });
-        updateSnapshot({ call: next.state });
+        updateSnapshot({
+          call: next.state,
+          ...(playedMs > 0 ? { hasRepeatableClause: true } : {}),
+        });
         if (next.state.lifecycle.kind === "live") {
           sendControlFrame(sessionRef, {
             kind: "cancel",
@@ -516,22 +563,25 @@ export async function startConsentedCoordinatorCall(input: {
       },
       onError: (err: HubCallCaptureError) => {
         if (!isCurrentSession()) return;
-        void endCoordinatorCall("protocol_error", { code: err.code, message: err.message });
+        void endCoordinatorCall("protocol_error", { code: err.code });
       },
     },
   });
 
   const socket: CoordinatorCallSocketLike = mergedDeps.createWebSocket
     ? mergedDeps.createWebSocket(mediaUrl)
-    : wrapBrowserWebSocket(new WebSocket(mediaUrl));
+    : (new WebSocket(mediaUrl) as unknown as CoordinatorCallSocketLike);
   socket.binaryType = "arraybuffer";
 
   const session: ActiveMediaSession = {
+    attemptId,
     sessionToken,
     deviceId,
     socket,
     playout,
     capture,
+    segmentedGenerations: new Set(),
+    abortedUtteranceId: null,
     controlSeq: 0,
     audioSeq: 0,
     heartbeatTimer: null,
@@ -585,19 +635,41 @@ export async function startConsentedCoordinatorCall(input: {
               }
             }, frame.heartbeatIntervalMs);
           }
-          void capture.start(next.state.localMuted).catch((err: unknown) => {
-            if (!isCurrentSession()) return;
-            const code = isHubCallCaptureError(err) ? err.code : "mic_unavailable";
-            const message =
-              err instanceof Error ? err.message : "Could not start microphone capture.";
-            void endCoordinatorCall("protocol_error", { code, message });
-          });
+          void capture
+            .start(next.state.localMuted)
+            .then(() => {
+              if (!isCurrentSession()) {
+                void capture.dispose().catch(() => {});
+              }
+            })
+            .catch((err: unknown) => {
+              if (!isCurrentSession()) {
+                void capture.dispose().catch(() => {});
+                return;
+              }
+              const code = isHubCallCaptureError(err) ? err.code : "mic_unavailable";
+              void endCoordinatorCall("protocol_error", { code });
+            });
           return;
         }
         case "heartbeat.ack":
           return;
-        case "repeat_requested":
+        case "repeat_requested": {
+          session.abortedUtteranceId = frame.utteranceId;
+          session.capture.flushUtterance?.();
+          const next = transitionProjectHubCallState(snapshot.call, {
+            type: "capture.utterance_ended",
+            utteranceId: frame.utteranceId,
+          });
+          updateSnapshot({
+            call: next.state,
+            error: {
+              code:
+                frame.reason === "decode_error" ? "repeat_requested_decode" : "repeat_requested",
+            },
+          });
           return;
+        }
         case "error": {
           const endReason: ProjectHubCallEndReason =
             frame.code === "access_revoked"
@@ -620,7 +692,6 @@ export async function startConsentedCoordinatorCall(input: {
             event: frame.event,
           });
           let nextCaptions = snapshot.captions;
-          let hasRepeatableClause = snapshot.hasRepeatableClause;
           if (frame.event.type === "heard") {
             nextCaptions = appendBoundedCaption(nextCaptions, {
               id: `heard:${frame.event.utteranceId}`,
@@ -630,13 +701,21 @@ export async function startConsentedCoordinatorCall(input: {
               final: frame.event.final,
             });
           } else if (frame.event.type === "turn.text") {
-            hasRepeatableClause = true;
+            if (frame.event.clauseSeq !== undefined) {
+              session.segmentedGenerations.add(frame.event.generation);
+            }
             nextCaptions = appendBoundedCaption(nextCaptions, {
               id: `turn:${frame.event.turnId}:${frame.event.seq}`,
               speaker: "hub",
               speakerLabel: target.hubName,
               text: frame.event.text,
               final: true,
+            });
+          } else if (frame.event.type === "turn.audio_end") {
+            void playout.commitClause?.({
+              turnId: frame.event.turnId,
+              generation: frame.event.generation,
+              clauseSeq: frame.event.clauseSeq,
             });
           }
           for (const effect of next.effects) {
@@ -650,7 +729,7 @@ export async function startConsentedCoordinatorCall(input: {
           updateSnapshot({
             call: next.state,
             captions: nextCaptions,
-            hasRepeatableClause,
+            ...(frame.event.type === "resumed" ? { error: null } : {}),
           });
           return;
         }
@@ -673,19 +752,24 @@ export async function startConsentedCoordinatorCall(input: {
         accepted.state.playback.generation === decoded.frame.streamId
           ? accepted.state.playback.turnId
           : `turn-${decoded.frame.streamId}`;
-      void playout.enqueue({
+      const chunk = {
         turnId,
         generation: decoded.frame.streamId,
         seq: decoded.frame.seq,
         audio: decoded.frame.payload,
-      });
+      };
+      if (session.segmentedGenerations.has(decoded.frame.streamId) && playout.appendChunk) {
+        playout.appendChunk(chunk);
+      } else {
+        void playout.enqueue(chunk);
+      }
     }
   };
 
   socket.onerror = () => {
     if (!isCurrentSession()) return;
     updateSnapshot({
-      error: { code: "network", message: m(msg("Voice media connection interrupted.")) },
+      error: { code: "network" },
     });
   };
 
@@ -730,7 +814,10 @@ export function interruptCoordinatorCallSpeaking(): void {
     generation,
     playedMs,
   });
-  updateSnapshot({ call: next.state });
+  updateSnapshot({
+    call: next.state,
+    ...(playedMs > 0 ? { hasRepeatableClause: true } : {}),
+  });
   if (activeSession !== null) {
     sendControlFrame(activeSession, {
       kind: "cancel",
@@ -753,18 +840,33 @@ export function repeatCoordinatorCallLastClause(): void {
 
 export async function resumeCoordinatorCall(): Promise<void> {
   if (snapshot.call.lifecycle.kind !== "suspended" || activeSession === null) return;
-  await activeSession.capture.resume();
-  const next = transitionProjectHubCallState(snapshot.call, { type: "resume" });
-  updateSnapshot({ call: next.state, error: null });
-  sendControlFrame(activeSession, {
+  const session = activeSession;
+  const token = session.sessionToken;
+  const { callId, epoch } = snapshot.call.lifecycle;
+  try {
+    await session.capture.resume();
+  } catch (err) {
+    if (activeSession?.sessionToken !== token) return;
+    const code = isHubCallCaptureError(err) ? err.code : "mic_unavailable";
+    updateSnapshot({ error: { code } });
+    return;
+  }
+  if (activeSession?.sessionToken !== token || snapshot.call.lifecycle.kind !== "suspended") {
+    return;
+  }
+  // Keep call suspended locally until the server's `resumed` event confirms uplink can resume.
+  updateSnapshot({ error: null });
+  sendControlFrame(session, {
     kind: "resume",
-    callId: snapshot.call.lifecycle.callId,
-    epoch: snapshot.call.lifecycle.epoch,
+    callId,
+    epoch,
   } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
 }
 
 export async function resetCoordinatorCallStoreForTests(): Promise<void> {
   testAdapters = null;
+  nextAttemptId += 1;
+  currentAttemptId = nextAttemptId;
   await teardownActiveSession(false);
   snapshot = INITIAL_SNAPSHOT;
   notify();

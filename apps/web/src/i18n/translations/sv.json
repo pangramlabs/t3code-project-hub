@@ -25827,5 +25827,10 @@
   "c3b0e6f455c724a9": "Kunde inte öppna röstsamtalet.",
   "b9212bbf7ee90474": "Miljöanslutningen är inte redo.",
   "690b41489c236516": "Kunde inte autentisera röstmediaströmmen.",
-  "651e88a88eb4cc9a": "Röstmediaanslutningen avbröts."
+  "651e88a88eb4cc9a": "Röstmediaanslutningen avbröts.",
+  "ab1a0fd60237771f": "Mikrofonbehörighet nekades. Tillåt mikrofonåtkomst för att starta ett röstsamtal.",
+  "8ab47c47786acdaf": "Det gick inte att öppna mikrofonen för det här röstsamtalet.",
+  "12fc6fac637f4d47": "Det gick inte att initiera ljudinspelningen för samtalet.",
+  "b562c97155f9bba4": "Ljuduppladdningen hamnade efter. Upprepa det du nyss sa.",
+  "5119b04721e209ea": "Det gick inte att uppfatta det. Upprepa det du nyss sa."
 }

@@ -1,4 +1,5 @@
 import {
+  CLOUD_SPEECH_PROVIDER_NAMES,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
   type ProjectHubVoiceCallEventBody,
@@ -24,6 +25,7 @@ import * as Stream from "effect/Stream";
 import * as CloudSpeech from "../../speech/CloudSpeech.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
+import { redactSecretsFromErrorText } from "../ProjectDreamService.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 const SAMPLE_RATE = 16_000;
@@ -31,6 +33,7 @@ const MAX_UTTERANCE_SECONDS = 45;
 const MAX_UTTERANCE_FLOAT32_BYTES =
   SAMPLE_RATE * Float32Array.BYTES_PER_ELEMENT * MAX_UTTERANCE_SECONDS;
 const MAX_CLAUSE_CHARS = 220;
+const MAX_UNACKED_CLAUSES = 2;
 
 const CASCADE_CAPABILITIES: ProjectHubVoiceCapabilities = {
   nativeTurnDetection: false,
@@ -50,14 +53,19 @@ const DEFAULT_TTS_CONFIG: ProjectHubVoiceTtsConfig = {
 // Strips reasoning, tool payloads, fenced code, private keys, credentials, and raw URLs before TTS.
 const STRIP_BLOCK_TAG_RE =
   /<(thinking|reasoning|analysis|tool_call|tool_result|tool_use|function_calls?)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const STRIP_UNTERMINATED_BLOCK_TAG_RE =
+  /<(thinking|reasoning|analysis|tool_call|tool_result|tool_use|function_calls?)\b[^>]*>[\s\S]*$/gi;
 const STRIP_FENCED_CODE_RE = /```[\s\S]*?```/g;
+const STRIP_UNTERMINATED_FENCED_CODE_RE = /```[\s\S]*$/g;
 const STRIP_PRIVATE_KEY_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const STRIP_UNTERMINATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g;
 const STRIP_INLINE_CODE_RE = /`([^`]{0,120})`/g;
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((?:https?|wss?|file|mailto):[^)]+\)/gi;
 const RAW_URL_RE = /\b(?:https?|wss?|file|ftp):\/\/[^\s<>()]+/gi;
 const SECRET_TOKEN_RE =
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|Bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:api[_-]?key|token|secret|password|passwd|auth[_-]?token)\s*[:=]\s*[^\s,;]+)/gi;
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|Bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:api[_-]?key|token|secret|password|passwd|auth[_-]?token)\s*[:=]\s*[^\s,;]+)/gi;
+const REDACTED_MARKER_RE = /\b(?:Bearer|Basic)\s+\[REDACTED\]|\[REDACTED\]/gi;
 const MARKDOWN_FORMATTING_RE = /(?:^|\s)[#>*_~]+(?=\s|$)|[*_~]{1,3}/g;
 
 /** Converts 16 kHz mono Int16LE PCM bytes to Float32LE bytes for `SpeechService` / `CloudSpeech`. */
@@ -85,10 +93,15 @@ export function sanitizeSpokenText(raw: string): string {
   if (raw.length === 0) return "";
   let cleaned = raw
     .replaceAll(STRIP_BLOCK_TAG_RE, " ")
+    .replaceAll(STRIP_UNTERMINATED_BLOCK_TAG_RE, " ")
     .replaceAll(STRIP_FENCED_CODE_RE, " ")
+    .replaceAll(STRIP_UNTERMINATED_FENCED_CODE_RE, " ")
     .replaceAll(STRIP_PRIVATE_KEY_RE, " ")
+    .replaceAll(STRIP_UNTERMINATED_PRIVATE_KEY_RE, " ")
     .replaceAll(MARKDOWN_LINK_RE, "$1")
-    .replaceAll(RAW_URL_RE, " ")
+    .replaceAll(RAW_URL_RE, " ");
+  cleaned = redactSecretsFromErrorText(cleaned)
+    .replaceAll(REDACTED_MARKER_RE, " ")
     .replaceAll(SECRET_TOKEN_RE, " ")
     .replaceAll(STRIP_INLINE_CODE_RE, (_match, code: string) => {
       // Omit multi-token or path/symbol-heavy code spans; keep short plain identifiers.
@@ -99,7 +112,7 @@ export function sanitizeSpokenText(raw: string): string {
       return trimmed;
     })
     .replaceAll(MARKDOWN_FORMATTING_RE, " ");
-  // Strip any unclosed opening/closing reasoning or tool tag remnants.
+  // Strip any stray closing reasoning or tool tag remnants.
   cleaned = cleaned.replaceAll(
     /<\/?(?:thinking|reasoning|analysis|tool_call|tool_result|tool_use|function_calls?)\b[^>]*>/gi,
     " ",
@@ -178,11 +191,17 @@ export function extractStableClauses(
     const boundaryMatch = /([.!?…;:]["'”’)\]]*(?:\s+|$)|\n+)/.exec(rest);
     if (boundaryMatch !== null) {
       const cut = boundaryMatch.index + boundaryMatch[0].length;
-      // Avoid splitting a trailing period when more text may still arrive unless followed by space/newline or flush.
-      if (!flush && cut === rest.length && !/\s$/.test(boundaryMatch[0])) {
+      const candidate = rest.slice(0, cut);
+      // Only hold back a trailing period after a digit (e.g. "3." -> "3.14"); flush sentence punctuation immediately.
+      if (
+        !flush &&
+        cut === rest.length &&
+        !/\s$/.test(boundaryMatch[0]) &&
+        /\d\.$/.test(candidate)
+      ) {
         break;
       }
-      pushClause(rest.slice(0, cut));
+      pushClause(candidate);
       rest = rest.slice(cut);
       continue;
     }
@@ -284,10 +303,11 @@ type CascadeSpeakingState =
       readonly turnId: string;
       readonly generation: number;
       readonly fiber: Fiber.Fiber<void, never>;
+      readonly clientPlayoutGate: Semaphore.Semaphore;
       playoutDrained: Deferred.Deferred<void>;
-      emittedAudioSeq: number;
-      consumedAudioSeq: number;
-      drainedAudioSeq: number;
+      emittedClauseSeq: number;
+      consumedClauseSeq: number;
+      ackedClauseSeq: number;
       terminalEmitted: boolean;
     };
 
@@ -329,9 +349,147 @@ export function makeServerSpeechEngine(
     ...options.transcriptionOptions,
   };
 
+  const validateSpeechConfig = Effect.fn("ServerSpeechEngine.validateSpeechConfig")(function* (
+    speech?: ProjectHubVoiceSpeechConfig | undefined,
+  ) {
+    const sttConfig: ProjectHubVoiceSttConfig =
+      speech?.stt ?? options.defaultSpeech?.stt ?? DEFAULT_STT_CONFIG;
+    const ttsConfig: ProjectHubVoiceTtsConfig =
+      speech?.tts ?? options.defaultSpeech?.tts ?? DEFAULT_TTS_CONFIG;
+
+    if (sttConfig.kind === "local") {
+      if (deps.speechService === undefined) {
+        return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+          operation: "open",
+          reason:
+            "Local speech transcription is unavailable on this environment. Configure local or cloud speech in Settings → Voice.",
+        });
+      }
+      if (deps.speechService.status !== undefined) {
+        const status = yield* deps.speechService.status.pipe(
+          Effect.mapError(
+            (cause) =>
+              new VoiceSessionEngine.VoiceSessionEngineError({
+                operation: "open",
+                reason: "Could not verify local speech transcription readiness.",
+                cause,
+              }),
+          ),
+        );
+        if (!status.supported) {
+          return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+            operation: "open",
+            reason:
+              "Local speech transcription is not supported on this environment. Configure cloud speech in Settings → Voice.",
+          });
+        }
+        if (status.state === "missing-model") {
+          return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+            operation: "open",
+            reason:
+              "No local speech transcription model is installed. Download a model or configure cloud speech in Settings → Voice.",
+          });
+        }
+      }
+    } else {
+      if (deps.cloudSpeech === undefined) {
+        return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+          operation: "open",
+          reason: `Cloud speech transcription (${CLOUD_SPEECH_PROVIDER_NAMES[sttConfig.provider]}) is unavailable on this environment.`,
+        });
+      }
+      if (deps.cloudSpeech.configured !== undefined) {
+        const keys = yield* deps.cloudSpeech.configured.pipe(
+          Effect.mapError(
+            (cause) =>
+              new VoiceSessionEngine.VoiceSessionEngineError({
+                operation: "open",
+                reason: "Could not verify cloud speech API keys.",
+                cause,
+              }),
+          ),
+        );
+        if (!keys[sttConfig.provider]) {
+          return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+            operation: "open",
+            reason: `Add your ${CLOUD_SPEECH_PROVIDER_NAMES[sttConfig.provider]} API key in Settings → Voice before starting a call.`,
+          });
+        }
+      }
+      if (sttConfig.provider === "openrouter" && !sttConfig.model) {
+        return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+          operation: "open",
+          reason: "Select an OpenRouter transcription model in Settings → Voice.",
+        });
+      }
+    }
+
+    if (ttsConfig.kind === "local") {
+      if (deps.localSynthesis === undefined) {
+        return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+          operation: "open",
+          reason:
+            "Local speech synthesis is unavailable on this environment. Configure local or cloud speech in Settings → Voice.",
+        });
+      }
+      if (deps.localSynthesis.catalog !== undefined) {
+        const catalog = yield* deps.localSynthesis.catalog;
+        if (catalog.error) {
+          return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+            operation: "open",
+            reason:
+              "Local speech synthesis is unavailable on this environment. Configure cloud speech in Settings → Voice.",
+          });
+        }
+        const targetModelId = ttsConfig.model || catalog.defaultModel;
+        const matched = catalog.models.find((model) => model.id === targetModelId);
+        if (matched?.install?.state !== "installed") {
+          return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+            operation: "open",
+            reason:
+              "No local speech synthesis model is installed. Download a voice model or configure cloud speech in Settings → Voice.",
+          });
+        }
+      }
+    } else {
+      if (deps.cloudSpeech === undefined) {
+        return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+          operation: "open",
+          reason: `Cloud speech synthesis (${CLOUD_SPEECH_PROVIDER_NAMES[ttsConfig.provider]}) is unavailable on this environment.`,
+        });
+      }
+      if (deps.cloudSpeech.configured !== undefined) {
+        const keys = yield* deps.cloudSpeech.configured.pipe(
+          Effect.mapError(
+            (cause) =>
+              new VoiceSessionEngine.VoiceSessionEngineError({
+                operation: "open",
+                reason: "Could not verify cloud speech API keys.",
+                cause,
+              }),
+          ),
+        );
+        if (!keys[ttsConfig.provider]) {
+          return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+            operation: "open",
+            reason: `Add your ${CLOUD_SPEECH_PROVIDER_NAMES[ttsConfig.provider]} API key in Settings → Voice before starting a call.`,
+          });
+        }
+      }
+      if (ttsConfig.provider === "openrouter" && !ttsConfig.model) {
+        return yield* new VoiceSessionEngine.VoiceSessionEngineError({
+          operation: "open",
+          reason: "Select an OpenRouter speech synthesis model in Settings → Voice.",
+        });
+      }
+    }
+  });
+
   const open = Effect.fn("ServerSpeechEngine.open")(function* (
     grant: VoiceSessionEngine.VoiceSessionGrant,
   ) {
+    yield* validateSpeechConfig(grant.speech);
+
     const scope = yield* Scope.Scope;
     const eventQueue = yield* Queue.unbounded<ProjectHubVoiceCallEventBody, Cause.Done>();
     const audioQueue = yield* Queue.unbounded<QueuedAudioEntry, Cause.Done>();
@@ -346,6 +504,9 @@ export function makeServerSpeechEngine(
     let disposed = false;
     let capture: CascadeCaptureState = { kind: "listening" };
     let captureEpoch = 0;
+    let activeLocalScope: Scope.Closeable | null = null;
+    let activeLocalWorkFiber: Fiber.Fiber<unknown, unknown> | null = null;
+    let finishingLocalUtterance = false;
     let speaking: CascadeSpeakingState = { kind: "idle" };
     let highestCancelledGeneration = 0;
     let highestStartedGeneration = 0;
@@ -358,15 +519,32 @@ export function makeServerSpeechEngine(
     const emitAudio = (entry: QueuedAudioEntry) =>
       disposed ? Effect.void : Queue.offer(audioQueue, entry).pipe(Effect.asVoid);
 
-    // Always release SpeechService's single busy STT slot when an utterance ends, fails, aborts, mutes, or disposes.
+    // Always interrupt in-flight STT work and close the streaming scope so SpeechService's single busy slot is never leaked.
     const closeActiveLocalStream = Effect.fnUntraced(function* () {
-      if (capture.kind === "speaking_local") {
-        const activeScope = capture.utteranceScope;
-        capture = { kind: "listening" };
-        yield* Scope.close(activeScope, Exit.void).pipe(Effect.ignore);
-      } else if (capture.kind === "speaking_cloud") {
+      const workFiber = activeLocalWorkFiber;
+      activeLocalWorkFiber = null;
+      const localScope = activeLocalScope;
+      activeLocalScope = null;
+      finishingLocalUtterance = false;
+      if (capture.kind === "speaking_local" || capture.kind === "speaking_cloud") {
         capture = { kind: "listening" };
       }
+      if (workFiber !== null) {
+        yield* Fiber.interrupt(workFiber).pipe(Effect.ignore);
+      }
+      if (localScope !== null) {
+        yield* Scope.close(localScope, Exit.void).pipe(Effect.ignore);
+      }
+    });
+
+    const runTrackedLocalWork = Effect.fnUntraced(function* <A, E>(work: Effect.Effect<A, E>) {
+      const fiber = yield* Effect.forkIn(work, scope);
+      activeLocalWorkFiber = fiber;
+      const exit = yield* Fiber.await(fiber);
+      if (activeLocalWorkFiber === fiber) {
+        activeLocalWorkFiber = null;
+      }
+      return exit;
     });
 
     const finishSpeakingTurn = Effect.fnUntraced(function* (
@@ -527,18 +705,26 @@ export function makeServerSpeechEngine(
 
               if (capture.kind === "listening") {
                 const utteranceScope = yield* Scope.make();
-                const streamResult = yield* deps.speechService
-                  .startStream(sttOptions)
-                  .pipe(Scope.provide(utteranceScope), Effect.result);
-                if (streamResult._tag === "Failure") {
+                activeLocalScope = utteranceScope;
+                const streamExit = yield* runTrackedLocalWork(
+                  deps.speechService.startStream(sttOptions).pipe(Scope.provide(utteranceScope)),
+                );
+                if (Exit.isFailure(streamExit)) {
+                  if (activeLocalScope === utteranceScope) {
+                    activeLocalScope = null;
+                  }
                   yield* Scope.close(utteranceScope, Exit.void).pipe(Effect.ignore);
+                  if (isFeedStale()) return;
                   return yield* new VoiceSessionEngine.VoiceSessionEngineError({
                     operation: "feed",
                     reason: "Failed to start local speech transcription stream.",
-                    cause: streamResult.failure,
+                    cause: streamExit.cause,
                   });
                 }
-                if (isFeedStale()) {
+                if (isFeedStale() || activeLocalScope !== utteranceScope) {
+                  if (activeLocalScope === utteranceScope) {
+                    activeLocalScope = null;
+                  }
                   yield* Scope.close(utteranceScope, Exit.void).pipe(Effect.ignore);
                   return;
                 }
@@ -546,7 +732,7 @@ export function makeServerSpeechEngine(
                   kind: "speaking_local",
                   utteranceId: frame.utteranceId,
                   utteranceScope,
-                  stream: streamResult.success,
+                  stream: streamExit.value,
                   totalFloat32Bytes: 0,
                 };
                 yield* emitEvent({ type: "capture", state: "speaking" });
@@ -566,22 +752,20 @@ export function makeServerSpeechEngine(
               }
 
               capture.totalFloat32Bytes += float32Bytes.byteLength;
-              const feedResult = yield* capture.stream.feed(float32Bytes).pipe(Effect.result);
-              if (feedResult._tag === "Failure") {
+              const feedExit = yield* runTrackedLocalWork(capture.stream.feed(float32Bytes));
+              if (Exit.isFailure(feedExit)) {
                 yield* closeActiveLocalStream();
+                if (isFeedStale()) return;
                 return yield* new VoiceSessionEngine.VoiceSessionEngineError({
                   operation: "feed",
                   reason: "Local speech stream feed failed.",
-                  cause: feedResult.failure,
+                  cause: feedExit.cause,
                 });
               }
               if (isFeedStale()) return;
 
-              if (!frame.endOfUtterance && feedResult.success.text !== null) {
-                const combined = [
-                  feedResult.success.text.committed,
-                  feedResult.success.text.tentative,
-                ]
+              if (!frame.endOfUtterance && feedExit.value.text !== null) {
+                const combined = [feedExit.value.text.committed, feedExit.value.text.tentative]
                   .filter((part) => part.trim().length > 0)
                   .join(" ")
                   .trim();
@@ -635,21 +819,28 @@ export function makeServerSpeechEngine(
             if (capture.kind === "speaking_local" && capture.utteranceId === frame.utteranceId) {
               const activeStream = capture.stream;
               const activeScope = capture.utteranceScope;
-              capture = { kind: "listening" };
-              const finishResult = yield* activeStream.finish.pipe(
-                Effect.ensuring(Scope.close(activeScope, Exit.void).pipe(Effect.ignore)),
-                Effect.result,
-              );
-              if (finishResult._tag === "Failure") {
+              // Retain activeLocalScope & fiber ownership until finish settles so mute/abort/dispose free the STT slot immediately.
+              finishingLocalUtterance = true;
+              const finishExit = yield* runTrackedLocalWork(activeStream.finish);
+              finishingLocalUtterance = false;
+              if (capture.kind === "speaking_local" && capture.utteranceScope === activeScope) {
+                capture = { kind: "listening" };
+              }
+              if (activeLocalScope === activeScope) {
+                activeLocalScope = null;
+                yield* Scope.close(activeScope, Exit.void).pipe(Effect.ignore);
+              }
+              if (Exit.isFailure(finishExit)) {
+                if (isFeedStale()) return;
                 return yield* new VoiceSessionEngine.VoiceSessionEngineError({
                   operation: "feed",
                   reason: "Local speech stream finish failed.",
-                  cause: finishResult.failure,
+                  cause: finishExit.cause,
                 });
               }
               if (isFeedStale()) return;
               finalizedUtterances.add(frame.utteranceId);
-              const text = finishResult.success.trim();
+              const text = finishExit.value.trim();
               if (text.length > 0) {
                 yield* emitEvent({
                   type: "heard",
@@ -710,12 +901,14 @@ export function makeServerSpeechEngine(
       if (utteranceId !== undefined) {
         finalizedUtterances.add(utteranceId);
       }
-      if (
+      const matchesCapture =
         (capture.kind === "speaking_local" || capture.kind === "speaking_cloud") &&
-        (utteranceId === undefined || capture.utteranceId === utteranceId)
-      ) {
+        (utteranceId === undefined || capture.utteranceId === utteranceId);
+      if (matchesCapture || activeLocalScope !== null) {
         yield* closeActiveLocalStream();
-        yield* emitEvent({ type: "capture", state: "listening" });
+        if (capture.kind !== "muted") {
+          yield* emitEvent({ type: "capture", state: "listening" });
+        }
       }
     });
 
@@ -742,19 +935,21 @@ export function makeServerSpeechEngine(
 
       highestStartedGeneration = request.generation;
       const playoutDrainedDeferred = yield* Deferred.make<void>();
-      // Strict 1-clause-ahead bound: clause N+1 blocks until clause N's final audio chunk is pulled.
+      // Consumer-pull gate (1 clause until pulled) + client-ack gate (max 1 clause ahead of client playout ack).
       const turnClauseSlot = yield* Semaphore.make(1);
-      let emittedAudioChunks = 0;
+      const clientPlayoutGate = yield* Semaphore.make(MAX_UNACKED_CLAUSES);
+      let nextClauseSeq = 0;
 
       const turnState: Extract<CascadeSpeakingState, { readonly kind: "speaking" }> = {
         kind: "speaking",
         turnId: request.turnId,
         generation: request.generation,
         fiber: undefined as unknown as Fiber.Fiber<void, never>,
+        clientPlayoutGate,
         playoutDrained: playoutDrainedDeferred,
-        emittedAudioSeq: 0,
-        consumedAudioSeq: 0,
-        drainedAudioSeq: 0,
+        emittedClauseSeq: 0,
+        consumedClauseSeq: 0,
+        ackedClauseSeq: 0,
         terminalEmitted: false,
       };
 
@@ -777,6 +972,19 @@ export function makeServerSpeechEngine(
         const trimmed = clause.trim();
         if (trimmed.length === 0) return;
 
+        yield* clientPlayoutGate.take(1);
+        let clientGateReleased = false;
+        const releaseClientGate = Effect.suspend(() => {
+          if (clientGateReleased) return Effect.void;
+          clientGateReleased = true;
+          return clientPlayoutGate.release(1).pipe(Effect.asVoid);
+        });
+
+        if (!isGenerationCurrent()) {
+          yield* releaseClientGate;
+          return;
+        }
+
         yield* turnClauseSlot.take(1);
         let slotReleased = false;
         const releaseSlot = Effect.suspend(() => {
@@ -787,18 +995,23 @@ export function makeServerSpeechEngine(
 
         if (!isGenerationCurrent()) {
           yield* releaseSlot;
+          yield* releaseClientGate;
           return;
         }
+
+        nextClauseSeq += 1;
+        const clauseSeq = nextClauseSeq;
 
         yield* emitEvent({
           type: "turn.text",
           turnId: request.turnId,
           generation: request.generation,
           text: trimmed,
+          clauseSeq,
         });
 
-        // Stream audio chunks as synthesis produces them, deferring clause-slot release until
-        // the last emitted chunk of this clause has been pulled by the consumer.
+        // Stream audio chunks as synthesis produces them, deferring consumer-slot release until
+        // the last chunk is pulled and client-gate release until playoutDrained acks this clauseSeq.
         let clauseEmittedAny = false;
         let pendingChunk: Uint8Array | null = null;
 
@@ -810,13 +1023,16 @@ export function makeServerSpeechEngine(
           if (!isGenerationCurrent()) return;
           audioSeq += 1;
           const chunkSeq = audioSeq;
-          emittedAudioChunks += 1;
           clauseEmittedAny = true;
-          turnState.emittedAudioSeq = chunkSeq;
-          turnState.playoutDrained = yield* Deferred.make<void>();
-          const markConsumed = Effect.sync(() => {
-            turnState.consumedAudioSeq = Math.max(turnState.consumedAudioSeq, chunkSeq);
-          });
+          if (isLastChunkOfClause) {
+            turnState.emittedClauseSeq = clauseSeq;
+            turnState.playoutDrained = yield* Deferred.make<void>();
+          }
+          const markConsumed = isLastChunkOfClause
+            ? Effect.sync(() => {
+                turnState.consumedClauseSeq = Math.max(turnState.consumedClauseSeq, clauseSeq);
+              }).pipe(Effect.andThen(releaseSlot))
+            : undefined;
           yield* emitAudio({
             chunk: {
               epoch: grant.epoch,
@@ -824,10 +1040,10 @@ export function makeServerSpeechEngine(
               generation: request.generation,
               seq: chunkSeq,
               audio: bytes,
+              clauseSeq,
+              isClauseEnd: isLastChunkOfClause,
             },
-            onConsumed: isLastChunkOfClause
-              ? markConsumed.pipe(Effect.andThen(releaseSlot))
-              : markConsumed,
+            onConsumed: markConsumed,
           });
         });
 
@@ -861,10 +1077,12 @@ export function makeServerSpeechEngine(
 
         if (synthResult._tag === "Failure") {
           yield* releaseSlot;
+          yield* releaseClientGate;
           return yield* synthResult.failure;
         }
         if (!clauseEmittedAny || !isGenerationCurrent()) {
           yield* releaseSlot;
+          yield* releaseClientGate;
         }
       });
 
@@ -894,12 +1112,12 @@ export function makeServerSpeechEngine(
               }
             }
             if (!isGenerationCurrent()) return;
-            if (emittedAudioChunks > 0) {
+            if (turnState.emittedClauseSeq > 0) {
               yield* turnClauseSlot.take(1);
               yield* turnClauseSlot.release(1);
               while (
                 isGenerationCurrent() &&
-                turnState.drainedAudioSeq < turnState.emittedAudioSeq
+                turnState.ackedClauseSeq < turnState.emittedClauseSeq
               ) {
                 yield* Deferred.await(turnState.playoutDrained);
               }
@@ -927,12 +1145,17 @@ export function makeServerSpeechEngine(
     ) {
       if (disposed) return;
       highestCancelledGeneration = Math.max(highestCancelledGeneration, generation);
+      if (finishingLocalUtterance) {
+        captureEpoch += 1;
+        yield* closeActiveLocalStream();
+      }
       yield* interruptActiveTurn(generation);
     });
 
     const playoutDrained = Effect.fn("ServerSpeechEngine.playoutDrained")(function* (
       turnId: string,
       generation: number,
+      clauseSeq?: number,
     ) {
       if (disposed) return;
       if (
@@ -941,10 +1164,16 @@ export function makeServerSpeechEngine(
         speaking.generation === generation &&
         generation > highestCancelledGeneration
       ) {
-        if (speaking.consumedAudioSeq > speaking.drainedAudioSeq) {
-          speaking.drainedAudioSeq = speaking.consumedAudioSeq;
+        const targetAcked =
+          clauseSeq !== undefined
+            ? Math.min(clauseSeq, speaking.emittedClauseSeq)
+            : speaking.consumedClauseSeq;
+        if (targetAcked > speaking.ackedClauseSeq) {
+          const delta = targetAcked - speaking.ackedClauseSeq;
+          speaking.ackedClauseSeq = targetAcked;
+          yield* speaking.clientPlayoutGate.release(delta).pipe(Effect.asVoid);
         }
-        if (speaking.emittedAudioSeq > 0 && speaking.drainedAudioSeq >= speaking.emittedAudioSeq) {
+        if (speaking.emittedClauseSeq > 0 && speaking.ackedClauseSeq >= speaking.emittedClauseSeq) {
           yield* Deferred.succeed(speaking.playoutDrained, undefined).pipe(Effect.ignore);
         }
       }
@@ -1001,6 +1230,7 @@ export function makeServerSpeechEngine(
 
   return VoiceSessionEngine.VoiceSessionEngine.of({
     capabilities,
+    validateSpeechConfig,
     open,
   });
 }

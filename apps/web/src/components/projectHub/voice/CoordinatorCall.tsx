@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
 import {
+  getCloudSpeechKeys,
+  getEnvironmentSpeechStatus,
+  getSpeechSynthesisModels,
+} from "@t3tools/client-runtime/voice-input";
+import {
   CLOUD_SPEECH_LABELS,
   READ_ALOUD_LABELS,
   type EnvironmentId,
@@ -9,6 +14,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import * as Cause from "effect/Cause";
 import { T, useGT, Var } from "gt-react";
 import {
   ArrowUpRightIcon,
@@ -20,7 +26,7 @@ import {
   RotateCcwIcon,
   SquareIcon,
 } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -34,9 +40,11 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { useClientSettings } from "~/hooks/useSettings";
+import { runEnvironmentSpeech } from "~/speech/runEnvironmentSpeech";
 import { useAudioChoice } from "~/speech/voiceConsent";
 import { useEnvironment } from "~/state/environments";
 import { serverEnvironment } from "~/state/server";
+import { readPreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import {
@@ -44,6 +52,7 @@ import {
   dismissCoordinatorCallConsent,
   endCoordinatorCall,
   getCoordinatorCallSnapshot,
+  getCoordinatorCallTestAdapters,
   interruptCoordinatorCallSpeaking,
   isCoordinatorCallActive,
   repeatCoordinatorCallLastClause,
@@ -53,15 +62,125 @@ import {
   startConsentedCoordinatorCall,
   subscribeCoordinatorCall,
   toggleCoordinatorCallMute,
+  type CoordinatorCallError,
+  type CoordinatorCallSpeechReadiness,
   type CoordinatorCallTarget,
 } from "./coordinatorCallStore";
 
 interface ResolvedSpeechDestinations {
+  readonly loading: boolean;
   readonly ready: boolean;
   readonly speech: ProjectHubVoiceSpeechConfig | null;
   readonly micDestination: string;
   readonly ttsDestination: string;
   readonly setupMessage: string | null;
+}
+
+const EMPTY_SPEECH_READINESS: CoordinatorCallSpeechReadiness = {
+  localSttReady: false,
+  localTtsInstalledModels: [],
+  localTtsDefaultModel: "",
+  cloudKeys: null,
+};
+
+async function probeEnvironmentSpeechReadiness(
+  environmentId: EnvironmentId,
+  localSupported: boolean,
+  cloudSupported: boolean,
+): Promise<CoordinatorCallSpeechReadiness> {
+  const override = getCoordinatorCallTestAdapters()?.probeSpeechReadiness;
+  if (override !== undefined) {
+    return override(environmentId);
+  }
+  const prepared = readPreparedConnection(environmentId);
+  if (prepared === null) {
+    return EMPTY_SPEECH_READINESS;
+  }
+  const [sttStatus, localCatalog, cloudKeys] = await Promise.all([
+    localSupported
+      ? runEnvironmentSpeech(getEnvironmentSpeechStatus(prepared)).catch(() => null)
+      : Promise.resolve(null),
+    localSupported
+      ? runEnvironmentSpeech(getSpeechSynthesisModels(prepared, "local")).catch(() => null)
+      : Promise.resolve(null),
+    cloudSupported
+      ? runEnvironmentSpeech(getCloudSpeechKeys(prepared)).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  return {
+    localSttReady: sttStatus?.supported === true && sttStatus.state !== "missing-model",
+    localTtsInstalledModels:
+      localCatalog && !localCatalog.error
+        ? localCatalog.models
+            .filter((model) => model.install?.state === "installed")
+            .map((model) => model.id)
+        : [],
+    localTtsDefaultModel: localCatalog?.defaultModel ?? "",
+    cloudKeys,
+  };
+}
+
+function useEnvironmentSpeechReadiness(
+  environmentId: EnvironmentId | null,
+  localSupported: boolean,
+  cloudSupported: boolean,
+): { readonly loading: boolean; readonly readiness: CoordinatorCallSpeechReadiness } {
+  const [state, setState] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly readiness: CoordinatorCallSpeechReadiness;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Probe target environment speech model and cloud API key readiness while the consent dialog is open.
+  useEffect(() => {
+    if (environmentId === null) return;
+    let cancelled = false;
+    void probeEnvironmentSpeechReadiness(environmentId, localSupported, cloudSupported)
+      .then((readiness) => {
+        if (!cancelled) setState({ environmentId, readiness });
+      })
+      .catch(() => {
+        if (!cancelled) setState({ environmentId, readiness: EMPTY_SPEECH_READINESS });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [environmentId, localSupported, cloudSupported]);
+
+  if (environmentId === null) {
+    return { loading: false, readiness: EMPTY_SPEECH_READINESS };
+  }
+  if (state === null || state.environmentId !== environmentId) {
+    return { loading: true, readiness: EMPTY_SPEECH_READINESS };
+  }
+  return { loading: false, readiness: state.readiness };
+}
+
+function formatCoordinatorCallErrorMessage(
+  error: CoordinatorCallError,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (error.code) {
+    case "mic_permission_denied":
+      return gt`Microphone permission was denied. Allow microphone access to start a voice call.`;
+    case "mic_unavailable":
+      return gt`Could not open the microphone for this voice call.`;
+    case "audio_worklet_failed":
+      return gt`Could not initialize call audio capture.`;
+    case "repeat_requested":
+      return gt`Audio upload fell behind. Please repeat what you just said.`;
+    case "repeat_requested_decode":
+      return gt`Couldn’t catch that. Please repeat what you just said.`;
+    case "voice_open_failed":
+      return error.message || gt`Could not open Coordinator voice call.`;
+    case "environment_not_ready":
+      return gt`Environment connection is not ready.`;
+    case "media_url_failed":
+      return error.message || gt`Could not authenticate the voice media stream.`;
+    case "network":
+      return error.message || gt`Voice media connection interrupted.`;
+    default:
+      return error.message || gt`Could not open the voice call.`;
+  }
 }
 
 function useResolvedCallDestinations(
@@ -71,9 +190,18 @@ function useResolvedCallDestinations(
   const environment = useEnvironment(target?.hubRef.environmentId ?? null);
   const audioChoice = useAudioChoice();
   const readAloud = useClientSettings((settings) => settings.readAloud);
+  const caps = environment?.serverConfig?.environment.capabilities;
+  const localSupported = caps?.voiceTranscription === true;
+  const cloudSupported = caps?.cloudVoiceTranscription === true;
+  const { loading, readiness } = useEnvironmentSpeechReadiness(
+    target?.hubRef.environmentId ?? null,
+    localSupported,
+    cloudSupported,
+  );
 
   if (target === null) {
     return {
+      loading: false,
       ready: false,
       speech: null,
       micDestination: "",
@@ -82,47 +210,67 @@ function useResolvedCallDestinations(
     };
   }
 
-  const caps = environment?.serverConfig?.environment.capabilities;
-  const envLabel = target.environmentLabel;
-  const localSupported = caps?.voiceTranscription === true;
-  const cloudSupported = caps?.cloudVoiceTranscription === true;
+  if (loading) {
+    return {
+      loading: true,
+      ready: false,
+      speech: null,
+      micDestination: gt`Checking…`,
+      ttsDestination: gt`Checking…`,
+      setupMessage: null,
+    };
+  }
 
-  // Determine explicitly consented STT destination (never silently switch providers).
+  const envId = target.hubRef.environmentId;
+  const envLabel = target.environmentLabel;
+
+  // Determine explicitly consented & actually ready STT destination (never silently switch providers).
   const activeGrant = audioChoice && audioChoice !== "off" ? audioChoice : null;
   let stt: ProjectHubVoiceSpeechConfig["stt"] | undefined;
   let micDestination = "";
 
   if (
     activeGrant?.destination.kind === "cloud" &&
-    activeGrant.destination.environmentId === target.hubRef.environmentId &&
-    cloudSupported
+    activeGrant.destination.environmentId === envId
   ) {
-    stt =
-      activeGrant.destination.provider === "openrouter"
-        ? {
-            kind: "cloud",
-            provider: "openrouter",
-            model: activeGrant.destination.model,
-          }
-        : {
-            kind: "cloud",
-            provider: activeGrant.destination.provider,
-          };
-    micDestination = gt`${{ provider: CLOUD_SPEECH_LABELS[activeGrant.destination.provider] }} via ${{ environment: envLabel }}`;
-  } else if (localSupported) {
+    const provider = activeGrant.destination.provider;
+    if (cloudSupported && readiness.cloudKeys?.[provider] === true) {
+      stt =
+        provider === "openrouter"
+          ? { kind: "cloud", provider: "openrouter", model: activeGrant.destination.model }
+          : { kind: "cloud", provider };
+      micDestination = gt`${{ provider: CLOUD_SPEECH_LABELS[provider] }} via ${{ environment: envLabel }}`;
+    }
+  } else if (
+    activeGrant?.destination.kind === "environment" &&
+    activeGrant.destination.environmentId === envId
+  ) {
+    if (localSupported && readiness.localSttReady) {
+      stt = { kind: "local" };
+      micDestination = gt`Local speech on ${{ environment: envLabel }}`;
+    }
+  } else if (audioChoice === null && localSupported && readiness.localSttReady) {
     stt = { kind: "local" };
     micDestination = gt`Local speech on ${{ environment: envLabel }}`;
   }
 
-  // Determine explicitly configured TTS destination (never silently switch providers).
+  // Determine explicitly configured & actually ready TTS destination on the target Hub's environment.
   let tts: ProjectHubVoiceSpeechConfig["tts"] | undefined;
   let ttsDestination = "";
+  const readAloudEnvMatches = readAloud.environmentId === envId;
+
   if (
     readAloud.provider === "xai" ||
     readAloud.provider === "openrouter" ||
     readAloud.provider === "elevenlabs"
   ) {
-    if (cloudSupported) {
+    const hasModel = readAloud.provider !== "openrouter" || readAloud.model.trim().length > 0;
+    if (
+      readAloudEnvMatches &&
+      cloudSupported &&
+      readiness.cloudKeys?.[readAloud.provider] === true &&
+      hasModel
+    ) {
       tts = {
         kind: "cloud",
         provider: readAloud.provider,
@@ -133,11 +281,33 @@ function useResolvedCallDestinations(
       };
       ttsDestination = gt`${{ provider: READ_ALOUD_LABELS[readAloud.provider] }} via ${{ environment: envLabel }}`;
     }
-  } else if (localSupported) {
+  } else if (readAloud.provider === "local") {
+    const wantedModel = readAloud.model || readiness.localTtsDefaultModel;
+    if (
+      (readAloud.environmentId === null || readAloudEnvMatches) &&
+      localSupported &&
+      wantedModel.length > 0 &&
+      readiness.localTtsInstalledModels.includes(wantedModel)
+    ) {
+      tts = {
+        kind: "local",
+        model: wantedModel,
+        ...(readAloud.voice ? { voice: readAloud.voice } : {}),
+        speed: readAloud.speed,
+        language: readAloud.language,
+      };
+      ttsDestination = gt`Local speech on ${{ environment: envLabel }}`;
+    }
+  } else if (localSupported && readiness.localTtsInstalledModels.length > 0) {
+    // Only offer local TTS when read-aloud is off/system if a local synthesis model is actually installed on this environment.
+    const installedModel = readiness.localTtsInstalledModels.includes(
+      readiness.localTtsDefaultModel,
+    )
+      ? readiness.localTtsDefaultModel
+      : readiness.localTtsInstalledModels[0]!;
     tts = {
       kind: "local",
-      ...(readAloud.model ? { model: readAloud.model } : {}),
-      ...(readAloud.voice ? { voice: readAloud.voice } : {}),
+      model: installedModel,
       speed: readAloud.speed,
       language: readAloud.language,
     };
@@ -146,6 +316,7 @@ function useResolvedCallDestinations(
 
   if (!stt || !tts) {
     return {
+      loading: false,
       ready: false,
       speech: null,
       micDestination: micDestination || gt`Not configured`,
@@ -155,6 +326,7 @@ function useResolvedCallDestinations(
   }
 
   return {
+    loading: false,
     ready: true,
     speech: { stt, tts },
     micDestination,
@@ -269,7 +441,8 @@ export function CoordinatorCallHost() {
         voiceOpen: async (envId, input) => {
           const result = await voiceOpen({ environmentId: envId, input });
           if (result._tag === "Failure") {
-            throw new Error(gt`Could not open Coordinator voice call.`);
+            const reason = Cause.prettyErrors(result.cause)[0]?.message;
+            throw new Error(reason || gt`Could not open Coordinator voice call.`);
           }
           return result.value;
         },
@@ -279,7 +452,7 @@ export function CoordinatorCallHost() {
 
   const handleOpenVoiceSettings = () => {
     dismissCoordinatorCallConsent();
-    void navigate({ to: "/settings" });
+    void navigate({ to: "/settings/voice" });
   };
 
   const handleReturnToHub = () => {
@@ -371,7 +544,11 @@ export function CoordinatorCallHost() {
             <Button variant="outline" onClick={dismissCoordinatorCallConsent}>
               <T>Cancel</T>
             </Button>
-            {destinations.ready ? (
+            {destinations.loading ? (
+              <Button disabled>
+                <T>Start call</T>
+              </Button>
+            ) : destinations.ready ? (
               <Button
                 data-slot="dialog-action"
                 data-testid="coordinator-call-consent-start"
@@ -405,7 +582,9 @@ export function CoordinatorCallHost() {
                 ? gt`Microphone access blocked`
                 : gt`Voice call ended`}
             </p>
-            <p className="truncate text-muted-foreground text-xs">{snapshot.error.message}</p>
+            <p className="truncate text-muted-foreground text-xs">
+              {formatCoordinatorCallErrorMessage(snapshot.error, gt)}
+            </p>
           </div>
           <Button size="xs" variant="outline" onClick={clearCoordinatorCallError}>
             <T>Dismiss</T>
@@ -505,6 +684,21 @@ export function CoordinatorCallHost() {
               ) : (
                 <T>Call paused while this window was hidden. Resume to continue listening.</T>
               )}
+            </div>
+          ) : null}
+
+          {snapshot.error !== null ? (
+            <div
+              role="status"
+              data-testid="coordinator-call-inline-notice"
+              className="flex items-center justify-between gap-2 border-b px-3 py-2 text-warning-foreground text-xs"
+            >
+              <span className="min-w-0 flex-1">
+                {formatCoordinatorCallErrorMessage(snapshot.error, gt)}
+              </span>
+              <Button size="xs" variant="ghost" onClick={clearCoordinatorCallError}>
+                <T>Dismiss</T>
+              </Button>
             </div>
           ) : null}
 

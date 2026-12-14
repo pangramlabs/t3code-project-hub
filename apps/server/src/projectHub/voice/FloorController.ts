@@ -68,8 +68,6 @@ export type FloorEffect =
       readonly speaker: ProjectHubVoiceHubRef;
       readonly turnId: string;
       readonly generation: number;
-      readonly utteranceText: string;
-      readonly includeOutboxTitles: boolean;
     }
   | {
       readonly type: "speak_text";
@@ -87,15 +85,9 @@ export interface FloorTransition {
 const NO_EFFECTS: ReadonlyArray<FloorEffect> = [];
 const REPEAT_COMMAND_RE =
   /^(?:please\s+)?(?:repeat(?:\s+(?:that|the\s+last|last|please))?|say\s+that\s+again|could\s+you\s+repeat\s+that|what\s+did\s+you\s+say)[.?!,\s]*$/i;
-const INBOX_ASK_RE =
-  /\b(?:inbox|outbox|unread|questions?|notifications?|alerts?|waiting\s+on\s+me|needs?\s+(?:me|my|attention))\b/i;
 
 function isRepeatUtterance(text: string): boolean {
   return REPEAT_COMMAND_RE.test(text.trim());
-}
-
-function asksAboutOutbox(text: string): boolean {
-  return INBOX_ASK_RE.test(text);
 }
 
 function startAnswering(
@@ -165,14 +157,11 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
       if (target === undefined) {
         return { state, effects: NO_EFFECTS };
       }
-      const includeOutboxTitles = asksAboutOutbox(trimmed);
       return startAnswering(state, target, (turnId, generation) => ({
         type: "fetch_hub_status",
         speaker: target,
         turnId,
         generation,
-        utteranceText: trimmed,
-        includeOutboxTitles,
       }));
     }
 
@@ -238,8 +227,6 @@ export interface VoiceHubReadOnlyStatus {
   readonly readyCount: number;
   readonly readyTitles: ReadonlyArray<string>;
   readonly unreadOutboxCount: number;
-  /** Populated ONLY when the user explicitly asked about Inbox/Outbox items (never unsolicited). */
-  readonly unreadOutboxTitles: ReadonlyArray<string>;
 }
 
 const MAX_SPOKEN_TITLES = 3;
@@ -300,11 +287,8 @@ export function formatReadOnlyHubStatusReply(status: VoiceHubReadOnlyStatus): st
 
   if (status.unreadOutboxCount > 0) {
     const noun = status.unreadOutboxCount === 1 ? "unread inbox item" : "unread inbox items";
-    const outboxList = formatTitleList(status.unreadOutboxTitles);
     parts.push(
-      outboxList.length > 0
-        ? `You have ${status.unreadOutboxCount} ${noun}: ${outboxList}.`
-        : `You have ${status.unreadOutboxCount} ${noun}.`,
+      `You have ${status.unreadOutboxCount} ${noun}. Open the Hub Inbox to review or answer.`,
     );
   } else {
     parts.push("Your inbox is clear.");
@@ -315,8 +299,8 @@ export function formatReadOnlyHubStatusReply(status: VoiceHubReadOnlyStatus): st
 
 /**
  * Bounded, indexed, strictly read-only Hub status snapshot for voice replies.
- * Never mutates Hub state, never wakes the Coordinator, and never returns Outbox bodies or
- * unsolicited Outbox titles.
+ * Never mutates Hub state, never wakes the Coordinator, and speaks Outbox counts only
+ * (never Outbox titles or bodies).
  */
 export const readVoiceHubReadOnlyStatus = Effect.fn("FloorController.readVoiceHubReadOnlyStatus")(
   function* (
@@ -325,7 +309,6 @@ export const readVoiceHubReadOnlyStatus = Effect.fn("FloorController.readVoiceHu
       readonly projectId: ProjectId;
       readonly hubName: string;
       readonly asOfIso: string;
-      readonly includeOutboxTitles: boolean;
     },
   ) {
     return yield* sql
@@ -383,19 +366,6 @@ export const readVoiceHubReadOnlyStatus = Effect.fn("FloorController.readVoiceHu
               AND answered_at IS NULL
           `;
 
-          const unreadTitleRows = input.includeOutboxTitles
-            ? yield* sql<{ readonly title: string }>`
-                SELECT substr(title, 1, 160) AS title
-                FROM hub_outbox_messages INDEXED BY idx_hub_outbox_project_status
-                WHERE project_id = ${input.projectId}
-                  AND status IN ('pending', 'delivered')
-                  AND answer_option_id IS NULL
-                  AND answered_at IS NULL
-                ORDER BY created_at DESC, id DESC
-                LIMIT ${MAX_SPOKEN_TITLES}
-              `
-            : [];
-
           return {
             hubName: input.hubName,
             asOfIso: input.asOfIso,
@@ -404,7 +374,6 @@ export const readVoiceHubReadOnlyStatus = Effect.fn("FloorController.readVoiceHu
             readyCount: Number(readyCountRows[0]?.count ?? 0),
             readyTitles: readyRows.map((row) => row.title),
             unreadOutboxCount: Number(unreadCountRows[0]?.count ?? 0),
-            unreadOutboxTitles: unreadTitleRows.map((row) => row.title),
           } satisfies VoiceHubReadOnlyStatus;
         }),
       )

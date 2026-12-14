@@ -27707,5 +27707,10 @@
   "c3b0e6f455c724a9": "Nie udało się otworzyć połączenia głosowego.",
   "b9212bbf7ee90474": "Połączenie ze środowiskiem nie jest gotowe.",
   "690b41489c236516": "Nie udało się uwierzytelnić strumienia audio.",
-  "651e88a88eb4cc9a": "Połączenie strumienia audio zostało przerwane."
+  "651e88a88eb4cc9a": "Połączenie strumienia audio zostało przerwane.",
+  "ab1a0fd60237771f": "Odmówiono dostępu do mikrofonu. Zezwól na dostęp do mikrofonu, aby rozpocząć połączenie głosowe.",
+  "8ab47c47786acdaf": "Nie udało się otworzyć mikrofonu dla tego połączenia głosowego.",
+  "12fc6fac637f4d47": "Nie udało się zainicjować przechwytywania dźwięku połączenia.",
+  "b562c97155f9bba4": "Przesyłanie dźwięku ma opóźnienie. Powtórz to, co właśnie powiedziałeś.",
+  "5119b04721e209ea": "Nie udało się tego zrozumieć. Powtórz to, co właśnie powiedziałeś."
 }

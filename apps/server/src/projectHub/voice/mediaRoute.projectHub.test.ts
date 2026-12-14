@@ -1413,4 +1413,308 @@ describe("mediaRoute", () => {
         }).pipe(Effect.provide(makeCallDeps({ engine: customEngine })));
       }),
   );
+
+  it.effect(
+    "advances repeat history strictly on confirmed playout (preserving last heard clause across synth failure and cancel with playedMs=0) and orders turn.audio_end after clause audio",
+    () =>
+      Effect.gen(function* () {
+        let synthAttempt = 0;
+        const speechService = {
+          status: Effect.succeed({
+            supported: true as const,
+            state: "ready" as const,
+            modelId: "whisper-tiny",
+            model: "Whisper Tiny",
+            size: 100,
+            supportsStreaming: true,
+            supportsTranslation: false,
+            acceleration: "cpu" as const,
+            benchmarkTier: "cpu" as const,
+            modelUnloadTimeout: "min_15" as const,
+            gpuDevices: [],
+          }),
+          startStream: () =>
+            Effect.succeed({
+              feed: () => Effect.succeed({ revision: 1, text: null }),
+              finish: Effect.succeed("What is the status?"),
+            }),
+        } as unknown as import("../../speech/SpeechService.ts").SpeechService["Service"];
+
+        const localSynthesis = {
+          catalog: Effect.succeed({
+            defaultModel: "kokoro-82m",
+            apiKeyProvider: null,
+            supportsModelSelection: true,
+            supportsVoiceSelection: true,
+            speedAppliedByProvider: true,
+            models: [
+              {
+                id: "kokoro-82m",
+                name: "Kokoro",
+                voices: ["af_heart"],
+                install: { state: "installed" as const, size: 100 },
+              },
+            ],
+          }),
+          stream: (request: { readonly text: string }) => {
+            synthAttempt += 1;
+            if (synthAttempt === 1) {
+              return Stream.fail(new Error("synth boom"));
+            }
+            return Stream.succeed(new TextEncoder().encode(`mp3:${request.text}`));
+          },
+        } as unknown as import("../../speech/LocalSpeechSynthesis.ts").LocalSpeechSynthesis["Service"];
+
+        const { makeServerSpeechEngine } = yield* Effect.promise(
+          () => import("./ServerSpeechEngine.ts"),
+        );
+        const engine = makeServerSpeechEngine({ speechService, localSynthesis });
+
+        let statusCount = 0;
+        const readHubStatus = () =>
+          Effect.sync(() => {
+            statusCount += 1;
+            return {
+              hubName: `Alpha ${statusCount}`,
+              asOfIso: "2026-12-14T02:15:00.000Z",
+              inProgressCount: 0,
+              inProgressTitles: [],
+              readyCount: 0,
+              readyTitles: [],
+              unreadOutboxCount: 0,
+            };
+          });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+          const mem = yield* makeMemorySocket();
+          const socketFiber = yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, engine, {
+            readHubStatus,
+          }).pipe(Effect.scoped, Effect.forkChild);
+
+          yield* mem.sendText({
+            kind: "auth",
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: 1,
+            deviceId: "d1",
+            seq: 1,
+          });
+          expect((yield* mem.nextControl()).kind).toBe("ready");
+
+          // Turn 1: synthesis fails on clause 1 -> repeat MUST NOT replay unheard text!
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 1,
+              seq: 1,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* mem.sendText({
+            kind: "utterance.end",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 2,
+            utteranceId: 1,
+          });
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (ctrl.kind === "event" && ctrl.event.type === "turn.ended") {
+              expect(ctrl.event.reason).toBe("failed");
+              break;
+            }
+          }
+
+          // Ask for repeat -> should say "There is nothing to repeat yet." (NOT Alpha 1!).
+          yield* mem.sendText({ kind: "repeat", callId: opened.callId, epoch: 1, seq: 3 });
+          const repeatWireOrder: Array<string> = [];
+          let repeatText = "";
+          while (true) {
+            const item = yield* mem.nextOutgoing();
+            if (item instanceof Uint8Array) {
+              repeatWireOrder.push("binary");
+            } else if (typeof item === "string") {
+              const ctrl = decodeServerFrame(item);
+              if (ctrl.kind === "event" && ctrl.event.type === "turn.text") {
+                repeatWireOrder.push("turn.text");
+                repeatText = ctrl.event.text;
+              } else if (ctrl.kind === "event" && ctrl.event.type === "turn.audio_end") {
+                repeatWireOrder.push("turn.audio_end");
+                expect(ctrl.event.clauseSeq).toBe(1);
+                break;
+              }
+            }
+          }
+          expect(repeatText).toBe("There is nothing to repeat yet.");
+          // Binary chunk MUST arrive strictly before turn.audio_end!
+          expect(repeatWireOrder).toEqual(["turn.text", "binary", "turn.audio_end"]);
+
+          // Confirm playout drained for generation 2 -> now "There is nothing to repeat yet." IS heard.
+          yield* mem.sendText({
+            kind: "playout.drained",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 4,
+            turnId: "turn-2",
+            generation: 2,
+            clauseSeq: 1,
+          });
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.ended" &&
+              ctrl.event.generation === 2
+            ) {
+              expect(ctrl.event.reason).toBe("done");
+              break;
+            }
+          }
+
+          // Turn 3 (Alpha 2): deliver clause 1 audio, then cancel with playedMs = 0 -> must preserve previous heard clause!
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 2,
+              seq: 2,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* mem.sendText({
+            kind: "utterance.end",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 5,
+            utteranceId: 2,
+          });
+          let turn3Gen = 0;
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (ctrl.kind === "event" && ctrl.event.type === "turn.audio_end") {
+              turn3Gen = ctrl.event.generation;
+              break;
+            }
+          }
+          yield* mem.sendText({
+            kind: "cancel",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 6,
+            generation: turn3Gen,
+            playedMs: 0,
+          });
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.ended" &&
+              ctrl.event.generation === turn3Gen
+            ) {
+              expect(ctrl.event.reason).toBe("interrupted");
+              break;
+            }
+          }
+
+          // Repeat after playedMs=0 cancel MUST replay previous heard clause, NOT Alpha 2!
+          yield* mem.sendText({ kind: "repeat", callId: opened.callId, epoch: 1, seq: 7 });
+          let repeatedAfterZeroMs = "";
+          let repeatGen = 0;
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (ctrl.kind === "event" && ctrl.event.type === "turn.text") {
+              repeatedAfterZeroMs = ctrl.event.text;
+              repeatGen = ctrl.event.generation;
+              break;
+            }
+          }
+          expect(repeatedAfterZeroMs).toBe("There is nothing to repeat yet.");
+          expect(repeatedAfterZeroMs).not.toContain("Alpha 2");
+
+          // Turn 5 (Alpha 3): cancel with playedMs > 0 after audio_end -> DOES advance repeat history!
+          yield* mem.sendText({
+            kind: "cancel",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 8,
+            generation: repeatGen,
+            playedMs: 0,
+          });
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 3,
+              seq: 3,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* mem.sendText({
+            kind: "utterance.end",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 9,
+            utteranceId: 3,
+          });
+          let turn5Gen = 0;
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.audio_end" &&
+              ctrl.event.generation > repeatGen
+            ) {
+              turn5Gen = ctrl.event.generation;
+              break;
+            }
+          }
+          yield* mem.sendText({
+            kind: "cancel",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 10,
+            generation: turn5Gen,
+            playedMs: 140,
+          });
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.ended" &&
+              ctrl.event.generation === turn5Gen
+            ) {
+              break;
+            }
+          }
+
+          yield* mem.sendText({ kind: "repeat", callId: opened.callId, epoch: 1, seq: 11 });
+          let repeatedAfterHeard = "";
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            if (
+              ctrl.kind === "event" &&
+              ctrl.event.type === "turn.text" &&
+              ctrl.event.generation > turn5Gen
+            ) {
+              repeatedAfterHeard = ctrl.event.text;
+              break;
+            }
+          }
+          expect(repeatedAfterHeard).toContain("Alpha 3");
+
+          yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 12 });
+          yield* Fiber.await(socketFiber);
+        }).pipe(Effect.provide(makeCallDeps({ engine })));
+      }),
+  );
 });

@@ -25999,5 +25999,10 @@
   "c3b0e6f455c724a9": "Não foi possível abrir a chamada de voz.",
   "b9212bbf7ee90474": "A conexão do ambiente não está pronta.",
   "690b41489c236516": "Não foi possível autenticar o fluxo de mídia de voz.",
-  "651e88a88eb4cc9a": "Conexão de mídia de voz interrompida."
+  "651e88a88eb4cc9a": "Conexão de mídia de voz interrompida.",
+  "ab1a0fd60237771f": "A permissão do microfone foi negada. Permita o acesso ao microfone para iniciar uma chamada de voz.",
+  "8ab47c47786acdaf": "Não foi possível abrir o microfone para esta chamada de voz.",
+  "12fc6fac637f4d47": "Não foi possível inicializar a captura de áudio da chamada.",
+  "b562c97155f9bba4": "O envio de áudio ficou atrasado. Repita o que você acabou de dizer.",
+  "5119b04721e209ea": "Não foi possível entender. Repita o que você acabou de dizer."
 }

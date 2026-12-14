@@ -25694,5 +25694,10 @@
   "c3b0e6f455c724a9": "Could not open the voice call.",
   "b9212bbf7ee90474": "Environment connection is not ready.",
   "690b41489c236516": "Could not authenticate the voice media stream.",
-  "651e88a88eb4cc9a": "Voice media connection interrupted."
+  "651e88a88eb4cc9a": "Voice media connection interrupted.",
+  "ab1a0fd60237771f": "Microphone permission was denied. Allow microphone access to start a voice call.",
+  "8ab47c47786acdaf": "Could not open the microphone for this voice call.",
+  "12fc6fac637f4d47": "Could not initialize call audio capture.",
+  "b562c97155f9bba4": "Audio upload fell behind. Please repeat what you just said.",
+  "5119b04721e209ea": "Couldn’t catch that. Please repeat what you just said."
 }

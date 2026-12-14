@@ -1,25 +1,54 @@
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_READ_ALOUD_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { getClientSettings, updateClientSettings } from "../../../hooks/useSettings";
 import { render } from "../../../../test/render";
-import { HubCallCaptureError, type HubCallCapture } from "../../../speech/hubCall/capture";
+import {
+  HubCallCaptureError,
+  type HubCallCapture,
+  type HubCallCaptureCallbacks,
+} from "../../../speech/hubCall/capture";
 import type { HubCallPlayout } from "../../../speech/hubCall/playout";
 import { environmentPresentations } from "../../../state/presentation";
 import { serverEnvironment } from "../../../state/server";
 import { CoordinatorCallHost, CoordinatorTalkButton } from "./CoordinatorCall";
 import {
   appendBoundedCaption,
+  endCoordinatorCall,
+  getCoordinatorCallSnapshot,
   MAX_COORDINATOR_CALL_CAPTION_BYTES,
   MAX_COORDINATOR_CALL_CAPTIONS,
   resetCoordinatorCallStoreForTests,
+  resumeCoordinatorCall,
   setCoordinatorCallTestAdapters,
+  startConsentedCoordinatorCall,
   type CoordinatorCallSocketLike,
+  type CoordinatorCallSpeechReadiness,
 } from "./coordinatorCallStore";
+
+const READY_LOCAL_SPEECH: CoordinatorCallSpeechReadiness = {
+  localSttReady: true,
+  localTtsInstalledModels: ["kokoro-82m"],
+  localTtsDefaultModel: "kokoro-82m",
+  cloudKeys: null,
+};
+
+const UNCONFIGURED_SPEECH: CoordinatorCallSpeechReadiness = {
+  localSttReady: false,
+  localTtsInstalledModels: [],
+  localTtsDefaultModel: "kokoro-82m",
+  cloudKeys: { openai: false, xai: false, openrouter: false, elevenlabs: false },
+};
 
 const ENV_ID = EnvironmentId.make("env-voice");
 const PROJ_ID = ProjectId.make("proj-alpha");
@@ -70,9 +99,13 @@ function makeFakeVoiceEnv(capabilities: {
 
 function makeFakeSocket() {
   const sent: Array<string | Uint8Array> = [];
+  let bufferedAmount = 0;
   const socket: CoordinatorCallSocketLike = {
     binaryType: "arraybuffer",
     readyState: 1,
+    get bufferedAmount() {
+      return bufferedAmount;
+    },
     onopen: null,
     onmessage: null,
     onerror: null,
@@ -83,25 +116,35 @@ function makeFakeSocket() {
   return {
     socket,
     sent,
+    setBufferedAmount: (bytes: number) => {
+      bufferedAmount = bytes;
+    },
     emitOpen: () => socket.onopen?.(new Event("open")),
     emitServerJson: (payload: unknown) =>
       socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(payload) })),
   };
 }
 
-function makeFakeAudioAdapters(options?: { readonly failMicDenied?: boolean }) {
+function makeFakeAudioAdapters(options?: {
+  readonly failMicDenied?: boolean;
+  readonly failResume?: boolean;
+}) {
+  let failResume = options?.failResume ?? false;
+  let capturedCallbacks: HubCallCaptureCallbacks | null = null;
   const start = vi.fn(async () => {
     if (options?.failMicDenied) {
-      throw new HubCallCaptureError({
-        code: "mic_permission_denied",
-        reason: "Microphone permission was denied.",
-      });
+      throw new HubCallCaptureError({ code: "mic_permission_denied" });
     }
   });
   const setMuted = vi.fn();
   const setPlayoutActive = vi.fn();
+  const flushUtterance = vi.fn();
   const suspend = vi.fn(async () => {});
-  const resume = vi.fn(async () => {});
+  const resume = vi.fn(async () => {
+    if (failResume) {
+      throw new HubCallCaptureError({ code: "mic_unavailable" });
+    }
+  });
   const dispose = vi.fn(async () => {});
   const flushPlayout = vi.fn(() => 180);
   const closePlayout = vi.fn(async () => {});
@@ -110,12 +153,15 @@ function makeFakeAudioAdapters(options?: { readonly failMicDenied?: boolean }) {
     start,
     setMuted,
     setPlayoutActive,
+    flushUtterance,
     suspend,
     resume,
     dispose,
   };
   const playout: HubCallPlayout = {
     enqueue: async () => {},
+    appendChunk: () => {},
+    commitClause: async () => {},
     duck: () => {},
     restore: () => {},
     flush: flushPlayout,
@@ -127,7 +173,25 @@ function makeFakeAudioAdapters(options?: { readonly failMicDenied?: boolean }) {
     resume: async () => {},
     close: closePlayout,
   };
-  return { capture, playout, start, setMuted, dispose, flushPlayout, closePlayout };
+  return {
+    capture,
+    playout,
+    start,
+    setMuted,
+    flushUtterance,
+    resume,
+    dispose,
+    flushPlayout,
+    closePlayout,
+    setFailResume: (next: boolean) => {
+      failResume = next;
+    },
+    bindCaptureCallbacks: (callbacks: HubCallCaptureCallbacks) => {
+      capturedCallbacks = callbacks;
+      return capture;
+    },
+    getCaptureCallbacks: () => capturedCallbacks,
+  };
 }
 
 it("gates the Talk button strictly on projectHubVoiceV1 capability", async () => {
@@ -165,33 +229,89 @@ it("gates the Talk button strictly on projectHubVoiceV1 capability", async () =>
   await expect.element(screen2.getByTestId("project-hub-talk-button")).toBeInTheDocument();
 });
 
-it("shows setup guidance instead of opening the mic when speech is unconfigured", async () => {
+it("shows setup guidance with real production capabilities when no models or keys are configured and navigates to /settings/voice", async () => {
   await resetCoordinatorCallStoreForTests();
   using env = makeFakeVoiceEnv({
     projectHub: true,
     projectHubVoiceV1: true,
-    voiceTranscription: false,
-    cloudVoiceTranscription: false,
+    voiceTranscription: true,
+    cloudVoiceTranscription: true,
   });
-  await using screen = await render(
-    <RegistryContext.Provider value={env.registry}>
-      <CoordinatorTalkButton
-        environmentId={ENV_ID}
-        projectId={PROJ_ID}
-        coordinatorThreadId={THREAD_ID}
-        projectName="Alpha Hub"
-      />
-      <CoordinatorCallHost />
-    </RegistryContext.Provider>,
-    { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
-  );
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => UNCONFIGURED_SPEECH,
+  });
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
 
-  await userEvent.click(screen.getByTestId("project-hub-talk-button"));
-  await expect.element(page.getByTestId("coordinator-call-consent-dialog")).toBeInTheDocument();
-  await expect.element(page.getByTestId("coordinator-call-setup-guidance")).toBeInTheDocument();
-  await expect.element(page.getByTestId("coordinator-call-open-settings")).toBeInTheDocument();
-  expect(page.getByTestId("coordinator-call-consent-start").query()).toBeNull();
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect.element(page.getByTestId("coordinator-call-consent-dialog")).toBeInTheDocument();
+    await expect.element(page.getByTestId("coordinator-call-setup-guidance")).toBeInTheDocument();
+    await expect.element(page.getByTestId("coordinator-call-open-settings")).toBeInTheDocument();
+    expect(page.getByTestId("coordinator-call-consent-start").query()).toBeNull();
+
+    await userEvent.click(page.getByTestId("coordinator-call-open-settings"));
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/voice"));
+  } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("respects readAloud.environmentId matching target Hub environment when resolving TTS readiness", async () => {
   await resetCoordinatorCallStoreForTests();
+  const previousReadAloud = getClientSettings().readAloud;
+  await updateClientSettings({
+    readAloud: {
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "xai",
+      environmentId: EnvironmentId.make("env-other"),
+    },
+  });
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    cloudVoiceTranscription: true,
+  });
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => ({
+      localSttReady: true,
+      localTtsInstalledModels: [],
+      localTtsDefaultModel: "kokoro-82m",
+      cloudKeys: { openai: false, xai: true, openrouter: false, elevenlabs: false },
+    }),
+  });
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect.element(page.getByTestId("coordinator-call-setup-guidance")).toBeInTheDocument();
+    expect(page.getByTestId("coordinator-call-consent-start").query()).toBeNull();
+  } finally {
+    await updateClientSettings({ readAloud: previousReadAloud });
+    await resetCoordinatorCallStoreForTests();
+  }
 });
 
 it("runs destination consent, read-only status captions, mute, interrupt, repeat, dock continuity without remounting children, and End cleanup", async () => {
@@ -217,6 +337,7 @@ it("runs destination consent, read-only status captions, mute, interrupt, repeat
   }));
 
   setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
     voiceOpen: voiceOpenMock,
     getMediaUrl: async () => "ws://localhost/ws/project-hub/voice?wsTicket=t",
     createWebSocket: () => fakeSocket.socket,
@@ -363,6 +484,7 @@ it("handles denied microphone permission cleanly with an actionable banner", asy
   const fakeSocket = makeFakeSocket();
   const fakeAudio = makeFakeAudioAdapters({ failMicDenied: true });
   setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
     voiceOpen: async () => ({
       callId: "voice-call-denied",
       epoch: 1,
@@ -436,4 +558,232 @@ it("bounds in-memory captions to 100 lines and 512 UTF-8 bytes per line", () => 
   expect(captions).toHaveLength(MAX_COORDINATOR_CALL_CAPTIONS);
   expect(captions[0]!.id).toBe("line-20");
   expect(captions.at(-1)!.id).toBe("line-119");
+});
+
+it("supersedes overlapping call starts cleanly with zero leaked mics and exclusive session ownership for B", async () => {
+  await resetCoordinatorCallStoreForTests();
+  const openA = Promise.withResolvers<{
+    callId: string;
+    epoch: number;
+    grantToken: string;
+    expiresAt: string;
+    roster: Array<{
+      environmentId: EnvironmentId;
+      projectId: ProjectId;
+      coordinatorThreadId: ThreadId;
+    }>;
+    capabilities: { nativeTurnDetection: false; nativeBargeIn: false; voices: "per-speaker" };
+  }>();
+  const socketB = makeFakeSocket();
+  const audioB = makeFakeAudioAdapters();
+  const createdSockets: Array<string> = [];
+  const createdCaptures: Array<HubCallCapture> = [];
+
+  const targetA = {
+    hubRef: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+    hubName: "Hub A",
+    environmentLabel: "Devbox",
+  };
+  const targetB = {
+    hubRef: {
+      environmentId: ENV_ID,
+      projectId: ProjectId.make("proj-beta"),
+      coordinatorThreadId: ThreadId.make("thread-beta"),
+    },
+    hubName: "Hub B",
+    environmentLabel: "Devbox",
+  };
+  const speech = { stt: { kind: "local" as const }, tts: { kind: "local" as const } };
+
+  try {
+    const startA = startConsentedCoordinatorCall({
+      target: targetA,
+      speech,
+      deps: {
+        voiceOpen: () => openA.promise,
+        getMediaUrl: async () => "ws://localhost/hub-a",
+        createWebSocket: (url) => {
+          createdSockets.push(url);
+          return makeFakeSocket().socket;
+        },
+        createCapture: () => {
+          const a = makeFakeAudioAdapters().capture;
+          createdCaptures.push(a);
+          return a;
+        },
+        createPlayout: () => makeFakeAudioAdapters().playout,
+      },
+    });
+
+    // Synchronously in connecting state before voiceOpen A settles.
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("connecting");
+    expect(getCoordinatorCallSnapshot().target?.hubName).toBe("Hub A");
+
+    // Start B concurrently while A is still awaiting voiceOpen.
+    const startB = startConsentedCoordinatorCall({
+      target: targetB,
+      speech,
+      deps: {
+        voiceOpen: async () => ({
+          callId: "voice-call-b",
+          epoch: 1,
+          grantToken: "grant-b",
+          expiresAt: "2026-12-14T03:00:00.000Z",
+          roster: [targetB.hubRef],
+          capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+        }),
+        getMediaUrl: async () => "ws://localhost/hub-b",
+        createWebSocket: (url) => {
+          createdSockets.push(url);
+          return socketB.socket;
+        },
+        createCapture: () => {
+          createdCaptures.push(audioB.capture);
+          return audioB.capture;
+        },
+        createPlayout: () => audioB.playout,
+      },
+    });
+
+    await startB;
+    socketB.emitOpen();
+    socketB.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-b",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [targetB.hubRef],
+      heartbeatIntervalMs: 10_000,
+    });
+    await vi.waitFor(() => expect(audioB.start).toHaveBeenCalledTimes(1));
+
+    // Late resolution of start A must NOT open any socket/mic or overwrite B.
+    openA.resolve({
+      callId: "voice-call-a",
+      epoch: 1,
+      grantToken: "grant-a",
+      expiresAt: "2026-12-14T03:00:00.000Z",
+      roster: [targetA.hubRef],
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+    });
+    await startA;
+
+    expect(createdSockets).toEqual(["ws://localhost/hub-b"]);
+    expect(createdCaptures).toHaveLength(1);
+    expect(getCoordinatorCallSnapshot().target?.hubName).toBe("Hub B");
+    expect(getCoordinatorCallSnapshot().call.lifecycle).toMatchObject({
+      kind: "live",
+      callId: "voice-call-b",
+    });
+
+    await endCoordinatorCall("user_ended");
+    expect(audioB.dispose).toHaveBeenCalledTimes(1);
+    expect(audioB.closePlayout).toHaveBeenCalledTimes(1);
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("idle");
+  } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("keeps call suspended on resume failure, waits for server resumed ack before transmitting, and handles bufferedAmount overflow + repeat_requested", async () => {
+  await resetCoordinatorCallStoreForTests();
+  const fakeSocket = makeFakeSocket();
+  const fakeAudio = makeFakeAudioAdapters({ failResume: true });
+  const target = {
+    hubRef: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+    hubName: "Alpha Hub",
+    environmentLabel: "Devbox",
+  };
+
+  try {
+    await startConsentedCoordinatorCall({
+      target,
+      speech: { stt: { kind: "local" }, tts: { kind: "local" } },
+      deps: {
+        voiceOpen: async () => ({
+          callId: "voice-call-res",
+          epoch: 1,
+          grantToken: "grant-res",
+          expiresAt: "2026-12-14T03:00:00.000Z",
+          roster: [target.hubRef],
+          capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+        }),
+        getMediaUrl: async () => "ws://localhost/ws/project-hub/voice?wsTicket=t",
+        createWebSocket: () => fakeSocket.socket,
+        createCapture: (opts) => fakeAudio.bindCaptureCallbacks(opts.callbacks),
+        createPlayout: () => fakeAudio.playout,
+      },
+    });
+    fakeSocket.emitOpen();
+    fakeSocket.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-res",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [target.hubRef],
+      heartbeatIntervalMs: 10_000,
+    });
+    await vi.waitFor(() => expect(fakeAudio.start).toHaveBeenCalledTimes(1));
+
+    // 1. Network bufferedAmount overflow aborts utterance cleanly and sets localized retry prompt.
+    const callbacks = fakeAudio.getCaptureCallbacks()!;
+    callbacks.onUtteranceStart(1);
+    fakeSocket.setBufferedAmount(32_000);
+    const sentBeforeOverflow = fakeSocket.sent.length;
+    callbacks.onPcm16Frame(1, new Uint8Array(640));
+    callbacks.onUtteranceEnd(1, "endpoint");
+    expect(fakeSocket.sent.length).toBe(sentBeforeOverflow);
+    expect(fakeAudio.flushUtterance).toHaveBeenCalledTimes(1);
+    expect(getCoordinatorCallSnapshot().error?.code).toBe("repeat_requested");
+
+    // 2. Server repeat_requested frame surfaces retry prompt without dropping call.
+    fakeSocket.setBufferedAmount(0);
+    callbacks.onUtteranceStart(2);
+    expect(getCoordinatorCallSnapshot().error).toBeNull();
+    fakeSocket.emitServerJson({
+      kind: "repeat_requested",
+      callId: "voice-call-res",
+      epoch: 1,
+      seq: 2,
+      utteranceId: 2,
+      reason: "decode_error",
+    });
+    expect(getCoordinatorCallSnapshot().error?.code).toBe("repeat_requested_decode");
+
+    // 3. Suspend -> failed resume keeps call suspended with error.
+    callbacks.onSuspend("route");
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("suspended");
+    await resumeCoordinatorCall();
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("suspended");
+    expect(getCoordinatorCallSnapshot().error?.code).toBe("mic_unavailable");
+
+    // 4. Successful mic resume sends resume control frame but does NOT transmit uplink audio until server sends resumed!
+    fakeAudio.setFailResume(false);
+    await resumeCoordinatorCall();
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("suspended");
+    expect(
+      fakeSocket.sent.some((raw) => typeof raw === "string" && raw.includes('"kind":"resume"')),
+    ).toBe(true);
+    const sentBeforeServerResumed = fakeSocket.sent.length;
+    callbacks.onPcm16Frame(3, new Uint8Array(640));
+    expect(fakeSocket.sent.length).toBe(sentBeforeServerResumed);
+
+    // Server confirms resumed -> call becomes live and uplink audio transmits.
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-res",
+        epoch: 1,
+        seq: 3,
+        type: "resumed",
+      },
+    });
+    expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("live");
+    callbacks.onPcm16Frame(3, new Uint8Array(640));
+    expect(fakeSocket.sent.length).toBe(sentBeforeServerResumed + 1);
+  } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
 });

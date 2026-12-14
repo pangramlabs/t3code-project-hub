@@ -62,6 +62,8 @@ export interface VoiceDownlinkAudioChunk {
   readonly generation: number;
   readonly seq: number;
   readonly audio: Uint8Array;
+  readonly clauseSeq?: number | undefined;
+  readonly isClauseEnd?: boolean | undefined;
 }
 
 export interface VoiceSayRequest {
@@ -85,6 +87,7 @@ export interface VoiceSession {
   readonly playoutDrained: (
     turnId: string,
     generation: number,
+    clauseSeq?: number,
   ) => Effect.Effect<void, VoiceSessionEngineError>;
   readonly mute: (on: boolean) => Effect.Effect<void, VoiceSessionEngineError>;
 }
@@ -93,6 +96,9 @@ export class VoiceSessionEngine extends Context.Service<
   VoiceSessionEngine,
   {
     readonly capabilities: ProjectHubVoiceCapabilities;
+    readonly validateSpeechConfig?: (
+      speech?: ProjectHubVoiceSpeechConfig | undefined,
+    ) => Effect.Effect<void, VoiceSessionEngineError>;
     readonly open: (
       grant: VoiceSessionGrant,
     ) => Effect.Effect<VoiceSession, VoiceSessionEngineError, Scope.Scope>;

@@ -59,15 +59,28 @@ describe("HubCallVadProcessor", () => {
     expect(endedReason).toBe("endpoint");
   });
 
-  it("caps utterances at 45s max duration", () => {
+  it("caps utterances at 45s max duration including 200ms pre-roll and emits zero level events", () => {
     const vad = new HubCallVadProcessor(HUB_CALL_SAMPLE_RATE, { maxUtteranceMs: 400 });
+    // Fill full 200ms pre-roll (10 quiet frames) first.
+    for (let i = 0; i < 12; i += 1) {
+      const quietEvents = vad.push(makeFrame(0));
+      expect(quietEvents.some((e) => (e as { type: string }).type === "level")).toBe(false);
+    }
+    expect(vad.bufferedPreRollFrames).toBe(10);
+
     let endedReason: string | null = null;
+    let totalPcm16Bytes = 0;
     for (let i = 0; i < 20; i += 1) {
       for (const ev of vad.push(makeFrame(0.2))) {
+        expect((ev as { type: string }).type).not.toBe("level");
+        if (ev.type === "pcm16") totalPcm16Bytes += ev.bytes.byteLength;
         if (ev.type === "speech_end") endedReason = ev.reason;
       }
+      if (endedReason !== null) break;
     }
     expect(endedReason).toBe("max_duration");
+    // 400ms @ 16 kHz mono Int16LE = 12,800 B max (strictly counting 200ms pre-roll toward cap).
+    expect(totalPcm16Bytes).toBeLessThanOrEqual((400 / 1_000) * HUB_CALL_SAMPLE_RATE * 2);
   });
 
   it("ducks immediately on near-end speech during playout, restores on false trigger, and confirms over 80-120ms", () => {
@@ -180,6 +193,94 @@ describe("createHubCallPlayout", () => {
     });
     endedCallbacks.at(-1)?.();
     expect(drained).toEqual([{ turnId: "turn-2", generation: 2 }]);
+    await playout.close();
+  });
+
+  it("decodes complete per-clause segments and clears playing state cleanly when decodeAudioData rejects", async () => {
+    const decodedBuffers: Array<Uint8Array> = [];
+    let failDecode = false;
+    const endedCallbacks: Array<() => void> = [];
+    const stateChanges: Array<boolean> = [];
+    const drained: Array<{
+      readonly turnId: string;
+      readonly generation: number;
+      readonly clauseSeq?: number | undefined;
+      readonly decodeFailed?: boolean | undefined;
+    }> = [];
+
+    const playout = createHubCallPlayout({
+      backend: {
+        currentTimeSeconds: () => 0,
+        setGain: () => {},
+        decodeAndSchedule: async (audio, startTimeSeconds, onEnded) => {
+          decodedBuffers.push(audio);
+          if (failDecode) {
+            throw new Error("corrupt mp3");
+          }
+          endedCallbacks.push(onEnded);
+          return { durationSeconds: 0.4, startTimeSeconds, stop: () => {} };
+        },
+        suspend: async () => {},
+        resume: async () => {},
+        close: async () => {},
+      },
+      onPlayoutStateChange: (playing) => stateChanges.push(playing),
+      onPlayoutDrained: (turnId, generation, clauseSeq, meta) =>
+        drained.push({ turnId, generation, clauseSeq, decodeFailed: meta?.decodeFailed }),
+    });
+
+    // Multi-chunk clause 1 buffers until commitClause decodes the complete concatenated segment.
+    playout.appendChunk?.({
+      turnId: "turn-1",
+      generation: 1,
+      seq: 1,
+      audio: new Uint8Array([1, 2]),
+    });
+    playout.appendChunk?.({
+      turnId: "turn-1",
+      generation: 1,
+      seq: 2,
+      audio: new Uint8Array([3, 4]),
+    });
+    expect(decodedBuffers).toHaveLength(0);
+
+    await playout.commitClause?.({ turnId: "turn-1", generation: 1, clauseSeq: 1 });
+    expect(decodedBuffers).toHaveLength(1);
+    expect(Array.from(decodedBuffers[0]!)).toEqual([1, 2, 3, 4]);
+    expect(playout.isPlaying()).toBe(true);
+
+    // Clause 2 decode failure while clause 1 is active settles cleanly once clause 1 ends without wedging playing=true.
+    failDecode = true;
+    playout.appendChunk?.({
+      turnId: "turn-1",
+      generation: 1,
+      seq: 3,
+      audio: new Uint8Array([9, 9]),
+    });
+    await playout.commitClause?.({ turnId: "turn-1", generation: 1, clauseSeq: 2 });
+    endedCallbacks[0]?.();
+    expect(playout.isPlaying()).toBe(false);
+    expect(drained).toEqual([
+      { turnId: "turn-1", generation: 1, clauseSeq: 1, decodeFailed: undefined },
+      { turnId: "turn-1", generation: 1, clauseSeq: 2, decodeFailed: true },
+    ]);
+
+    // Standalone decode failure when idle never wedges playing=true and notifies drain immediately.
+    playout.appendChunk?.({
+      turnId: "turn-2",
+      generation: 2,
+      seq: 4,
+      audio: new Uint8Array([8, 8]),
+    });
+    await playout.commitClause?.({ turnId: "turn-2", generation: 2, clauseSeq: 1 });
+    expect(playout.isPlaying()).toBe(false);
+    expect(drained.at(-1)).toEqual({
+      turnId: "turn-2",
+      generation: 2,
+      clauseSeq: 1,
+      decodeFailed: true,
+    });
+    expect(stateChanges).toEqual([true, false]);
     await playout.close();
   });
 });
@@ -332,6 +433,219 @@ describe("createHubCallCapture", () => {
     } finally {
       Object.defineProperty(globalThis, "AudioWorkletNode", {
         value: origWorkletNode,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("reacquires a fresh mic stream on resume after track readyState becomes ended and stays suspended on failure", async () => {
+    const createTrack = () => {
+      const listeners = new Map<string, () => void>();
+      const track = {
+        enabled: true,
+        readyState: "live" as "live" | "ended",
+        stop: vi.fn(() => {
+          track.readyState = "ended";
+        }),
+        addEventListener: (event: string, listener: () => void) => {
+          listeners.set(event, listener);
+        },
+        removeEventListener: (event: string) => {
+          listeners.delete(event);
+        },
+        fireEnded: () => {
+          track.readyState = "ended";
+          listeners.get("ended")?.();
+        },
+      };
+      return track;
+    };
+
+    const track1 = createTrack();
+    const track2 = createTrack();
+    let getUserMediaCalls = 0;
+    let failNextMic = false;
+    const getUserMedia = vi.fn(async () => {
+      getUserMediaCalls += 1;
+      if (failNextMic) {
+        throw new DOMException("No device", "NotFoundError");
+      }
+      const track = getUserMediaCalls === 1 ? track1 : track2;
+      return { getTracks: () => [track] } as unknown as MediaStream;
+    });
+
+    const origWorkletNode = globalThis.AudioWorkletNode;
+    class FakeAudioWorkletNode {
+      readonly port = {
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror: (() => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      value: FakeAudioWorkletNode,
+      configurable: true,
+      writable: true,
+    });
+
+    const createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+    const fakeCtx = {
+      state: "running",
+      destination: {},
+      audioWorklet: { addModule: vi.fn(async () => {}) },
+      createMediaStreamSource,
+      suspend: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    } as unknown as AudioContext;
+
+    const playout = createHubCallPlayout({
+      backend: {
+        currentTimeSeconds: () => 0,
+        setGain: () => {},
+        decodeAndSchedule: async () => ({
+          durationSeconds: 0,
+          startTimeSeconds: 0,
+          stop: () => {},
+        }),
+        suspend: async () => {},
+        resume: async () => {},
+        close: async () => {},
+      },
+    });
+
+    const suspendedReasons: Array<string> = [];
+    try {
+      const capture = createHubCallCapture({
+        playout,
+        getMicrophoneId: async () => "",
+        getUserMedia,
+        createAudioContext: () => fakeCtx,
+        workletModuleUrl: "mock://worklet",
+        callbacks: {
+          onUtteranceStart: vi.fn(),
+          onPcm16Frame: vi.fn(),
+          onUtteranceEnd: vi.fn(),
+          onBargeInConfirmed: vi.fn(),
+          onSuspend: (reason) => suspendedReasons.push(reason),
+          onError: vi.fn(),
+        },
+      });
+
+      await capture.start(false);
+      expect(getUserMediaCalls).toBe(1);
+      expect(createMediaStreamSource).toHaveBeenCalledTimes(1);
+
+      track1.fireEnded();
+      await vi.waitFor(() => expect(suspendedReasons).toEqual(["route"]));
+
+      failNextMic = true;
+      await expect(capture.resume()).rejects.toThrow(HubCallCaptureError);
+      failNextMic = false;
+
+      await capture.resume();
+      expect(track2.enabled).toBe(true);
+      expect(createMediaStreamSource).toHaveBeenCalledTimes(2);
+      await capture.dispose();
+    } finally {
+      Object.defineProperty(globalThis, "AudioWorkletNode", {
+        value: origWorkletNode,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("suspends cleanly and never starts recording if window hides during getUserMedia startup", async () => {
+    const docListeners = new Map<string, () => void>();
+    let hidden = false;
+    const origDoc = globalThis.document;
+    Object.defineProperty(globalThis, "document", {
+      value: {
+        get hidden() {
+          return hidden;
+        },
+        get visibilityState() {
+          return hidden ? "hidden" : "visible";
+        },
+        addEventListener: (event: string, listener: () => void) => {
+          docListeners.set(event, listener);
+        },
+        removeEventListener: (event: string) => {
+          docListeners.delete(event);
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const micTrack = {
+      enabled: true,
+      readyState: "live",
+      stop: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const enteredGetUserMedia = Promise.withResolvers<void>();
+    const releaseMic = Promise.withResolvers<MediaStream>();
+    const createAudioContext = vi.fn();
+    const suspendedReasons: Array<string> = [];
+
+    const playout = createHubCallPlayout({
+      backend: {
+        currentTimeSeconds: () => 0,
+        setGain: () => {},
+        decodeAndSchedule: async () => ({
+          durationSeconds: 0,
+          startTimeSeconds: 0,
+          stop: () => {},
+        }),
+        suspend: async () => {},
+        resume: async () => {},
+        close: async () => {},
+      },
+    });
+
+    try {
+      const capture = createHubCallCapture({
+        playout,
+        getMicrophoneId: async () => "",
+        getUserMedia: () => {
+          enteredGetUserMedia.resolve();
+          return releaseMic.promise;
+        },
+        createAudioContext: createAudioContext as unknown as () => AudioContext,
+        workletModuleUrl: "mock://worklet",
+        callbacks: {
+          onUtteranceStart: vi.fn(),
+          onPcm16Frame: vi.fn(),
+          onUtteranceEnd: vi.fn(),
+          onBargeInConfirmed: vi.fn(),
+          onSuspend: (reason) => suspendedReasons.push(reason),
+          onError: vi.fn(),
+        },
+      });
+
+      const startPromise = capture.start(false);
+      await enteredGetUserMedia.promise;
+      expect(docListeners.has("visibilitychange")).toBe(true);
+
+      hidden = true;
+      docListeners.get("visibilitychange")?.();
+      releaseMic.resolve({ getTracks: () => [micTrack] } as unknown as MediaStream);
+      await startPromise;
+
+      expect(suspendedReasons).toEqual(["interruption"]);
+      expect(micTrack.stop).toHaveBeenCalledTimes(1);
+      expect(createAudioContext).not.toHaveBeenCalled();
+      await capture.dispose();
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        value: origDoc,
         configurable: true,
         writable: true,
       });

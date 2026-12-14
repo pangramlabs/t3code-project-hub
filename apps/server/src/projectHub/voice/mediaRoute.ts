@@ -51,7 +51,6 @@ const encodeServerControlFrame = Schema.encodeSync(
 
 export type VoiceHubStatusReader = (input: {
   readonly speaker: ProjectHubVoiceHubRef;
-  readonly includeOutboxTitles: boolean;
 }) => Effect.Effect<FloorController.VoiceHubReadOnlyStatus | null>;
 
 export interface VoiceMediaSocketOptions {
@@ -284,6 +283,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   const inputQueue = yield* Queue.unbounded<QueuedUplinkFrame>();
   let floorState: FloorController.FloorState = FloorController.INITIAL_FLOOR_STATE;
   let activeStatusFiber: Fiber.Fiber<void, never> | null = null;
+  let activeTurnGeneration = 0;
+  let nextImplicitClauseSeq = 0;
+  let highestDeliveredClauseSeq = 0;
+  let lastConfirmedClauseSeq = 0;
+  const pendingClauses = new Map<
+    number,
+    { readonly speaker: ProjectHubVoiceHubRef; readonly text: string }
+  >();
 
   const interruptStatusFiber = Effect.suspend(() => {
     if (activeStatusFiber === null) return Effect.void;
@@ -324,7 +331,6 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           const fiber = yield* Effect.gen(function* () {
             const status = yield* readHubStatus({
               speaker: effect.speaker,
-              includeOutboxTitles: effect.includeOutboxTitles,
             }).pipe(Effect.orElseSucceed(() => null));
             if (
               closed ||
@@ -415,18 +421,45 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     Effect.forkIn(scope),
   );
 
+  const confirmHeardClause = Effect.fnUntraced(function* (generation: number, clauseSeq: number) {
+    if (generation !== activeTurnGeneration || clauseSeq <= lastConfirmedClauseSeq) return;
+    let matchedSeq = 0;
+    let matchedClause: { readonly speaker: ProjectHubVoiceHubRef; readonly text: string } | null =
+      null;
+    for (const [seq, clause] of pendingClauses.entries()) {
+      if (seq > lastConfirmedClauseSeq && seq <= clauseSeq && seq > matchedSeq) {
+        matchedSeq = seq;
+        matchedClause = clause;
+      }
+    }
+    if (matchedClause === null) return;
+    lastConfirmedClauseSeq = matchedSeq;
+    yield* dispatchFloor({
+      type: "clause_spoken",
+      generation,
+      speaker: matchedClause.speaker,
+      text: matchedClause.text,
+    });
+  });
+
   // Forward engine events with callId/epoch/seq envelope, advancing cancelledGeneration on engine barge-in.
   yield* voiceSession.events.pipe(
     Stream.runForEach((eventBody) =>
       Effect.gen(function* () {
         if (eventBody.type === "turn.started") {
           activeSpeakingGeneration = Math.max(activeSpeakingGeneration, eventBody.generation);
+          activeTurnGeneration = eventBody.generation;
+          nextImplicitClauseSeq = 0;
+          highestDeliveredClauseSeq = 0;
+          lastConfirmedClauseSeq = 0;
+          pendingClauses.clear();
         } else if (eventBody.type === "turn.ended" && eventBody.reason === "interrupted") {
           cancelledGeneration = Math.max(cancelledGeneration, eventBody.generation);
         }
         if (
           (eventBody.type === "turn.started" ||
             eventBody.type === "turn.text" ||
+            eventBody.type === "turn.audio_end" ||
             eventBody.type === "turn.ended") &&
           eventBody.generation <= cancelledGeneration &&
           !(eventBody.type === "turn.ended" && eventBody.reason === "interrupted")
@@ -436,15 +469,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         yield* sendEvent(eventBody);
         if (eventBody.type === "turn.text") {
           const speaker = floorState.kind === "answering" ? floorState.speaker : lease.roster[0];
-          if (speaker !== undefined) {
-            yield* dispatchFloor({
-              type: "clause_spoken",
-              generation: eventBody.generation,
-              speaker,
-              text: eventBody.text,
-            });
+          if (speaker !== undefined && eventBody.generation === activeTurnGeneration) {
+            const clauseSeq = eventBody.clauseSeq ?? (nextImplicitClauseSeq += 1);
+            pendingClauses.set(clauseSeq, { speaker, text: eventBody.text });
           }
         } else if (eventBody.type === "turn.ended") {
+          if (eventBody.generation === activeTurnGeneration) {
+            pendingClauses.clear();
+          }
           yield* dispatchFloor({
             type: "turn_ended",
             turnId: eventBody.turnId,
@@ -471,27 +503,43 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     Effect.forkIn(scope),
   );
 
-  // Write bounded downlink binary audio frames directly (1-clause-ahead bound enforced by engine).
+  // Write bounded downlink binary audio frames directly; emit explicit turn.audio_end strictly after a clause's final chunk.
   yield* voiceSession.audio.pipe(
-    Stream.runForEach((chunk) => {
-      if (closed || !lease.isLive()) return Effect.void;
-      if (chunk.epoch !== lease.epoch) return Effect.void;
-      if (chunk.generation <= cancelledGeneration) return Effect.void;
-      if (
-        chunk.audio.byteLength === 0 ||
-        chunk.audio.byteLength > PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES
-      ) {
-        return Effect.void;
-      }
-      const encoded = encodeProjectHubVoiceBinaryFrame({
-        direction: "downlink_mp3",
-        epoch: chunk.epoch,
-        streamId: chunk.generation,
-        seq: chunk.seq,
-        payload: chunk.audio,
-      });
-      return writer.write(encoded).pipe(Effect.ignore);
-    }),
+    Stream.runForEach((chunk) =>
+      Effect.gen(function* () {
+        if (closed || !lease.isLive()) return;
+        if (chunk.epoch !== lease.epoch) return;
+        if (chunk.generation <= cancelledGeneration) return;
+        if (
+          chunk.audio.byteLength === 0 ||
+          chunk.audio.byteLength > PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES
+        ) {
+          return;
+        }
+        const encoded = encodeProjectHubVoiceBinaryFrame({
+          direction: "downlink_mp3",
+          epoch: chunk.epoch,
+          streamId: chunk.generation,
+          seq: chunk.seq,
+          payload: chunk.audio,
+        });
+        yield* writer.write(encoded).pipe(Effect.ignore);
+        if (chunk.generation === activeTurnGeneration) {
+          const deliveredSeq =
+            chunk.clauseSeq ?? (highestDeliveredClauseSeq > 0 ? highestDeliveredClauseSeq : 1);
+          highestDeliveredClauseSeq = Math.max(highestDeliveredClauseSeq, deliveredSeq);
+        }
+        if (chunk.isClauseEnd === true && chunk.clauseSeq !== undefined) {
+          yield* sendEvent({
+            type: "turn.audio_end",
+            turnId: chunk.turnId,
+            generation: chunk.generation,
+            clauseSeq: chunk.clauseSeq,
+            lastAudioSeq: chunk.seq,
+          });
+        }
+      }),
+    ),
     Effect.catch(() => failAndClose("engine_error", "Voice audio stream failed.")),
     Effect.forkIn(scope),
   );
@@ -569,7 +617,22 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         return;
       }
       case "cancel": {
-        // Prioritized cancel: bypass input audio queue, cancel & flush output immediately.
+        // Prioritized cancel: advance repeat history only if the user actually heard audio (playedMs > 0).
+        if (
+          frame.playedMs > 0 &&
+          frame.generation === activeTurnGeneration &&
+          highestDeliveredClauseSeq > lastConfirmedClauseSeq
+        ) {
+          let activeSeq = 0;
+          for (const seq of pendingClauses.keys()) {
+            if (seq > lastConfirmedClauseSeq && seq <= highestDeliveredClauseSeq) {
+              if (activeSeq === 0 || seq < activeSeq) activeSeq = seq;
+            }
+          }
+          if (activeSeq > 0) {
+            yield* confirmHeardClause(frame.generation, activeSeq);
+          }
+        }
         cancelledGeneration = Math.max(cancelledGeneration, frame.generation);
         yield* dispatchFloor({ type: "interrupt", generation: frame.generation });
         yield* voiceSession.cancel(frame.generation, frame.playedMs).pipe(Effect.ignore);
@@ -614,7 +677,18 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       }
       case "playout.drained": {
         if (!lease.isLive() || frame.generation <= cancelledGeneration) return;
-        yield* voiceSession.playoutDrained(frame.turnId, frame.generation).pipe(Effect.ignore);
+        if (!frame.decodeFailed && frame.generation === activeTurnGeneration) {
+          const confirmedSeq =
+            frame.clauseSeq !== undefined
+              ? Math.min(frame.clauseSeq, highestDeliveredClauseSeq)
+              : highestDeliveredClauseSeq;
+          if (confirmedSeq > lastConfirmedClauseSeq) {
+            yield* confirmHeardClause(frame.generation, confirmedSeq);
+          }
+        }
+        yield* voiceSession
+          .playoutDrained(frame.turnId, frame.generation, frame.clauseSeq)
+          .pipe(Effect.ignore);
         return;
       }
       case "suspend": {
@@ -757,7 +831,7 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
     const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
 
     const readHubStatus: VoiceHubStatusReader | undefined = Option.isSome(hubDbOpt)
-      ? ({ speaker, includeOutboxTitles }) =>
+      ? ({ speaker }) =>
           Effect.gen(function* () {
             const asOfIso = yield* nowIso;
             const projectTitle = Option.isSome(projectStoreOpt)
@@ -772,7 +846,6 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
               projectId: speaker.projectId,
               hubName: projectTitle || "This Hub",
               asOfIso,
-              includeOutboxTitles,
             }).pipe(Effect.orElseSucceed(() => null));
           })
       : undefined;

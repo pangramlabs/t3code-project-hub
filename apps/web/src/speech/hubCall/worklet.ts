@@ -27,7 +27,6 @@ export type HubCallWorkletCommand =
   | { readonly type: "stop" };
 
 export type HubCallWorkletEvent =
-  | { readonly type: "level"; readonly rms: number; readonly speech: boolean }
   | { readonly type: "barge_in_duck" }
   | { readonly type: "barge_in_restore" }
   | { readonly type: "barge_in_confirmed" }
@@ -199,10 +198,21 @@ export class HubCallVadProcessor {
   ) {
     const utteranceId = this.nextUtteranceId;
     this.nextUtteranceId += 1;
-    const allInitial = [...this.preRoll, ...initialFrames];
+    const maxFrames = Math.max(1, Math.floor(this.maxUtteranceMs / HUB_CALL_VAD_FRAME_MS));
+    const combined = [...this.preRoll, ...initialFrames];
+    // Count pre-roll toward the 45s utterance cap so max-length utterances never exceed 1,440,000 PCM16 bytes.
+    const allInitial = combined.length > maxFrames ? combined.slice(-maxFrames) : combined;
     this.preRoll = [];
 
     events.push({ type: "speech_start", utteranceId });
+
+    const totalMs = allInitial.length * HUB_CALL_VAD_FRAME_MS;
+    if (totalMs >= this.maxUtteranceMs) {
+      this.emitBatches(utteranceId, allInitial, events);
+      this.state = { kind: "idle" };
+      events.push({ type: "speech_end", utteranceId, reason: "max_duration" });
+      return;
+    }
 
     // Emit full batches immediately; carry any tail frames into the active batch buffer.
     const remainderCount = allInitial.length % this.batchFrames;
@@ -215,14 +225,13 @@ export class HubCallVadProcessor {
       utteranceId,
       batch: remainderCount > 0 ? allInitial.slice(fullCount) : [],
       quietMs: 0,
-      totalMs: initialFrames.length * HUB_CALL_VAD_FRAME_MS,
+      totalMs,
     };
   }
 
   private processVadFrame(frame: Float32Array, events: Array<HubCallWorkletEvent>) {
     const rms = frameRms(frame);
     const speech = rms >= this.vadThreshold;
-    events.push({ type: "level", rms, speech });
 
     if (this.state.kind === "idle") {
       if (!speech) {

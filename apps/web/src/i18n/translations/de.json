@@ -26074,5 +26074,10 @@
   "c3b0e6f455c724a9": "Sprachanruf konnte nicht geöffnet werden.",
   "b9212bbf7ee90474": "Umgebungsverbindung ist nicht bereit.",
   "690b41489c236516": "Sprachmedienstream konnte nicht authentifiziert werden.",
-  "651e88a88eb4cc9a": "Sprachmedienverbindung unterbrochen."
+  "651e88a88eb4cc9a": "Sprachmedienverbindung unterbrochen.",
+  "ab1a0fd60237771f": "Die Mikrofonberechtigung wurde verweigert. Erlaube den Mikrofonzugriff, um einen Sprachanruf zu starten.",
+  "8ab47c47786acdaf": "Das Mikrofon konnte für diesen Sprachanruf nicht geöffnet werden.",
+  "12fc6fac637f4d47": "Die Audioaufnahme für den Anruf konnte nicht initialisiert werden.",
+  "b562c97155f9bba4": "Der Audio-Upload ist zurückgefallen. Bitte wiederhole, was du gerade gesagt hast.",
+  "5119b04721e209ea": "Das konnte nicht verstanden werden. Bitte wiederhole, was du gerade gesagt hast."
 }

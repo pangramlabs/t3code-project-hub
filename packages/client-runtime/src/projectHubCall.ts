@@ -496,7 +496,8 @@ export function transitionProjectHubCallState(
           };
         }
 
-        case "turn.text": {
+        case "turn.text":
+        case "turn.audio_end": {
           return {
             state: { ...state, lastServerSeq: event.seq },
             effects: NO_EFFECTS,

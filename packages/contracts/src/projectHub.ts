@@ -3182,6 +3182,14 @@ export const ProjectHubVoiceCallEventBody = Schema.Union([
     turnId: VoiceBoundedId,
     generation: PositiveInt,
     text: Schema.String,
+    clauseSeq: Schema.optionalKey(PositiveInt),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn.audio_end"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    clauseSeq: PositiveInt,
+    lastAudioSeq: PositiveInt,
   }),
   Schema.Struct({
     type: Schema.Literal("turn.ended"),
@@ -3225,6 +3233,15 @@ export const ProjectHubVoiceCallEvent = Schema.Union([
     turnId: VoiceBoundedId,
     generation: PositiveInt,
     text: Schema.String,
+    clauseSeq: Schema.optionalKey(PositiveInt),
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("turn.audio_end"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    clauseSeq: PositiveInt,
+    lastAudioSeq: PositiveInt,
   }),
   Schema.Struct({
     ...ProjectHubVoiceEventEnvelopeFields,
@@ -3437,6 +3454,8 @@ export const ProjectHubVoiceClientControlFrame = Schema.Union([
     seq: PositiveInt,
     turnId: VoiceBoundedId,
     generation: PositiveInt,
+    clauseSeq: Schema.optionalKey(PositiveInt),
+    decodeFailed: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("suspend"),

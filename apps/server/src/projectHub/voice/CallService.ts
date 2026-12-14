@@ -660,6 +660,17 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     }
     const voiceEngine = voiceEngineOpt.value;
     yield* verifyRoster(input.roster);
+    if (voiceEngine.validateSpeechConfig !== undefined) {
+      yield* voiceEngine.validateSpeechConfig(input.speech).pipe(
+        Effect.mapError(
+          (error) =>
+            new ProjectHubValidationError({
+              field: "speech",
+              reason: error.reason,
+            }),
+        ),
+      );
+    }
     const resolvedSession = yield* resolveSessionBinding(session);
 
     const grantToken = yield* mintGrantToken();
