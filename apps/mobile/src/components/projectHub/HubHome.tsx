@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { supportsProjectHubPrStacks } from "@t3tools/client-runtime/project-hub-pr-stacks";
 import { ProjectHubHomeInput, type ProjectHubHomePage } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react-native";
@@ -43,6 +44,7 @@ import { useContentTopInset } from "../ui/useBarInset";
 import { RefreshControl } from "../ui/RefreshControl";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { HomeAction, HubHomeQuestion } from "./HubHomeQuestion";
+import { HubPrStacksSection } from "./HubPrStacksSection";
 import { OutboxScrollView } from "./OutboxQuestion";
 import { NewHubAction, ProjectHubSidebarSection } from "./ProjectHubSidebarSection";
 import type { HubEntry } from "./projectHubAtoms";
@@ -247,6 +249,12 @@ function HubContent({
     if (showTriage) {
       setDepth("first");
       for (const id of ids) home.refresh(id);
+      for (const id of new Set(entries.map((entry) => entry.projectRef.environmentId))) {
+        const cfg = registry.get(serverEnvironment.configValueAtom(id));
+        if (supportsProjectHubPrStacks(cfg?.environment.capabilities)) {
+          registry.get(serverEnvironment.projectHubPrStacks).refresh(id);
+        }
+      }
       return;
     }
     for (const id of new Set(entries.map((e) => e.project.environmentId))) {
@@ -321,6 +329,12 @@ function HubContent({
                 ) : null}
               </View>
             ) : null}
+            <HubPrStacksSection
+              entries={entries}
+              environmentNames={state.environmentNames}
+              split={split}
+              onOpenHub={open}
+            />
           </>
         ) : null}
         {!isDetail ? (

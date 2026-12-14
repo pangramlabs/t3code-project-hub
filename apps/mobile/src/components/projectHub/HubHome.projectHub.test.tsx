@@ -219,6 +219,7 @@ vi.mock("../ProjectFavicon", () => ({
   ),
 }));
 vi.mock("./NewProjectHubSheet", () => ({ NewProjectHubSheet: () => <div>Hub setup</div> }));
+vi.mock("./HubPrStackSheet", () => ({ HubPrStackSheet: () => null, PR_STACK_PILL_TONES: {} }));
 vi.mock("../../state/entities", () => ({
   useServerConfigs: () => new Map([[env, { environment: { capabilities: { projectHub: true } } }]]),
 }));
