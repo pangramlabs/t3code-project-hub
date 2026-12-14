@@ -288,6 +288,10 @@ function runVoiceSessionEngineContractSuite(
           });
 
           yield* collector.waitForEvent((e) => e.type === "turn.text" && e.turnId === "turn-b");
+          while (true) {
+            const chunk = yield* collector.waitForAudio();
+            if (chunk.turnId === "turn-b") break;
+          }
           yield* session.playoutDrained("turn-b", 2);
           yield* collector.waitForEvent((e) => e.type === "turn.ended" && e.turnId === "turn-b");
           yield* Deferred.succeed(holdA, undefined);
@@ -448,4 +452,129 @@ it.effect("enforces a strict 1-clause-ahead synthesis bound before audio is cons
 
     yield* session.cancel(1, 0);
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "does not let an early clause-1 playoutDrained ack complete a later clause before clause-2 drain",
+  () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.Scope;
+      const releaseClause2 = yield* Deferred.make<void>();
+      const session = yield* VoiceSessionEngine.makeLoopbackVoiceSessionEngine().open(GRANT);
+      const collector = yield* collectEvents(session, scope);
+
+      yield* session.say({
+        turnId: "turn-two-clause",
+        speaker: HUB_A,
+        generation: 1,
+        textStream: Stream.concat(
+          Stream.succeed("Clause one."),
+          Stream.fromEffect(Deferred.await(releaseClause2).pipe(Effect.as("Clause two."))),
+        ),
+      });
+
+      const chunk1 = yield* collector.waitForAudio();
+      expect(chunk1.turnId).toBe("turn-two-clause");
+
+      // Acknowledge playback drain of clause 1 before clause 2 is synthesized.
+      yield* session.playoutDrained("turn-two-clause", 1);
+
+      // Now release clause 2 and pull its audio chunk.
+      yield* Deferred.succeed(releaseClause2, undefined);
+      const chunk2 = yield* collector.waitForAudio();
+      expect(chunk2.seq).toBeGreaterThan(chunk1.seq);
+
+      // turn.ended(done) MUST NOT fire until clause 2's playout is acknowledged.
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(
+        collector.events.some((e) => e.type === "turn.ended" && e.turnId === "turn-two-clause"),
+      ).toBe(false);
+
+      // Acknowledge clause 2 -> turn.ended(done) now fires cleanly.
+      yield* session.playoutDrained("turn-two-clause", 1);
+      const ended = yield* collector.waitForEvent(
+        (e) => e.type === "turn.ended" && e.turnId === "turn-two-clause",
+      );
+      expect(ended).toEqual({
+        type: "turn.ended",
+        turnId: "turn-two-clause",
+        generation: 1,
+        reason: "done",
+      });
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "nativeBargeIn rechecks captureEpoch and mute after async interruption cleanup without resurrecting aborted capture",
+  () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.Scope;
+      const interruptionEntered = yield* Deferred.make<void>();
+      const releaseInterruption = yield* Deferred.make<void>();
+      const engine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine({
+        capabilities: { nativeTurnDetection: true, nativeBargeIn: true, voices: "single" },
+      });
+      const session = yield* engine.open(GRANT);
+      const collector = yield* collectEvents(session, scope);
+
+      yield* session.say({
+        turnId: "turn-barge-abort",
+        speaker: HUB_A,
+        generation: 1,
+        textStream: Stream.concat(
+          Stream.succeed("Assistant speaking."),
+          Stream.fromEffect(
+            Effect.never.pipe(
+              Effect.onInterrupt(() =>
+                Deferred.succeed(interruptionEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseInterruption)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      });
+      yield* collector.waitForEvent(
+        (e) => e.type === "turn.text" && e.turnId === "turn-barge-abort",
+      );
+
+      // Incoming speech triggers native barge-in and suspends inside async interruption cleanup.
+      const feedFiber = yield* session
+        .feed({
+          epoch: 1,
+          utteranceId: 42,
+          seq: 1,
+          pcm16: PCM_FRAME,
+          endOfUtterance: true,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(interruptionEntered);
+
+      // While interruption cleanup is pending, abort the utterance and mute capture.
+      yield* session.abortUtterance(42);
+      yield* session.mute(true);
+      yield* Deferred.succeed(releaseInterruption, undefined);
+      yield* Fiber.await(feedFiber);
+
+      yield* collector.waitForEvent(
+        (e) => e.type === "turn.ended" && e.turnId === "turn-barge-abort",
+      );
+      yield* collector.waitForEvent((e) => e.type === "capture" && e.state === "muted");
+
+      // Subsequent frame while still muted must also be dropped (capture was not resurrected).
+      yield* session.feed({
+        epoch: 1,
+        utteranceId: 43,
+        seq: 2,
+        pcm16: PCM_FRAME,
+        endOfUtterance: true,
+      });
+      yield* Effect.yieldNow;
+
+      expect(collector.events.filter((e) => e.type === "heard")).toEqual([]);
+      expect(
+        collector.events.filter((e) => e.type === "capture" && e.state === "speaking"),
+      ).toEqual([]);
+    }).pipe(Effect.scoped),
 );

@@ -1297,4 +1297,120 @@ describe("mediaRoute", () => {
         }).pipe(Effect.provide(makeCallDeps({ engine: customEngine })));
       }),
   );
+
+  it.effect(
+    "assigns suspended a strictly higher seq than turn.ended(interrupted) emitted during async heartbeat cancellation",
+    () =>
+      Effect.gen(function* () {
+        const eventsQueue =
+          yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+        const audioQueue = yield* Queue.unbounded<VoiceSessionEngine.VoiceDownlinkAudioChunk>();
+        const releaseCancel = yield* Deferred.make<void>();
+        const cancelStarted = yield* Deferred.make<void>();
+
+        const customEngine = VoiceSessionEngine.VoiceSessionEngine.of({
+          capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+          open: () =>
+            Effect.succeed({
+              capabilities: {
+                nativeTurnDetection: false,
+                nativeBargeIn: false,
+                voices: "per-speaker",
+              },
+              events: Stream.fromQueue(eventsQueue),
+              audio: Stream.fromQueue(audioQueue),
+              feed: () => Effect.void,
+              abortUtterance: () => Effect.void,
+              say: () => Effect.void,
+              cancel: (generation) =>
+                Queue.offer(eventsQueue, {
+                  type: "turn.ended",
+                  turnId: "turn-hb-suspend",
+                  generation,
+                  reason: "interrupted",
+                }).pipe(
+                  Effect.andThen(Deferred.succeed(cancelStarted, undefined)),
+                  Effect.andThen(Deferred.await(releaseCancel)),
+                  Effect.asVoid,
+                ),
+              playoutDrained: () => Effect.void,
+              mute: () => Effect.void,
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+          const mem = yield* makeMemorySocket();
+          const socketFiber = yield* runVoiceMediaSocket(
+            mem.socket,
+            VALID_SESSION,
+            calls,
+            customEngine,
+          ).pipe(Effect.scoped, Effect.forkChild);
+
+          yield* mem.sendText({
+            kind: "auth",
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: 1,
+            deviceId: "d1",
+            seq: 1,
+          });
+          const ready = yield* mem.nextControl();
+          expect(ready.kind).toBe("ready");
+
+          // Enter an active speaking turn so heartbeat suspension cancels output.
+          yield* Queue.offer(eventsQueue, {
+            type: "turn.started",
+            turnId: "turn-hb-suspend",
+            generation: 1,
+            speaker: REF_A,
+          });
+          const started = yield* mem.nextControl();
+          expect(started).toMatchObject({
+            kind: "event",
+            event: { type: "turn.started", generation: 1 },
+          });
+
+          // Trigger 3 missed heartbeats -> heartbeat loop suspends and invokes async cancel.
+          yield* TestClock.adjust("30 seconds");
+          yield* Deferred.await(cancelStarted);
+
+          // turn.ended(interrupted) arrives while async cancel is still completing.
+          const interrupted = yield* mem.nextControl();
+          expect(interrupted).toMatchObject({
+            kind: "event",
+            event: {
+              type: "turn.ended",
+              turnId: "turn-hb-suspend",
+              generation: 1,
+              reason: "interrupted",
+            },
+          });
+
+          yield* Deferred.succeed(releaseCancel, undefined);
+
+          // suspended MUST arrive AFTER cancellation completes with a strictly higher seq.
+          const suspended = yield* mem.nextControl();
+          expect(suspended).toMatchObject({
+            kind: "event",
+            event: { type: "suspended", reason: "network" },
+          });
+          if (interrupted.kind === "event" && suspended.kind === "event") {
+            expect(suspended.event.seq).toBeGreaterThan(interrupted.event.seq);
+          }
+
+          yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 2 });
+          yield* Fiber.await(socketFiber);
+        }).pipe(Effect.provide(makeCallDeps({ engine: customEngine })));
+      }),
+  );
 });

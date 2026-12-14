@@ -76,6 +76,7 @@ export type ProjectHubCallPlaybackState =
 
 export interface ProjectHubCallState {
   readonly lifecycle: ProjectHubCallLifecycleState;
+  readonly localMuted: boolean;
   readonly capture: ProjectHubCallCaptureState;
   readonly playback: ProjectHubCallPlaybackState;
   readonly cancelledGeneration: number;
@@ -85,6 +86,7 @@ export interface ProjectHubCallState {
 
 export const INITIAL_PROJECT_HUB_CALL_STATE: ProjectHubCallState = {
   lifecycle: { kind: "idle" },
+  localMuted: true,
   capture: { kind: "muted" },
   playback: { kind: "quiet" },
   cancelledGeneration: 0,
@@ -141,7 +143,7 @@ const END_EFFECTS: ReadonlyArray<ProjectHubCallEffect> = [
 ];
 
 export function canProjectHubCallTransmitAudio(state: ProjectHubCallState): boolean {
-  return state.lifecycle.kind === "live" && state.capture.kind !== "muted";
+  return state.lifecycle.kind === "live" && !state.localMuted;
 }
 
 export function shouldAcceptProjectHubCallDownlinkChunk(
@@ -200,7 +202,8 @@ function suspendState(
         capabilities: state.lifecycle.capabilities,
         reason,
       },
-      capture: state.capture.kind === "muted" ? { kind: "muted" } : { kind: "listening" },
+      localMuted: state.localMuted,
+      capture: state.localMuted ? { kind: "muted" } : { kind: "listening" },
       playback: { kind: "quiet" },
       cancelledGeneration,
       lastServerSeq,
@@ -238,6 +241,7 @@ export function transitionProjectHubCallState(
             epoch: action.epoch,
             roster: [...action.roster],
           },
+          localMuted: action.startMuted === true,
           capture: action.startMuted ? { kind: "muted" } : { kind: "listening" },
           playback: { kind: "quiet" },
           cancelledGeneration: 0,
@@ -284,17 +288,19 @@ export function transitionProjectHubCallState(
         return {
           state: {
             ...state,
+            localMuted: true,
             capture: { kind: "muted" },
           },
           effects: [{ type: "flush_input_buffer" }],
         };
       }
-      if (state.capture.kind !== "muted") {
+      if (!state.localMuted && state.capture.kind !== "muted") {
         return { state, effects: NO_EFFECTS };
       }
       return {
         state: {
           ...state,
+          localMuted: false,
           capture: { kind: "listening" },
         },
         effects: NO_EFFECTS,
@@ -302,7 +308,7 @@ export function transitionProjectHubCallState(
     }
 
     case "capture.utterance_started": {
-      if (state.lifecycle.kind !== "live" || state.capture.kind === "muted") {
+      if (state.lifecycle.kind !== "live" || state.localMuted) {
         return { state, effects: NO_EFFECTS };
       }
       return {
@@ -386,6 +392,7 @@ export function transitionProjectHubCallState(
             epoch,
             reason: action.reason,
           },
+          localMuted: true,
           capture: { kind: "muted" },
           playback: { kind: "quiet" },
           cancelledGeneration: state.cancelledGeneration,
@@ -433,8 +440,8 @@ export function transitionProjectHubCallState(
         }
 
         case "capture": {
-          // Local mute is authoritative: delayed server listening/speaking events never unmute.
-          if (state.capture.kind === "muted") {
+          // Local mute intent is authoritative: delayed server capture events never override it.
+          if (state.localMuted) {
             return {
               state: { ...state, lastServerSeq: event.seq },
               effects: NO_EFFECTS,
@@ -442,7 +449,9 @@ export function transitionProjectHubCallState(
           }
           const nextCapture: ProjectHubCallCaptureState =
             event.state === "muted"
-              ? { kind: "muted" }
+              ? state.capture.kind === "utterance"
+                ? state.capture
+                : { kind: "muted" }
               : event.state === "listening"
                 ? { kind: "listening" }
                 : state.capture.kind === "utterance"
@@ -454,7 +463,7 @@ export function transitionProjectHubCallState(
               capture: nextCapture,
               lastServerSeq: event.seq,
             },
-            effects: event.state === "muted" ? [{ type: "flush_input_buffer" }] : NO_EFFECTS,
+            effects: NO_EFFECTS,
           };
         }
 

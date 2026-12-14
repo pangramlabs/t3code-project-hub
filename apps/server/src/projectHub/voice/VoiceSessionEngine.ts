@@ -166,7 +166,10 @@ type LoopbackSpeakingState =
       readonly turnId: string;
       readonly generation: number;
       readonly fiber: Fiber.Fiber<void, never>;
-      readonly playoutDrained: Deferred.Deferred<void>;
+      playoutDrained: Deferred.Deferred<void>;
+      emittedAudioSeq: number;
+      consumedAudioSeq: number;
+      drainedAudioSeq: number;
       terminalEmitted: boolean;
     };
 
@@ -261,14 +264,16 @@ export function makeLoopbackVoiceSessionEngine(
       if (finalizedUtterances.has(frame.utteranceId)) return;
 
       const feedCaptureEpoch = captureEpoch;
+      const isFeedStale = () =>
+        disposed ||
+        capture.kind === "muted" ||
+        captureEpoch !== feedCaptureEpoch ||
+        finalizedUtterances.has(frame.utteranceId);
+
       if (options.onFeed !== undefined) {
         yield* options.onFeed(frame);
       }
-      if (
-        disposed ||
-        captureEpoch !== feedCaptureEpoch ||
-        finalizedUtterances.has(frame.utteranceId)
-      ) {
+      if (isFeedStale()) {
         return;
       }
 
@@ -276,17 +281,22 @@ export function makeLoopbackVoiceSessionEngine(
         if (capabilities.nativeBargeIn && speaking.kind === "speaking") {
           highestCancelledGeneration = Math.max(highestCancelledGeneration, speaking.generation);
           yield* interruptActiveTurn(speaking.generation);
+          if (isFeedStale()) {
+            return;
+          }
         }
 
         if (capture.kind === "listening") {
           capture = { kind: "speaking", utteranceId: frame.utteranceId, frames: [frame] };
           yield* emitEvent({ type: "capture", state: "speaking" });
-        } else if (capture.utteranceId !== frame.utteranceId) {
+        } else if (capture.kind === "speaking" && capture.utteranceId !== frame.utteranceId) {
           // Finalize prior unclosed utterance implicitly only if nativeTurnDetection is enabled;
           // otherwise replace cleanly without emitting duplicate finals.
           capture = { kind: "speaking", utteranceId: frame.utteranceId, frames: [frame] };
-        } else {
+        } else if (capture.kind === "speaking") {
           capture.frames.push(frame);
+        } else {
+          return;
         }
 
         if (!frame.endOfUtterance) {
@@ -365,6 +375,9 @@ export function makeLoopbackVoiceSessionEngine(
         generation: request.generation,
         fiber: undefined as unknown as Fiber.Fiber<void, never>,
         playoutDrained: playoutDrainedDeferred,
+        emittedAudioSeq: 0,
+        consumedAudioSeq: 0,
+        drainedAudioSeq: 0,
         terminalEmitted: false,
       };
 
@@ -412,18 +425,24 @@ export function makeLoopbackVoiceSessionEngine(
               const audioBytes = chunks[index]!;
               const isLastChunkOfClause = index === chunks.length - 1;
               audioSeq += 1;
+              const chunkSeq = audioSeq;
               emittedAudioChunks += 1;
+              turnState.emittedAudioSeq = chunkSeq;
+              turnState.playoutDrained = yield* Deferred.make<void>();
+              const markConsumed = Effect.sync(() => {
+                turnState.consumedAudioSeq = Math.max(turnState.consumedAudioSeq, chunkSeq);
+              });
               yield* emitAudio({
                 chunk: {
                   epoch: grant.epoch,
                   turnId: request.turnId,
                   generation: request.generation,
-                  seq: audioSeq,
+                  seq: chunkSeq,
                   audio: audioBytes,
                 },
-                ...(isLastChunkOfClause
-                  ? { onConsumed: turnClauseSlot.release(1).pipe(Effect.asVoid) }
-                  : {}),
+                onConsumed: isLastChunkOfClause
+                  ? markConsumed.pipe(Effect.andThen(turnClauseSlot.release(1).pipe(Effect.asVoid)))
+                  : markConsumed,
               });
             }
           }),
@@ -435,8 +454,12 @@ export function makeLoopbackVoiceSessionEngine(
               // Wait until the final clause has left the engine buffer AND playout drained.
               yield* turnClauseSlot.take(1);
               yield* turnClauseSlot.release(1);
-              if (!isGenerationCurrent()) return;
-              yield* Deferred.await(playoutDrainedDeferred);
+              while (
+                isGenerationCurrent() &&
+                turnState.drainedAudioSeq < turnState.emittedAudioSeq
+              ) {
+                yield* Deferred.await(turnState.playoutDrained);
+              }
             }
             if (isGenerationCurrent()) {
               yield* finishSpeakingTurn(turnState, "done");
@@ -475,7 +498,12 @@ export function makeLoopbackVoiceSessionEngine(
         speaking.generation === generation &&
         generation > highestCancelledGeneration
       ) {
-        yield* Deferred.succeed(speaking.playoutDrained, undefined).pipe(Effect.ignore);
+        if (speaking.consumedAudioSeq > speaking.drainedAudioSeq) {
+          speaking.drainedAudioSeq = speaking.consumedAudioSeq;
+        }
+        if (speaking.emittedAudioSeq > 0 && speaking.drainedAudioSeq >= speaking.emittedAudioSeq) {
+          yield* Deferred.succeed(speaking.playoutDrained, undefined).pipe(Effect.ignore);
+        }
       }
     });
 

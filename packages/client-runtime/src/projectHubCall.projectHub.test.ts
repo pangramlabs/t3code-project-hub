@@ -322,6 +322,69 @@ describe("projectHubCall", () => {
     expect(canProjectHubCallTransmitAudio(unmuted.state)).toBe(true);
   });
 
+  it("does not leave capture stuck muted when a delayed server muted ack arrives after local unmute", () => {
+    const connecting = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+      type: "connect",
+      callId: "call-delayed-mute",
+      epoch: 1,
+      roster: [HUB_A],
+    }).state;
+    const live = transitionProjectHubCallState(connecting, {
+      type: "ready",
+      callId: "call-delayed-mute",
+      epoch: 1,
+      capabilities: CAPABILITIES,
+      roster: [HUB_A],
+      seq: 1,
+    }).state;
+
+    // Local mute then quick local unmute before server acks arrive.
+    const muted = transitionProjectHubCallState(live, {
+      type: "capture.mute",
+      muted: true,
+    });
+    expect(muted.state.localMuted).toBe(true);
+    expect(canProjectHubCallTransmitAudio(muted.state)).toBe(false);
+
+    const unmuted = transitionProjectHubCallState(muted.state, {
+      type: "capture.mute",
+      muted: false,
+    });
+    expect(unmuted.state.localMuted).toBe(false);
+    expect(unmuted.state.capture).toEqual({ kind: "listening" });
+    expect(canProjectHubCallTransmitAudio(unmuted.state)).toBe(true);
+
+    // Delayed server "muted" ack cannot override unmuted local intent or disable transmission.
+    const afterDelayedMuted = transitionProjectHubCallState(unmuted.state, {
+      type: "server_event",
+      event: {
+        callId: "call-delayed-mute",
+        epoch: 1,
+        seq: 2,
+        type: "capture",
+        state: "muted",
+      },
+    });
+    expect(afterDelayedMuted.state.localMuted).toBe(false);
+    expect(canProjectHubCallTransmitAudio(afterDelayedMuted.state)).toBe(true);
+    expect(afterDelayedMuted.effects).toEqual([]);
+
+    // Subsequent server "listening" ack cleanly updates capture while transmission stays enabled.
+    const afterListening = transitionProjectHubCallState(afterDelayedMuted.state, {
+      type: "server_event",
+      event: {
+        callId: "call-delayed-mute",
+        epoch: 1,
+        seq: 3,
+        type: "capture",
+        state: "listening",
+      },
+    });
+    expect(afterListening.state.localMuted).toBe(false);
+    expect(afterListening.state.capture).toEqual({ kind: "listening" });
+    expect(canProjectHubCallTransmitAudio(afterListening.state)).toBe(true);
+  });
+
   it("invalidates late audio on engine-originated interruption and rejects non-monotonic downlink seq", () => {
     const connecting = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
       type: "connect",

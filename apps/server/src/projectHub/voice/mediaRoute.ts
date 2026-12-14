@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Socket from "effect/socket/Socket";
@@ -122,26 +123,37 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   let queuedInputBytes = 0;
   let queuedInputFrames = 0;
 
+  const controlWriteLock = yield* Semaphore.make(1);
+
   const nextServerSeq = () => {
     serverSeq += 1;
     return serverSeq;
   };
 
-  const sendControl = (frame: ProjectHubVoiceServerControlFrame) =>
-    closed ? Effect.void : writer.write(encodeServerControlFrame(frame)).pipe(Effect.ignore);
+  const sendSequencedControl = (build: (seq: number) => ProjectHubVoiceServerControlFrame) =>
+    controlWriteLock.withPermits(1)(
+      Effect.suspend(() =>
+        closed
+          ? Effect.void
+          : writer.write(encodeServerControlFrame(build(nextServerSeq()))).pipe(Effect.ignore),
+      ),
+    );
 
-  const sendEvent = (body: ProjectHubVoiceCallEventBody) => {
-    if (callId === undefined || epoch === undefined) return Effect.void;
-    return sendControl({
-      kind: "event",
-      event: {
-        callId,
-        epoch,
-        seq: nextServerSeq(),
-        ...body,
-      },
+  const sendEvent = (body: ProjectHubVoiceCallEventBody) =>
+    Effect.suspend(() => {
+      if (callId === undefined || epoch === undefined) return Effect.void;
+      const activeCallId = callId;
+      const activeEpoch = epoch;
+      return sendSequencedControl((seq) => ({
+        kind: "event",
+        event: {
+          callId: activeCallId,
+          epoch: activeEpoch,
+          seq,
+          ...body,
+        },
+      }));
     });
-  };
 
   const failAndClose = Effect.fnUntraced(function* (
     code: ProjectHubVoiceMediaErrorCode,
@@ -280,15 +292,15 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
   yield* Scope.addFinalizer(scope, Queue.shutdown(inputQueue).pipe(Effect.ignore));
 
-  yield* sendControl({
+  yield* sendSequencedControl((seq) => ({
     kind: "ready",
     callId: lease.callId,
     epoch: lease.epoch,
-    seq: nextServerSeq(),
+    seq,
     capabilities: voiceSession.capabilities,
     roster: lease.roster,
     heartbeatIntervalMs,
-  });
+  }));
 
   // Drain bounded uplink queue strictly 1 frame at a time so flushed frames never survive in batches.
   yield* Effect.forever(
@@ -368,7 +380,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         if (tick.kind === "suspended") {
           return flushInputBuffer().pipe(
             Effect.andThen(cancelActiveOutput()),
-            Effect.andThen(sendEvent({ type: "suspended", reason: tick.reason })),
+            Effect.andThen(() => sendEvent({ type: "suspended", reason: tick.reason })),
           );
         }
         if (tick.kind === "expired") {
@@ -416,12 +428,12 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       case "heartbeat": {
         const alive = yield* lease.recordHeartbeat();
         if (!alive) return;
-        yield* sendControl({
+        yield* sendSequencedControl((seq) => ({
           kind: "heartbeat.ack",
           callId: lease.callId,
           epoch: lease.epoch,
-          seq: nextServerSeq(),
-        });
+          seq,
+        }));
         return;
       }
       case "mute": {
@@ -447,14 +459,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         if (queuedInputFrames + 1 > maxUnsentInputFrames) {
           abortedUtteranceId = frame.utteranceId;
           yield* flushInputBuffer(frame.utteranceId);
-          yield* sendControl({
+          yield* sendSequencedControl((seq) => ({
             kind: "repeat_requested",
             callId: lease.callId,
             epoch: lease.epoch,
-            seq: nextServerSeq(),
+            seq,
             utteranceId: frame.utteranceId,
             reason: "input_overflow",
-          });
+          }));
           return;
         }
         queuedInputFrames += 1;
@@ -544,14 +556,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     ) {
       abortedUtteranceId = frame.streamId;
       yield* flushInputBuffer(frame.streamId);
-      yield* sendControl({
+      yield* sendSequencedControl((seq) => ({
         kind: "repeat_requested",
         callId: lease.callId,
         epoch: lease.epoch,
-        seq: nextServerSeq(),
+        seq,
         utteranceId: frame.streamId,
         reason: "input_overflow",
-      });
+      }));
       return;
     }
 
