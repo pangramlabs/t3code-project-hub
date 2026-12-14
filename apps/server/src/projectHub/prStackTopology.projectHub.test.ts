@@ -132,6 +132,33 @@ describe("prStackTopology", () => {
     expect(cyclic[0]!.prs.map((p) => p.number)).toEqual([11, 10]);
   });
 
+  it("never collapses repo PRs under a fork-trunk PR or ambiguous shared headBranch", () => {
+    const forkMain = buildPrStacks({
+      entries: [
+        makeEntry({ number: 1, headBranch: "main", baseBranch: "main" }),
+        makeEntry({ number: 2, headBranch: "feat/one", baseBranch: "main" }),
+        makeEntry({ number: 3, headBranch: "feat/two", baseBranch: "main" }),
+        makeEntry({ number: 4, headBranch: "feat/three", baseBranch: "main" }),
+      ],
+      viewers: {},
+      scope: "all",
+    });
+    expect(forkMain).toHaveLength(4);
+    expect(forkMain.every((stack) => stack.size === 1 && !stack.isBranching)).toBe(true);
+
+    const ambiguousHead = buildPrStacks({
+      entries: [
+        makeEntry({ number: 10, headBranch: "patch-1", baseBranch: "main" }),
+        makeEntry({ number: 11, headBranch: "patch-1", baseBranch: "main" }),
+        makeEntry({ number: 12, headBranch: "feat/on-patch", baseBranch: "patch-1" }),
+      ],
+      viewers: {},
+      scope: "all",
+    });
+    expect(ambiguousHead).toHaveLength(3);
+    expect(ambiguousHead.every((stack) => stack.size === 1)).toBe(true);
+  });
+
   it("applies Mine stack closure across teammate bases and deduplicates across Hubs", () => {
     const entries = [
       // Teammate base + Ben's tip -> included in Mine via stack closure

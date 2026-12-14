@@ -271,6 +271,29 @@ it("renders capped stacked-card decks, filters Stacks only, recategorizes, and o
   await expect.element(fiveCard).toHaveAttribute("data-layers", "3");
   await expect.element(standaloneCard).toHaveAttribute("data-layers", "0");
 
+  // Healthy front deck cards omit normal-state CI/review telemetry pills ("Passing", "5/5", "Approved").
+  expect(screen.getByText("Passing", { exact: true }).query()).toBeNull();
+  expect(screen.getByText("5/5", { exact: true }).query()).toBeNull();
+  expect(screen.getByText("Approved", { exact: true }).query()).toBeNull();
+
+  // Tab hide -> return preserves loaded stacks with zero skeleton flash and no redundant refetch.
+  const readsBeforeHide = app.readPrStacks.mock.calls.length;
+  const hiddenSpy = vi.spyOn(document, "hidden", "get");
+  try {
+    hiddenSpy.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(screen.getByTestId("pr-stacks-cold-placeholder").query()).toBeNull();
+    await expect.element(fiveCard).toBeVisible();
+
+    hiddenSpy.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(screen.getByTestId("pr-stacks-cold-placeholder").query()).toBeNull();
+    await expect.element(fiveCard).toBeVisible();
+    expect(app.readPrStacks).toHaveBeenCalledTimes(readsBeforeHide);
+  } finally {
+    hiddenSpy.mockRestore();
+  }
+
   // Lazy linkedThreads is NOT queried until the inspector opens.
   expect(app.linkedThreadsSpy).not.toHaveBeenCalled();
 

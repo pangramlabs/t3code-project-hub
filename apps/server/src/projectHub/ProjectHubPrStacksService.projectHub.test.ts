@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  PullRequestUnavailableError,
   SourceControlProviderKind,
   TextGenerationError,
   WS_METHODS,
@@ -91,6 +92,7 @@ const listResult: PullRequestListResult = {
 function makeHarness(options: {
   readonly runStructured?: TextGeneration.TextGeneration["Service"]["runStructured"];
   readonly copiedFrom?: EnvironmentId | null;
+  readonly listPullRequests?: PullRequestService.PullRequestService["Service"]["list"];
 }) {
   return Layer.unwrap(
     Effect.gen(function* () {
@@ -102,7 +104,7 @@ function makeHarness(options: {
         configLayer,
         StateOwnership.layerCopiedFrom(options.copiedFrom ?? null),
         Layer.mock(PullRequestService.PullRequestService)({
-          list: () => Effect.succeed(listResult),
+          list: options.listPullRequests ?? (() => Effect.succeed(listResult)),
         }),
         Layer.mock(ServerSettings.ServerSettingsService)({
           getSettings: Effect.succeed({
@@ -246,5 +248,26 @@ it.effect("falls back cleanly on model errors and skips model work on copied sta
       expect(result.classifierKind).toBe("fallback");
       expect(result.groups).toHaveLength(1);
     }).pipe(Effect.provide(failingLayer));
+  }),
+);
+
+it.effect("returns an empty ready response when the PR CLI is unavailable or unauthenticated", () =>
+  Effect.gen(function* () {
+    const unavailableLayer = makeHarness({
+      listPullRequests: () =>
+        Effect.fail(new PullRequestUnavailableError({ reason: "cli-unauthenticated" })),
+    });
+
+    yield* Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+      yield* config.upsert({ projectId, enabled: true });
+
+      const result = yield* service.list({ scope: "mine" });
+      expect(result.classificationState).toBe("ready");
+      expect(result.stacks).toEqual([]);
+      expect(result.groups).toEqual([]);
+      expect(result.errors).toEqual([]);
+    }).pipe(Effect.provide(unavailableLayer));
   }),
 );

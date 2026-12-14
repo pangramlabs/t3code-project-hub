@@ -25784,7 +25784,6 @@
   "d5ffde4113d45fed": "Actualiza el servidor para ver las preguntas y tareas en curso de todos los Hubs.",
   "1aea5439433e6cf1": "Requiere re-apilar",
   "0f5b427987aa98b9": "Borrador",
-  "b18e3e588eda37c4": "Aprobado",
   "f71c17d77e6dc14b": {
     "t": "Plural",
     "i": 1,
@@ -25821,7 +25820,6 @@
     " con error"
   ],
   "622a159ad0eabdcb": "En curso",
-  "84f3580465d5d90a": "Correcto",
   "eb74df1b52ed96dc": "Cambiar orden del stack",
   "1b00cbf62e769db7": [
     {

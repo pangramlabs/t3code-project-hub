@@ -23,6 +23,8 @@ export interface RawModelStackGroup {
   readonly stackIds: ReadonlyArray<string>;
 }
 
+const COMMON_TRUNK_BRANCHES = new Set(["main", "master", "develop", "trunk"]);
+
 const GENERIC_BRANCH_SEGMENTS = new Set([
   "feat",
   "feature",
@@ -205,13 +207,24 @@ function buildBranchDagStacks(
   viewer: string | null,
 ): ProjectHubPrStack[] {
   const byNumber = new Map<number, DedupedPr>();
-  const byHead = new Map<string, DedupedPr>();
+  const headCounts = new Map<string, number>();
   const sortedEntries = [...entries].sort((a, b) => a.entry.number - b.entry.number);
   for (const item of sortedEntries) {
     byNumber.set(item.entry.number, item);
-    if (!byHead.has(item.entry.headBranch)) {
-      byHead.set(item.entry.headBranch, item);
+    headCounts.set(item.entry.headBranch, (headCounts.get(item.entry.headBranch) ?? 0) + 1);
+  }
+
+  const byHead = new Map<string, DedupedPr>();
+  for (const item of sortedEntries) {
+    const head = item.entry.headBranch;
+    if (
+      head === item.entry.baseBranch ||
+      COMMON_TRUNK_BRANCHES.has(head.trim().toLowerCase()) ||
+      (headCounts.get(head) ?? 0) > 1
+    ) {
+      continue;
     }
+    byHead.set(head, item);
   }
 
   const parentOf = new Map<number, number>();

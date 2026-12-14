@@ -78,7 +78,7 @@ export interface MergedPrStacksSnapshot {
 }
 
 const FOCUS_REFRESH_INTERVAL_MS = 5 * 60_000;
-const CLASSIFICATION_POLL_DELAYS_MS = [1_500, 3_000, 5_000] as const;
+const CLASSIFICATION_POLL_DELAYS_MS = [1_500, 3_000, 5_000, 10_000, 20_000] as const;
 const isDenied = Schema.is(EnvironmentAuthorizationError);
 const idle: ProjectHubPrStacksHostState = { kind: "idle" };
 
@@ -230,6 +230,7 @@ export function mergeHostPrStacks(
 
 export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
   let scope: ProjectHubPrStacksScope = "mine";
+  let visible = true;
   let recategorizing = false;
   let version = 0;
   const listeners = new Set<() => void>();
@@ -249,6 +250,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     let pollAttempt = 0;
     let lastLoadedAt = 0;
     let requestToken = 0;
+    let pendingRefresh = false;
 
     const currentData = () => ("data" in state ? state.data : undefined);
 
@@ -274,6 +276,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       requestToken++;
       cancelPoll();
       pollAttempt = 0;
+      pendingRefresh = false;
       stopRefresh?.();
       stopRefresh = undefined;
       access = undefined;
@@ -284,7 +287,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     function scheduleClassificationPoll() {
       cancelPoll();
       const delay = CLASSIFICATION_POLL_DELAYS_MS[pollAttempt];
-      if (delay === undefined || !access?.online) return;
+      if (delay === undefined || !access?.online || !visible) return;
       pollAttempt++;
       pollTimer = setTimeout(() => {
         pollTimer = undefined;
@@ -298,6 +301,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     }) {
       if (!access?.online) return;
       cancelPoll();
+      pendingRefresh = false;
       if (!options?.keepPollAttempt) pollAttempt = 0;
       const token = ++requestToken;
       const requestedScope = scope;
@@ -353,15 +357,33 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       update({ kind: "ready", data: result.value });
     }
 
-    function onFocus() {
+    function resume() {
       if (!access?.online || state.kind === "loading") return;
+      if (state.kind === "idle") {
+        void load({ preserveData: false });
+        return;
+      }
       if (
+        pendingRefresh ||
         state.kind === "stale" ||
         state.kind === "failed" ||
         performance.now() - lastLoadedAt >= FOCUS_REFRESH_INTERVAL_MS
       ) {
         void load({ preserveData: true });
+        return;
       }
+      if (
+        state.kind === "ready" &&
+        state.data.classificationState === "refreshing" &&
+        pollTimer === undefined
+      ) {
+        scheduleClassificationPoll();
+      }
+    }
+
+    function onFocus() {
+      if (!visible) return;
+      resume();
     }
 
     const stopAccess = bindings.watchAccess(id, (next) => {
@@ -391,10 +413,19 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
         return;
       }
       stopRefresh ??= bindings.watchRefresh?.(id, () => {
+        if (!visible) {
+          pendingRefresh = true;
+          return;
+        }
         void load({ preserveData: true });
       });
       if (reconnected || epochChanged || state.kind === "idle") {
-        void load({ preserveData: !epochChanged });
+        if (visible) {
+          void load({ preserveData: !epochChanged });
+        } else {
+          pendingRefresh = true;
+          if (epochChanged) changed();
+        }
       } else {
         changed();
       }
@@ -404,14 +435,26 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       setProjects(next: ProjectId[]) {
         if (JSON.stringify(next) === JSON.stringify(projects)) return;
         projects = [...next];
-        if (access?.online) void load({ preserveData: true });
+        if (access?.online) {
+          if (visible) void load({ preserveData: true });
+          else pendingRefresh = true;
+        }
       },
       reloadForScope() {
-        if (access?.online) void load({ preserveData: false });
-        else update(idle);
+        if (access?.online) {
+          if (visible) void load({ preserveData: false });
+          else {
+            pendingRefresh = true;
+            update(idle);
+          }
+        } else {
+          update(idle);
+        }
       },
       refresh: () => void load({ preserveData: true }),
       recategorize: runRecategorize,
+      pause: cancelPoll,
+      resume,
       focus: onFocus,
       state: () => state,
       canOperate: () => access?.operate === true,
@@ -465,6 +508,15 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     changed();
   }
 
+  function setVisible(nextVisible: boolean) {
+    if (nextVisible === visible) return;
+    visible = nextVisible;
+    for (const host of hosts.values()) {
+      if (visible) host.resume();
+      else host.pause();
+    }
+  }
+
   return {
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -474,6 +526,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     getScope: () => scope,
     isRecategorizing: () => recategorizing,
     show,
+    setVisible,
     setScope,
     focus: () => {
       for (const host of hosts.values()) host.focus();

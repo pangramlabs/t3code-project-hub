@@ -52,19 +52,19 @@ export function PrStacksSection({ entries }: { entries: SidebarHubEntry[] }) {
   }
   const capableHostIds = Array.from(capableHostMap.keys());
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scope PR stack reads to mounted capable hosts while the page is visible.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scope PR stack reads to mounted capable hosts.
   useEffect(() => {
-    const refs = capableEntries.map((entry) => entry.projectRef);
-    const sync = () => prStacks.show(document.hidden ? [] : refs);
-    sync();
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
+    prStacks.setVisible(!document.hidden);
+    prStacks.show(capableEntries.map((entry) => entry.projectRef));
   }, [prStacks, capableEntries]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh on focus and release host mounts only on unmount.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Pause polling while hidden, refresh on focus, and release host mounts on unmount.
   useEffect(() => {
+    const onVisibilityChange = () => prStacks.setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", prStacks.focus);
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", prStacks.focus);
       prStacks.show([]);
     };

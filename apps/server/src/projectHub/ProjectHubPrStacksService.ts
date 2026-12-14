@@ -219,8 +219,17 @@ const make = Effect.gen(function* () {
     const result = yield* pullRequestsOpt.value
       .list({ state: "open", projectIds, limit: PR_LIST_LIMIT })
       .pipe(
+        Effect.catchTags({
+          PullRequestUnavailableError: () => Effect.succeed(null),
+        }),
         Effect.mapError((cause) => new ProjectHubStorageError({ operation: "listOpenPrs", cause })),
       );
+    if (result === null) {
+      return {
+        stacks: [] as ReadonlyArray<ProjectHubPrStack>,
+        errors: [] as ReadonlyArray<string>,
+      };
+    }
     const stacks = buildPrStacks({
       entries: result.entries,
       viewers: result.viewers,

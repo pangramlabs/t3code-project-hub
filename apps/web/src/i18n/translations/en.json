@@ -25477,7 +25477,6 @@
   "d5ffde4113d45fed": "Update the server to see questions and active work across Hubs.",
   "1aea5439433e6cf1": "Needs restack",
   "0f5b427987aa98b9": "Draft",
-  "b18e3e588eda37c4": "Approved",
   "f71c17d77e6dc14b": {
     "t": "Plural",
     "i": 1,
@@ -25514,7 +25513,6 @@
     " failing"
   ],
   "622a159ad0eabdcb": "Running",
-  "84f3580465d5d90a": "Passing",
   "eb74df1b52ed96dc": "Toggle stack display order",
   "1b00cbf62e769db7": [
     {

@@ -1,6 +1,6 @@
 import type { ProjectHubPrStack } from "@t3tools/contracts";
 import { Plural, T, Var, useGT, useMessages } from "gt-react";
-import { CheckIcon, CircleDotIcon, LayersIcon, XIcon } from "lucide-react";
+import { CircleDotIcon, LayersIcon, XIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import { formatRelativeTime } from "~/timestampFormat";
@@ -27,9 +27,7 @@ export function PrStackDeckCard({ stack, selected, onSelect }: PrStackDeckCardPr
       ? ({ variant: "warning", label: gt`Changes requested` } as const)
       : stack.reviewState === "draft"
         ? ({ variant: "secondary", label: gt`Draft` } as const)
-        : stack.reviewState === "approved"
-          ? ({ variant: "success", label: gt`Approved` } as const)
-          : null;
+        : null;
 
   return (
     <button
@@ -104,17 +102,6 @@ export function PrStackDeckCard({ stack, selected, onSelect }: PrStackDeckCardPr
               <Badge variant="warning" size="sm">
                 <CircleDotIcon aria-hidden />
                 <T>Running</T>
-              </Badge>
-            ) : stack.ciStatus === "passing" ? (
-              <Badge variant="success" size="sm">
-                <CheckIcon aria-hidden />
-                {stack.size > 1 ? (
-                  <span>
-                    {stack.ciPassingCount}/{stack.size}
-                  </span>
-                ) : (
-                  <T>Passing</T>
-                )}
               </Badge>
             ) : null}
             {actionable ? (

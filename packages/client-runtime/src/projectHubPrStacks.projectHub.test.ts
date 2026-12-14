@@ -199,4 +199,58 @@ describe("projectHubPrStacks client runtime", () => {
     expect(store.hostState(devbox).kind).toBe("idle");
     store.dispose();
   });
+
+  it("pauses polling and refresh while hidden and preserves loaded state across visibility toggles", async () => {
+    vi.useFakeTimers();
+    try {
+      let triggerRefresh: (() => void) | undefined;
+      const read = vi
+        .fn<ProjectHubPrStacksBindings["read"]>()
+        .mockResolvedValueOnce(
+          AsyncResult.success(makeResponse({ classificationState: "refreshing" })),
+        )
+        .mockResolvedValueOnce(AsyncResult.success(makeResponse({ classificationState: "ready" })));
+
+      const store = createProjectHubPrStacks({
+        watchAccess(_id, update) {
+          update({ kind: "granted", epoch: "e1", online: true, operate: true });
+          return () => {};
+        },
+        watchRefresh(_id, invalidate) {
+          triggerRefresh = invalidate;
+          return () => {};
+        },
+        read,
+        recategorize: vi.fn(),
+      });
+
+      store.show([{ environmentId: devbox, projectId: projectA }]);
+      await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // Hide tab: loaded state stays intact and scheduled classification polling is paused.
+      store.setVisible(false);
+      expect(store.hostState(devbox).kind).toBe("ready");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // A refresh notification arriving while hidden defers until visible.
+      triggerRefresh?.();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(store.hostState(devbox).kind).toBe("ready");
+
+      // Returning to visible resumes cleanly while preserving data.
+      store.setVisible(true);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      const resumed = store.hostState(devbox);
+      expect(resumed.kind).toBe("ready");
+      if (resumed.kind === "ready") {
+        expect(resumed.data.classificationState).toBe("ready");
+      }
+
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
