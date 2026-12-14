@@ -3110,3 +3110,469 @@ export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequest
     message: Schema.String,
   },
 ) {}
+
+export const PROJECT_HUB_VOICE_MEDIA_PATH = "/ws/project-hub/voice" as const;
+export const PROJECT_HUB_VOICE_MAX_ROSTER_HUBS = 5;
+export const PROJECT_HUB_VOICE_GRANT_TTL_MS = 30_000;
+export const PROJECT_HUB_VOICE_MAX_CONTROL_BYTES = 8 * 1024;
+export const PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES = 2_560;
+export const PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES = 32 * 1024;
+export const PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES = 32_000;
+export const PROJECT_HUB_VOICE_HEARTBEAT_INTERVAL_MS = 10_000;
+export const PROJECT_HUB_VOICE_HEARTBEAT_MAX_MISSES = 3;
+export const PROJECT_HUB_VOICE_SUSPENDED_EXPIRY_MS = 60_000;
+const PROJECT_HUB_VOICE_BINARY_VERSION = 1;
+const PROJECT_HUB_VOICE_BINARY_HEADER_BYTES = 16;
+
+const VoiceBoundedId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(160),
+  Schema.makeFilter((id) => !/[\u0000\uD800-\uDFFF]/u.test(id)),
+);
+
+export const ProjectHubVoiceHubRef = Schema.Struct({
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  coordinatorThreadId: ThreadId,
+});
+export type ProjectHubVoiceHubRef = typeof ProjectHubVoiceHubRef.Type;
+
+export const ProjectHubVoiceCapabilities = Schema.Struct({
+  nativeTurnDetection: Schema.Boolean,
+  nativeBargeIn: Schema.Boolean,
+  voices: Schema.Literals(["per-speaker", "single"]),
+});
+export type ProjectHubVoiceCapabilities = typeof ProjectHubVoiceCapabilities.Type;
+
+export const ProjectHubVoiceSuspendReason = Schema.Literals(["route", "network", "interruption"]);
+export type ProjectHubVoiceSuspendReason = typeof ProjectHubVoiceSuspendReason.Type;
+
+export const ProjectHubVoiceCaptureState = Schema.Literals(["muted", "listening", "speaking"]);
+export type ProjectHubVoiceCaptureState = typeof ProjectHubVoiceCaptureState.Type;
+
+export const ProjectHubVoiceTurnEndReason = Schema.Literals(["done", "interrupted", "failed"]);
+export type ProjectHubVoiceTurnEndReason = typeof ProjectHubVoiceTurnEndReason.Type;
+
+const ProjectHubVoiceEventEnvelopeFields = {
+  callId: VoiceBoundedId,
+  epoch: PositiveInt,
+  seq: PositiveInt,
+};
+
+export const ProjectHubVoiceCallEventBody = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("capture"),
+    state: ProjectHubVoiceCaptureState,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("heard"),
+    utteranceId: VoiceBoundedId,
+    text: Schema.String,
+    final: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn.started"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    speaker: ProjectHubVoiceHubRef,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn.text"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn.ended"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    reason: ProjectHubVoiceTurnEndReason,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("suspended"),
+    reason: ProjectHubVoiceSuspendReason,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("resumed"),
+  }),
+]);
+export type ProjectHubVoiceCallEventBody = typeof ProjectHubVoiceCallEventBody.Type;
+
+export const ProjectHubVoiceCallEvent = Schema.Union([
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("capture"),
+    state: ProjectHubVoiceCaptureState,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("heard"),
+    utteranceId: VoiceBoundedId,
+    text: Schema.String,
+    final: Schema.Boolean,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("turn.started"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    speaker: ProjectHubVoiceHubRef,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("turn.text"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("turn.ended"),
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+    reason: ProjectHubVoiceTurnEndReason,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("suspended"),
+    reason: ProjectHubVoiceSuspendReason,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("resumed"),
+  }),
+]);
+export type ProjectHubVoiceCallEvent = typeof ProjectHubVoiceCallEvent.Type;
+
+const ProjectHubVoiceRoster = Schema.Array(ProjectHubVoiceHubRef).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(PROJECT_HUB_VOICE_MAX_ROSTER_HUBS),
+  Schema.makeFilter(
+    (roster) =>
+      new Set(roster.map((ref) => ref.projectId)).size === roster.length &&
+      new Set(roster.map((ref) => ref.environmentId)).size === 1,
+    { expected: "1 to 5 distinct Hubs on the same environment" },
+  ),
+);
+
+export const ProjectHubVoiceOpenInput = Schema.Unknown.check(
+  homeBytes(PROJECT_HUB_VOICE_MAX_CONTROL_BYTES),
+).pipe(
+  Schema.decodeTo(
+    Schema.Struct({
+      callId: Schema.optionalKey(VoiceBoundedId),
+      deviceId: VoiceBoundedId,
+      roster: ProjectHubVoiceRoster,
+    }),
+  ),
+);
+export type ProjectHubVoiceOpenInput = typeof ProjectHubVoiceOpenInput.Type;
+
+export const ProjectHubVoiceOpenOutput = Schema.Struct({
+  callId: VoiceBoundedId,
+  epoch: PositiveInt,
+  grantToken: TrimmedNonEmptyString,
+  expiresAt: IsoDateTime,
+  roster: ProjectHubVoiceRoster,
+  capabilities: ProjectHubVoiceCapabilities,
+});
+export type ProjectHubVoiceOpenOutput = typeof ProjectHubVoiceOpenOutput.Type;
+
+export const ProjectHubVoiceConfirmAction = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("send"),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("outbox_answer"),
+    messageId: VoiceBoundedId,
+    optionId: VoiceBoundedId,
+    expectedRevision: NonNegativeInt,
+    customText: Schema.optionalKey(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS)),
+    ),
+  }),
+]);
+export type ProjectHubVoiceConfirmAction = typeof ProjectHubVoiceConfirmAction.Type;
+
+export const ProjectHubVoiceConfirmInput = Schema.Unknown.check(
+  homeBytes(PROJECT_HUB_VOICE_MAX_CONTROL_BYTES),
+).pipe(
+  Schema.decodeTo(
+    Schema.Struct({
+      callId: VoiceBoundedId,
+      epoch: PositiveInt,
+      proposalId: VoiceBoundedId,
+      utteranceId: VoiceBoundedId,
+      target: ProjectHubVoiceHubRef,
+      action: ProjectHubVoiceConfirmAction,
+    }),
+  ),
+);
+export type ProjectHubVoiceConfirmInput = typeof ProjectHubVoiceConfirmInput.Type;
+
+export const ProjectHubVoiceConfirmOutput = Schema.Struct({
+  callId: VoiceBoundedId,
+  epoch: PositiveInt,
+  proposalId: VoiceBoundedId,
+  target: ProjectHubVoiceHubRef,
+  status: Schema.Literals(["queued", "started"]),
+  deliveryId: Schema.NullOr(TrimmedNonEmptyString),
+  runId: Schema.NullOr(RunId),
+});
+export type ProjectHubVoiceConfirmOutput = typeof ProjectHubVoiceConfirmOutput.Type;
+
+export const ProjectHubVoiceMediaErrorCode = Schema.Literals([
+  "unauthorized",
+  "invalid_grant",
+  "control_frame_too_large",
+  "invalid_control_frame",
+  "unexpected_auth",
+  "epoch_mismatch",
+  "seq_replay",
+  "audio_frame_too_large",
+  "invalid_audio_frame",
+  "handshake_timeout",
+  "suspended_expired",
+  "epoch_superseded",
+  "access_revoked",
+  "engine_error",
+]);
+export type ProjectHubVoiceMediaErrorCode = typeof ProjectHubVoiceMediaErrorCode.Type;
+
+export const ProjectHubVoiceClientControlFrame = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("auth"),
+    grantToken: TrimmedNonEmptyString,
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    deviceId: VoiceBoundedId,
+    seq: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("heartbeat"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("mute"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    muted: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cancel"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    generation: PositiveInt,
+    playedMs: NonNegativeInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("utterance.end"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    utteranceId: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("playout.drained"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    turnId: VoiceBoundedId,
+    generation: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("suspend"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    reason: ProjectHubVoiceSuspendReason,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("resume"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("end"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+  }),
+]);
+export type ProjectHubVoiceClientControlFrame = typeof ProjectHubVoiceClientControlFrame.Type;
+
+export const ProjectHubVoiceServerControlFrame = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("ready"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    capabilities: ProjectHubVoiceCapabilities,
+    roster: ProjectHubVoiceRoster,
+    heartbeatIntervalMs: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("heartbeat.ack"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("event"),
+    event: ProjectHubVoiceCallEvent,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("repeat_requested"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    utteranceId: PositiveInt,
+    reason: Schema.Literals(["input_overflow", "decode_error"]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("error"),
+    callId: Schema.optionalKey(VoiceBoundedId),
+    epoch: Schema.optionalKey(PositiveInt),
+    code: ProjectHubVoiceMediaErrorCode,
+    message: Schema.String,
+    fatal: Schema.Boolean,
+  }),
+]);
+export type ProjectHubVoiceServerControlFrame = typeof ProjectHubVoiceServerControlFrame.Type;
+
+export type ProjectHubVoiceBinaryDirection = "uplink_pcm16" | "downlink_mp3";
+
+export interface ProjectHubVoiceBinaryFrame {
+  readonly direction: ProjectHubVoiceBinaryDirection;
+  readonly epoch: number;
+  /** Utterance ID for uplink PCM16 frames, or playback generation for downlink MP3 chunks. */
+  readonly streamId: number;
+  readonly seq: number;
+  readonly payload: Uint8Array;
+}
+
+export type ProjectHubVoiceBinaryDecodeFailureReason =
+  | "truncated_header"
+  | "unsupported_version"
+  | "invalid_direction"
+  | "direction_mismatch"
+  | "unsupported_flags"
+  | "invalid_header_values"
+  | "empty_payload"
+  | "odd_pcm16_length"
+  | "payload_too_large";
+
+export type ProjectHubVoiceBinaryDecodeResult =
+  | { readonly ok: true; readonly frame: ProjectHubVoiceBinaryFrame }
+  | { readonly ok: false; readonly reason: ProjectHubVoiceBinaryDecodeFailureReason };
+
+const BINARY_DIRECTION_UPLINK_PCM16 = 1;
+const BINARY_DIRECTION_DOWNLINK_MP3 = 2;
+const MAX_UINT32 = 0xffff_ffff;
+
+function isPositiveUint32(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= MAX_UINT32;
+}
+
+export function encodeProjectHubVoiceBinaryFrame(frame: ProjectHubVoiceBinaryFrame): Uint8Array {
+  if (
+    !isPositiveUint32(frame.epoch) ||
+    !isPositiveUint32(frame.streamId) ||
+    !isPositiveUint32(frame.seq)
+  ) {
+    throw new RangeError("Voice binary frame header integers must be positive uint32 values.");
+  }
+  const maxBytes =
+    frame.direction === "uplink_pcm16"
+      ? PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES
+      : PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES;
+  if (frame.payload.byteLength === 0 || frame.payload.byteLength > maxBytes) {
+    throw new RangeError(
+      `Voice binary frame payload (${frame.payload.byteLength} B) exceeds allowed range 1..${maxBytes} B.`,
+    );
+  }
+  if (frame.direction === "uplink_pcm16" && frame.payload.byteLength % 2 !== 0) {
+    throw new RangeError("Uplink PCM16 audio payload must have an even byte length.");
+  }
+  const out = new Uint8Array(PROJECT_HUB_VOICE_BINARY_HEADER_BYTES + frame.payload.byteLength);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  view.setUint8(0, PROJECT_HUB_VOICE_BINARY_VERSION);
+  view.setUint8(
+    1,
+    frame.direction === "uplink_pcm16"
+      ? BINARY_DIRECTION_UPLINK_PCM16
+      : BINARY_DIRECTION_DOWNLINK_MP3,
+  );
+  view.setUint16(2, 0, false);
+  view.setUint32(4, frame.epoch, false);
+  view.setUint32(8, frame.streamId, false);
+  view.setUint32(12, frame.seq, false);
+  out.set(frame.payload, PROJECT_HUB_VOICE_BINARY_HEADER_BYTES);
+  return out;
+}
+
+export function decodeProjectHubVoiceBinaryFrame(
+  bytes: Uint8Array,
+  expectedDirection?: ProjectHubVoiceBinaryDirection,
+): ProjectHubVoiceBinaryDecodeResult {
+  if (bytes.byteLength < PROJECT_HUB_VOICE_BINARY_HEADER_BYTES) {
+    return { ok: false, reason: "truncated_header" };
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint8(0);
+  if (version !== PROJECT_HUB_VOICE_BINARY_VERSION) {
+    return { ok: false, reason: "unsupported_version" };
+  }
+  const directionByte = view.getUint8(1);
+  const direction: ProjectHubVoiceBinaryDirection | null =
+    directionByte === BINARY_DIRECTION_UPLINK_PCM16
+      ? "uplink_pcm16"
+      : directionByte === BINARY_DIRECTION_DOWNLINK_MP3
+        ? "downlink_mp3"
+        : null;
+  if (direction === null) {
+    return { ok: false, reason: "invalid_direction" };
+  }
+  if (expectedDirection !== undefined && direction !== expectedDirection) {
+    return { ok: false, reason: "direction_mismatch" };
+  }
+  const flags = view.getUint16(2, false);
+  if (flags !== 0) {
+    return { ok: false, reason: "unsupported_flags" };
+  }
+  const epoch = view.getUint32(4, false);
+  const streamId = view.getUint32(8, false);
+  const seq = view.getUint32(12, false);
+  if (epoch < 1 || streamId < 1 || seq < 1) {
+    return { ok: false, reason: "invalid_header_values" };
+  }
+  const payload = bytes.subarray(PROJECT_HUB_VOICE_BINARY_HEADER_BYTES);
+  if (payload.byteLength === 0) {
+    return { ok: false, reason: "empty_payload" };
+  }
+  const maxBytes =
+    direction === "uplink_pcm16"
+      ? PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES
+      : PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES;
+  if (payload.byteLength > maxBytes) {
+    return { ok: false, reason: "payload_too_large" };
+  }
+  if (direction === "uplink_pcm16" && payload.byteLength % 2 !== 0) {
+    return { ok: false, reason: "odd_pcm16_length" };
+  }
+  return {
+    ok: true,
+    frame: {
+      direction,
+      epoch,
+      streamId,
+      seq,
+      payload,
+    },
+  };
+}

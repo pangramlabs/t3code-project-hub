@@ -20,6 +20,7 @@ import {
   PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
   ProjectHubOutboxAnswerInput,
+  ProjectHubVoiceConfirmInput,
 } from "./projectHub.ts";
 import { WS_METHODS } from "./rpc.ts";
 
@@ -181,6 +182,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubSlackCreateLinkCode]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackUpdateUsers]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackUpdateHub]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubVoiceOpen]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubVoiceConfirm]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
@@ -188,6 +191,7 @@ const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThread
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
 const decodeProjectHubOutboxAnswer = Schema.decodeUnknownSync(ProjectHubOutboxAnswerInput);
+const decodeProjectHubVoiceConfirm = Schema.decodeUnknownSync(ProjectHubVoiceConfirmInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -228,6 +232,29 @@ export function clientRpcRequiredScopes(
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
+  // Voice calls read Hub state and drive Coordinator actions, so both operate and read scopes are required.
+  if (method === WS_METHODS.projectHubVoiceOpen) {
+    return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
+  }
+  if (method === WS_METHODS.projectHubVoiceConfirm) {
+    if (input !== undefined) {
+      const payload = decodeProjectHubVoiceConfirm(input);
+      if (
+        payload.action.kind === "outbox_answer" &&
+        (isProjectHubMaintainerReviewOutboxMessageId(payload.action.messageId) ||
+          payload.action.optionId === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
+          payload.action.optionId === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID)
+      ) {
+        return [
+          AuthOrchestrationOperateScope,
+          AuthOrchestrationReadScope,
+          AuthEnvironmentMaintainScope,
+          AuthAccessWriteScope,
+        ];
+      }
+    }
+    return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
   }
   // Slack credentials and operator enrollment authorize external users to drive Project Hub Coordinators.
   if (

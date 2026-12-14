@@ -83,6 +83,7 @@ import {
   type ProjectHubPrStacksAccess,
   supportsProjectHubPrStacks,
 } from "../projectHubPrStacks.ts";
+import { supportsProjectHubVoice } from "../projectHubCall.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
 import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
@@ -3176,6 +3177,36 @@ export function createServerEnvironmentAtoms<R, E>(
     projectHubSlackUpdateHub: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:slack-update-hub",
       tag: WS_METHODS.projectHubSlackUpdateHub,
+    }),
+    projectHubVoiceOpen: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:voice-open",
+      tag: WS_METHODS.projectHubVoiceOpen,
+      execute: (input, registry, environmentId) =>
+        supportsProjectHubVoice(
+          registry.get(configValueAtom(environmentId))?.environment.capabilities,
+        )
+          ? requestGuarded(WS_METHODS.projectHubVoiceOpen, input)
+          : Effect.fail(
+              new EnvironmentRpcUnavailableError({
+                environmentId,
+                message: WS_METHODS.projectHubVoiceOpen,
+              }),
+            ),
+    }),
+    projectHubVoiceConfirm: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:voice-confirm",
+      tag: WS_METHODS.projectHubVoiceConfirm,
+      execute: (input, registry, environmentId) =>
+        supportsProjectHubVoice(
+          registry.get(configValueAtom(environmentId))?.environment.capabilities,
+        )
+          ? requestGuarded(WS_METHODS.projectHubVoiceConfirm, input)
+          : Effect.fail(
+              new EnvironmentRpcUnavailableError({
+                environmentId,
+                message: WS_METHODS.projectHubVoiceConfirm,
+              }),
+            ),
     }),
   };
 }

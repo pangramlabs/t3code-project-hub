@@ -361,6 +361,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubSlackCreateLinkCode]: "projectHub",
   [WS_METHODS.projectHubSlackUpdateUsers]: "projectHub",
   [WS_METHODS.projectHubSlackUpdateHub]: "projectHub",
+  [WS_METHODS.projectHubVoiceOpen]: "projectHub",
+  [WS_METHODS.projectHubVoiceConfirm]: "projectHub",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

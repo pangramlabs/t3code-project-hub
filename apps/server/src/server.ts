@@ -12,6 +12,7 @@ import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchRea
 import * as CoordinatorAwarenessPublisher from "./projectHub/CoordinatorAwarenessPublisher.ts";
 import * as ProjectHubLayer from "./projectHub/ProjectHubLayer.ts";
 import * as ThreadNotificationSummaryService from "./projectHub/ThreadNotificationSummaryService.ts";
+import { projectHubVoiceMediaRouteLayer } from "./projectHub/voice/mediaRoute.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -1007,7 +1008,7 @@ const layerMakeRoutes = Layer.mergeAll(
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
-    speechStreamRouteLayer,
+    Layer.merge(speechStreamRouteLayer, projectHubVoiceMediaRouteLayer),
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
   ),
   McpGatewayHttp.layer.pipe(

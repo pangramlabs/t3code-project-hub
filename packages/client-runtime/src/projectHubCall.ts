@@ -1,0 +1,520 @@
+import {
+  PROJECT_HUB_VOICE_MEDIA_PATH,
+  decodeProjectHubVoiceBinaryFrame,
+  encodeProjectHubVoiceBinaryFrame,
+  type ExecutionEnvironmentCapabilities,
+  type ProjectHubVoiceCallEvent,
+  type ProjectHubVoiceCapabilities,
+  type ProjectHubVoiceHubRef,
+  type ProjectHubVoiceSuspendReason,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+
+import * as RemoteEnvironmentAuthorization from "./authorization/service.ts";
+import type { PreparedConnection } from "./connection/model.ts";
+import * as ManagedRelay from "./relay/managedRelay.ts";
+import { executeAuthenticatedEnvironmentHttpRequest } from "./state/environmentHttpAuth.ts";
+
+export { decodeProjectHubVoiceBinaryFrame, encodeProjectHubVoiceBinaryFrame };
+
+export function supportsProjectHubVoice(caps?: ExecutionEnvironmentCapabilities): boolean {
+  return caps?.projectHub === true && caps.projectHubVoiceV1 === true;
+}
+
+export type ProjectHubCallEndReason =
+  | "user_ended"
+  | "access_revoked"
+  | "epoch_superseded"
+  | "suspended_expired"
+  | "protocol_error"
+  | "disconnected";
+
+export type ProjectHubCallLifecycleState =
+  | { readonly kind: "idle" }
+  | {
+      readonly kind: "connecting";
+      readonly callId: string;
+      readonly epoch: number;
+      readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+    }
+  | {
+      readonly kind: "live";
+      readonly callId: string;
+      readonly epoch: number;
+      readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+      readonly capabilities: ProjectHubVoiceCapabilities;
+    }
+  | {
+      readonly kind: "suspended";
+      readonly callId: string;
+      readonly epoch: number;
+      readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+      readonly capabilities: ProjectHubVoiceCapabilities;
+      readonly reason: ProjectHubVoiceSuspendReason;
+    }
+  | {
+      readonly kind: "ended";
+      readonly callId: string | null;
+      readonly epoch: number | null;
+      readonly reason: ProjectHubCallEndReason;
+    };
+
+export type ProjectHubCallCaptureState =
+  | { readonly kind: "muted" }
+  | { readonly kind: "listening" }
+  | { readonly kind: "utterance"; readonly utteranceId: number };
+
+export type ProjectHubCallPlaybackState =
+  | { readonly kind: "quiet" }
+  | {
+      readonly kind: "playing";
+      readonly turnId: string;
+      readonly generation: number;
+      readonly speaker: ProjectHubVoiceHubRef;
+    };
+
+export interface ProjectHubCallState {
+  readonly lifecycle: ProjectHubCallLifecycleState;
+  readonly capture: ProjectHubCallCaptureState;
+  readonly playback: ProjectHubCallPlaybackState;
+  readonly cancelledGeneration: number;
+  readonly lastServerSeq: number;
+}
+
+export const INITIAL_PROJECT_HUB_CALL_STATE: ProjectHubCallState = {
+  lifecycle: { kind: "idle" },
+  capture: { kind: "muted" },
+  playback: { kind: "quiet" },
+  cancelledGeneration: 0,
+  lastServerSeq: 0,
+};
+
+export type ProjectHubCallEffect =
+  | { readonly type: "flush_input_buffer" }
+  | { readonly type: "flush_output_buffer" }
+  | { readonly type: "send_cancel"; readonly generation: number; readonly playedMs: number }
+  | { readonly type: "close_media" };
+
+export type ProjectHubCallAction =
+  | {
+      readonly type: "connect";
+      readonly callId: string;
+      readonly epoch: number;
+      readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+      readonly startMuted?: boolean;
+    }
+  | {
+      readonly type: "ready";
+      readonly callId: string;
+      readonly epoch: number;
+      readonly capabilities: ProjectHubVoiceCapabilities;
+      readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+      readonly seq: number;
+    }
+  | { readonly type: "server_event"; readonly event: ProjectHubVoiceCallEvent }
+  | { readonly type: "capture.mute"; readonly muted: boolean }
+  | { readonly type: "capture.utterance_started"; readonly utteranceId: number }
+  | { readonly type: "capture.utterance_ended"; readonly utteranceId: number }
+  | { readonly type: "playback.cancel"; readonly generation: number; readonly playedMs: number }
+  | { readonly type: "suspend"; readonly reason: ProjectHubVoiceSuspendReason }
+  | { readonly type: "resume" }
+  | { readonly type: "end"; readonly reason: ProjectHubCallEndReason }
+  | { readonly type: "reset" };
+
+export interface ProjectHubCallTransition {
+  readonly state: ProjectHubCallState;
+  readonly effects: ReadonlyArray<ProjectHubCallEffect>;
+}
+
+const NO_EFFECTS: ReadonlyArray<ProjectHubCallEffect> = [];
+const FLUSH_BOTH_EFFECTS: ReadonlyArray<ProjectHubCallEffect> = [
+  { type: "flush_input_buffer" },
+  { type: "flush_output_buffer" },
+];
+const END_EFFECTS: ReadonlyArray<ProjectHubCallEffect> = [
+  { type: "flush_input_buffer" },
+  { type: "flush_output_buffer" },
+  { type: "close_media" },
+];
+
+export function canProjectHubCallTransmitAudio(state: ProjectHubCallState): boolean {
+  return state.lifecycle.kind === "live" && state.capture.kind !== "muted";
+}
+
+export function shouldAcceptProjectHubCallDownlinkChunk(
+  state: ProjectHubCallState,
+  epoch: number,
+  generation: number,
+): boolean {
+  return (
+    state.lifecycle.kind === "live" &&
+    state.lifecycle.epoch === epoch &&
+    generation > state.cancelledGeneration
+  );
+}
+
+function suspendState(
+  state: ProjectHubCallState,
+  reason: ProjectHubVoiceSuspendReason,
+  lastServerSeq: number,
+): ProjectHubCallTransition {
+  if (state.lifecycle.kind !== "live") {
+    return { state, effects: NO_EFFECTS };
+  }
+  const cancelledGeneration =
+    state.playback.kind === "playing"
+      ? Math.max(state.cancelledGeneration, state.playback.generation)
+      : state.cancelledGeneration;
+  return {
+    state: {
+      lifecycle: {
+        kind: "suspended",
+        callId: state.lifecycle.callId,
+        epoch: state.lifecycle.epoch,
+        roster: state.lifecycle.roster,
+        capabilities: state.lifecycle.capabilities,
+        reason,
+      },
+      capture: state.capture.kind === "muted" ? { kind: "muted" } : { kind: "listening" },
+      playback: { kind: "quiet" },
+      cancelledGeneration,
+      lastServerSeq,
+    },
+    effects: FLUSH_BOTH_EFFECTS,
+  };
+}
+
+export function transitionProjectHubCallState(
+  state: ProjectHubCallState,
+  action: ProjectHubCallAction,
+): ProjectHubCallTransition {
+  switch (action.type) {
+    case "reset": {
+      if (state.lifecycle.kind === "idle") {
+        return { state, effects: NO_EFFECTS };
+      }
+      return {
+        state: INITIAL_PROJECT_HUB_CALL_STATE,
+        effects: state.lifecycle.kind === "ended" ? NO_EFFECTS : END_EFFECTS,
+      };
+    }
+
+    case "connect": {
+      const hasPriorActiveMedia =
+        state.lifecycle.kind === "connecting" ||
+        state.lifecycle.kind === "live" ||
+        state.lifecycle.kind === "suspended";
+      return {
+        state: {
+          lifecycle: {
+            kind: "connecting",
+            callId: action.callId,
+            epoch: action.epoch,
+            roster: [...action.roster],
+          },
+          capture: action.startMuted ? { kind: "muted" } : { kind: "listening" },
+          playback: { kind: "quiet" },
+          cancelledGeneration: 0,
+          lastServerSeq: 0,
+        },
+        effects: hasPriorActiveMedia ? FLUSH_BOTH_EFFECTS : NO_EFFECTS,
+      };
+    }
+
+    case "ready": {
+      if (
+        state.lifecycle.kind !== "connecting" ||
+        state.lifecycle.callId !== action.callId ||
+        state.lifecycle.epoch !== action.epoch
+      ) {
+        return { state, effects: NO_EFFECTS };
+      }
+      return {
+        state: {
+          ...state,
+          lifecycle: {
+            kind: "live",
+            callId: action.callId,
+            epoch: action.epoch,
+            roster: [...action.roster],
+            capabilities: action.capabilities,
+          },
+          lastServerSeq: Math.max(state.lastServerSeq, action.seq),
+        },
+        effects: NO_EFFECTS,
+      };
+    }
+
+    case "capture.mute": {
+      if (
+        state.lifecycle.kind !== "connecting" &&
+        state.lifecycle.kind !== "live" &&
+        state.lifecycle.kind !== "suspended"
+      ) {
+        return { state, effects: NO_EFFECTS };
+      }
+      if (action.muted) {
+        return {
+          state: {
+            ...state,
+            capture: { kind: "muted" },
+          },
+          effects: [{ type: "flush_input_buffer" }],
+        };
+      }
+      if (state.capture.kind !== "muted") {
+        return { state, effects: NO_EFFECTS };
+      }
+      return {
+        state: {
+          ...state,
+          capture: { kind: "listening" },
+        },
+        effects: NO_EFFECTS,
+      };
+    }
+
+    case "capture.utterance_started": {
+      if (state.lifecycle.kind !== "live" || state.capture.kind === "muted") {
+        return { state, effects: NO_EFFECTS };
+      }
+      return {
+        state: {
+          ...state,
+          capture: { kind: "utterance", utteranceId: action.utteranceId },
+        },
+        effects: NO_EFFECTS,
+      };
+    }
+
+    case "capture.utterance_ended": {
+      if (state.capture.kind !== "utterance" || state.capture.utteranceId !== action.utteranceId) {
+        return { state, effects: NO_EFFECTS };
+      }
+      return {
+        state: {
+          ...state,
+          capture: { kind: "listening" },
+        },
+        effects: NO_EFFECTS,
+      };
+    }
+
+    case "playback.cancel": {
+      if (state.lifecycle.kind !== "live") {
+        return { state, effects: NO_EFFECTS };
+      }
+      const nextCancelled = Math.max(state.cancelledGeneration, action.generation);
+      const nextPlayback =
+        state.playback.kind === "playing" && state.playback.generation <= nextCancelled
+          ? ({ kind: "quiet" } as const)
+          : state.playback;
+      return {
+        state: {
+          ...state,
+          playback: nextPlayback,
+          cancelledGeneration: nextCancelled,
+        },
+        effects: [
+          { type: "flush_output_buffer" },
+          { type: "send_cancel", generation: action.generation, playedMs: action.playedMs },
+        ],
+      };
+    }
+
+    case "suspend": {
+      return suspendState(state, action.reason, state.lastServerSeq);
+    }
+
+    case "resume": {
+      if (state.lifecycle.kind !== "suspended") {
+        return { state, effects: NO_EFFECTS };
+      }
+      return {
+        state: {
+          ...state,
+          lifecycle: {
+            kind: "live",
+            callId: state.lifecycle.callId,
+            epoch: state.lifecycle.epoch,
+            roster: state.lifecycle.roster,
+            capabilities: state.lifecycle.capabilities,
+          },
+        },
+        effects: NO_EFFECTS,
+      };
+    }
+
+    case "end": {
+      if (state.lifecycle.kind === "ended") {
+        return { state, effects: NO_EFFECTS };
+      }
+      const callId = state.lifecycle.kind === "idle" ? null : state.lifecycle.callId;
+      const epoch = state.lifecycle.kind === "idle" ? null : state.lifecycle.epoch;
+      return {
+        state: {
+          lifecycle: {
+            kind: "ended",
+            callId,
+            epoch,
+            reason: action.reason,
+          },
+          capture: { kind: "muted" },
+          playback: { kind: "quiet" },
+          cancelledGeneration: state.cancelledGeneration,
+          lastServerSeq: state.lastServerSeq,
+        },
+        effects: END_EFFECTS,
+      };
+    }
+
+    case "server_event": {
+      const event = action.event;
+      if (state.lifecycle.kind !== "live" && state.lifecycle.kind !== "suspended") {
+        return { state, effects: NO_EFFECTS };
+      }
+      if (event.callId !== state.lifecycle.callId || event.epoch !== state.lifecycle.epoch) {
+        return { state, effects: NO_EFFECTS };
+      }
+      if (event.seq <= state.lastServerSeq) {
+        return { state, effects: NO_EFFECTS };
+      }
+
+      switch (event.type) {
+        case "suspended":
+          return suspendState(state, event.reason, event.seq);
+
+        case "resumed": {
+          if (state.lifecycle.kind !== "suspended") {
+            return { state: { ...state, lastServerSeq: event.seq }, effects: NO_EFFECTS };
+          }
+          return {
+            state: {
+              ...state,
+              lifecycle: {
+                kind: "live",
+                callId: state.lifecycle.callId,
+                epoch: state.lifecycle.epoch,
+                roster: state.lifecycle.roster,
+                capabilities: state.lifecycle.capabilities,
+              },
+              lastServerSeq: event.seq,
+            },
+            effects: NO_EFFECTS,
+          };
+        }
+
+        case "capture": {
+          const nextCapture: ProjectHubCallCaptureState =
+            event.state === "muted"
+              ? { kind: "muted" }
+              : event.state === "listening"
+                ? { kind: "listening" }
+                : state.capture.kind === "utterance"
+                  ? state.capture
+                  : { kind: "listening" };
+          return {
+            state: {
+              ...state,
+              capture: nextCapture,
+              lastServerSeq: event.seq,
+            },
+            effects: event.state === "muted" ? [{ type: "flush_input_buffer" }] : NO_EFFECTS,
+          };
+        }
+
+        case "heard": {
+          return {
+            state: { ...state, lastServerSeq: event.seq },
+            effects: NO_EFFECTS,
+          };
+        }
+
+        case "turn.started": {
+          if (state.lifecycle.kind !== "live" || event.generation <= state.cancelledGeneration) {
+            return {
+              state: { ...state, lastServerSeq: event.seq },
+              effects: NO_EFFECTS,
+            };
+          }
+          return {
+            state: {
+              ...state,
+              playback: {
+                kind: "playing",
+                turnId: event.turnId,
+                generation: event.generation,
+                speaker: event.speaker,
+              },
+              lastServerSeq: event.seq,
+            },
+            effects: NO_EFFECTS,
+          };
+        }
+
+        case "turn.text": {
+          return {
+            state: { ...state, lastServerSeq: event.seq },
+            effects: NO_EFFECTS,
+          };
+        }
+
+        case "turn.ended": {
+          const clearsPlayback =
+            state.playback.kind === "playing" &&
+            state.playback.generation === event.generation &&
+            state.playback.turnId === event.turnId;
+          return {
+            state: {
+              ...state,
+              playback: clearsPlayback ? { kind: "quiet" } : state.playback,
+              lastServerSeq: event.seq,
+            },
+            effects:
+              clearsPlayback && event.reason === "interrupted"
+                ? [{ type: "flush_output_buffer" }]
+                : NO_EFFECTS,
+          };
+        }
+      }
+    }
+  }
+}
+
+/** Resolves `/ws/project-hub/voice` relative to the prepared endpoint without baking any host. */
+export function buildProjectHubVoiceMediaUrl(endpoint: string, wsTicket: string): string {
+  const url = new URL(PROJECT_HUB_VOICE_MEDIA_PATH, endpoint);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("wsTicket", wsTicket);
+  return url.toString();
+}
+
+/**
+ * Mints a fresh `"media"` WebSocket ticket over authenticated HTTP and builds the voice media URL,
+ * working uniformly across direct origin, Tailscale Serve, and T3 Connect tunnel.
+ */
+export const getProjectHubVoiceMediaUrl = Effect.fn("clientRuntime.projectHubCall.getMediaUrl")(
+  function* (prepared: PreparedConnection) {
+    let endpoint = prepared.httpBaseUrl;
+    const { ticket } = yield* executeAuthenticatedEnvironmentHttpRequest({
+      group: "auth",
+      prepared,
+      signer: yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner),
+      remoteAuthorization: yield* Effect.serviceOption(
+        RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+      ),
+      method: "POST",
+      url: (urls) => {
+        endpoint = urls.webSocketTicketFor({ params: { use: "media" } });
+        return endpoint;
+      },
+      timeoutMs: 30_000,
+      // Media credentials never follow a redirect to another host.
+      requestInit: { redirect: "error" },
+      request: ({ client, headers }) =>
+        client.webSocketTicketFor({ headers, params: { use: "media" } }),
+    });
+    return buildProjectHubVoiceMediaUrl(endpoint, Redacted.value(ticket));
+  },
+);

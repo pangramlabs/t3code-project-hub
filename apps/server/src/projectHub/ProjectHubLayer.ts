@@ -35,6 +35,8 @@ import * as ProjectTimerService from "./ProjectTimerService.ts";
 import * as ProjectHubSlackService from "./slack/ProjectHubSlackService.ts";
 import * as SlackClient from "./slack/SlackClient.ts";
 import * as SlackOutboundMirror from "./slack/SlackOutboundMirror.ts";
+import * as VoiceCallService from "./voice/CallService.ts";
+import * as VoiceSessionEngine from "./voice/VoiceSessionEngine.ts";
 
 const makeFeedersLayer = <E, R>(dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, E, R>) => {
   const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
@@ -193,10 +195,12 @@ const layerServicesWithSlackMirror = makeServicesLayer(
   ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
 ).pipe(Layer.provideMerge(layerSlackMirrorAndOutbox));
 
-export const layer = ProjectHubSlackService.layer.pipe(
-  Layer.provideMerge(layerServicesWithSlackMirror),
-  Layer.provide(NodeCrypto.layer),
-);
+const layerVoiceEngine = VoiceSessionEngine.layerLoopback();
+
+export const layer = Layer.mergeAll(
+  ProjectHubSlackService.layer,
+  VoiceCallService.layer.pipe(Layer.provideMerge(layerVoiceEngine)),
+).pipe(Layer.provideMerge(layerServicesWithSlackMirror), Layer.provide(NodeCrypto.layer));
 
 /** Starts every Hub. On copied state none start: their Coordinators belong to the original server. */
 export const startRuntime = Effect.gen(function* () {

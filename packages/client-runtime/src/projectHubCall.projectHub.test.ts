@@ -1,0 +1,343 @@
+import { it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
+  PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES,
+  ProjectId,
+  ThreadId,
+  type ProjectHubVoiceCapabilities,
+  type ProjectHubVoiceHubRef,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { FetchHttpClient } from "effect/http";
+import { describe, expect, vi } from "vite-plus/test";
+
+import { PrimaryConnectionTarget, type PreparedConnection } from "./connection/model.ts";
+import {
+  INITIAL_PROJECT_HUB_CALL_STATE,
+  buildProjectHubVoiceMediaUrl,
+  canProjectHubCallTransmitAudio,
+  decodeProjectHubVoiceBinaryFrame,
+  encodeProjectHubVoiceBinaryFrame,
+  getProjectHubVoiceMediaUrl,
+  shouldAcceptProjectHubCallDownlinkChunk,
+  supportsProjectHubVoice,
+  transitionProjectHubCallState,
+} from "./projectHubCall.ts";
+
+const ENV_ID = EnvironmentId.make("env-1");
+const HUB_A: ProjectHubVoiceHubRef = {
+  environmentId: ENV_ID,
+  projectId: ProjectId.make("proj-a"),
+  coordinatorThreadId: ThreadId.make("thread-a"),
+};
+const CAPABILITIES: ProjectHubVoiceCapabilities = {
+  nativeTurnDetection: false,
+  nativeBargeIn: false,
+  voices: "per-speaker",
+};
+
+describe("projectHubCall", () => {
+  it("gates voice support on both projectHub and projectHubVoiceV1 capabilities", () => {
+    expect(supportsProjectHubVoice(undefined)).toBe(false);
+    expect(supportsProjectHubVoice({ repositoryIdentity: false, projectHub: true })).toBe(false);
+    expect(supportsProjectHubVoice({ repositoryIdentity: false, projectHubVoiceV1: true })).toBe(
+      false,
+    );
+    expect(
+      supportsProjectHubVoice({
+        repositoryIdentity: false,
+        projectHub: true,
+        projectHubVoiceV1: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("round-trips uplink PCM16 and downlink MP3 frames and rejects malformed or oversize frames", () => {
+    const uplinkPayload = new Uint8Array(PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES);
+    uplinkPayload[0] = 0x12;
+    uplinkPayload[1] = 0x34;
+    const encodedUplink = encodeProjectHubVoiceBinaryFrame({
+      direction: "uplink_pcm16",
+      epoch: 2,
+      streamId: 7,
+      seq: 11,
+      payload: uplinkPayload,
+    });
+    const decodedUplink = decodeProjectHubVoiceBinaryFrame(encodedUplink, "uplink_pcm16");
+    expect(decodedUplink).toEqual({
+      ok: true,
+      frame: {
+        direction: "uplink_pcm16",
+        epoch: 2,
+        streamId: 7,
+        seq: 11,
+        payload: uplinkPayload,
+      },
+    });
+
+    const downlinkPayload = new Uint8Array([0xff, 0xfb, 0x90, 0x64]);
+    const encodedDownlink = encodeProjectHubVoiceBinaryFrame({
+      direction: "downlink_mp3",
+      epoch: 2,
+      streamId: 3,
+      seq: 1,
+      payload: downlinkPayload,
+    });
+    expect(decodeProjectHubVoiceBinaryFrame(encodedDownlink, "downlink_mp3")).toEqual({
+      ok: true,
+      frame: {
+        direction: "downlink_mp3",
+        epoch: 2,
+        streamId: 3,
+        seq: 1,
+        payload: downlinkPayload,
+      },
+    });
+
+    // Reject direction mismatch, truncated header, odd PCM16 payload, and oversize payload.
+    expect(decodeProjectHubVoiceBinaryFrame(encodedDownlink, "uplink_pcm16")).toEqual({
+      ok: false,
+      reason: "direction_mismatch",
+    });
+    expect(decodeProjectHubVoiceBinaryFrame(new Uint8Array(8))).toEqual({
+      ok: false,
+      reason: "truncated_header",
+    });
+
+    const oddPcm = new Uint8Array(16 + 3);
+    oddPcm.set(encodedUplink.subarray(0, 16), 0);
+    expect(decodeProjectHubVoiceBinaryFrame(oddPcm, "uplink_pcm16")).toEqual({
+      ok: false,
+      reason: "odd_pcm16_length",
+    });
+
+    const oversizeUplink = new Uint8Array(16 + PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES + 2);
+    oversizeUplink.set(encodedUplink.subarray(0, 16), 0);
+    expect(decodeProjectHubVoiceBinaryFrame(oversizeUplink, "uplink_pcm16")).toEqual({
+      ok: false,
+      reason: "payload_too_large",
+    });
+
+    const oversizeDownlink = new Uint8Array(16 + PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES + 1);
+    oversizeDownlink.set(encodedDownlink.subarray(0, 16), 0);
+    expect(decodeProjectHubVoiceBinaryFrame(oversizeDownlink, "downlink_mp3")).toEqual({
+      ok: false,
+      reason: "payload_too_large",
+    });
+  });
+
+  it("enforces idle -> connecting -> live <-> suspended -> ended and transmits only when live", () => {
+    expect(canProjectHubCallTransmitAudio(INITIAL_PROJECT_HUB_CALL_STATE)).toBe(false);
+
+    const connecting = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+      type: "connect",
+      callId: "call-1",
+      epoch: 1,
+      roster: [HUB_A],
+    });
+    expect(connecting.state.lifecycle.kind).toBe("connecting");
+    expect(canProjectHubCallTransmitAudio(connecting.state)).toBe(false);
+
+    const live = transitionProjectHubCallState(connecting.state, {
+      type: "ready",
+      callId: "call-1",
+      epoch: 1,
+      capabilities: CAPABILITIES,
+      roster: [HUB_A],
+      seq: 1,
+    });
+    expect(live.state.lifecycle.kind).toBe("live");
+    expect(canProjectHubCallTransmitAudio(live.state)).toBe(true);
+
+    const suspended = transitionProjectHubCallState(live.state, {
+      type: "suspend",
+      reason: "route",
+    });
+    expect(suspended.state.lifecycle).toMatchObject({ kind: "suspended", reason: "route" });
+    expect(suspended.effects).toEqual([
+      { type: "flush_input_buffer" },
+      { type: "flush_output_buffer" },
+    ]);
+    expect(canProjectHubCallTransmitAudio(suspended.state)).toBe(false);
+
+    const resumed = transitionProjectHubCallState(suspended.state, { type: "resume" });
+    expect(resumed.state.lifecycle.kind).toBe("live");
+    expect(canProjectHubCallTransmitAudio(resumed.state)).toBe(true);
+
+    const ended = transitionProjectHubCallState(resumed.state, {
+      type: "end",
+      reason: "user_ended",
+    });
+    expect(ended.state.lifecycle).toMatchObject({ kind: "ended", reason: "user_ended" });
+    expect(ended.state.capture).toEqual({ kind: "muted" });
+    expect(ended.state.playback).toEqual({ kind: "quiet" });
+    expect(ended.effects).toEqual([
+      { type: "flush_input_buffer" },
+      { type: "flush_output_buffer" },
+      { type: "close_media" },
+    ]);
+    expect(canProjectHubCallTransmitAudio(ended.state)).toBe(false);
+
+    // Resume after end is ignored.
+    expect(
+      transitionProjectHubCallState(ended.state, { type: "resume" }).state.lifecycle.kind,
+    ).toBe("ended");
+  });
+
+  it("keeps capture and playback independent for barge-in and drops cancelled or stale-epoch audio", () => {
+    const connecting = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+      type: "connect",
+      callId: "call-1",
+      epoch: 2,
+      roster: [HUB_A],
+    }).state;
+    const live = transitionProjectHubCallState(connecting, {
+      type: "ready",
+      callId: "call-1",
+      epoch: 2,
+      capabilities: CAPABILITIES,
+      roster: [HUB_A],
+      seq: 1,
+    }).state;
+
+    const playing = transitionProjectHubCallState(live, {
+      type: "server_event",
+      event: {
+        callId: "call-1",
+        epoch: 2,
+        seq: 2,
+        type: "turn.started",
+        turnId: "turn-1",
+        generation: 1,
+        speaker: HUB_A,
+      },
+    }).state;
+    expect(playing.playback).toEqual({
+      kind: "playing",
+      turnId: "turn-1",
+      generation: 1,
+      speaker: HUB_A,
+    });
+
+    // User starts speaking while playback is active (duplex barge-in).
+    const barging = transitionProjectHubCallState(playing, {
+      type: "capture.utterance_started",
+      utteranceId: 5,
+    }).state;
+    expect(barging.capture).toEqual({ kind: "utterance", utteranceId: 5 });
+    expect(barging.playback.kind).toBe("playing");
+    expect(shouldAcceptProjectHubCallDownlinkChunk(barging, 2, 1)).toBe(true);
+    expect(shouldAcceptProjectHubCallDownlinkChunk(barging, 1, 1)).toBe(false);
+
+    // Local cancel flushes output, clears playback, and blocks late chunks for generation 1.
+    const cancelled = transitionProjectHubCallState(barging, {
+      type: "playback.cancel",
+      generation: 1,
+      playedMs: 140,
+    });
+    expect(cancelled.state.playback).toEqual({ kind: "quiet" });
+    expect(cancelled.state.capture).toEqual({ kind: "utterance", utteranceId: 5 });
+    expect(cancelled.effects).toEqual([
+      { type: "flush_output_buffer" },
+      { type: "send_cancel", generation: 1, playedMs: 140 },
+    ]);
+    expect(shouldAcceptProjectHubCallDownlinkChunk(cancelled.state, 2, 1)).toBe(false);
+    expect(shouldAcceptProjectHubCallDownlinkChunk(cancelled.state, 2, 2)).toBe(true);
+
+    // Stale epoch and replayed seq server events are ignored.
+    const staleEpoch = transitionProjectHubCallState(cancelled.state, {
+      type: "server_event",
+      event: {
+        callId: "call-1",
+        epoch: 1,
+        seq: 99,
+        type: "turn.started",
+        turnId: "stale",
+        generation: 5,
+        speaker: HUB_A,
+      },
+    });
+    expect(staleEpoch.state.playback).toEqual({ kind: "quiet" });
+    const replayedSeq = transitionProjectHubCallState(cancelled.state, {
+      type: "server_event",
+      event: {
+        callId: "call-1",
+        epoch: 2,
+        seq: 2,
+        type: "turn.started",
+        turnId: "replayed",
+        generation: 5,
+        speaker: HUB_A,
+      },
+    });
+    expect(replayedSeq.state.playback).toEqual({ kind: "quiet" });
+  });
+
+  it("builds direct, Tailscale Serve, and T3 Connect media URLs without baking any host", () => {
+    expect(
+      buildProjectHubVoiceMediaUrl("http://127.0.0.1:3773/api/auth/ws-ticket/media", "tok-1"),
+    ).toBe("ws://127.0.0.1:3773/ws/project-hub/voice?wsTicket=tok-1");
+    expect(
+      buildProjectHubVoiceMediaUrl(
+        "https://devbox-ben.tail112bae.ts.net/api/auth/ws-ticket/media",
+        "tok-2",
+      ),
+    ).toBe("wss://devbox-ben.tail112bae.ts.net/ws/project-hub/voice?wsTicket=tok-2");
+    expect(
+      buildProjectHubVoiceMediaUrl(
+        "https://env-abc.connect.b3hub.dev/api/auth/ws-ticket/media",
+        "tok-3",
+      ),
+    ).toBe("wss://env-abc.connect.b3hub.dev/ws/project-hub/voice?wsTicket=tok-3");
+  });
+
+  it.effect(
+    "mints a fresh media WS ticket via authenticated HTTP for the prepared connection",
+    () =>
+      Effect.gen(function* () {
+        const requests: Array<{
+          readonly url: string;
+          readonly redirect: RequestRedirect | undefined;
+        }> = [];
+        const fetchMock: typeof globalThis.fetch = vi.fn(async (input, init) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          const redirect = input instanceof Request ? input.redirect : init?.redirect;
+          requests.push({ url, redirect });
+          return new Response(
+            JSON.stringify({
+              ticket: "media-ticket-xyz",
+              expiresAt: "2026-12-14T02:00:00.000Z",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        });
+        const prepared: PreparedConnection = {
+          environmentId: ENV_ID,
+          label: "Tailscale Host",
+          httpBaseUrl: "https://devbox-ben.tail112bae.ts.net/",
+          socketUrl: "wss://devbox-ben.tail112bae.ts.net/ws",
+          httpAuthorization: { _tag: "Bearer", token: "session-token-1" },
+          target: new PrimaryConnectionTarget({
+            environmentId: ENV_ID,
+            label: "Tailscale Host",
+            httpBaseUrl: "https://devbox-ben.tail112bae.ts.net/",
+            wsBaseUrl: "wss://devbox-ben.tail112bae.ts.net/",
+          }),
+        };
+
+        const url = yield* getProjectHubVoiceMediaUrl(prepared).pipe(
+          Effect.provide(FetchHttpClient.layer),
+          Effect.provideService(FetchHttpClient.Fetch, fetchMock),
+        );
+
+        expect(url).toBe(
+          "wss://devbox-ben.tail112bae.ts.net/ws/project-hub/voice?wsTicket=media-ticket-xyz",
+        );
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.url).toContain("/api/auth/websocket-ticket/media");
+        expect(requests[0]?.redirect).toBe("error");
+      }),
+  );
+});

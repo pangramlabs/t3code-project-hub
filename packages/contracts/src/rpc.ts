@@ -104,6 +104,10 @@ import {
   ProjectHubTimerCreateInput,
   ProjectHubUpdateConfigInput,
   ProjectHubUpdateDevOpsPolicyInput,
+  ProjectHubVoiceConfirmInput,
+  ProjectHubVoiceConfirmOutput,
+  ProjectHubVoiceOpenInput,
+  ProjectHubVoiceOpenOutput,
   ProjectHubWakeInput,
   ProjectInboxEvent,
   ProjectMemoryFile,
@@ -892,6 +896,8 @@ export const WS_METHODS = {
   projectHubSlackCreateLinkCode: "projectHub.slackCreateLinkCode",
   projectHubSlackUpdateUsers: "projectHub.slackUpdateUsers",
   projectHubSlackUpdateHub: "projectHub.slackUpdateHub",
+  projectHubVoiceOpen: "projectHub.voiceOpen",
+  projectHubVoiceConfirm: "projectHub.voiceConfirm",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -3269,6 +3275,18 @@ const WsProjectHubSlackUpdateHubRpc = Rpc.make(WS_METHODS.projectHubSlackUpdateH
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubVoiceOpenRpc = Rpc.make(WS_METHODS.projectHubVoiceOpen, {
+  payload: ProjectHubVoiceOpenInput,
+  success: ProjectHubVoiceOpenOutput,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubVoiceConfirmRpc = Rpc.make(WS_METHODS.projectHubVoiceConfirm, {
+  payload: ProjectHubVoiceConfirmInput,
+  success: ProjectHubVoiceConfirmOutput,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -3712,4 +3730,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubSlackCreateLinkCodeRpc,
   WsProjectHubSlackUpdateUsersRpc,
   WsProjectHubSlackUpdateHubRpc,
+  WsProjectHubVoiceOpenRpc,
+  WsProjectHubVoiceConfirmRpc,
 ).middleware(RpcScopeAuthorization);

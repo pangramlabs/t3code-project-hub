@@ -175,6 +175,7 @@ import * as ProjectArtifactShareService from "./projectHub/ProjectArtifactShareS
 import * as ProjectArtifactShareSyncService from "./projectHub/ProjectArtifactShareSyncService.ts";
 import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
 import * as ProjectHubSlackService from "./projectHub/slack/ProjectHubSlackService.ts";
+import * as ProjectHubVoiceCallService from "./projectHub/voice/CallService.ts";
 import { createArtifactBrowserPreviewUrl } from "./projectHub/ProjectArtifactBrowserPreview.ts";
 import { type ProjectHubDomainError } from "./projectHub/ProjectHubErrors.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -2181,6 +2182,9 @@ export const layerWsRpc = (
       const projectHubSlackOpt = yield* Effect.serviceOption(
         ProjectHubSlackService.ProjectHubSlackService,
       );
+      const projectHubVoiceCallsOpt = yield* Effect.serviceOption(
+        ProjectHubVoiceCallService.ProjectHubVoiceCallService,
+      );
       const requireProjectArtifactShares = () =>
         Effect.fromOption(projectArtifactSharesOpt).pipe(
           Effect.mapError(
@@ -2208,6 +2212,16 @@ export const layerWsRpc = (
               new ProjectHubRequestError({
                 code: "internal",
                 message: "Project Hub Slack integration service is unavailable.",
+              }),
+          ),
+        );
+      const requireProjectHubVoiceCalls = () =>
+        Effect.fromOption(projectHubVoiceCallsOpt).pipe(
+          Effect.mapError(
+            () =>
+              new ProjectHubRequestError({
+                code: "not_enabled",
+                message: "Project Hub voice call service is unavailable.",
               }),
           ),
         );
@@ -3794,6 +3808,34 @@ export const layerWsRpc = (
           requireProjectHubSlack().pipe(
             Effect.flatMap((svc) =>
               svc.updateHub(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubVoiceOpen]: (input) =>
+          requireProjectHubVoiceCalls().pipe(
+            Effect.flatMap((svc) =>
+              svc
+                .open(currentSession, input)
+                .pipe(
+                  Effect.mapError((error) =>
+                    error._tag === "EnvironmentAuthorizationError"
+                      ? error
+                      : toProjectHubRequestError(error),
+                  ),
+                ),
+            ),
+          ),
+        [WS_METHODS.projectHubVoiceConfirm]: (input) =>
+          requireProjectHubVoiceCalls().pipe(
+            Effect.flatMap((svc) =>
+              svc
+                .confirm(currentSession, input)
+                .pipe(
+                  Effect.mapError((error) =>
+                    error._tag === "EnvironmentAuthorizationError"
+                      ? error
+                      : toProjectHubRequestError(error),
+                  ),
+                ),
             ),
           ),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>

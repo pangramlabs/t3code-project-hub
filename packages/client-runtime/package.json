@@ -140,6 +140,10 @@
       "types": "./src/projectHubPrStacks.ts",
       "default": "./src/projectHubPrStacks.ts"
     },
+    "./project-hub-call": {
+      "types": "./src/projectHubCall.ts",
+      "default": "./src/projectHubCall.ts"
+    },
     "./project-hub-outbox-questions": {
       "types": "./src/projectHubOutboxQuestions.ts",
       "default": "./src/projectHubOutboxQuestions.ts"
