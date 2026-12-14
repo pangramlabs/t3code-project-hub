@@ -22,6 +22,7 @@ import { useHubDiscovery, useRetryHubDiscovery } from "./hubDiscovery";
 import { InMotionList } from "./InMotionList";
 import { NeedsYouList, type HomeRow, type LaneProps } from "./NeedsYouList";
 import { openNewProjectHubDialog } from "./NewProjectHubDialog";
+import { PrStacksSection } from "./PrStacksSection";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -93,6 +94,7 @@ export function AllHubsPage() {
         {entries.length > 0 ? (
           <div className="@container mx-auto max-w-5xl px-4 py-5 sm:px-6">
             <HubActivity entries={entries} />
+            <PrStacksSection entries={entries} />
             <h2 className="mt-7 border-b pb-2 text-sm font-medium text-muted-foreground">
               <T>Hubs</T>
             </h2>

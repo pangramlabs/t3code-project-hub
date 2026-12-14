@@ -53,6 +53,9 @@ import {
   type ProjectHubSnapshot,
   type ProjectHubHomeInput,
   type ProjectHubHomePage,
+  type ProjectHubPrStacksInput,
+  type ProjectHubPrStacksRecategorizeInput,
+  type ProjectHubPrStacksResponse,
   type ProjectHubSummary,
   type ProjectHubTimer,
   type ProjectHubTimerKind,
@@ -125,6 +128,7 @@ import {
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
 import { homePage } from "./ProjectHubHome.ts";
+import * as ProjectHubPrStacksService from "./ProjectHubPrStacksService.ts";
 import { resolveReviewScope } from "./projectReviewCap.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -395,6 +399,12 @@ export class ProjectHubService extends Context.Service<
     readonly homePage: (
       input: ProjectHubHomeInput,
     ) => Effect.Effect<ProjectHubHomePage, ProjectHubDomainError>;
+    readonly prStacks: (
+      input: ProjectHubPrStacksInput,
+    ) => Effect.Effect<ProjectHubPrStacksResponse, ProjectHubDomainError>;
+    readonly prStacksRecategorize: (
+      input: ProjectHubPrStacksRecategorizeInput,
+    ) => Effect.Effect<ProjectHubPrStacksResponse, ProjectHubDomainError>;
     readonly listSummaries: () => Effect.Effect<
       ReadonlyArray<ProjectHubSummary>,
       ProjectHubStorageError
@@ -781,6 +791,9 @@ const make = Effect.gen(function* () {
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+  const prStacksOpt = yield* Effect.serviceOption(
+    ProjectHubPrStacksService.ProjectHubPrStacksService,
+  );
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
 
@@ -3770,6 +3783,38 @@ const make = Effect.gen(function* () {
     homePage: Effect.fnUntraced(function* (input) {
       return yield* homePage(db, input, (id) => assertLiveProject(id, "homePage"));
     }),
+    prStacks: Effect.fnUntraced(function* (input) {
+      if (Option.isSome(prStacksOpt)) {
+        return yield* prStacksOpt.value.list(input);
+      }
+      return {
+        scope: input.scope ?? "mine",
+        asOf: yield* nowIso,
+        classificationState: "ready",
+        classifierKind: "fallback",
+        classifierModel: null,
+        canRecategorize: false,
+        stacks: [],
+        groups: [],
+        errors: [],
+      };
+    }),
+    prStacksRecategorize: Effect.fnUntraced(function* (input) {
+      if (Option.isSome(prStacksOpt)) {
+        return yield* prStacksOpt.value.recategorize(input);
+      }
+      return {
+        scope: input.scope ?? "mine",
+        asOf: yield* nowIso,
+        classificationState: "ready",
+        classifierKind: "fallback",
+        classifierModel: null,
+        canRecategorize: false,
+        stacks: [],
+        groups: [],
+        errors: [],
+      };
+    }),
     listSummaries,
     watchSummaries,
     memory,
@@ -4160,6 +4205,34 @@ export const layerDisabled = Layer.succeed(
     homePage: Effect.fn("ProjectHubService.disabled.homePage")(function* () {
       return { asOf: yield* nowIso, hubs: [] };
     }),
+    prStacks: Effect.fn("ProjectHubService.disabled.prStacks")(function* (input) {
+      return {
+        scope: input.scope ?? "mine",
+        asOf: yield* nowIso,
+        classificationState: "ready",
+        classifierKind: "fallback",
+        classifierModel: null,
+        canRecategorize: false,
+        stacks: [],
+        groups: [],
+        errors: [],
+      };
+    }),
+    prStacksRecategorize: Effect.fn("ProjectHubService.disabled.prStacksRecategorize")(
+      function* (input) {
+        return {
+          scope: input.scope ?? "mine",
+          asOf: yield* nowIso,
+          classificationState: "ready",
+          classifierKind: "fallback",
+          classifierModel: null,
+          canRecategorize: false,
+          stacks: [],
+          groups: [],
+          errors: [],
+        };
+      },
+    ),
     listSummaries: Effect.fn("ProjectHubService.disabled.listSummaries")(function* () {
       return yield* Effect.succeed([]);
     }),

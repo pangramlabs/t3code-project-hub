@@ -1,0 +1,309 @@
+import { RegistryContext } from "@effect/atom-react";
+import { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
+import {
+  createProjectHubPrStacks,
+  type ProjectHubPrStacksBindings,
+} from "@t3tools/client-runtime/project-hub-pr-stacks";
+import {
+  EnvironmentId,
+  ProjectId,
+  SourceControlProviderKind,
+  ThreadId,
+  type ProjectHubPrStack,
+  type ProjectHubPrStacksResponse,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import "../../index.css";
+import { render } from "../../../test/render";
+import { environmentPresentations, environmentSummaries } from "../../state/presentation";
+import { pullRequestEnvironment } from "../../state/pullRequests";
+import { serverEnvironment } from "../../state/server";
+import { AllHubsPage } from "./AllHubsPage";
+import { hubDiscoveryAtom } from "./hubDiscovery";
+
+const lab = EnvironmentId.make("lab");
+const projectId = ProjectId.make("atlas");
+const asOf = "2026-12-13T12:00:00.000Z";
+
+function makeStack(
+  rootNumber: number,
+  size: number,
+  overrides: Partial<ProjectHubPrStack> = {},
+): ProjectHubPrStack {
+  const prs = Array.from({ length: size }, (_, idx) => {
+    const offset = size - 1 - idx;
+    const number = rootNumber + offset;
+    return {
+      provider: SourceControlProviderKind.make("github"),
+      host: "github.com",
+      repository: "pangramlabs/t3code-project-hub",
+      number,
+      title:
+        offset === size - 1 ? `feat(voice): tip PR #${number}` : `chore(voice): layer #${number}`,
+      url: `https://github.com/pangramlabs/t3code-project-hub/pull/${number}`,
+      graphiteUrl: `https://app.graphite.dev/github/pr/pangramlabs/t3code-project-hub/${number}`,
+      authorLogin: "bglick13",
+      headBranch: `feat/voice-${number}`,
+      baseBranch: offset === 0 ? "main" : `feat/voice-${number - 1}`,
+      isDraft: false,
+      mergeability: "mergeable" as const,
+      rebaseRequired: false,
+      reviewDecision: (offset === size - 1 ? "review-required" : "approved") as
+        | "review-required"
+        | "approved",
+      checksState: "passing" as const,
+      viewerReviewRequested: false,
+      labels: [],
+      updatedAt: asOf,
+      depth: offset,
+      parentNumber: offset === 0 ? null : number - 1,
+      isForkBranch: false,
+      primaryProjectId: projectId,
+      hubProjectIds: [projectId],
+    };
+  });
+  return {
+    stackKey: `github.com/pangramlabs/t3code-project-hub#root:${rootNumber}`,
+    provider: SourceControlProviderKind.make("github"),
+    host: "github.com",
+    repository: "pangramlabs/t3code-project-hub",
+    repoShort: "t3code-project-hub",
+    trunkBranch: "main",
+    primaryProjectId: projectId,
+    primaryProjectTitle: "Atlas",
+    hubProjectIds: [projectId],
+    size,
+    isBranching: false,
+    containsMine: true,
+    ciStatus: "passing",
+    ciFailingCount: 0,
+    ciPassingCount: size,
+    reviewState: "review_required",
+    needsRestack: false,
+    updatedAt: asOf,
+    prs,
+    ...overrides,
+  };
+}
+
+const fivePrStack = makeStack(410, 5);
+const standalonePr = makeStack(500, 1, {
+  prs: [
+    {
+      ...makeStack(500, 1).prs[0]!,
+      title: "fix(ci): standalone release fix",
+      reviewDecision: "approved",
+    },
+  ],
+  reviewState: "approved",
+});
+
+const mineResponse: ProjectHubPrStacksResponse = {
+  scope: "mine",
+  asOf,
+  classificationState: "ready",
+  classifierKind: "model",
+  classifierModel: "claude-haiku-4-5",
+  canRecategorize: true,
+  stacks: [fivePrStack, standalonePr],
+  groups: [
+    {
+      id: "voice",
+      label: "Voice Mode",
+      summary: "Duplex audio engine",
+      stackKeys: [fivePrStack.stackKey],
+    },
+    {
+      id: "infra",
+      label: "Infra & CI",
+      summary: null,
+      stackKeys: [standalonePr.stackKey],
+    },
+  ],
+  errors: [],
+};
+
+function setup(options: { readonly supportsPrStacks: boolean }) {
+  const stack = new DisposableStack();
+  const registry = AtomRegistry.make();
+  stack.defer(() => registry.dispose());
+  function seed<A>(atom: Atom.Atom<A>, value: unknown) {
+    stack.use(vi.spyOn(atom, "read").mockReturnValue(value as A));
+  }
+
+  seed(hubDiscoveryAtom, {
+    shell: { kind: "one", refs: [{ environmentId: lab, projectId }] },
+    failed: [],
+    hubFirst: true,
+    hubs: [
+      {
+        project: {
+          environmentId: lab,
+          id: projectId,
+          title: "Atlas",
+          workspaceRoot: "/atlas",
+          scripts: [],
+        },
+        summary: { enabled: true, projectId },
+      },
+    ],
+  });
+  seed(environmentSummaries.identitiesAtom, [{ environmentId: lab, label: "lab" }]);
+  seed(
+    environmentPresentations.serverConfigsAtom,
+    new Map([
+      [
+        lab,
+        {
+          environment: {
+            capabilities: {
+              projectHub: true,
+              projectHubHomeV1: true,
+              ...(options.supportsPrStacks ? { projectHubPrStacksV1: true } : {}),
+            },
+          },
+        },
+      ],
+    ]),
+  );
+
+  const home = createProjectHubHome({
+    read: vi.fn().mockResolvedValue(
+      AsyncResult.success({
+        asOf,
+        hubs: [{ projectId, needs: [], motion: [], nextQ: null, nextT: null }],
+      }),
+    ),
+    answer: vi.fn(),
+    watchAccess(_id, update) {
+      update({ kind: "granted", epoch: "lab", online: true, operate: true });
+      return () => {};
+    },
+    watchSummaries: () => () => {},
+  });
+  seed(serverEnvironment.projectHubHome, home);
+
+  const readPrStacks = vi
+    .fn<ProjectHubPrStacksBindings["read"]>()
+    .mockResolvedValue(AsyncResult.success(mineResponse));
+  const recategorizePrStacks = vi
+    .fn<ProjectHubPrStacksBindings["recategorize"]>()
+    .mockResolvedValue(
+      AsyncResult.success({
+        ...mineResponse,
+        groups: [
+          {
+            id: "refreshed",
+            label: "Refreshed Workstreams",
+            summary: null,
+            stackKeys: [fivePrStack.stackKey, standalonePr.stackKey],
+          },
+        ],
+      }),
+    );
+
+  const prStacks = createProjectHubPrStacks({
+    watchAccess(_id, update) {
+      update(
+        options.supportsPrStacks
+          ? { kind: "granted", epoch: "lab", online: true, operate: true }
+          : { kind: "revoked" },
+      );
+      return () => {};
+    },
+    read: readPrStacks,
+    recategorize: recategorizePrStacks,
+  });
+  seed(serverEnvironment.projectHubPrStacks, prStacks);
+
+  const linkedThreadsAtom = Atom.make(
+    AsyncResult.success({
+      threads: [
+        {
+          id: ThreadId.make("thread-voice-1"),
+          projectId,
+          title: "Voice duplex thread",
+          archivedAt: null,
+        },
+      ],
+    }),
+  );
+  const linkedThreadsSpy = stack.use(
+    vi.spyOn(pullRequestEnvironment, "linkedThreads").mockReturnValue(linkedThreadsAtom as never),
+  );
+
+  const ui = (
+    <RegistryContext.Provider value={registry}>
+      <AllHubsPage />
+    </RegistryContext.Provider>
+  );
+  return {
+    ui,
+    readPrStacks,
+    recategorizePrStacks,
+    linkedThreadsSpy,
+    [Symbol.dispose]: () => stack.dispose(),
+  };
+}
+
+it("omits the PR Stacks section cleanly when no connected host supports projectHubPrStacksV1", async () => {
+  using app = setup({ supportsPrStacks: false });
+  await using screen = await render(app.ui, { router: "/all-hubs" });
+  await expect.element(screen.getByRole("heading", { name: "Needs you" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "PR Stacks" }).query()).toBeNull();
+  expect(app.readPrStacks).not.toHaveBeenCalled();
+});
+
+it("renders capped stacked-card decks, filters Stacks only, recategorizes, and opens/closes the inspector sheet", async () => {
+  using app = setup({ supportsPrStacks: true });
+  await using screen = await render(app.ui, { router: "/all-hubs" });
+
+  await expect.element(screen.getByRole("heading", { name: "PR Stacks" })).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: "Infra & CI" })).toBeVisible();
+
+  // 5-PR stack caps peeking layers at 3; standalone PR has 0 peeking layers.
+  const fiveCard = screen.getByTestId(`pr-stack-card-${fivePrStack.stackKey}`);
+  const standaloneCard = screen.getByTestId(`pr-stack-card-${standalonePr.stackKey}`);
+  await expect.element(fiveCard).toHaveAttribute("data-layers", "3");
+  await expect.element(standaloneCard).toHaveAttribute("data-layers", "0");
+
+  // Lazy linkedThreads is NOT queried until the inspector opens.
+  expect(app.linkedThreadsSpy).not.toHaveBeenCalled();
+
+  // Stacks only hides standalone 1-PR decks.
+  await userEvent.click(screen.getByRole("button", { name: "Stacks only" }));
+  expect(standaloneCard.query()).toBeNull();
+  await expect.element(fiveCard).toBeVisible();
+
+  // Clicking the stack deck opens the top-to-bottom inspector with Graphite/GitHub/Hub/Thread links.
+  await userEvent.click(fiveCard);
+  await expect.element(screen.getByText("5-PR Stack · #410 → #414")).toBeVisible();
+  await expect.element(screen.getByText("Tip", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Base · merges first")).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "Open tip in Graphite" }))
+    .toHaveAttribute(
+      "href",
+      "https://app.graphite.dev/github/pr/pangramlabs/t3code-project-hub/414",
+    );
+  await expect.element(screen.getByRole("link", { name: "Open Hub" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "Voice duplex thread" }).first())
+    .toBeVisible();
+  expect(app.linkedThreadsSpy).toHaveBeenCalled();
+
+  // Esc closes the inspector cleanly.
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(screen.getByText("5-PR Stack · #410 → #414").query()).toBeNull());
+
+  // Recategorize triggers RPC and updates groups.
+  await userEvent.click(screen.getByRole("button", { name: "Recategorize" }));
+  await expect
+    .element(screen.getByRole("heading", { name: "Refreshed Workstreams" }))
+    .toBeVisible();
+  expect(app.recategorizePrStacks).toHaveBeenCalledTimes(1);
+});

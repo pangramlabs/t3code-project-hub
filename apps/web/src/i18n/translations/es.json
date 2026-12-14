@@ -25781,5 +25781,168 @@
   "33db9717f03232b4": "Sin leer",
   "73bbb2c24b1f14c2": "Proyecto existente",
   "8d666f2c01cecc2c": ["Un proyecto puede abarcar hasta ", ["max"], " carpetas."],
-  "d5ffde4113d45fed": "Actualiza el servidor para ver las preguntas y tareas en curso de todos los Hubs."
+  "d5ffde4113d45fed": "Actualiza el servidor para ver las preguntas y tareas en curso de todos los Hubs.",
+  "1aea5439433e6cf1": "Requiere re-apilar",
+  "0f5b427987aa98b9": "Borrador",
+  "b18e3e588eda37c4": "Aprobado",
+  "f71c17d77e6dc14b": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " PR"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " PRs"
+        ]
+      },
+      "t": "p"
+    }
+  },
+  "07eb264c678d3f7e": "bifurcación",
+  "7196a8c128206829": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " con error"
+  ],
+  "622a159ad0eabdcb": "En curso",
+  "84f3580465d5d90a": "Correcto",
+  "eb74df1b52ed96dc": "Cambiar orden del stack",
+  "1b00cbf62e769db7": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "-PR Stack · #",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " → #",
+    {
+      "i": 3,
+      "v": "v"
+    }
+  ],
+  "7854883064210044": [
+    "PR #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "16ba61e6eaeb0ee1": [
+    "hacia",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "29bddf2f0bdc158b": "stack bifurcado",
+  "ff600c99c37b99c6": "Abrir cima en Graphite",
+  "631d7597e5092d9f": "Abrir Hub",
+  "04ac100ca659d2c6": "Cima primero",
+  "47f7228c3bb454bd": "Base primero",
+  "7b305566f05bfde0": "rama base",
+  "62198dc2c8097cc0": "Cima",
+  "50803ab149c79e4a": "Base · se fusiona primero",
+  "bba1f6fa5b19751b": "Bifurcación",
+  "fe8d775d05e3f270": "CI correcto",
+  "55f30daef1ddab45": "CI fallido",
+  "76aaf3d9ad5dc7a7": "CI en curso",
+  "a94f4f487f873c7c": "Borrador",
+  "1f17e910bd35a7f8": "Cambios solicitados",
+  "4ccc95ceb067e9c4": "Requiere revisión",
+  "618328624384f650": "Requiere re-apilar",
+  "e2af698ff94d6100": "PR Stacks",
+  "d5dc8ce9d48d67af": "Filtrar stacks…",
+  "ac1962e3d831c03e": "Filtrar PR stacks",
+  "b37dade9765d817e": "Ámbito de autor de PR",
+  "1bd3e31a0f21352b": "Volver a agrupar semánticamente",
+  "3447f4c96a012dd0": "PR Stacks",
+  "3246d5a125dc8672": "Agrupando…",
+  "b6b79e04d859fd10": [
+    {
+      "t": "Plural",
+      "i": 1,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C2",
+            "i": 2,
+            "c": [
+              {
+                "i": 3,
+                "v": "v"
+              },
+              " stack"
+            ]
+          },
+          "other": [
+            {
+              "i": 2,
+              "v": "v"
+            },
+            " stacks"
+          ]
+        },
+        "t": "p"
+      }
+    },
+    " · ",
+    {
+      "t": "Plural",
+      "i": 2,
+      "d": {
+        "b": {
+          "one": {
+            "t": "C3",
+            "i": 3,
+            "c": [
+              {
+                "i": 4,
+                "v": "v"
+              },
+              " PR"
+            ]
+          },
+          "other": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " PRs"
+          ]
+        },
+        "t": "p"
+      }
+    }
+  ],
+  "1df56d17af3d818b": "Míos",
+  "a65ad03dda72be9a": "Todos",
+  "08060f225441da5e": "Solo stacks",
+  "0ce2ef65c46c09e7": "Recategorizar",
+  "aada69cedf98115c": "No se pudieron cargar los PR stacks.",
+  "f79a7925d6899987": "Los PR stacks pueden estar desactualizados.",
+  "72394eb019ae4d0b": "No hay PR stacks abiertos"
 }

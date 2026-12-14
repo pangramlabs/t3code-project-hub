@@ -1255,6 +1255,29 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(27)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_pr_stack_categories (
+            scope_key TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            categories_json TEXT NOT NULL,
+            classifier_kind TEXT NOT NULL,
+            model_id TEXT,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+          )
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (27, '027_PrStackCategories', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

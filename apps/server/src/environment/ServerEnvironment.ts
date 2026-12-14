@@ -56,6 +56,7 @@ export class ServerEnvironment extends Context.Service<
   {
     readonly getEnvironmentId: Effect.Effect<EnvironmentId>;
     readonly registerProjectHubHome?: Effect.Effect<void, never, Scope.Scope>;
+    readonly registerProjectHubPrStacks?: Effect.Effect<void, never, Scope.Scope>;
     readonly getDescriptor: Effect.Effect<ExecutionEnvironmentDescriptor>;
   }
 >()("t3/environment/ServerEnvironment") {}
@@ -385,6 +386,7 @@ export const make = Effect.gen(function* () {
   );
 
   let projectHubHomeV1 = false;
+  let projectHubPrStacksV1 = false;
   return ServerEnvironment.of({
     registerProjectHubHome: Effect.acquireRelease(
       Effect.sync(() => {
@@ -393,6 +395,15 @@ export const make = Effect.gen(function* () {
       () =>
         Effect.sync(() => {
           projectHubHomeV1 = false;
+        }),
+    ),
+    registerProjectHubPrStacks: Effect.acquireRelease(
+      Effect.sync(() => {
+        projectHubPrStacksV1 = true;
+      }),
+      () =>
+        Effect.sync(() => {
+          projectHubPrStacksV1 = false;
         }),
     ),
     getEnvironmentId: Effect.succeed(environmentId),
@@ -414,6 +425,7 @@ export const make = Effect.gen(function* () {
           ...baseDescriptor.capabilities,
           agentActivityPublishing,
           ...(projectHubHomeV1 ? { projectHubHomeV1 } : {}),
+          ...(projectHubPrStacksV1 ? { projectHubPrStacksV1 } : {}),
         },
       };
     }),

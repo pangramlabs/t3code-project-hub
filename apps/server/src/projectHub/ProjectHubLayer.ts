@@ -23,6 +23,7 @@ import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
+import * as ProjectHubPrStacksService from "./ProjectHubPrStacksService.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
@@ -148,8 +149,9 @@ const makeServicesLayer = <
     Layer.provide(rotationPortLayer),
     Layer.provideMerge(dream),
   );
+  const prStacks = ProjectHubPrStacksService.layer.pipe(Layer.provideMerge(rotation));
 
-  const facade = ProjectHubService.layer.pipe(Layer.provideMerge(rotation));
+  const facade = ProjectHubService.layer.pipe(Layer.provideMerge(prStacks));
   const runtime = ProjectHubRuntime.layer.pipe(
     Layer.provide(dispatcherLayer),
     Layer.provideMerge(facade),

@@ -136,6 +136,10 @@
       "types": "./src/projectHubHome.ts",
       "default": "./src/projectHubHome.ts"
     },
+    "./project-hub-pr-stacks": {
+      "types": "./src/projectHubPrStacks.ts",
+      "default": "./src/projectHubPrStacks.ts"
+    },
     "./project-hub-outbox-questions": {
       "types": "./src/projectHubOutboxQuestions.ts",
       "default": "./src/projectHubOutboxQuestions.ts"

@@ -121,6 +121,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubHomePage]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubPrStacks]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubPrStacksRecategorize]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubEnable]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubDisable]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubUpdateConfig]: AuthOrchestrationOperateScope,

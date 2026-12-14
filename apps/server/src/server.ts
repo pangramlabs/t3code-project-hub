@@ -835,7 +835,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(ConnectReachability.layer),
     Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
     Layer.provide(
-      Layer.mergeAll(ProjectionStoreV2.layer, EffectOutboxV2.layer, layerTextGeneration),
+      Layer.mergeAll(
+        ProjectionStoreV2.layer,
+        EffectOutboxV2.layer,
+        layerTextGeneration,
+        layerPullRequestService,
+      ),
     ),
   ),
   ProviderUsageLimitsIngestion.layer,

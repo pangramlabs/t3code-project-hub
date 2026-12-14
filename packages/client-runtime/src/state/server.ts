@@ -78,6 +78,11 @@ import {
   type ProjectHubHomeAccess,
   supportsProjectHubHome,
 } from "../projectHubHome.ts";
+import {
+  createProjectHubPrStacks,
+  type ProjectHubPrStacksAccess,
+  supportsProjectHubPrStacks,
+} from "../projectHubPrStacks.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
 import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
@@ -2014,6 +2019,97 @@ export function createServerEnvironmentAtoms<R, E>(
     get.addFinalizer(() => home.dispose());
     return home;
   }).pipe(Atom.keepAlive);
+  const projectHubPrStacksRead = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:project-hub:pr-stacks",
+    tag: WS_METHODS.projectHubPrStacks,
+    execute: (input, registry, environmentId) =>
+      supportsProjectHubPrStacks(
+        registry.get(configValueAtom(environmentId))?.environment.capabilities,
+      )
+        ? requestGuarded(WS_METHODS.projectHubPrStacks, input)
+        : Effect.fail(
+            new EnvironmentRpcUnavailableError({
+              environmentId,
+              message: WS_METHODS.projectHubPrStacks,
+            }),
+          ),
+  });
+  const projectHubPrStacksRecategorize = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:project-hub:pr-stacks-recategorize",
+    tag: WS_METHODS.projectHubPrStacksRecategorize,
+    execute: (input, registry, environmentId) =>
+      supportsProjectHubPrStacks(
+        registry.get(configValueAtom(environmentId))?.environment.capabilities,
+      )
+        ? requestGuarded(WS_METHODS.projectHubPrStacksRecategorize, input)
+        : Effect.fail(
+            new EnvironmentRpcUnavailableError({
+              environmentId,
+              message: WS_METHODS.projectHubPrStacksRecategorize,
+            }),
+          ),
+  });
+  const projectHubPrStacksAccess = Atom.family((id: EnvironmentId) =>
+    Atom.make((get): ProjectHubPrStacksAccess => {
+      const session = get(sessions.sessionStateAtom(id));
+      const config = get(configValueAtom(id));
+      if (
+        sessionDeniesScope(session, AuthOrchestrationReadScope) ||
+        (config && !supportsProjectHubPrStacks(config.environment.capabilities))
+      )
+        return { kind: "revoked" };
+      if (!config || !AsyncResult.isSuccess(session) || session.waiting) return { kind: "unknown" };
+      return {
+        kind: "granted",
+        epoch: session.value.sessionId ?? id,
+        online: Option.isSome(
+          AsyncResult.getOrElse(get(sessions.transportSessionAtom(id)), Option.none),
+        ),
+        operate: get(projectHubPrStacksRecategorize.permissionAtom(id)),
+      };
+    }),
+  );
+  const projectHubPrStacksRefreshes = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:project-hub:pr-stacks-refreshes",
+    tag: WS_METHODS.pullRequestsSubscribeRefreshes,
+  });
+  const projectHubPrStacks = Atom.make((get) => {
+    const registry = get.registry;
+    const stacks = createProjectHubPrStacks({
+      watchAccess: (id, update) =>
+        registry.subscribe(projectHubPrStacksAccess(id), update, { immediate: true }),
+      watchRefresh: (environmentId, invalidate) => {
+        let initial = true;
+        return registry.subscribe(
+          projectHubPrStacksRefreshes({ environmentId, input: { scoped: true } }),
+          (result) => {
+            if (!AsyncResult.isSuccess(result)) return;
+            if (initial) {
+              initial = false;
+              return;
+            }
+            invalidate();
+          },
+        );
+      },
+      read: (environmentId, input) =>
+        runAtomCommand(
+          registry,
+          projectHubPrStacksRead,
+          { environmentId, input },
+          { reportFailure: false },
+        ),
+      recategorize: (environmentId, input) =>
+        runAtomCommand(
+          registry,
+          projectHubPrStacksRecategorize,
+          { environmentId, input },
+          { reportFailure: false },
+        ),
+    });
+    get.addFinalizer(() => stacks.dispose());
+    return stacks;
+  }).pipe(Atom.keepAlive);
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
@@ -2288,6 +2384,9 @@ export function createServerEnvironmentAtoms<R, E>(
     projectHubSummariesLive,
     projectHubHomePage,
     projectHubHome,
+    projectHubPrStacksRead,
+    projectHubPrStacksRecategorize,
+    projectHubPrStacks,
     projectHubOutboxAnswer,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",

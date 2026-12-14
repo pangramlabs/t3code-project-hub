@@ -63,6 +63,10 @@ import {
   ProjectHubOutboxActionInput,
   ProjectHubHomeInput,
   ProjectHubHomePage,
+  ProjectHubPrStacksInput,
+  ProjectHubPrStacksRecategorizeInput,
+  ProjectHubPrStacksRecategorizeOutput,
+  ProjectHubPrStacksResponse,
   ProjectHubOutboxAnswerInput,
   ProjectHubOutboxListInput,
   ProjectHubOutboxListResult,
@@ -816,6 +820,8 @@ export const WS_METHODS = {
 
   projectHubSubscribe: "projectHub.subscribe",
   projectHubHomePage: "projectHub.homePage",
+  projectHubPrStacks: "projectHub.prStacks",
+  projectHubPrStacksRecategorize: "projectHub.prStacksRecategorize",
   projectHubSummariesSubscribe: "projectHub.summariesSubscribe",
   projectHubEnable: "projectHub.enable",
   projectHubDisable: "projectHub.disable",
@@ -2816,6 +2822,18 @@ const WsProjectHubHomePageRpc = Rpc.make(WS_METHODS.projectHubHomePage, {
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubPrStacksRpc = Rpc.make(WS_METHODS.projectHubPrStacks, {
+  payload: ProjectHubPrStacksInput,
+  success: ProjectHubPrStacksResponse,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubPrStacksRecategorizeRpc = Rpc.make(WS_METHODS.projectHubPrStacksRecategorize, {
+  payload: ProjectHubPrStacksRecategorizeInput,
+  success: ProjectHubPrStacksRecategorizeOutput,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubSummariesSubscribeRpc = Rpc.make(WS_METHODS.projectHubSummariesSubscribe, {
   payload: ProjectHubSummariesSubscribeInput,
   success: ProjectHubSummariesSnapshot,
@@ -3622,6 +3640,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribePromptSuggestionRpc,
   WsProjectHubSubscribeRpc,
   WsProjectHubHomePageRpc,
+  WsProjectHubPrStacksRpc,
+  WsProjectHubPrStacksRecategorizeRpc,
   WsProjectHubSummariesSubscribeRpc,
   WsProjectHubEnableRpc,
   WsProjectHubDisableRpc,

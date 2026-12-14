@@ -6,6 +6,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
   EnvironmentId,
+  GitRefName,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -16,6 +17,12 @@ import {
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
+import {
+  PullRequestChecksState,
+  PullRequestMergeability,
+  PullRequestReviewDecision,
+} from "./pullRequest.ts";
+import { SourceControlProviderKind } from "./sourceControl.ts";
 
 export const MAX_ATTENTION_WINDOW_MINUTES = 10_080;
 export const MAX_CROSS_PROJECT_HOP_COUNT = 2;
@@ -2979,6 +2986,115 @@ export const ProjectHubSlackUpdateHubInput = Schema.Struct({
   mirrorOutboxMode: Schema.optional(ProjectHubSlackMirrorOutboxMode),
 });
 export type ProjectHubSlackUpdateHubInput = typeof ProjectHubSlackUpdateHubInput.Type;
+
+export const ProjectHubPrStacksScope = Schema.Literals(["mine", "all"]);
+export type ProjectHubPrStacksScope = typeof ProjectHubPrStacksScope.Type;
+
+export const ProjectHubPrStacksClassificationState = Schema.Literals([
+  "ready",
+  "refreshing",
+  "fallback",
+]);
+export type ProjectHubPrStacksClassificationState =
+  typeof ProjectHubPrStacksClassificationState.Type;
+
+export const ProjectHubPrStacksClassifierKind = Schema.Literals(["model", "fallback"]);
+export type ProjectHubPrStacksClassifierKind = typeof ProjectHubPrStacksClassifierKind.Type;
+
+export const ProjectHubPrStackCiStatus = Schema.Literals(["failing", "pending", "passing", "none"]);
+export type ProjectHubPrStackCiStatus = typeof ProjectHubPrStackCiStatus.Type;
+
+export const ProjectHubPrStackReviewState = Schema.Literals([
+  "changes_requested",
+  "approved",
+  "review_required",
+  "draft",
+]);
+export type ProjectHubPrStackReviewState = typeof ProjectHubPrStackReviewState.Type;
+
+export const ProjectHubPrStacksInput = Schema.Struct({
+  scope: Schema.optional(ProjectHubPrStacksScope),
+  projectIds: Schema.optional(Schema.Array(ProjectId).check(Schema.isMaxLength(100))),
+});
+export type ProjectHubPrStacksInput = typeof ProjectHubPrStacksInput.Type;
+
+export const ProjectHubPrStackItem = Schema.Struct({
+  provider: SourceControlProviderKind,
+  host: TrimmedNonEmptyString,
+  repository: TrimmedNonEmptyString,
+  number: PositiveInt,
+  title: TrimmedNonEmptyString,
+  url: TrimmedNonEmptyString,
+  graphiteUrl: Schema.NullOr(TrimmedNonEmptyString),
+  authorLogin: Schema.NullOr(TrimmedNonEmptyString),
+  headBranch: GitRefName,
+  baseBranch: GitRefName,
+  isDraft: Schema.Boolean,
+  mergeability: PullRequestMergeability,
+  rebaseRequired: Schema.Boolean,
+  reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+  checksState: Schema.NullOr(PullRequestChecksState),
+  viewerReviewRequested: Schema.Boolean,
+  labels: Schema.Array(TrimmedNonEmptyString),
+  updatedAt: IsoDateTime,
+  depth: NonNegativeInt,
+  parentNumber: Schema.NullOr(PositiveInt),
+  isForkBranch: Schema.Boolean,
+  primaryProjectId: ProjectId,
+  hubProjectIds: Schema.Array(ProjectId),
+});
+export type ProjectHubPrStackItem = typeof ProjectHubPrStackItem.Type;
+
+export const ProjectHubPrStack = Schema.Struct({
+  stackKey: TrimmedNonEmptyString,
+  provider: SourceControlProviderKind,
+  host: TrimmedNonEmptyString,
+  repository: TrimmedNonEmptyString,
+  repoShort: TrimmedNonEmptyString,
+  trunkBranch: GitRefName,
+  primaryProjectId: ProjectId,
+  primaryProjectTitle: TrimmedNonEmptyString,
+  hubProjectIds: Schema.Array(ProjectId),
+  size: PositiveInt,
+  isBranching: Schema.Boolean,
+  containsMine: Schema.Boolean,
+  ciStatus: ProjectHubPrStackCiStatus,
+  ciFailingCount: NonNegativeInt,
+  ciPassingCount: NonNegativeInt,
+  reviewState: ProjectHubPrStackReviewState,
+  needsRestack: Schema.Boolean,
+  updatedAt: IsoDateTime,
+  /** Ordered top-to-bottom (`Tip` at index 0, `Base · merges first` last). */
+  prs: Schema.Array(ProjectHubPrStackItem),
+});
+export type ProjectHubPrStack = typeof ProjectHubPrStack.Type;
+
+export const ProjectHubPrStackGroup = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  summary: Schema.NullOr(Schema.String),
+  stackKeys: Schema.Array(TrimmedNonEmptyString),
+});
+export type ProjectHubPrStackGroup = typeof ProjectHubPrStackGroup.Type;
+
+export const ProjectHubPrStacksResponse = Schema.Struct({
+  scope: ProjectHubPrStacksScope,
+  asOf: IsoDateTime,
+  classificationState: ProjectHubPrStacksClassificationState,
+  classifierKind: ProjectHubPrStacksClassifierKind,
+  classifierModel: Schema.NullOr(TrimmedNonEmptyString),
+  canRecategorize: Schema.Boolean,
+  stacks: Schema.Array(ProjectHubPrStack),
+  groups: Schema.Array(ProjectHubPrStackGroup),
+  errors: Schema.Array(TrimmedNonEmptyString),
+});
+export type ProjectHubPrStacksResponse = typeof ProjectHubPrStacksResponse.Type;
+
+export const ProjectHubPrStacksRecategorizeInput = ProjectHubPrStacksInput;
+export type ProjectHubPrStacksRecategorizeInput = typeof ProjectHubPrStacksRecategorizeInput.Type;
+
+export const ProjectHubPrStacksRecategorizeOutput = ProjectHubPrStacksResponse;
+export type ProjectHubPrStacksRecategorizeOutput = typeof ProjectHubPrStacksRecategorizeOutput.Type;
 
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",
