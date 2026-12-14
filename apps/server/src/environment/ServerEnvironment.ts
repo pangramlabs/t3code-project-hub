@@ -437,7 +437,11 @@ export const make = Effect.gen(function* () {
           agentActivityPublishing,
           ...(projectHubHomeV1 ? { projectHubHomeV1 } : {}),
           ...(projectHubPrStacksV1 ? { projectHubPrStacksV1 } : {}),
-          ...(projectHubVoiceV1 ? { projectHubVoiceV1 } : {}),
+          ...(projectHubVoiceV1 &&
+          (baseDescriptor.capabilities.voiceTranscription ||
+            baseDescriptor.capabilities.cloudVoiceTranscription)
+            ? { projectHubVoiceV1 }
+            : {}),
         },
       };
     }),

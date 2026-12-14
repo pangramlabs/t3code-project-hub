@@ -26015,5 +26015,64 @@
   "0ce2ef65c46c09e7": "Neu gruppieren",
   "aada69cedf98115c": "PR-Stacks konnten nicht geladen werden.",
   "f79a7925d6899987": "PR-Stacks sind möglicherweise veraltet.",
-  "72394eb019ae4d0b": "Keine offenen PR-Stacks"
+  "72394eb019ae4d0b": "Keine offenen PR-Stacks",
+  "5115186f356f0c97": "Mit Coordinator sprechen",
+  "00acbd789407a4ee": ["Lokale Sprache auf ", ["environment"]],
+  "e8e47aa47f3ed89f": "Nicht konfiguriert",
+  "f2f49d58bb5714cb": "Konfiguriere lokale oder Cloud-Sprache unter Einstellungen → Sprache, bevor du einen Anruf startest. Diktat und Vorlesen bleiben im Composer verfügbar.",
+  "640ae2f4315a39a8": "Coordinator-Sprachanruf konnte nicht gestartet werden.",
+  "9876ce3a4b360188": "Mikrofonzugriff blockiert",
+  "fa69c0a1cf92de33": "Sprachanruf beendet",
+  "13eb8bf27290b508": "Aktive Sprachanruf-Leiste",
+  "7a54b97fb5b641dd": "Zum Anruf zurückkehren",
+  "077f9ec884e17e9e": "Mikrofon aktivieren",
+  "7777229329a92acb": "Mikrofon stummschalten",
+  "4c3eae2b3ccbd8c0": "Sprachanruf beenden",
+  "bb7e8182cdbf22b0": "Coordinator-Sprachanruf",
+  "0b67ad5d9d4eadb5": "Ausgabe stoppen, ohne Hub-Aufgaben abzubrechen",
+  "8bc42393ce7b5c4b": "Letzte Zeile wiederholen",
+  "2452ed7b3af916b1": "Sprechen",
+  "5d136f91904ace71": [
+    "Mit ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sprechen"
+  ],
+  "efac6dfd71b360fe": "Schreibgeschützter Statusanruf. Bestätige, wohin Audio und gesprochene Antworten gesendet werden, bevor das Mikrofon geöffnet wird.",
+  "469b86a4bc767c6a": "Mikrofon-Audio",
+  "e6ab100ae90cf205": "Gesprochene Antworten",
+  "d07749fcd09c5e67": "Hub-Kontext",
+  "899597c7635d7864": [
+    "Schreibgeschützter Status von ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " auf ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "ad2a7fbd9772890a": "Live-Untertitel bleiben nur während dieses Anrufs im Arbeitsspeicher und werden beim Beenden gelöscht. Während eines Statusanrufs wird auf deinem Hub nichts bearbeitet oder ausgeführt.",
+  "f25e8812e1473af7": "Anruf starten",
+  "5e3283ff34d8338e": "Spracheinstellungen öffnen",
+  "3c63626c1a5b8564": "Stumm",
+  "837ecc7ee4863ede": "Zurück",
+  "d495131b0b6d3bb1": "Andocken",
+  "157c73e6f82bbb34": "Audiogerät geändert. Fortsetzen, sobald dein Mikrofon bereit ist.",
+  "853e8357a5d1cea9": "Verbindung pausiert. Fortsetzen, sobald die Umgebung erreichbar ist.",
+  "f05166b86bcee1c5": "Anruf pausiert, während das Fenster ausgeblendet war. Fortsetzen zum Weiterhören.",
+  "1e7dcbe157ee54a9": "Frage nach einem Statusupdate oder ungelesenen Posteingangseinträgen.",
+  "6c8397d987f7219d": "Ton an",
+  "37f2d4fa6c2d16fa": "Stumm",
+  "2fcce0c7d3dd7e53": "Ausgabe stoppen",
+  "32f9e30cd9e86199": "Wiederholen",
+  "e72a5d4b2081c99a": "Beenden",
+  "c3b0e6f455c724a9": "Sprachanruf konnte nicht geöffnet werden.",
+  "b9212bbf7ee90474": "Umgebungsverbindung ist nicht bereit.",
+  "690b41489c236516": "Sprachmedienstream konnte nicht authentifiziert werden.",
+  "651e88a88eb4cc9a": "Sprachmedienverbindung unterbrochen."
 }

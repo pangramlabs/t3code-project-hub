@@ -25769,5 +25769,63 @@
   "0ce2ef65c46c09e7": "Kategorisera om",
   "aada69cedf98115c": "Kunde inte läsa in PR-stackar.",
   "f79a7925d6899987": "PR-stackar kan vara inaktuella.",
-  "72394eb019ae4d0b": "Inga öppna PR-stackar"
+  "72394eb019ae4d0b": "Inga öppna PR-stackar",
+  "5115186f356f0c97": "Prata med Coordinator",
+  "00acbd789407a4ee": ["Lokalt tal på ", ["environment"]],
+  "e8e47aa47f3ed89f": "Inte konfigurerat",
+  "f2f49d58bb5714cb": "Konfigurera lokalt tal eller molntal i Inställningar → Röst innan du startar ett samtal. Diktering och uppläsning finns kvar i kompositören.",
+  "640ae2f4315a39a8": "Kunde inte starta röstsamtal med Coordinator.",
+  "9876ce3a4b360188": "Mikrofonåtkomst blockerad",
+  "fa69c0a1cf92de33": "Röstsamtal avslutat",
+  "13eb8bf27290b508": "Docka för aktivt röstsamtal",
+  "7a54b97fb5b641dd": "Återgå till samtal",
+  "077f9ec884e17e9e": "Slå på mikrofonen",
+  "7777229329a92acb": "Stäng av mikrofonen",
+  "4c3eae2b3ccbd8c0": "Avsluta röstsamtal",
+  "bb7e8182cdbf22b0": "Coordinator-röstsamtal",
+  "0b67ad5d9d4eadb5": "Sluta tala utan att avbryta några Hub-uppgifter",
+  "8bc42393ce7b5c4b": "Upprepa senaste raden",
+  "2452ed7b3af916b1": "Prata",
+  "5d136f91904ace71": [
+    "Prata med ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "efac6dfd71b360fe": "Skrivskyddat statussamtal. Bekräfta vart ljud och talade svar skickas innan mikrofonen öppnas.",
+  "469b86a4bc767c6a": "Mikrofonljud",
+  "e6ab100ae90cf205": "Talade svar",
+  "d07749fcd09c5e67": "Hub-kontext",
+  "899597c7635d7864": [
+    "Skrivskyddad status från ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " på ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "ad2a7fbd9772890a": "Livetextning stannar i minnet under samtalet och rensas när du avslutar det. Inget redigeras eller körs i din Hub under ett statussamtal.",
+  "f25e8812e1473af7": "Starta samtal",
+  "5e3283ff34d8338e": "Öppna röstinställningar",
+  "3c63626c1a5b8564": "Ljud av",
+  "837ecc7ee4863ede": "Återgå",
+  "d495131b0b6d3bb1": "Docka",
+  "157c73e6f82bbb34": "Ljudenheten ändrades. Återuppta när mikrofonen är redo.",
+  "853e8357a5d1cea9": "Anslutningen pausades. Återuppta när miljön kan nås.",
+  "f05166b86bcee1c5": "Samtalet pausades medan fönstret var dolt. Återuppta för att fortsätta lyssna.",
+  "1e7dcbe157ee54a9": "Fråga efter en statusuppdatering eller antal olästa i inkorgen.",
+  "6c8397d987f7219d": "Ljud på",
+  "37f2d4fa6c2d16fa": "Ljud av",
+  "2fcce0c7d3dd7e53": "Sluta tala",
+  "32f9e30cd9e86199": "Upprepa",
+  "e72a5d4b2081c99a": "Avsluta",
+  "c3b0e6f455c724a9": "Kunde inte öppna röstsamtalet.",
+  "b9212bbf7ee90474": "Miljöanslutningen är inte redo.",
+  "690b41489c236516": "Kunde inte autentisera röstmediaströmmen.",
+  "651e88a88eb4cc9a": "Röstmediaanslutningen avbröts."
 }

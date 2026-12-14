@@ -25635,5 +25635,64 @@
   "0ce2ef65c46c09e7": "Recategorize",
   "aada69cedf98115c": "Could not load PR stacks.",
   "f79a7925d6899987": "PR stacks may be out of date.",
-  "72394eb019ae4d0b": "No open PR stacks"
+  "72394eb019ae4d0b": "No open PR stacks",
+  "5115186f356f0c97": "Talk to Coordinator",
+  "00acbd789407a4ee": ["Local speech on ", ["environment"]],
+  "e8e47aa47f3ed89f": "Not configured",
+  "f2f49d58bb5714cb": "Configure local or cloud speech in Settings → Voice before starting a call. Dictation and read-aloud stay available in the composer.",
+  "640ae2f4315a39a8": "Could not open Coordinator voice call.",
+  "9876ce3a4b360188": "Microphone access blocked",
+  "fa69c0a1cf92de33": "Voice call ended",
+  "13eb8bf27290b508": "Active voice call dock",
+  "7a54b97fb5b641dd": "Return to call",
+  "077f9ec884e17e9e": "Unmute microphone",
+  "7777229329a92acb": "Mute microphone",
+  "4c3eae2b3ccbd8c0": "End voice call",
+  "bb7e8182cdbf22b0": "Coordinator voice call",
+  "0b67ad5d9d4eadb5": "Stop speaking without cancelling any Hub tasks",
+  "8bc42393ce7b5c4b": "Repeat last line",
+  "2452ed7b3af916b1": "Talk",
+  "5d136f91904ace71": [
+    "Talk to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "efac6dfd71b360fe": "Read-only status call. Confirm where your audio and spoken replies go before opening the microphone.",
+  "469b86a4bc767c6a": "Microphone audio",
+  "e6ab100ae90cf205": "Spoken replies",
+  "d07749fcd09c5e67": "Hub context",
+  "899597c7635d7864": [
+    "Read-only status from ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "ad2a7fbd9772890a": "Live captions stay in memory for this call and clear when you end it. Nothing is edited or run on your Hub during a status call.",
+  "f25e8812e1473af7": "Start call",
+  "5e3283ff34d8338e": "Open Voice Settings",
+  "3c63626c1a5b8564": "Muted",
+  "837ecc7ee4863ede": "Return",
+  "d495131b0b6d3bb1": "Dock",
+  "157c73e6f82bbb34": "Audio device changed. Resume when your microphone is ready.",
+  "853e8357a5d1cea9": "Connection paused. Resume when the environment is reachable.",
+  "f05166b86bcee1c5": "Call paused while this window was hidden. Resume to continue listening.",
+  "1e7dcbe157ee54a9": "Ask for a status update or unread inbox count.",
+  "6c8397d987f7219d": "Unmute",
+  "37f2d4fa6c2d16fa": "Mute",
+  "2fcce0c7d3dd7e53": "Stop speaking",
+  "32f9e30cd9e86199": "Repeat",
+  "e72a5d4b2081c99a": "End",
+  "c3b0e6f455c724a9": "Could not open the voice call.",
+  "b9212bbf7ee90474": "Environment connection is not ready.",
+  "690b41489c236516": "Could not authenticate the voice media stream.",
+  "651e88a88eb4cc9a": "Voice media connection interrupted."
 }

@@ -27649,5 +27649,63 @@
   "0ce2ef65c46c09e7": "Pogrupuj ponownie",
   "aada69cedf98115c": "Nie udało się wczytać stosów PR.",
   "f79a7925d6899987": "Stosy PR mogą być nieaktualne.",
-  "72394eb019ae4d0b": "Brak otwartych stosów PR"
+  "72394eb019ae4d0b": "Brak otwartych stosów PR",
+  "5115186f356f0c97": "Porozmawiaj z Coordinator",
+  "00acbd789407a4ee": ["Lokalna mowa na ", ["environment"]],
+  "e8e47aa47f3ed89f": "Nie skonfigurowano",
+  "f2f49d58bb5714cb": "Skonfiguruj mowę lokalną lub w chmurze w Ustawienia → Głos przed rozpoczęciem połączenia. Dyktowanie i czytanie na głos pozostają dostępne w edytorze.",
+  "640ae2f4315a39a8": "Nie udało się otworzyć połączenia głosowego z Coordinator.",
+  "9876ce3a4b360188": "Dostęp do mikrofonu zablokowany",
+  "fa69c0a1cf92de33": "Połączenie głosowe zakończone",
+  "13eb8bf27290b508": "Pasek aktywnego połączenia głosowego",
+  "7a54b97fb5b641dd": "Wróć do połączenia",
+  "077f9ec884e17e9e": "Wyłącz wyciszenie mikrofonu",
+  "7777229329a92acb": "Wycisz mikrofon",
+  "4c3eae2b3ccbd8c0": "Zakończ połączenie głosowe",
+  "bb7e8182cdbf22b0": "Połączenie głosowe z Coordinator",
+  "0b67ad5d9d4eadb5": "Przerwij mówienie bez anulowania zadań Huba",
+  "8bc42393ce7b5c4b": "Powtórz ostatnie zdanie",
+  "2452ed7b3af916b1": "Rozmowa",
+  "5d136f91904ace71": [
+    "Porozmawiaj z ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "efac6dfd71b360fe": "Połączenie statusowe tylko do odczytu. Potwierdź, dokąd trafiają dźwięk i odpowiedzi głosowe, zanim otworzysz mikrofon.",
+  "469b86a4bc767c6a": "Dźwięk z mikrofonu",
+  "e6ab100ae90cf205": "Odpowiedzi głosowe",
+  "d07749fcd09c5e67": "Kontekst Huba",
+  "899597c7635d7864": [
+    "Status tylko do odczytu z ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " na ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "ad2a7fbd9772890a": "Napisy na żywo pozostają w pamięci tylko podczas tej rozmowy i są czyszczone po jej zakończeniu. Podczas rozmowy statusowej nic na Hubie nie jest edytowane ani uruchamiane.",
+  "f25e8812e1473af7": "Rozpocznij rozmowę",
+  "5e3283ff34d8338e": "Otwórz ustawienia głosu",
+  "3c63626c1a5b8564": "Wyciszono",
+  "837ecc7ee4863ede": "Wróć",
+  "d495131b0b6d3bb1": "Zwiń",
+  "157c73e6f82bbb34": "Zmieniono urządzenie audio. Wznów, gdy mikrofon będzie gotowy.",
+  "853e8357a5d1cea9": "Połączenie wstrzymane. Wznów, gdy środowisko będzie osiągalne.",
+  "f05166b86bcee1c5": "Połączenie wstrzymane, gdy okno było ukryte. Wznów, aby dalej słuchać.",
+  "1e7dcbe157ee54a9": "Zapytaj o status lub liczbę nieprzeczytanych elementów w skrzynce.",
+  "6c8397d987f7219d": "Włącz",
+  "37f2d4fa6c2d16fa": "Wycisz",
+  "2fcce0c7d3dd7e53": "Przestań mówić",
+  "32f9e30cd9e86199": "Powtórz",
+  "e72a5d4b2081c99a": "Zakończ",
+  "c3b0e6f455c724a9": "Nie udało się otworzyć połączenia głosowego.",
+  "b9212bbf7ee90474": "Połączenie ze środowiskiem nie jest gotowe.",
+  "690b41489c236516": "Nie udało się uwierzytelnić strumienia audio.",
+  "651e88a88eb4cc9a": "Połączenie strumienia audio zostało przerwane."
 }

@@ -779,6 +779,12 @@ const layerServerRestart = Layer.effect(
   }),
 );
 
+const layerSpeechRuntime = Layer.mergeAll(
+  SpeechService.layer.pipe(Layer.provide(layerServerSettings)),
+  LocalSpeechSynthesis.layer,
+  CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer)),
+).pipe(Layer.provide(SpeechModelStore.layer));
+
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
@@ -831,7 +837,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(
       CoordinatorAwarenessPublisher.layer.pipe(Layer.provide(AgentAwarenessRelay.layer)),
     ),
-    Layer.provideMerge(ProjectHubLayer.layer),
+    Layer.provideMerge(ProjectHubLayer.layer.pipe(Layer.provide(layerSpeechRuntime))),
     // Memoized: the same ConnectReachability instance CloudLink shares.
     Layer.provide(ConnectReachability.layer),
     Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
@@ -1074,17 +1080,11 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     SpeechSynthesisStreams.layer.pipe(
       Layer.provideMerge(
-        Layer.mergeAll(
-          SpeechService.layer.pipe(Layer.provide(layerServerSettings)),
-          SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
-          MathSpeech.layer,
-        ).pipe(Layer.provide(SpeechModelStore.layer)),
+        Layer.mergeAll(SpeechAligner.layer, MathSpeech.layer, OpenRouterSignIn.layer).pipe(
+          Layer.provide(SpeechModelStore.layer),
+          Layer.provideMerge(layerSpeechRuntime),
+        ),
       ),
-    ),
-  ),
-  Layer.provide(
-    OpenRouterSignIn.layer.pipe(
-      Layer.provideMerge(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
     ),
   ),
   Layer.provide(layerServerSettings),

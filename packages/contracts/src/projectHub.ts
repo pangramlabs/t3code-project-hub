@@ -22,7 +22,9 @@ import {
   PullRequestMergeability,
   PullRequestReviewDecision,
 } from "./pullRequest.ts";
+import { CloudSpeechSynthesisProvider } from "./readAloud.ts";
 import { SourceControlProviderKind } from "./sourceControl.ts";
+import { CloudSpeechModelId, CloudSpeechProvider } from "./speech.ts";
 
 export const MAX_ATTENTION_WINDOW_MINUTES = 10_080;
 export const MAX_CROSS_PROJECT_HOP_COUNT = 2;
@@ -3254,6 +3256,51 @@ const ProjectHubVoiceRoster = Schema.Array(ProjectHubVoiceHubRef).check(
   ),
 );
 
+const ProjectHubVoiceSttConfig = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("local"),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cloud"),
+    provider: CloudSpeechProvider,
+    model: Schema.optionalKey(CloudSpeechModelId),
+  }),
+]);
+export type ProjectHubVoiceSttConfig = typeof ProjectHubVoiceSttConfig.Type;
+
+const ProjectHubVoiceTtsConfig = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("local"),
+    model: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+    voice: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+    speed: Schema.optionalKey(
+      Schema.Number.check(Schema.isBetween({ minimum: 0.7, maximum: 1.5 })),
+    ),
+    language: Schema.optionalKey(
+      Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(16)),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cloud"),
+    provider: CloudSpeechSynthesisProvider,
+    model: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+    voice: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+    speed: Schema.optionalKey(
+      Schema.Number.check(Schema.isBetween({ minimum: 0.7, maximum: 1.5 })),
+    ),
+    language: Schema.optionalKey(
+      Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(16)),
+    ),
+  }),
+]);
+export type ProjectHubVoiceTtsConfig = typeof ProjectHubVoiceTtsConfig.Type;
+
+const ProjectHubVoiceSpeechConfig = Schema.Struct({
+  stt: Schema.optionalKey(ProjectHubVoiceSttConfig),
+  tts: Schema.optionalKey(ProjectHubVoiceTtsConfig),
+});
+export type ProjectHubVoiceSpeechConfig = typeof ProjectHubVoiceSpeechConfig.Type;
+
 export const ProjectHubVoiceOpenInput = Schema.Unknown.check(
   homeBytes(PROJECT_HUB_VOICE_MAX_CONTROL_BYTES),
 ).pipe(
@@ -3262,6 +3309,7 @@ export const ProjectHubVoiceOpenInput = Schema.Unknown.check(
       callId: Schema.optionalKey(VoiceBoundedId),
       deviceId: VoiceBoundedId,
       roster: ProjectHubVoiceRoster,
+      speech: Schema.optionalKey(ProjectHubVoiceSpeechConfig),
     }),
   ),
 );
@@ -3368,6 +3416,12 @@ export const ProjectHubVoiceClientControlFrame = Schema.Union([
     seq: PositiveInt,
     generation: PositiveInt,
     playedMs: NonNegativeInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("repeat"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
   }),
   Schema.Struct({
     kind: Schema.Literal("utterance.end"),

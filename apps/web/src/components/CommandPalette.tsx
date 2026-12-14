@@ -83,6 +83,7 @@ import {
   SettingsIcon,
   MonitorIcon,
   OrbitIcon,
+  PhoneIcon,
   PinIcon,
   PinOffIcon,
   PlugIcon,
@@ -327,8 +328,10 @@ import {
   buildSidebarProjectPickerEntries,
   resolveSidebarProjectHubTarget,
 } from "../sidebarProjectGrouping";
+import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
 import { projectHubSummaryKey, requestProjectHubTabFocus } from "./projectHub/projectHubUtils";
 import { openNewProjectHubDialog } from "./projectHub/NewProjectHubDialog";
+import { requestCoordinatorCall } from "./projectHub/voice/coordinatorCallStore";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
@@ -2137,8 +2140,17 @@ function OpenCommandPaletteDialog(props: {
   const canManageProjectHubShare = useAtomValue(
     serverEnvironment.projectHubArtifactSharePublish.permissionAtom(contextualHubEnvironmentId),
   );
+  const canOpenProjectHubVoice = useAtomValue(
+    serverEnvironment.projectHubVoiceOpen.permissionAtom(contextualHubEnvironmentId),
+  );
   if (contextualProjectHubTarget && contextualProjectGroup) {
-    const hubEnabled = hasEnabledProjectHub(contextualProjectHubTarget);
+    const contextualHubSummary = projectHubSummaries.get(
+      projectHubSummaryKey(
+        contextualProjectHubTarget.environmentId,
+        contextualProjectHubTarget.projectId,
+      ),
+    );
+    const hubEnabled = contextualHubSummary?.enabled === true;
     actionItems.push({
       kind: "action",
       value: "action:project-hub",
@@ -2168,6 +2180,48 @@ function OpenCommandPaletteDialog(props: {
         });
       },
     });
+    if (
+      hubEnabled &&
+      canOpenProjectHubVoice &&
+      contextualHubSummary?.coordinatorThreadId &&
+      connectedEnvironmentIdSet.has(contextualProjectHubTarget.environmentId) &&
+      supportsProjectHubVoice(
+        serverConfigs.get(contextualProjectHubTarget.environmentId)?.environment.capabilities,
+      )
+    ) {
+      const coordinatorThreadId = contextualHubSummary.coordinatorThreadId;
+      const environmentLabel =
+        environmentLabelById.get(contextualProjectHubTarget.environmentId) ??
+        contextualProjectHubTarget.environmentId;
+      actionItems.push({
+        kind: "action",
+        value: "action:project-hub-talk",
+        searchTerms: [
+          "talk",
+          "voice",
+          "call",
+          "coordinator",
+          "project hub",
+          "hub",
+          "speak",
+          contextualProjectGroup.displayName,
+        ],
+        title: gt`Talk to Coordinator`,
+        description: contextualProjectGroup.displayName,
+        icon: <PhoneIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          requestCoordinatorCall({
+            hubRef: {
+              environmentId: contextualProjectHubTarget.environmentId,
+              projectId: contextualProjectHubTarget.projectId,
+              coordinatorThreadId,
+            },
+            hubName: contextualProjectGroup.displayName,
+            environmentLabel,
+          });
+        },
+      });
+    }
     if (hubEnabled && canListProjectHubShares) {
       actionItems.push({
         kind: "action",

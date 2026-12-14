@@ -26044,5 +26044,63 @@
   "0ce2ef65c46c09e7": "Recatégoriser",
   "aada69cedf98115c": "Impossible de charger les piles de PR.",
   "f79a7925d6899987": "Les piles de PR ne sont peut-être pas à jour.",
-  "72394eb019ae4d0b": "Aucune pile de PR ouverte"
+  "72394eb019ae4d0b": "Aucune pile de PR ouverte",
+  "5115186f356f0c97": "Parler au Coordinator",
+  "00acbd789407a4ee": ["Voix locale sur ", ["environment"]],
+  "e8e47aa47f3ed89f": "Non configuré",
+  "f2f49d58bb5714cb": "Configurez la voix locale ou cloud dans Paramètres → Voix avant de démarrer un appel. La dictée et la lecture vocale restent disponibles dans l’éditeur.",
+  "640ae2f4315a39a8": "Impossible d’ouvrir l’appel vocal du Coordinator.",
+  "9876ce3a4b360188": "Accès au microphone bloqué",
+  "fa69c0a1cf92de33": "Appel vocal terminé",
+  "13eb8bf27290b508": "Barre d’appel vocal actif",
+  "7a54b97fb5b641dd": "Revenir à l’appel",
+  "077f9ec884e17e9e": "Réactiver le microphone",
+  "7777229329a92acb": "Couper le microphone",
+  "4c3eae2b3ccbd8c0": "Terminer l’appel vocal",
+  "bb7e8182cdbf22b0": "Appel vocal Coordinator",
+  "0b67ad5d9d4eadb5": "Arrêter la lecture sans annuler les tâches du Hub",
+  "8bc42393ce7b5c4b": "Répéter la dernière phrase",
+  "2452ed7b3af916b1": "Parler",
+  "5d136f91904ace71": [
+    "Parler à ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "efac6dfd71b360fe": "Appel de statut en lecture seule. Confirmez la destination de votre audio et des réponses vocales avant d’ouvrir le microphone.",
+  "469b86a4bc767c6a": "Audio du microphone",
+  "e6ab100ae90cf205": "Réponses vocales",
+  "d07749fcd09c5e67": "Contexte du Hub",
+  "899597c7635d7864": [
+    "Statut en lecture seule de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "ad2a7fbd9772890a": "Les sous-titres restent en mémoire pendant cet appel et sont effacés à la fin. Rien n’est modifié ni exécuté sur votre Hub pendant un appel de statut.",
+  "f25e8812e1473af7": "Démarrer l’appel",
+  "5e3283ff34d8338e": "Ouvrir les paramètres vocaux",
+  "3c63626c1a5b8564": "Muet",
+  "837ecc7ee4863ede": "Revenir",
+  "d495131b0b6d3bb1": "Réduire",
+  "157c73e6f82bbb34": "Le périphérique audio a changé. Reprenez lorsque votre microphone est prêt.",
+  "853e8357a5d1cea9": "Connexion en pause. Reprenez lorsque l’environnement est joignable.",
+  "f05166b86bcee1c5": "Appel mis en pause pendant que cette fenêtre était masquée. Reprenez pour continuer l’écoute.",
+  "1e7dcbe157ee54a9": "Demandez un point de statut ou le nombre de messages non lus.",
+  "6c8397d987f7219d": "Réactiver",
+  "37f2d4fa6c2d16fa": "Couper",
+  "2fcce0c7d3dd7e53": "Arrêter la voix",
+  "32f9e30cd9e86199": "Répéter",
+  "e72a5d4b2081c99a": "Terminer",
+  "c3b0e6f455c724a9": "Impossible d’ouvrir l’appel vocal.",
+  "b9212bbf7ee90474": "La connexion à l’environnement n’est pas prête.",
+  "690b41489c236516": "Impossible d’authentifier le flux média vocal.",
+  "651e88a88eb4cc9a": "Connexion média vocale interrompue."
 }

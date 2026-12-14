@@ -36,6 +36,7 @@ import * as ProjectHubSlackService from "./slack/ProjectHubSlackService.ts";
 import * as SlackClient from "./slack/SlackClient.ts";
 import * as SlackOutboundMirror from "./slack/SlackOutboundMirror.ts";
 import * as VoiceCallService from "./voice/CallService.ts";
+import * as ServerSpeechEngine from "./voice/ServerSpeechEngine.ts";
 
 const makeFeedersLayer = <E, R>(dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, E, R>) => {
   const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
@@ -194,9 +195,13 @@ const layerServicesWithSlackMirror = makeServicesLayer(
   ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
 ).pipe(Layer.provideMerge(layerSlackMirrorAndOutbox));
 
-// VoiceSessionEngine stays uninstalled in production until B3 wires ServerSpeechEngine;
-// CallService stays disabled and ServerEnvironment does not advertise projectHubVoiceV1.
-export const layer = Layer.mergeAll(ProjectHubSlackService.layer, VoiceCallService.layer).pipe(
+// Install ServerSpeechEngine only when real speech services are wired in context;
+// otherwise CallService stays disabled and ServerEnvironment does not advertise projectHubVoiceV1.
+const layerVoice = VoiceCallService.layer.pipe(
+  Layer.provideMerge(ServerSpeechEngine.layerIfAvailable),
+);
+
+export const layer = Layer.mergeAll(ProjectHubSlackService.layer, layerVoice).pipe(
   Layer.provideMerge(layerServicesWithSlackMirror),
   Layer.provide(NodeCrypto.layer),
 );

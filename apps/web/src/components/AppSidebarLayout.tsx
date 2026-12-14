@@ -43,6 +43,7 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import { hubDiscoveryAtom } from "./projectHub/hubDiscovery";
 import { HubLandingSession } from "./projectHub/HubLanding";
+import { CoordinatorCallHost } from "./projectHub/voice/CoordinatorCall";
 import { HubFirstSidebar } from "./sidebar/HubFirstSidebar";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
@@ -515,6 +516,7 @@ export function AppSidebarLayout({
           </>
         ) : null}
         <HubLandingSession>{children}</HubLandingSession>
+        <CoordinatorCallHost />
         <BackgroundThreadAnnouncer />
         <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}

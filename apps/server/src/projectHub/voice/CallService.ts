@@ -19,6 +19,7 @@ import {
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceOpenInput,
   type ProjectHubVoiceOpenOutput,
+  type ProjectHubVoiceSpeechConfig,
   type ProjectHubVoiceSuspendReason,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -98,6 +99,7 @@ export interface ActiveVoiceCallLease {
   readonly sessionId: AuthSessionId;
   readonly deviceId: string;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+  readonly speech?: ProjectHubVoiceSpeechConfig | undefined;
   readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
   readonly isLive: () => boolean;
   readonly recordHeartbeat: () => Effect.Effect<boolean>;
@@ -183,6 +185,7 @@ interface PendingVoiceGrant extends VoiceCallSessionBinding {
   readonly epoch: number;
   readonly deviceId: string;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+  readonly speech?: ProjectHubVoiceSpeechConfig | undefined;
   readonly expiresAtMs: number;
 }
 
@@ -719,6 +722,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           proofKeyThumbprint: resolvedSession.proofKeyThumbprint,
           deviceId: input.deviceId,
           roster: verifiedRoster,
+          ...(input.speech === undefined ? {} : { speech: input.speech }),
           expiresAtMs,
         };
         const expiryFiber = yield* scheduleGrantExpiry(callId, epoch, grantTokenHash);
@@ -872,6 +876,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       sessionId: activated.sessionId,
       deviceId: activated.deviceId,
       roster: activated.roster,
+      ...(activated.speech === undefined ? {} : { speech: activated.speech }),
       revocation,
       isLive: () => {
         const current = calls.get(activated.callId);

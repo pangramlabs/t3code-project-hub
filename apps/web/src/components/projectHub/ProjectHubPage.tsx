@@ -99,6 +99,7 @@ import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { CoordinatorOutboxQuestions } from "./OutboxQuestion";
 import { ProjectHubEmbeddedThread } from "./ProjectHubEmbeddedThread";
 import { CoordinatorThreadViewToggle } from "./CoordinatorThreadViewToggle";
+import { CoordinatorTalkButton } from "./voice/CoordinatorCall";
 import { useCoordinatorThreadViewMode } from "../../hooks/useCoordinatorThreadViewMode";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
@@ -913,6 +914,14 @@ export function ProjectHubSplitWorkspace({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {!isShowingExpandedWorkerThread && coordinatorThreadId ? (
+              <CoordinatorTalkButton
+                environmentId={environmentId}
+                projectId={projectId}
+                coordinatorThreadId={coordinatorThreadId}
+                projectName={projectName}
+              />
+            ) : null}
             {!isShowingExpandedWorkerThread && coordinatorThreadId ? (
               <CoordinatorThreadViewToggle
                 mode={coordinatorViewMode}

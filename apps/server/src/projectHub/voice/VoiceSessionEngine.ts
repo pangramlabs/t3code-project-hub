@@ -3,6 +3,7 @@ import type {
   ProjectHubVoiceCallEventBody,
   ProjectHubVoiceCapabilities,
   ProjectHubVoiceHubRef,
+  ProjectHubVoiceSpeechConfig,
 } from "@t3tools/contracts";
 import { PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
@@ -44,6 +45,7 @@ export interface VoiceSessionGrant {
   readonly epoch: number;
   readonly environmentId: EnvironmentId;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+  readonly speech?: ProjectHubVoiceSpeechConfig | undefined;
 }
 
 export interface VoiceUplinkAudioFrame {

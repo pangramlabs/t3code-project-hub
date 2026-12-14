@@ -25942,5 +25942,63 @@
   "0ce2ef65c46c09e7": "Recategorizar",
   "aada69cedf98115c": "No se pudieron cargar los PR stacks.",
   "f79a7925d6899987": "Los PR stacks pueden estar desactualizados.",
-  "72394eb019ae4d0b": "No hay PR stacks abiertos"
+  "72394eb019ae4d0b": "No hay PR stacks abiertos",
+  "5115186f356f0c97": "Hablar con Coordinator",
+  "00acbd789407a4ee": ["Voz local en ", ["environment"]],
+  "e8e47aa47f3ed89f": "Sin configurar",
+  "f2f49d58bb5714cb": "Configura la voz local o en la nube en Ajustes → Voz antes de iniciar una llamada. El dictado y la lectura en voz alta siguen disponibles en el editor.",
+  "640ae2f4315a39a8": "No se pudo iniciar la llamada de voz con Coordinator.",
+  "9876ce3a4b360188": "Acceso al micrófono bloqueado",
+  "fa69c0a1cf92de33": "Llamada de voz finalizada",
+  "13eb8bf27290b508": "Barra de llamada de voz activa",
+  "7a54b97fb5b641dd": "Volver a la llamada",
+  "077f9ec884e17e9e": "Activar micrófono",
+  "7777229329a92acb": "Silenciar micrófono",
+  "4c3eae2b3ccbd8c0": "Finalizar llamada de voz",
+  "bb7e8182cdbf22b0": "Llamada de voz con Coordinator",
+  "0b67ad5d9d4eadb5": "Dejar de hablar sin cancelar ninguna tarea del Hub",
+  "8bc42393ce7b5c4b": "Repetir última línea",
+  "2452ed7b3af916b1": "Hablar",
+  "5d136f91904ace71": [
+    "Hablar con ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "efac6dfd71b360fe": "Llamada de estado de solo lectura. Confirma adónde se envían tu audio y las respuestas habladas antes de abrir el micrófono.",
+  "469b86a4bc767c6a": "Audio del micrófono",
+  "e6ab100ae90cf205": "Respuestas habladas",
+  "d07749fcd09c5e67": "Contexto del Hub",
+  "899597c7635d7864": [
+    "Estado de solo lectura de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " en ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "ad2a7fbd9772890a": "Los subtítulos en vivo permanecen en memoria durante esta llamada y se borran al finalizar. No se edita ni ejecuta nada en tu Hub durante una llamada de estado.",
+  "f25e8812e1473af7": "Iniciar llamada",
+  "5e3283ff34d8338e": "Abrir ajustes de voz",
+  "3c63626c1a5b8564": "Silenciado",
+  "837ecc7ee4863ede": "Volver",
+  "d495131b0b6d3bb1": "Minimizar",
+  "157c73e6f82bbb34": "Cambió el dispositivo de audio. Reanuda cuando el micrófono esté listo.",
+  "853e8357a5d1cea9": "Conexión pausada. Reanuda cuando el entorno esté disponible.",
+  "f05166b86bcee1c5": "Llamada pausada mientras esta ventana estaba oculta. Reanuda para seguir escuchando.",
+  "1e7dcbe157ee54a9": "Pide una actualización de estado o el número de mensajes sin leer.",
+  "6c8397d987f7219d": "Activar",
+  "37f2d4fa6c2d16fa": "Silenciar",
+  "2fcce0c7d3dd7e53": "Dejar de hablar",
+  "32f9e30cd9e86199": "Repetir",
+  "e72a5d4b2081c99a": "Finalizar",
+  "c3b0e6f455c724a9": "No se pudo abrir la llamada de voz.",
+  "b9212bbf7ee90474": "La conexión con el entorno no está lista.",
+  "690b41489c236516": "No se pudo autenticar el flujo de audio de voz.",
+  "651e88a88eb4cc9a": "Conexión de audio de voz interrumpida."
 }

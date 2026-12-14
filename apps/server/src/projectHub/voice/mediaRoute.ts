@@ -11,11 +11,13 @@ import {
   decodeProjectHubVoiceBinaryFrame,
   encodeProjectHubVoiceBinaryFrame,
   type ProjectHubVoiceCallEventBody,
+  type ProjectHubVoiceHubRef,
   type ProjectHubVoiceMediaErrorCode,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -28,7 +30,11 @@ import * as Socket from "effect/socket/Socket";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as ProjectHubDb from "../ProjectHubDb.ts";
+import { nowIso } from "../projectHubUtils.ts";
 import * as CallService from "./CallService.ts";
+import * as FloorController from "./FloorController.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
@@ -43,12 +49,18 @@ const encodeServerControlFrame = Schema.encodeSync(
   Schema.fromJsonString(ProjectHubVoiceServerControlFrame),
 );
 
+export type VoiceHubStatusReader = (input: {
+  readonly speaker: ProjectHubVoiceHubRef;
+  readonly includeOutboxTitles: boolean;
+}) => Effect.Effect<FloorController.VoiceHubReadOnlyStatus | null>;
+
 export interface VoiceMediaSocketOptions {
   readonly handshakeTimeoutMs?: number;
   readonly heartbeatIntervalMs?: number;
   readonly maxUnsentInputBytes?: number;
   readonly maxUnsentInputFrames?: number;
   readonly sessionInvalidated?: Effect.Effect<void>;
+  readonly readHubStatus?: VoiceHubStatusReader | undefined;
 }
 
 interface QueuedUplinkFrame {
@@ -260,6 +272,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       epoch: lease.epoch,
       environmentId: lease.environmentId,
       roster: lease.roster,
+      ...(lease.speech === undefined ? {} : { speech: lease.speech }),
     })
     .pipe(Scope.provide(scope), Effect.result);
   if (voiceSessionResult._tag === "Failure") {
@@ -269,6 +282,78 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
   // Bounded input queue (enforced by queuedInputBytes + queuedInputFrames) drained 1 frame at a time.
   const inputQueue = yield* Queue.unbounded<QueuedUplinkFrame>();
+  let floorState: FloorController.FloorState = FloorController.INITIAL_FLOOR_STATE;
+  let activeStatusFiber: Fiber.Fiber<void, never> | null = null;
+
+  const interruptStatusFiber = Effect.suspend(() => {
+    if (activeStatusFiber === null) return Effect.void;
+    const fiber = activeStatusFiber;
+    activeStatusFiber = null;
+    return Fiber.interrupt(fiber).pipe(Effect.ignore);
+  });
+
+  const dispatchFloor = Effect.fnUntraced(function* (input: FloorController.FloorInput) {
+    const transition = FloorController.reduceFloorState(floorState, input);
+    floorState = transition.state;
+    for (const effect of transition.effects) {
+      switch (effect.type) {
+        case "cancel": {
+          cancelledGeneration = Math.max(cancelledGeneration, effect.generation);
+          yield* interruptStatusFiber;
+          yield* voiceSession.cancel(effect.generation, 0).pipe(Effect.ignore);
+          break;
+        }
+        case "speak_text": {
+          yield* interruptStatusFiber;
+          if (!closed && lease.isLive()) {
+            yield* voiceSession
+              .say({
+                turnId: effect.turnId,
+                speaker: effect.speaker,
+                generation: effect.generation,
+                textStream: Stream.succeed(effect.text),
+              })
+              .pipe(Effect.ignore);
+          }
+          break;
+        }
+        case "fetch_hub_status": {
+          if (options.readHubStatus === undefined) break;
+          const readHubStatus = options.readHubStatus;
+          yield* interruptStatusFiber;
+          const fiber = yield* Effect.gen(function* () {
+            const status = yield* readHubStatus({
+              speaker: effect.speaker,
+              includeOutboxTitles: effect.includeOutboxTitles,
+            }).pipe(Effect.orElseSucceed(() => null));
+            if (
+              closed ||
+              !lease.isLive() ||
+              floorState.kind !== "answering" ||
+              floorState.generation !== effect.generation ||
+              effect.generation <= cancelledGeneration
+            ) {
+              return;
+            }
+            const replyText =
+              status === null
+                ? "This Hub is currently unavailable."
+                : FloorController.formatReadOnlyHubStatusReply(status);
+            yield* voiceSession
+              .say({
+                turnId: effect.turnId,
+                speaker: effect.speaker,
+                generation: effect.generation,
+                textStream: Stream.succeed(replyText),
+              })
+              .pipe(Effect.ignore);
+          }).pipe(Effect.ignore, Effect.forkIn(scope));
+          activeStatusFiber = fiber;
+          break;
+        }
+      }
+    }
+  });
 
   const flushInputBuffer = (utteranceId?: number) =>
     Effect.sync(() => {
@@ -282,15 +367,21 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
   const cancelActiveOutput = () =>
     Effect.suspend(() => {
+      const cancelFloor = dispatchFloor({ type: "interrupt" });
       if (activeSpeakingGeneration <= cancelledGeneration) {
-        return Effect.void;
+        return cancelFloor;
       }
       const generationToCancel = activeSpeakingGeneration;
       cancelledGeneration = generationToCancel;
-      return voiceSession.cancel(generationToCancel, 0).pipe(Effect.ignore);
+      return cancelFloor.pipe(
+        Effect.andThen(voiceSession.cancel(generationToCancel, 0).pipe(Effect.ignore)),
+      );
     });
 
-  yield* Scope.addFinalizer(scope, Queue.shutdown(inputQueue).pipe(Effect.ignore));
+  yield* Scope.addFinalizer(
+    scope,
+    interruptStatusFiber.pipe(Effect.andThen(Queue.shutdown(inputQueue).pipe(Effect.ignore))),
+  );
 
   yield* sendSequencedControl((seq) => ({
     kind: "ready",
@@ -326,23 +417,56 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
   // Forward engine events with callId/epoch/seq envelope, advancing cancelledGeneration on engine barge-in.
   yield* voiceSession.events.pipe(
-    Stream.runForEach((eventBody) => {
-      if (eventBody.type === "turn.started") {
-        activeSpeakingGeneration = Math.max(activeSpeakingGeneration, eventBody.generation);
-      } else if (eventBody.type === "turn.ended" && eventBody.reason === "interrupted") {
-        cancelledGeneration = Math.max(cancelledGeneration, eventBody.generation);
-      }
-      if (
-        (eventBody.type === "turn.started" ||
-          eventBody.type === "turn.text" ||
-          eventBody.type === "turn.ended") &&
-        eventBody.generation <= cancelledGeneration &&
-        !(eventBody.type === "turn.ended" && eventBody.reason === "interrupted")
-      ) {
-        return Effect.void;
-      }
-      return sendEvent(eventBody);
-    }),
+    Stream.runForEach((eventBody) =>
+      Effect.gen(function* () {
+        if (eventBody.type === "turn.started") {
+          activeSpeakingGeneration = Math.max(activeSpeakingGeneration, eventBody.generation);
+        } else if (eventBody.type === "turn.ended" && eventBody.reason === "interrupted") {
+          cancelledGeneration = Math.max(cancelledGeneration, eventBody.generation);
+        }
+        if (
+          (eventBody.type === "turn.started" ||
+            eventBody.type === "turn.text" ||
+            eventBody.type === "turn.ended") &&
+          eventBody.generation <= cancelledGeneration &&
+          !(eventBody.type === "turn.ended" && eventBody.reason === "interrupted")
+        ) {
+          return;
+        }
+        yield* sendEvent(eventBody);
+        if (eventBody.type === "turn.text") {
+          const speaker = floorState.kind === "answering" ? floorState.speaker : lease.roster[0];
+          if (speaker !== undefined) {
+            yield* dispatchFloor({
+              type: "clause_spoken",
+              generation: eventBody.generation,
+              speaker,
+              text: eventBody.text,
+            });
+          }
+        } else if (eventBody.type === "turn.ended") {
+          yield* dispatchFloor({
+            type: "turn_ended",
+            turnId: eventBody.turnId,
+            generation: eventBody.generation,
+            reason: eventBody.reason,
+          });
+        } else if (
+          eventBody.type === "heard" &&
+          eventBody.final &&
+          options.readHubStatus !== undefined &&
+          !closed &&
+          lease.isLive()
+        ) {
+          yield* dispatchFloor({
+            type: "user_utterance",
+            utteranceId: eventBody.utteranceId,
+            text: eventBody.text,
+            roster: lease.roster,
+          });
+        }
+      }),
+    ),
     Effect.catch(() => failAndClose("engine_error", "Voice event stream failed.")),
     Effect.forkIn(scope),
   );
@@ -447,7 +571,13 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       case "cancel": {
         // Prioritized cancel: bypass input audio queue, cancel & flush output immediately.
         cancelledGeneration = Math.max(cancelledGeneration, frame.generation);
+        yield* dispatchFloor({ type: "interrupt", generation: frame.generation });
         yield* voiceSession.cancel(frame.generation, frame.playedMs).pipe(Effect.ignore);
+        return;
+      }
+      case "repeat": {
+        if (!lease.isLive()) return;
+        yield* dispatchFloor({ type: "repeat", roster: lease.roster });
         return;
       }
       case "utterance.end": {
@@ -623,6 +753,29 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
     const sessions = yield* SessionStore.SessionStore;
     const callServiceOpt = yield* Effect.serviceOption(CallService.ProjectHubVoiceCallService);
     const voiceEngineOpt = yield* Effect.serviceOption(VoiceSessionEngine.VoiceSessionEngine);
+    const hubDbOpt = yield* Effect.serviceOption(ProjectHubDb.ProjectHubDb);
+    const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+
+    const readHubStatus: VoiceHubStatusReader | undefined = Option.isSome(hubDbOpt)
+      ? ({ speaker, includeOutboxTitles }) =>
+          Effect.gen(function* () {
+            const asOfIso = yield* nowIso;
+            const projectTitle = Option.isSome(projectStoreOpt)
+              ? yield* projectStoreOpt.value.get(speaker.projectId).pipe(
+                  Effect.map((projectOpt) =>
+                    Option.isSome(projectOpt) ? projectOpt.value.title : "",
+                  ),
+                  Effect.orElseSucceed(() => ""),
+                )
+              : "";
+            return yield* FloorController.readVoiceHubReadOnlyStatus(hubDbOpt.value.sql, {
+              projectId: speaker.projectId,
+              hubName: projectTitle || "This Hub",
+              asOfIso,
+              includeOutboxTitles,
+            }).pipe(Effect.orElseSucceed(() => null));
+          })
+      : undefined;
 
     return HttpRouter.add(
       "GET",
@@ -648,6 +801,7 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
           .pipe(Effect.ignore);
         yield* runVoiceMediaSocket(socket, session, callServiceOpt.value, voiceEngineOpt.value, {
           sessionInvalidated,
+          readHubStatus,
         }).pipe(Effect.scoped);
         return HttpServerResponse.empty();
       }),
