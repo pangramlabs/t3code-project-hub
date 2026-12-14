@@ -7,18 +7,29 @@ import type {
 import { PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 export class VoiceSessionEngineError extends Schema.TaggedError<VoiceSessionEngineError>()(
   "VoiceSessionEngineError",
   {
-    operation: Schema.Literals(["open", "feed", "say", "cancel", "mute"]),
+    operation: Schema.Literals([
+      "open",
+      "feed",
+      "abortUtterance",
+      "say",
+      "cancel",
+      "playoutDrained",
+      "mute",
+    ]),
     reason: Schema.String,
     cause: Schema.optional(Schema.Defect()),
   },
@@ -63,10 +74,15 @@ export interface VoiceSession {
   readonly events: Stream.Stream<ProjectHubVoiceCallEventBody, VoiceSessionEngineError>;
   readonly audio: Stream.Stream<VoiceDownlinkAudioChunk, VoiceSessionEngineError>;
   readonly feed: (frame: VoiceUplinkAudioFrame) => Effect.Effect<void, VoiceSessionEngineError>;
+  readonly abortUtterance: (utteranceId?: number) => Effect.Effect<void, VoiceSessionEngineError>;
   readonly say: (request: VoiceSayRequest) => Effect.Effect<void, VoiceSessionEngineError>;
   readonly cancel: (
     generation: number,
     playedMs: number,
+  ) => Effect.Effect<void, VoiceSessionEngineError>;
+  readonly playoutDrained: (
+    turnId: string,
+    generation: number,
   ) => Effect.Effect<void, VoiceSessionEngineError>;
   readonly mute: (on: boolean) => Effect.Effect<void, VoiceSessionEngineError>;
 }
@@ -150,8 +166,14 @@ type LoopbackSpeakingState =
       readonly turnId: string;
       readonly generation: number;
       readonly fiber: Fiber.Fiber<void, never>;
+      readonly playoutDrained: Deferred.Deferred<void>;
       terminalEmitted: boolean;
     };
+
+interface QueuedAudioEntry {
+  readonly chunk: VoiceDownlinkAudioChunk;
+  readonly onConsumed?: Effect.Effect<void>;
+}
 
 export function makeLoopbackVoiceSessionEngine(
   options: LoopbackVoiceSessionEngineOptions = {},
@@ -163,10 +185,11 @@ export function makeLoopbackVoiceSessionEngine(
   const open = Effect.fn("VoiceSessionEngine.loopback.open")(function* (grant: VoiceSessionGrant) {
     const scope = yield* Scope.Scope;
     const eventQueue = yield* Queue.unbounded<ProjectHubVoiceCallEventBody, Cause.Done>();
-    const audioQueue = yield* Queue.unbounded<VoiceDownlinkAudioChunk, Cause.Done>();
+    const audioQueue = yield* Queue.unbounded<QueuedAudioEntry, Cause.Done>();
 
     let disposed = false;
     let capture: LoopbackCaptureState = { kind: "listening" };
+    let captureEpoch = 0;
     let speaking: LoopbackSpeakingState = { kind: "idle" };
     let highestCancelledGeneration = 0;
     let highestStartedGeneration = 0;
@@ -176,8 +199,8 @@ export function makeLoopbackVoiceSessionEngine(
     const emitEvent = (event: ProjectHubVoiceCallEventBody) =>
       disposed ? Effect.void : Queue.offer(eventQueue, event).pipe(Effect.asVoid);
 
-    const emitAudio = (chunk: VoiceDownlinkAudioChunk) =>
-      disposed ? Effect.void : Queue.offer(audioQueue, chunk).pipe(Effect.asVoid);
+    const emitAudio = (entry: QueuedAudioEntry) =>
+      disposed ? Effect.void : Queue.offer(audioQueue, entry).pipe(Effect.asVoid);
 
     const finishSpeakingTurn = Effect.fnUntraced(function* (
       turn: Extract<LoopbackSpeakingState, { readonly kind: "speaking" }>,
@@ -202,6 +225,7 @@ export function makeLoopbackVoiceSessionEngine(
       }
       const active = speaking;
       speaking = { kind: "idle" };
+      yield* Queue.clear(audioQueue).pipe(Effect.ignore);
       yield* finishSpeakingTurn(active, "interrupted");
       yield* Fiber.interrupt(active.fiber);
     });
@@ -210,6 +234,7 @@ export function makeLoopbackVoiceSessionEngine(
       scope,
       Effect.gen(function* () {
         disposed = true;
+        captureEpoch += 1;
         if (speaking.kind === "speaking") {
           const active = speaking;
           speaking = { kind: "idle" };
@@ -223,7 +248,7 @@ export function makeLoopbackVoiceSessionEngine(
       }),
     );
 
-    // Per-frame hot path stays untraced; open/cancel/mute carry spans.
+    // Per-frame hot path stays untraced; open/cancel/mute/abort/playoutDrained carry spans.
     const feed = Effect.fnUntraced(function* (frame: VoiceUplinkAudioFrame) {
       if (disposed) {
         return yield* new VoiceSessionEngineError({
@@ -235,8 +260,16 @@ export function makeLoopbackVoiceSessionEngine(
       if (capture.kind === "muted") return;
       if (finalizedUtterances.has(frame.utteranceId)) return;
 
+      const feedCaptureEpoch = captureEpoch;
       if (options.onFeed !== undefined) {
         yield* options.onFeed(frame);
+      }
+      if (
+        disposed ||
+        captureEpoch !== feedCaptureEpoch ||
+        finalizedUtterances.has(frame.utteranceId)
+      ) {
+        return;
       }
 
       if (frame.pcm16.byteLength > 0) {
@@ -283,6 +316,23 @@ export function makeLoopbackVoiceSessionEngine(
       }
     });
 
+    const abortUtterance = Effect.fn("VoiceSessionEngine.loopback.abortUtterance")(function* (
+      utteranceId?: number,
+    ) {
+      if (disposed) return;
+      captureEpoch += 1;
+      if (utteranceId !== undefined) {
+        finalizedUtterances.add(utteranceId);
+      }
+      if (
+        capture.kind === "speaking" &&
+        (utteranceId === undefined || capture.utteranceId === utteranceId)
+      ) {
+        capture = { kind: "listening" };
+        yield* emitEvent({ type: "capture", state: "listening" });
+      }
+    });
+
     const say = Effect.fn("VoiceSessionEngine.loopback.say")(function* (request: VoiceSayRequest) {
       if (disposed) {
         return yield* new VoiceSessionEngineError({
@@ -303,11 +353,18 @@ export function makeLoopbackVoiceSessionEngine(
       }
 
       highestStartedGeneration = request.generation;
+      const playoutDrainedDeferred = yield* Deferred.make<void>();
+      // Enforces a strict 1-clause-ahead synthesis bound: clause N+1 blocks until clause N's
+      // audio has been pulled from `session.audio`.
+      const turnClauseSlot = yield* Semaphore.make(1);
+      let emittedAudioChunks = 0;
+
       const turnState: Extract<LoopbackSpeakingState, { readonly kind: "speaking" }> = {
         kind: "speaking",
         turnId: request.turnId,
         generation: request.generation,
         fiber: undefined as unknown as Fiber.Fiber<void, never>,
+        playoutDrained: playoutDrainedDeferred,
         terminalEmitted: false,
       };
 
@@ -331,33 +388,60 @@ export function makeLoopbackVoiceSessionEngine(
             if (!isGenerationCurrent()) return;
             const trimmed = clause.trim();
             if (trimmed.length === 0) return;
+            yield* turnClauseSlot.take(1);
+            if (!isGenerationCurrent()) {
+              yield* turnClauseSlot.release(1);
+              return;
+            }
             yield* emitEvent({
               type: "turn.text",
               turnId: request.turnId,
               generation: request.generation,
               text: trimmed,
             });
-            for (const audioBytes of synthesizeClause(
-              request.turnId,
-              request.generation,
-              trimmed,
-            )) {
-              if (!isGenerationCurrent()) return;
+            const chunks = synthesizeClause(request.turnId, request.generation, trimmed);
+            if (chunks.length === 0) {
+              yield* turnClauseSlot.release(1);
+              return;
+            }
+            for (let index = 0; index < chunks.length; index += 1) {
+              if (!isGenerationCurrent()) {
+                yield* turnClauseSlot.release(1);
+                return;
+              }
+              const audioBytes = chunks[index]!;
+              const isLastChunkOfClause = index === chunks.length - 1;
               audioSeq += 1;
+              emittedAudioChunks += 1;
               yield* emitAudio({
-                epoch: grant.epoch,
-                turnId: request.turnId,
-                generation: request.generation,
-                seq: audioSeq,
-                audio: audioBytes,
+                chunk: {
+                  epoch: grant.epoch,
+                  turnId: request.turnId,
+                  generation: request.generation,
+                  seq: audioSeq,
+                  audio: audioBytes,
+                },
+                ...(isLastChunkOfClause
+                  ? { onConsumed: turnClauseSlot.release(1).pipe(Effect.asVoid) }
+                  : {}),
               });
             }
           }),
         ),
         Effect.andThen(
-          Effect.suspend(() =>
-            isGenerationCurrent() ? finishSpeakingTurn(turnState, "done") : Effect.void,
-          ),
+          Effect.gen(function* () {
+            if (!isGenerationCurrent()) return;
+            if (emittedAudioChunks > 0) {
+              // Wait until the final clause has left the engine buffer AND playout drained.
+              yield* turnClauseSlot.take(1);
+              yield* turnClauseSlot.release(1);
+              if (!isGenerationCurrent()) return;
+              yield* Deferred.await(playoutDrainedDeferred);
+            }
+            if (isGenerationCurrent()) {
+              yield* finishSpeakingTurn(turnState, "done");
+            }
+          }),
         ),
         Effect.catch(() =>
           Effect.suspend(() =>
@@ -380,9 +464,25 @@ export function makeLoopbackVoiceSessionEngine(
       yield* interruptActiveTurn(generation);
     });
 
+    const playoutDrained = Effect.fn("VoiceSessionEngine.loopback.playoutDrained")(function* (
+      turnId: string,
+      generation: number,
+    ) {
+      if (disposed) return;
+      if (
+        speaking.kind === "speaking" &&
+        speaking.turnId === turnId &&
+        speaking.generation === generation &&
+        generation > highestCancelledGeneration
+      ) {
+        yield* Deferred.succeed(speaking.playoutDrained, undefined).pipe(Effect.ignore);
+      }
+    });
+
     const mute = Effect.fn("VoiceSessionEngine.loopback.mute")(function* (on: boolean) {
       if (disposed) return;
       if (on) {
+        captureEpoch += 1;
         capture = { kind: "muted" };
         yield* emitEvent({ type: "capture", state: "muted" });
       } else if (capture.kind === "muted") {
@@ -391,13 +491,37 @@ export function makeLoopbackVoiceSessionEngine(
       }
     });
 
+    // Pull strictly 1 chunk at a time so clause backpressure & cancellation never batch-prefetch.
+    const audioStream: Stream.Stream<VoiceDownlinkAudioChunk, VoiceSessionEngineError> =
+      Stream.unfold(undefined, () =>
+        Effect.gen(function* () {
+          while (true) {
+            const entryOpt = yield* Queue.take(audioQueue).pipe(
+              Effect.asSome,
+              Effect.catchTags({ Done: () => Effect.succeedNone }),
+            );
+            if (Option.isNone(entryOpt)) return undefined;
+            const entry = entryOpt.value;
+            if (entry.onConsumed !== undefined) {
+              yield* entry.onConsumed;
+            }
+            if (entry.chunk.generation <= highestCancelledGeneration) {
+              continue;
+            }
+            return [entry.chunk, undefined] as const;
+          }
+        }),
+      );
+
     return {
       capabilities,
       events: Stream.fromQueue(eventQueue),
-      audio: Stream.fromQueue(audioQueue),
+      audio: audioStream,
       feed,
+      abortUtterance,
       say,
       cancel,
+      playoutDrained,
       mute,
     } satisfies VoiceSession;
   });

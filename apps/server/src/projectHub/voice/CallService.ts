@@ -24,7 +24,9 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -37,6 +39,7 @@ import type * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import {
   ProjectHubConflictError,
@@ -83,6 +86,11 @@ export type VoiceCallHeartbeatTickResult =
   | { readonly kind: "suspended"; readonly reason: "network" }
   | { readonly kind: "expired" };
 
+export interface VoiceCallRegistryStats {
+  readonly activeCalls: number;
+  readonly pendingGrants: number;
+}
+
 export interface ActiveVoiceCallLease {
   readonly callId: string;
   readonly epoch: number;
@@ -95,6 +103,7 @@ export interface ActiveVoiceCallLease {
   readonly recordHeartbeat: () => Effect.Effect<boolean>;
   readonly checkHeartbeatTick: () => Effect.Effect<VoiceCallHeartbeatTickResult>;
   readonly suspend: (reason: ProjectHubVoiceSuspendReason) => Effect.Effect<boolean>;
+  readonly disconnect: () => Effect.Effect<boolean>;
   readonly resume: (
     session: VoiceCallActorSession,
   ) => Effect.Effect<void, ProjectHubVoiceGrantError>;
@@ -154,63 +163,62 @@ export class ProjectHubVoiceCallService extends Context.Service<
       sessionId: AuthSessionId,
       reason?: VoiceCallRevocationReason,
     ) => Effect.Effect<number>;
+    readonly getStats: Effect.Effect<VoiceCallRegistryStats>;
   }
 >()("t3/projectHub/voice/CallService/ProjectHubVoiceCallService") {}
 
-interface PendingVoiceGrant {
+interface VoiceCallSessionBinding {
+  readonly sessionId: AuthSessionId;
+  readonly subject: string;
+  readonly proofKeyThumbprint: string | undefined;
+}
+
+interface ResolvedSessionBinding extends VoiceCallSessionBinding {
+  readonly proofKeyVerified: boolean;
+}
+
+interface PendingVoiceGrant extends VoiceCallSessionBinding {
   readonly grantTokenHash: string;
   readonly callId: string;
   readonly epoch: number;
-  readonly sessionId: AuthSessionId;
-  readonly proofKeyThumbprint: string | undefined;
   readonly deviceId: string;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
   readonly expiresAtMs: number;
 }
 
 type VoiceCallRecord =
-  | {
+  | ({
       readonly kind: "grant_pending";
       readonly callId: string;
       readonly epoch: number;
-      readonly sessionId: AuthSessionId;
-      readonly proofKeyThumbprint: string | undefined;
       readonly deviceId: string;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
       readonly grantTokenHash: string;
       readonly grantExpiresAtMs: number;
-    }
-  | {
+      readonly expiryFiber: Fiber.Fiber<void, never>;
+    } & VoiceCallSessionBinding)
+  | ({
       readonly kind: "live";
       readonly callId: string;
       readonly epoch: number;
-      readonly sessionId: AuthSessionId;
-      readonly proofKeyThumbprint: string | undefined;
       readonly deviceId: string;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
       readonly lastHeartbeatAtMs: number;
       readonly missedHeartbeats: number;
       readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
-    }
-  | {
+    } & VoiceCallSessionBinding)
+  | ({
       readonly kind: "suspended";
       readonly callId: string;
       readonly epoch: number;
-      readonly sessionId: AuthSessionId;
-      readonly proofKeyThumbprint: string | undefined;
       readonly deviceId: string;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
       readonly reason: ProjectHubVoiceSuspendReason;
       readonly suspendedAtMs: number;
       readonly expiresAtMs: number;
       readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
-    }
-  | {
-      readonly kind: "ended";
-      readonly callId: string;
-      readonly epoch: number;
-      readonly reason: VoiceCallRevocationReason | "ended";
-    };
+      readonly expiryFiber: Fiber.Fiber<void, never>;
+    } & VoiceCallSessionBinding);
 
 function isForbiddenVoiceSubject(subject: string): boolean {
   const normalized = subject.trim().toLowerCase();
@@ -247,20 +255,19 @@ function assertAuthorizedVoiceSession(
 }
 
 function sessionMatchesBinding(
-  session: VoiceCallActorSession,
-  binding: {
-    readonly sessionId: AuthSessionId;
-    readonly proofKeyThumbprint: string | undefined;
-  },
+  resolved: ResolvedSessionBinding,
+  binding: VoiceCallSessionBinding,
 ): boolean {
-  if (session.sessionId !== binding.sessionId) return false;
-  if (
-    binding.proofKeyThumbprint !== undefined &&
-    session.proofKeyThumbprint !== binding.proofKeyThumbprint
-  ) {
-    return false;
+  if (resolved.sessionId !== binding.sessionId) return false;
+  if (resolved.subject !== binding.subject) return false;
+  if (binding.proofKeyThumbprint === undefined) {
+    return resolved.proofKeyThumbprint === undefined;
   }
-  return true;
+  if (resolved.proofKeyThumbprint !== undefined) {
+    return resolved.proofKeyThumbprint === binding.proofKeyThumbprint;
+  }
+  // Media WS tickets intentionally omit jkt; fail closed when SessionStore verified no jkt exists.
+  return !resolved.proofKeyVerified;
 }
 
 function hubRefEquals(a: ProjectHubVoiceHubRef, b: ProjectHubVoiceHubRef): boolean {
@@ -277,9 +284,12 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
   const scope = yield* Scope.Scope;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
-  const voiceEngine = yield* VoiceSessionEngine.VoiceSessionEngine;
+  const voiceEngineOpt = yield* Effect.serviceOption(VoiceSessionEngine.VoiceSessionEngine);
   const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   const sessionStoreOpt = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const orchestrationEventsOpt = yield* Effect.serviceOption(
+    OrchestrationEventStore.OrchestrationEventStore,
+  );
   const random = yield* SecureRandom.SecureRandom;
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
@@ -293,10 +303,54 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
   const calls = new Map<string, VoiceCallRecord>();
   const pendingGrants = new Map<string, PendingVoiceGrant>();
 
-  // Advertise projectHubVoiceV1 only while this CallService scope is live.
-  if (Object.hasOwn(serverEnvironment, "registerProjectHubVoice")) {
+  // Advertise projectHubVoiceV1 only when a real VoiceSessionEngine is installed in this scope.
+  if (
+    Option.isSome(voiceEngineOpt) &&
+    Object.hasOwn(serverEnvironment, "registerProjectHubVoice")
+  ) {
     yield* serverEnvironment.registerProjectHubVoice ?? Effect.void;
   }
+
+  const resolveSessionBinding = Effect.fnUntraced(function* (
+    session: VoiceCallActorSession,
+  ): Effect.fn.Return<ResolvedSessionBinding> {
+    if (session.proofKeyThumbprint !== undefined) {
+      return {
+        sessionId: session.sessionId,
+        subject: session.subject,
+        proofKeyThumbprint: session.proofKeyThumbprint,
+        proofKeyVerified: true,
+      };
+    }
+    if (
+      Option.isSome(sessionStoreOpt) &&
+      typeof sessionStoreOpt.value.proofKeyThumbprintOf === "function"
+    ) {
+      const stored = yield* sessionStoreOpt.value
+        .proofKeyThumbprintOf(session.sessionId)
+        .pipe(Effect.result);
+      if (stored._tag === "Failure") {
+        return {
+          sessionId: session.sessionId,
+          subject: session.subject,
+          proofKeyThumbprint: undefined,
+          proofKeyVerified: true,
+        };
+      }
+      return {
+        sessionId: session.sessionId,
+        subject: session.subject,
+        proofKeyThumbprint: Option.getOrUndefined(stored.success),
+        proofKeyVerified: true,
+      };
+    }
+    return {
+      sessionId: session.sessionId,
+      subject: session.subject,
+      proofKeyThumbprint: undefined,
+      proofKeyVerified: false,
+    };
+  });
 
   const mintGrantToken = Effect.fnUntraced(function* () {
     const bytes = yield* random.randomBytes(32);
@@ -373,26 +427,102 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     }
   });
 
+  const cancelExpiryFiber = (fiber: Fiber.Fiber<void, never>) =>
+    Fiber.interrupt(fiber).pipe(Effect.forkIn(scope), Effect.asVoid);
+
   const revokeCallLocked = Effect.fnUntraced(function* (
     callId: string,
     reason: VoiceCallRevocationReason,
     expectedEpoch?: number,
+    skipInterruptExpiryFiber = false,
   ) {
     const current = calls.get(callId);
-    if (current === undefined || current.kind === "ended") return false;
+    if (current === undefined) return false;
     if (expectedEpoch !== undefined && current.epoch !== expectedEpoch) return false;
+    calls.delete(callId);
     if (current.kind === "grant_pending") {
       pendingGrants.delete(current.grantTokenHash);
+      if (!skipInterruptExpiryFiber) {
+        yield* cancelExpiryFiber(current.expiryFiber);
+      }
     } else {
+      if (current.kind === "suspended" && !skipInterruptExpiryFiber) {
+        yield* cancelExpiryFiber(current.expiryFiber);
+      }
       yield* Deferred.succeed(current.revocation, reason).pipe(Effect.ignore);
     }
-    calls.set(callId, {
-      kind: "ended",
-      callId,
-      epoch: current.epoch,
-      reason,
-    });
     return true;
+  });
+
+  const scheduleGrantExpiry = (callId: string, epoch: number, grantTokenHash: string) =>
+    Effect.sleep(Duration.millis(grantTtlMs)).pipe(
+      Effect.andThen(
+        mutex.withPermits(1)(
+          Effect.sync(() => {
+            const grant = pendingGrants.get(grantTokenHash);
+            if (grant !== undefined && grant.callId === callId && grant.epoch === epoch) {
+              pendingGrants.delete(grantTokenHash);
+            }
+            const current = calls.get(callId);
+            if (
+              current !== undefined &&
+              current.kind === "grant_pending" &&
+              current.epoch === epoch &&
+              current.grantTokenHash === grantTokenHash
+            ) {
+              calls.delete(callId);
+            }
+          }),
+        ),
+      ),
+      Effect.ignore,
+      Effect.forkIn(scope),
+    );
+
+  const scheduleSuspendedExpiry = (callId: string, epoch: number, delayMs: number) =>
+    Effect.sleep(Duration.millis(Math.max(0, delayMs))).pipe(
+      Effect.andThen(
+        mutex.withPermits(1)(
+          Effect.gen(function* () {
+            const current = calls.get(callId);
+            if (current === undefined || current.kind !== "suspended" || current.epoch !== epoch) {
+              return;
+            }
+            const ts = yield* nowEpochMs;
+            if (ts < current.expiresAtMs) return;
+            yield* revokeCallLocked(callId, "suspended_expired", epoch, true);
+          }),
+        ),
+      ),
+      Effect.ignore,
+      Effect.forkIn(scope),
+    );
+
+  const transitionLiveToSuspendedLocked = Effect.fnUntraced(function* (
+    current: Extract<VoiceCallRecord, { readonly kind: "live" }>,
+    reason: ProjectHubVoiceSuspendReason,
+    ts: number,
+  ) {
+    const expiryFiber = yield* scheduleSuspendedExpiry(
+      current.callId,
+      current.epoch,
+      suspendedExpiryMs,
+    );
+    calls.set(current.callId, {
+      kind: "suspended",
+      callId: current.callId,
+      epoch: current.epoch,
+      sessionId: current.sessionId,
+      subject: current.subject,
+      proofKeyThumbprint: current.proofKeyThumbprint,
+      deviceId: current.deviceId,
+      roster: current.roster,
+      reason,
+      suspendedAtMs: ts,
+      expiresAtMs: ts + suspendedExpiryMs,
+      revocation: current.revocation,
+      expiryFiber,
+    });
   });
 
   const revoke: ProjectHubVoiceCallService["Service"]["revoke"] = Effect.fn(
@@ -407,14 +537,29 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     return yield* mutex.withPermits(1)(
       Effect.gen(function* () {
         let count = 0;
-        for (const [callId, record] of calls.entries()) {
-          if (record.kind !== "ended" && record.sessionId === sessionId) {
+        for (const [callId, record] of Array.from(calls.entries())) {
+          if (record.sessionId === sessionId) {
             if (yield* revokeCallLocked(callId, reason)) {
               count += 1;
             }
           }
         }
         return count;
+      }),
+    );
+  });
+
+  const revokeCallsForProject = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    reason: VoiceCallRevocationReason = "access_revoked",
+  ) {
+    yield* mutex.withPermits(1)(
+      Effect.gen(function* () {
+        for (const [callId, record] of Array.from(calls.entries())) {
+          if (record.roster.some((ref) => ref.projectId === projectId)) {
+            yield* revokeCallLocked(callId, reason, record.epoch);
+          }
+        }
       }),
     );
   });
@@ -426,7 +571,6 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       readonly ref: ProjectHubVoiceHubRef;
     }> = [];
     for (const [callId, record] of calls.entries()) {
-      if (record.kind === "ended") continue;
       const matched = record.roster.find((ref) => ref.projectId === projectId);
       if (matched !== undefined) {
         candidates.push({ callId, epoch: record.epoch, ref: matched });
@@ -462,6 +606,34 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     Effect.forkIn(scope),
   );
 
+  // Immediately revoke active voice calls when a rostered project is durably deleted.
+  if (
+    Option.isSome(orchestrationEventsOpt) &&
+    typeof orchestrationEventsOpt.value.streamProjectedApplicationEvents === "function"
+  ) {
+    const eventStore = orchestrationEventsOpt.value;
+    const afterSequence = yield* eventStore.latestApplicationSequence.pipe(
+      Effect.orElseSucceed(() => 0),
+    );
+    yield* eventStore
+      .streamProjectedApplicationEvents({
+        afterSequence,
+        filter: (event) =>
+          "aggregateKind" in event &&
+          event.aggregateKind === "project" &&
+          event.type === "project.deleted",
+        project: (event) => ({
+          sequence: event.sequence,
+          projectId: ("aggregateKind" in event ? event.aggregateId : "") as ProjectId,
+        }),
+      })
+      .pipe(
+        Stream.runForEach((deleted) => revokeCallsForProject(deleted.projectId, "access_revoked")),
+        Effect.ignore,
+        Effect.forkIn(scope),
+      );
+  }
+
   yield* Scope.addFinalizer(
     scope,
     mutex.withPermits(1)(
@@ -478,7 +650,14 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     "ProjectHubVoiceCallService.open",
   )(function* (session, input) {
     yield* assertAuthorizedVoiceSession(session);
+    if (Option.isNone(voiceEngineOpt)) {
+      return yield* new ProjectHubNotEnabledError({
+        projectId: input.roster[0]?.projectId ?? "project-hub-voice",
+      });
+    }
+    const voiceEngine = voiceEngineOpt.value;
     yield* verifyRoster(input.roster);
+    const resolvedSession = yield* resolveSessionBinding(session);
 
     const grantToken = yield* mintGrantToken();
     const grantTokenHash = yield* sha256Hex(grantToken);
@@ -495,11 +674,21 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           epoch = 1;
         } else {
           const existing = calls.get(input.callId);
-          if (
-            existing === undefined ||
-            existing.kind === "ended" ||
-            !sessionMatchesBinding(session, existing)
-          ) {
+          if (existing === undefined || !sessionMatchesBinding(resolvedSession, existing)) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "VoiceCall",
+              id: input.callId,
+            });
+          }
+          if (existing.kind === "grant_pending" && nowMs > existing.grantExpiresAtMs) {
+            yield* revokeCallLocked(existing.callId, "revoked", existing.epoch);
+            return yield* new ProjectHubNotFoundError({
+              entity: "VoiceCall",
+              id: input.callId,
+            });
+          }
+          if (existing.kind === "suspended" && nowMs >= existing.expiresAtMs) {
+            yield* revokeCallLocked(existing.callId, "suspended_expired", existing.epoch);
             return yield* new ProjectHubNotFoundError({
               entity: "VoiceCall",
               id: input.callId,
@@ -508,10 +697,14 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           callId = existing.callId;
           epoch = existing.epoch + 1;
 
-          // Invalidate the prior epoch (pending grant or active device socket) immediately.
+          // Invalidate the prior epoch (pending grant, suspended window, or active device socket) immediately.
           if (existing.kind === "grant_pending") {
             pendingGrants.delete(existing.grantTokenHash);
+            yield* cancelExpiryFiber(existing.expiryFiber);
           } else {
+            if (existing.kind === "suspended") {
+              yield* cancelExpiryFiber(existing.expiryFiber);
+            }
             yield* Deferred.succeed(existing.revocation, "epoch_superseded").pipe(Effect.ignore);
           }
         }
@@ -521,23 +714,27 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           grantTokenHash,
           callId,
           epoch,
-          sessionId: session.sessionId,
-          proofKeyThumbprint: session.proofKeyThumbprint,
+          sessionId: resolvedSession.sessionId,
+          subject: resolvedSession.subject,
+          proofKeyThumbprint: resolvedSession.proofKeyThumbprint,
           deviceId: input.deviceId,
           roster: verifiedRoster,
           expiresAtMs,
         };
+        const expiryFiber = yield* scheduleGrantExpiry(callId, epoch, grantTokenHash);
         pendingGrants.set(grantTokenHash, grant);
         calls.set(callId, {
           kind: "grant_pending",
           callId,
           epoch,
-          sessionId: session.sessionId,
-          proofKeyThumbprint: session.proofKeyThumbprint,
+          sessionId: resolvedSession.sessionId,
+          subject: resolvedSession.subject,
+          proofKeyThumbprint: resolvedSession.proofKeyThumbprint,
           deviceId: input.deviceId,
           roster: verifiedRoster,
           grantTokenHash,
           grantExpiresAtMs: expiresAtMs,
+          expiryFiber,
         });
 
         return {
@@ -562,7 +759,14 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         reason: authResult.failure.message,
       });
     }
+    if (Option.isNone(voiceEngineOpt)) {
+      return yield* new ProjectHubVoiceGrantError({
+        code: "invalid_grant",
+        reason: "Project Hub voice session engine is unavailable.",
+      });
+    }
 
+    const resolvedSession = yield* resolveSessionBinding(session);
     const grantTokenHash = yield* sha256Hex(input.grantToken);
     const nowMs = yield* nowEpochMs;
 
@@ -594,7 +798,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           });
         }
 
-        if (!sessionMatchesBinding(session, grant) || grant.deviceId !== input.deviceId) {
+        if (!sessionMatchesBinding(resolvedSession, grant) || grant.deviceId !== input.deviceId) {
           yield* revokeCallLocked(grant.callId, "revoked", grant.epoch);
           return yield* new ProjectHubVoiceGrantError({
             code: "unauthorized",
@@ -643,11 +847,13 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             reason: "Voice call epoch was superseded during activation.",
           });
         }
+        yield* cancelExpiryFiber(record.expiryFiber);
         calls.set(claimed.callId, {
           kind: "live",
           callId: claimed.callId,
           epoch: claimed.epoch,
           sessionId: claimed.sessionId,
+          subject: claimed.subject,
           proofKeyThumbprint: claimed.proofKeyThumbprint,
           deviceId: claimed.deviceId,
           roster: claimed.roster,
@@ -672,6 +878,12 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         return current?.kind === "live" && current.epoch === activated.epoch;
       },
       recordHeartbeat: Effect.fn("ProjectHubVoiceCallService.recordHeartbeat")(function* () {
+        // Re-verify project & Hub access on every heartbeat so deleted/disabled projects cannot linger.
+        const rosterCheck = yield* verifyRoster(activated.roster).pipe(Effect.result);
+        if (rosterCheck._tag === "Failure") {
+          yield* revoke(activated.callId, "access_revoked", activated.epoch);
+          return false;
+        }
         const ts = yield* nowEpochMs;
         return yield* mutex.withPermits(1)(
           Effect.sync(() => {
@@ -696,7 +908,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             if (current === undefined || current.epoch !== activated.epoch) {
               return { kind: "expired" } satisfies VoiceCallHeartbeatTickResult;
             }
-            if (current.kind === "ended" || current.kind === "grant_pending") {
+            if (current.kind === "grant_pending") {
               return { kind: "expired" } satisfies VoiceCallHeartbeatTickResult;
             }
             if (current.kind === "suspended") {
@@ -708,19 +920,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             }
             const nextMisses = current.missedHeartbeats + 1;
             if (nextMisses >= heartbeatMaxMisses) {
-              calls.set(activated.callId, {
-                kind: "suspended",
-                callId: current.callId,
-                epoch: current.epoch,
-                sessionId: current.sessionId,
-                proofKeyThumbprint: current.proofKeyThumbprint,
-                deviceId: current.deviceId,
-                roster: current.roster,
-                reason: "network",
-                suspendedAtMs: ts,
-                expiresAtMs: ts + suspendedExpiryMs,
-                revocation: current.revocation,
-              });
+              yield* transitionLiveToSuspendedLocked(current, "network", ts);
               return {
                 kind: "suspended",
                 reason: "network",
@@ -737,24 +937,31 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       suspend: Effect.fn("ProjectHubVoiceCallService.suspend")(function* (reason) {
         const ts = yield* nowEpochMs;
         return yield* mutex.withPermits(1)(
-          Effect.sync(() => {
+          Effect.gen(function* () {
             const current = calls.get(activated.callId);
             if (current?.kind !== "live" || current.epoch !== activated.epoch) {
               return false;
             }
-            calls.set(activated.callId, {
-              kind: "suspended",
-              callId: current.callId,
-              epoch: current.epoch,
-              sessionId: current.sessionId,
-              proofKeyThumbprint: current.proofKeyThumbprint,
-              deviceId: current.deviceId,
-              roster: current.roster,
-              reason,
-              suspendedAtMs: ts,
-              expiresAtMs: ts + suspendedExpiryMs,
-              revocation: current.revocation,
-            });
+            yield* transitionLiveToSuspendedLocked(current, reason, ts);
+            return true;
+          }),
+        );
+      }),
+      disconnect: Effect.fn("ProjectHubVoiceCallService.disconnect")(function* () {
+        const ts = yield* nowEpochMs;
+        return yield* mutex.withPermits(1)(
+          Effect.gen(function* () {
+            const current = calls.get(activated.callId);
+            if (current === undefined || current.epoch !== activated.epoch) {
+              return false;
+            }
+            if (current.kind === "suspended") {
+              return true;
+            }
+            if (current.kind !== "live") {
+              return false;
+            }
+            yield* transitionLiveToSuspendedLocked(current, "network", ts);
             return true;
           }),
         );
@@ -768,6 +975,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             reason: authCheck.failure.message,
           });
         }
+        const resolvedResume = yield* resolveSessionBinding(resumeSession);
         const ts = yield* nowEpochMs;
         const current = calls.get(activated.callId);
         if (
@@ -780,7 +988,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             reason: "Voice call is not in a resumable suspended state.",
           });
         }
-        if (!sessionMatchesBinding(resumeSession, current)) {
+        if (!sessionMatchesBinding(resolvedResume, current)) {
           return yield* new ProjectHubVoiceGrantError({
             code: "unauthorized",
             reason: "Session mismatch on voice call resume.",
@@ -810,11 +1018,13 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
                 reason: "Voice call state changed during resume.",
               });
             }
+            yield* cancelExpiryFiber(latest.expiryFiber);
             calls.set(activated.callId, {
               kind: "live",
               callId: latest.callId,
               epoch: latest.epoch,
               sessionId: latest.sessionId,
+              subject: latest.subject,
               proofKeyThumbprint: latest.proofKeyThumbprint,
               deviceId: latest.deviceId,
               roster: latest.roster,
@@ -827,26 +1037,58 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       }),
       end: () =>
         mutex.withPermits(1)(
-          Effect.sync(() => {
+          Effect.gen(function* () {
             const current = calls.get(activated.callId);
-            if (
-              current === undefined ||
-              current.epoch !== activated.epoch ||
-              current.kind === "ended"
-            ) {
+            if (current === undefined || current.epoch !== activated.epoch) {
               return;
             }
-            calls.set(activated.callId, {
-              kind: "ended",
-              callId: activated.callId,
-              epoch: activated.epoch,
-              reason: "ended",
-            });
+            calls.delete(activated.callId);
+            if (current.kind === "suspended") {
+              yield* cancelExpiryFiber(current.expiryFiber);
+            }
           }),
         ),
     };
 
     return lease;
+  });
+
+  const assertLiveCallForConfirmLocked = Effect.fnUntraced(function* (
+    resolvedSession: ResolvedSessionBinding,
+    input: ProjectHubVoiceConfirmInput,
+  ) {
+    const record = calls.get(input.callId);
+    if (record === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "VoiceCall", id: input.callId });
+    }
+    if (!sessionMatchesBinding(resolvedSession, record)) {
+      return yield* new EnvironmentAuthorizationError({
+        message: "Voice call belongs to a different authenticated session.",
+        ...authScopeRequiredResponse(AuthOrchestrationOperateScope),
+      });
+    }
+    if (record.epoch !== input.epoch) {
+      return yield* new ProjectHubConflictError({
+        entity: "VoiceCall",
+        id: input.callId,
+        reason: "Voice call epoch is stale.",
+      });
+    }
+    if (record.kind !== "live") {
+      return yield* new ProjectHubConflictError({
+        entity: "VoiceCall",
+        id: input.callId,
+        reason: `Voice call is not live (current state: ${record.kind}).`,
+      });
+    }
+    const targetInRoster = record.roster.some((ref) => hubRefEquals(ref, input.target));
+    if (!targetInRoster) {
+      return yield* new ProjectHubValidationError({
+        field: "target",
+        reason: "Confirmed target Hub is not part of this voice call roster.",
+      });
+    }
+    return record;
   });
 
   const confirm: ProjectHubVoiceCallService["Service"]["confirm"] = Effect.fn(
@@ -870,52 +1112,25 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       }
     }
 
+    const resolvedSession = yield* resolveSessionBinding(session);
     const active = yield* mutex.withPermits(1)(
-      Effect.gen(function* () {
-        const record = calls.get(input.callId);
-        if (record === undefined || record.kind === "ended") {
-          return yield* new ProjectHubNotFoundError({ entity: "VoiceCall", id: input.callId });
-        }
-        if (!sessionMatchesBinding(session, record)) {
-          return yield* new EnvironmentAuthorizationError({
-            message: "Voice call belongs to a different authenticated session.",
-            ...authScopeRequiredResponse(AuthOrchestrationOperateScope),
-          });
-        }
-        if (record.epoch !== input.epoch) {
-          return yield* new ProjectHubConflictError({
-            entity: "VoiceCall",
-            id: input.callId,
-            reason: "Voice call epoch is stale.",
-          });
-        }
-        if (record.kind !== "live") {
-          return yield* new ProjectHubConflictError({
-            entity: "VoiceCall",
-            id: input.callId,
-            reason: `Voice call is not live (current state: ${record.kind}).`,
-          });
-        }
-        const targetInRoster = record.roster.some((ref) => hubRefEquals(ref, input.target));
-        if (!targetInRoster) {
-          return yield* new ProjectHubValidationError({
-            field: "target",
-            reason: "Confirmed target Hub is not part of this voice call roster.",
-          });
-        }
-        return record;
-      }),
+      assertLiveCallForConfirmLocked(resolvedSession, input),
     );
 
-    // Re-verify live Hub access, enabled state, non-transferred state, and Coordinator identity.
-    yield* verifyHubRef(input.target);
+    // Re-verify ALL rostered Hubs (existence, enabled state, non-transferred state, Coordinator ID).
+    yield* verifyRoster(active.roster);
+
+    // Re-verify call is still live at the exact same epoch immediately before invoking the executor.
+    const verifiedLive = yield* mutex.withPermits(1)(
+      assertLiveCallForConfirmLocked(resolvedSession, input),
+    );
 
     if (options.confirmExecutor !== undefined) {
       return yield* options.confirmExecutor({
         session,
-        callId: active.callId,
-        epoch: active.epoch,
-        roster: active.roster,
+        callId: verifiedLive.callId,
+        epoch: verifiedLive.epoch,
+        roster: verifiedLive.roster,
         request: input,
       });
     }
@@ -924,12 +1139,20 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     return yield* new ProjectHubNotEnabledError({ projectId: input.target.projectId });
   });
 
+  const getStats: ProjectHubVoiceCallService["Service"]["getStats"] = mutex.withPermits(1)(
+    Effect.sync(() => ({
+      activeCalls: calls.size,
+      pendingGrants: pendingGrants.size,
+    })),
+  );
+
   return ProjectHubVoiceCallService.of({
     open,
     redeemGrant,
     confirm,
     revoke,
     revokeSession,
+    getStats,
   });
 });
 

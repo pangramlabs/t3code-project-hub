@@ -155,7 +155,7 @@ function runVoiceSessionEngineContractSuite(
     );
 
     it.effect(
-      "attributes speaker strictly from say and emits bounded audio plus one done terminal",
+      "attributes speaker strictly from say and emits bounded audio plus one done terminal after playoutDrained",
       () =>
         Effect.gen(function* () {
           const scope = yield* Scope.Scope;
@@ -168,6 +168,23 @@ function runVoiceSessionEngineContractSuite(
             generation: 1,
             textStream: Stream.fromIterable(["Status is green.", "Two tasks remain."]),
           });
+
+          const chunk1 = yield* collector.waitForAudio();
+          const chunk2 = yield* collector.waitForAudio();
+          expect(chunk1.generation).toBe(1);
+          expect(chunk2.generation).toBe(1);
+          expect(chunk1.audio.byteLength).toBeGreaterThan(0);
+          expect(chunk1.audio.byteLength).toBeLessThanOrEqual(
+            PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
+          );
+
+          // turn.ended("done") must NOT fire before playoutDrained acknowledges drain.
+          yield* Effect.yieldNow;
+          expect(
+            collector.events.some((e) => e.type === "turn.ended" && e.turnId === "turn-1"),
+          ).toBe(false);
+
+          yield* session.playoutDrained("turn-1", 1);
 
           const ended = yield* collector.waitForEvent(
             (e) => e.type === "turn.ended" && e.turnId === "turn-1",
@@ -183,13 +200,6 @@ function runVoiceSessionEngineContractSuite(
           expect(started).toEqual([
             { type: "turn.started", turnId: "turn-1", generation: 1, speaker: HUB_A },
           ]);
-
-          const chunk = yield* collector.waitForAudio();
-          expect(chunk.generation).toBe(1);
-          expect(chunk.audio.byteLength).toBeGreaterThan(0);
-          expect(chunk.audio.byteLength).toBeLessThanOrEqual(
-            PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
-          );
         }).pipe(Effect.scoped),
     );
 
@@ -277,6 +287,8 @@ function runVoiceSessionEngineContractSuite(
             textStream: Stream.succeed("Hub B taking floor."),
           });
 
+          yield* collector.waitForEvent((e) => e.type === "turn.text" && e.turnId === "turn-b");
+          yield* session.playoutDrained("turn-b", 2);
           yield* collector.waitForEvent((e) => e.type === "turn.ended" && e.turnId === "turn-b");
           yield* Deferred.succeed(holdA, undefined);
 
@@ -368,5 +380,72 @@ it.effect("nativeBargeIn interrupts an active speaking turn on incoming user aud
       generation: 1,
       reason: "interrupted",
     });
+  }).pipe(Effect.scoped),
+);
+
+it.effect("abortUtterance discards in-flight and partial capture without emitting heard", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.Scope;
+    const blockFeed = yield* Deferred.make<void>();
+    const feedEntered = yield* Deferred.make<void>();
+    const engine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine({
+      onFeed: () =>
+        Deferred.succeed(feedEntered, undefined).pipe(Effect.andThen(Deferred.await(blockFeed))),
+    });
+    const session = yield* engine.open(GRANT);
+    const collector = yield* collectEvents(session, scope);
+
+    const feedFiber = yield* session
+      .feed({ epoch: 1, utteranceId: 9, seq: 1, pcm16: PCM_FRAME })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(feedEntered);
+
+    yield* session.abortUtterance(9);
+    yield* Deferred.succeed(blockFeed, undefined);
+    yield* Fiber.await(feedFiber);
+
+    yield* session.feed({
+      epoch: 1,
+      utteranceId: 9,
+      seq: 2,
+      pcm16: new Uint8Array(0),
+      endOfUtterance: true,
+    });
+    yield* Effect.yieldNow;
+    expect(collector.events.filter((e) => e.type === "heard")).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("enforces a strict 1-clause-ahead synthesis bound before audio is consumed", () =>
+  Effect.gen(function* () {
+    const synthesized: Array<string> = [];
+    const engine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine({
+      synthesizeClause: (_turnId, _generation, text) => {
+        synthesized.push(text);
+        return [new TextEncoder().encode(text)];
+      },
+    });
+    const session = yield* engine.open(GRANT);
+
+    yield* session.say({
+      turnId: "turn-bounded",
+      speaker: HUB_A,
+      generation: 1,
+      textStream: Stream.fromIterable(["Clause 1.", "Clause 2.", "Clause 3.", "Clause 4."]),
+    });
+
+    // Without consuming session.audio, at most 1 clause may be synthesized ahead.
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    expect(synthesized).toEqual(["Clause 1."]);
+
+    // Pulling 1 chunk unblocks only the next single clause.
+    const firstChunks = yield* session.audio.pipe(Stream.take(1), Stream.runCollect);
+    expect(Array.from(firstChunks)).toHaveLength(1);
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    expect(synthesized).toEqual(["Clause 1.", "Clause 2."]);
+
+    yield* session.cancel(1, 0);
   }).pipe(Effect.scoped),
 );

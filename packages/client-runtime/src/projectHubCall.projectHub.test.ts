@@ -15,6 +15,7 @@ import { describe, expect, vi } from "vite-plus/test";
 import { PrimaryConnectionTarget, type PreparedConnection } from "./connection/model.ts";
 import {
   INITIAL_PROJECT_HUB_CALL_STATE,
+  acceptProjectHubCallDownlinkChunk,
   buildProjectHubVoiceMediaUrl,
   canProjectHubCallTransmitAudio,
   decodeProjectHubVoiceBinaryFrame,
@@ -272,6 +273,131 @@ describe("projectHubCall", () => {
       },
     });
     expect(replayedSeq.state.playback).toEqual({ kind: "quiet" });
+  });
+
+  it("keeps local mute authoritative against delayed server capture events until explicit unmute", () => {
+    const connecting = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+      type: "connect",
+      callId: "call-mute",
+      epoch: 1,
+      roster: [HUB_A],
+    }).state;
+    const live = transitionProjectHubCallState(connecting, {
+      type: "ready",
+      callId: "call-mute",
+      epoch: 1,
+      capabilities: CAPABILITIES,
+      roster: [HUB_A],
+      seq: 1,
+    }).state;
+
+    const muted = transitionProjectHubCallState(live, {
+      type: "capture.mute",
+      muted: true,
+    });
+    expect(muted.state.capture).toEqual({ kind: "muted" });
+    expect(canProjectHubCallTransmitAudio(muted.state)).toBe(false);
+
+    // Delayed server listening/speaking events must NEVER flip local mute back to transmitting.
+    const afterListening = transitionProjectHubCallState(muted.state, {
+      type: "server_event",
+      event: { callId: "call-mute", epoch: 1, seq: 2, type: "capture", state: "listening" },
+    });
+    expect(afterListening.state.capture).toEqual({ kind: "muted" });
+    expect(canProjectHubCallTransmitAudio(afterListening.state)).toBe(false);
+
+    const afterSpeaking = transitionProjectHubCallState(afterListening.state, {
+      type: "server_event",
+      event: { callId: "call-mute", epoch: 1, seq: 3, type: "capture", state: "speaking" },
+    });
+    expect(afterSpeaking.state.capture).toEqual({ kind: "muted" });
+    expect(canProjectHubCallTransmitAudio(afterSpeaking.state)).toBe(false);
+
+    // Explicit local unmute restores transmission.
+    const unmuted = transitionProjectHubCallState(afterSpeaking.state, {
+      type: "capture.mute",
+      muted: false,
+    });
+    expect(unmuted.state.capture).toEqual({ kind: "listening" });
+    expect(canProjectHubCallTransmitAudio(unmuted.state)).toBe(true);
+  });
+
+  it("invalidates late audio on engine-originated interruption and rejects non-monotonic downlink seq", () => {
+    const connecting = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+      type: "connect",
+      callId: "call-dl",
+      epoch: 1,
+      roster: [HUB_A],
+    }).state;
+    const live = transitionProjectHubCallState(connecting, {
+      type: "ready",
+      callId: "call-dl",
+      epoch: 1,
+      capabilities: CAPABILITIES,
+      roster: [HUB_A],
+      seq: 1,
+    }).state;
+    const playing = transitionProjectHubCallState(live, {
+      type: "server_event",
+      event: {
+        callId: "call-dl",
+        epoch: 1,
+        seq: 2,
+        type: "turn.started",
+        turnId: "turn-1",
+        generation: 1,
+        speaker: HUB_A,
+      },
+    }).state;
+
+    // Monotonic downlink seq accepted; replayed/regressed seq rejected.
+    const firstChunk = acceptProjectHubCallDownlinkChunk(playing, {
+      epoch: 1,
+      generation: 1,
+      seq: 10,
+    });
+    expect(firstChunk.accepted).toBe(true);
+    expect(firstChunk.state.lastDownlinkAudioSeq).toBe(10);
+
+    const replayedChunk = acceptProjectHubCallDownlinkChunk(firstChunk.state, {
+      epoch: 1,
+      generation: 1,
+      seq: 10,
+    });
+    expect(replayedChunk.accepted).toBe(false);
+
+    const outOfOrderChunk = acceptProjectHubCallDownlinkChunk(firstChunk.state, {
+      epoch: 1,
+      generation: 1,
+      seq: 9,
+    });
+    expect(outOfOrderChunk.accepted).toBe(false);
+
+    // Engine-originated interruption advances cancelledGeneration and flushes output.
+    const interrupted = transitionProjectHubCallState(firstChunk.state, {
+      type: "server_event",
+      event: {
+        callId: "call-dl",
+        epoch: 1,
+        seq: 3,
+        type: "turn.ended",
+        turnId: "turn-1",
+        generation: 1,
+        reason: "interrupted",
+      },
+    });
+    expect(interrupted.state.playback).toEqual({ kind: "quiet" });
+    expect(interrupted.state.cancelledGeneration).toBe(1);
+    expect(interrupted.effects).toEqual([{ type: "flush_output_buffer" }]);
+    expect(shouldAcceptProjectHubCallDownlinkChunk(interrupted.state, 1, 1, 11)).toBe(false);
+
+    // Newer generation with higher monotonic seq is accepted.
+    const nextGenChunk = acceptProjectHubCallDownlinkChunk(interrupted.state, {
+      epoch: 1,
+      generation: 2,
+      seq: 11,
+    });
+    expect(nextGenChunk.accepted).toBe(true);
   });
 
   it("builds direct, Tailscale Serve, and T3 Connect media URLs without baking any host", () => {

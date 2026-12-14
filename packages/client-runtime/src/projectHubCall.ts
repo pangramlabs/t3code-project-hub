@@ -80,6 +80,7 @@ export interface ProjectHubCallState {
   readonly playback: ProjectHubCallPlaybackState;
   readonly cancelledGeneration: number;
   readonly lastServerSeq: number;
+  readonly lastDownlinkAudioSeq: number;
 }
 
 export const INITIAL_PROJECT_HUB_CALL_STATE: ProjectHubCallState = {
@@ -88,6 +89,7 @@ export const INITIAL_PROJECT_HUB_CALL_STATE: ProjectHubCallState = {
   playback: { kind: "quiet" },
   cancelledGeneration: 0,
   lastServerSeq: 0,
+  lastDownlinkAudioSeq: 0,
 };
 
 export type ProjectHubCallEffect =
@@ -146,12 +148,34 @@ export function shouldAcceptProjectHubCallDownlinkChunk(
   state: ProjectHubCallState,
   epoch: number,
   generation: number,
+  seq?: number,
 ): boolean {
   return (
     state.lifecycle.kind === "live" &&
     state.lifecycle.epoch === epoch &&
-    generation > state.cancelledGeneration
+    generation > state.cancelledGeneration &&
+    (seq === undefined || (Number.isInteger(seq) && seq > state.lastDownlinkAudioSeq))
   );
+}
+
+export function acceptProjectHubCallDownlinkChunk(
+  state: ProjectHubCallState,
+  chunk: {
+    readonly epoch: number;
+    readonly generation: number;
+    readonly seq: number;
+  },
+): { readonly accepted: boolean; readonly state: ProjectHubCallState } {
+  if (!shouldAcceptProjectHubCallDownlinkChunk(state, chunk.epoch, chunk.generation, chunk.seq)) {
+    return { accepted: false, state };
+  }
+  return {
+    accepted: true,
+    state: {
+      ...state,
+      lastDownlinkAudioSeq: chunk.seq,
+    },
+  };
 }
 
 function suspendState(
@@ -180,6 +204,7 @@ function suspendState(
       playback: { kind: "quiet" },
       cancelledGeneration,
       lastServerSeq,
+      lastDownlinkAudioSeq: state.lastDownlinkAudioSeq,
     },
     effects: FLUSH_BOTH_EFFECTS,
   };
@@ -217,6 +242,7 @@ export function transitionProjectHubCallState(
           playback: { kind: "quiet" },
           cancelledGeneration: 0,
           lastServerSeq: 0,
+          lastDownlinkAudioSeq: 0,
         },
         effects: hasPriorActiveMedia ? FLUSH_BOTH_EFFECTS : NO_EFFECTS,
       };
@@ -364,6 +390,7 @@ export function transitionProjectHubCallState(
           playback: { kind: "quiet" },
           cancelledGeneration: state.cancelledGeneration,
           lastServerSeq: state.lastServerSeq,
+          lastDownlinkAudioSeq: state.lastDownlinkAudioSeq,
         },
         effects: END_EFFECTS,
       };
@@ -406,6 +433,13 @@ export function transitionProjectHubCallState(
         }
 
         case "capture": {
+          // Local mute is authoritative: delayed server listening/speaking events never unmute.
+          if (state.capture.kind === "muted") {
+            return {
+              state: { ...state, lastServerSeq: event.seq },
+              effects: NO_EFFECTS,
+            };
+          }
           const nextCapture: ProjectHubCallCaptureState =
             event.state === "muted"
               ? { kind: "muted" }
@@ -461,18 +495,25 @@ export function transitionProjectHubCallState(
         }
 
         case "turn.ended": {
+          const nextCancelled =
+            event.reason === "interrupted"
+              ? Math.max(state.cancelledGeneration, event.generation)
+              : state.cancelledGeneration;
           const clearsPlayback =
             state.playback.kind === "playing" &&
-            state.playback.generation === event.generation &&
-            state.playback.turnId === event.turnId;
+            ((state.playback.generation === event.generation &&
+              state.playback.turnId === event.turnId) ||
+              state.playback.generation <= nextCancelled);
           return {
             state: {
               ...state,
               playback: clearsPlayback ? { kind: "quiet" } : state.playback,
+              cancelledGeneration: nextCancelled,
               lastServerSeq: event.seq,
             },
             effects:
-              clearsPlayback && event.reason === "interrupted"
+              event.reason === "interrupted" &&
+              (clearsPlayback || nextCancelled > state.cancelledGeneration)
                 ? [{ type: "flush_output_buffer" }]
                 : NO_EFFECTS,
           };

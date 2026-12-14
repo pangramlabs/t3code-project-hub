@@ -17,6 +17,7 @@ import {
   encodeProjectHubVoiceBinaryFrame,
   type ProjectHubVoiceHubRef,
 } from "@t3tools/contracts";
+import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -24,6 +25,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as NetAddress from "effect/net/NetAddress";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
@@ -32,8 +34,12 @@ import { FetchHttpClient, HttpClient, HttpRouter, HttpServer } from "effect/http
 import { describe, expect } from "vite-plus/test";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as CallService from "./CallService.ts";
@@ -64,12 +70,20 @@ const decodeServerFrame = Schema.decodeUnknownSync(
 
 function makeMemorySocket() {
   return Effect.gen(function* () {
-    const incoming = yield* Queue.unbounded<string | Uint8Array>();
+    const incoming = yield* Queue.unbounded<string | Uint8Array, Cause.Done>();
     const outgoing = yield* Queue.unbounded<string | Uint8Array | Socket.CloseEvent>();
 
     const socket = Socket.make({
       reader: Effect.succeed({
-        pull: Queue.take(incoming).pipe(Effect.map((item) => [item] as const)),
+        pull: Queue.take(incoming).pipe(
+          Effect.map((item) => [item] as const),
+          Effect.mapError(
+            () =>
+              new Socket.SocketError({
+                reason: new Socket.SocketCloseError({ code: 1006 }),
+              }),
+          ),
+        ),
         upgrade: () => Effect.void,
       }),
       writer: Effect.succeed({
@@ -82,6 +96,7 @@ function makeMemorySocket() {
     const sendText = (value: unknown) => Queue.offer(incoming, JSON.stringify(value));
     const sendRawText = (raw: string) => Queue.offer(incoming, raw);
     const sendBinary = (bytes: Uint8Array) => Queue.offer(incoming, bytes);
+    const closeIncomingEof = () => Queue.end(incoming);
     const nextControl = () =>
       Effect.gen(function* () {
         while (true) {
@@ -98,6 +113,7 @@ function makeMemorySocket() {
       sendText,
       sendRawText,
       sendBinary,
+      closeIncomingEof,
       nextControl,
       nextOutgoing,
     };
@@ -704,5 +720,581 @@ describe("mediaRoute", () => {
         yield* Fiber.await(socketFiber);
       }).pipe(Effect.provide(makeCallDeps({ engine: capturingEngine })));
     }),
+  );
+
+  it.live(
+    "completes real DPoP RPC-to-media ticket flow when EnvironmentAuth omits jkt on media tickets",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const serverConfigLayer = Layer.effect(
+          ServerConfig.ServerConfig,
+          Effect.map(ServerConfig.ServerConfig, (config) => ({
+            ...config,
+            desktopBootstrapToken: "voice-dpop-bootstrap",
+          })),
+        ).pipe(Layer.provide(ServerConfig.layerTest(dir, { prefix: "voice-dpop-media-" })));
+
+        const authLayer = EnvironmentAuth.layer.pipe(
+          Layer.provide(ManagedPolicy.layerTest()),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provideMerge(ServerEnvironment.layerIdentity),
+          Layer.provide(serverConfigLayer),
+        );
+        const envLayer = Layer.unwrap(
+          Effect.gen(function* () {
+            const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+            const envId = yield* identity.getEnvironmentId;
+            return Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(envId),
+              registerProjectHubVoice: Effect.void,
+            });
+          }),
+        );
+        const depsLayer = CallService.layer.pipe(
+          Layer.provideMerge(
+            ProjectHubConfigService.layer.pipe(Layer.provideMerge(ProjectHubDb.layerMemory(dir))),
+          ),
+          Layer.provideMerge(VoiceSessionEngine.layerLoopback()),
+          Layer.provideMerge(envLayer),
+          Layer.provideMerge(authLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const env = yield* ServerEnvironment.ServerEnvironment;
+          const envId = yield* env.getEnvironmentId;
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const sessions = yield* SessionStore.SessionStore;
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          const hubRef: ProjectHubVoiceHubRef = {
+            environmentId: envId,
+            projectId: PROJ_A,
+            coordinatorThreadId: THREAD_A,
+          };
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          // Real DPoP session (carries proofKeyThumbprint on RPC).
+          const exchanged = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+            "voice-dpop-bootstrap",
+            [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            { deviceType: "desktop" },
+            { proofKeyThumbprint: "real-dpop-jkt-123" },
+          );
+          const dpopRpcSession = yield* sessions.verify(exchanged.access_token);
+          expect(dpopRpcSession.proofKeyThumbprint).toBe("real-dpop-jkt-123");
+
+          // Open voice call over RPC with the DPoP session.
+          const opened = yield* calls.open(dpopRpcSession, {
+            deviceId: "dev-dpop",
+            roster: [hubRef],
+          });
+
+          // Issue real "media" ticket via EnvironmentAuth (which intentionally omits jkt).
+          const mediaTicket = yield* serverAuth.issueWebSocketTicket(dpopRpcSession, {
+            use: "media",
+          });
+
+          yield* Layer.build(
+            HttpRouter.serve(projectHubVoiceMediaRouteLayer, {
+              disableLogger: true,
+              disableListenLog: true,
+            }),
+          );
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address as NetAddress.InetAddress;
+          const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+          const wsUrl = `ws://${host}:${address.port}${PROJECT_HUB_VOICE_MEDIA_PATH}?wsTicket=${encodeURIComponent(Redacted.value(mediaTicket.ticket))}`;
+
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                const ws = new WebSocket(wsUrl);
+                ws.addEventListener("open", () => {
+                  ws.send(
+                    JSON.stringify({
+                      kind: "auth",
+                      grantToken: opened.grantToken,
+                      callId: opened.callId,
+                      epoch: opened.epoch,
+                      deviceId: "dev-dpop",
+                      seq: 1,
+                    }),
+                  );
+                });
+                ws.addEventListener("message", ({ data }) => {
+                  try {
+                    if (typeof data !== "string") return;
+                    const frame = decodeServerFrame(data);
+                    if (frame.kind === "ready") {
+                      ws.send(
+                        JSON.stringify({
+                          kind: "end",
+                          callId: opened.callId,
+                          epoch: opened.epoch,
+                          seq: 2,
+                        }),
+                      );
+                    } else if (frame.kind === "error") {
+                      reject(new Error(`Unexpected media error: ${frame.code}: ${frame.message}`));
+                    }
+                  } catch (err) {
+                    reject(err);
+                  }
+                });
+                ws.addEventListener("close", (event) => {
+                  try {
+                    expect(event.code).toBe(1000);
+                    resolve();
+                  } catch (err) {
+                    reject(err);
+                  }
+                });
+                ws.addEventListener("error", () => reject(new Error("WebSocket error")));
+              }),
+          );
+        }).pipe(
+          Effect.provide(
+            depsLayer.pipe(
+              Layer.provideMerge(Layer.mergeAll(NodeHttpServer.layerTest, FetchHttpClient.layer)),
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("returns 503 on /ws/project-hub/voice when VoiceSessionEngine is not installed", () =>
+    Effect.gen(function* () {
+      const authLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        authenticateWebSocketUpgrade: () => Effect.succeed(VALID_SESSION),
+      });
+      const sessionStoreLayer = Layer.mock(SessionStore.SessionStore)({
+        cookieName: "t3_session",
+        legacyCookieName: undefined,
+        awaitInvalidation: () => Effect.never,
+      });
+      const routeLayer = projectHubVoiceMediaRouteLayer.pipe(
+        Layer.provide(authLayer),
+        Layer.provide(sessionStoreLayer),
+      );
+      yield* Layer.build(
+        HttpRouter.serve(routeLayer, { disableLogger: true, disableListenLog: true }),
+      );
+      const server = yield* HttpServer.HttpServer;
+      const address = server.address as NetAddress.InetAddress;
+      const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+      const http = yield* HttpClient.HttpClient;
+      const res = yield* http.get(`http://${host}:${address.port}${PROJECT_HUB_VOICE_MEDIA_PATH}`);
+      expect(res.status).toBe(503);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, FetchHttpClient.layer)),
+    ),
+  );
+
+  it.effect(
+    "suspends call for 60s on unexpected transport EOF so client can reconnect, and expires after 60s",
+    () =>
+      Effect.gen(function* () {
+        let disposeCount = 0;
+        const engine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine({
+          onDispose: () =>
+            Effect.sync(() => {
+              disposeCount += 1;
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          // Epoch 1 connects and then drops with unexpected transport EOF (no "end" frame).
+          const opened1 = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+          const mem1 = yield* makeMemorySocket();
+          const fiber1 = yield* runVoiceMediaSocket(mem1.socket, VALID_SESSION, calls, engine).pipe(
+            Effect.scoped,
+            Effect.forkChild,
+          );
+          yield* mem1.sendText({
+            kind: "auth",
+            grantToken: opened1.grantToken,
+            callId: opened1.callId,
+            epoch: 1,
+            deviceId: "d1",
+            seq: 1,
+          });
+          expect((yield* mem1.nextControl()).kind).toBe("ready");
+
+          // Drop transport via EOF without sending "end".
+          yield* mem1.closeIncomingEof();
+          yield* Fiber.await(fiber1);
+          expect(disposeCount).toBe(1);
+
+          // Within the 60s suspension window, client can reopen the same callId at epoch 2.
+          yield* TestClock.adjust("30 seconds");
+          const opened2 = yield* calls.open(VALID_SESSION, {
+            callId: opened1.callId,
+            deviceId: "d1",
+            roster: [REF_A],
+          });
+          expect(opened2.epoch).toBe(2);
+
+          const mem2 = yield* makeMemorySocket();
+          const fiber2 = yield* runVoiceMediaSocket(mem2.socket, VALID_SESSION, calls, engine).pipe(
+            Effect.scoped,
+            Effect.forkChild,
+          );
+          yield* mem2.sendText({
+            kind: "auth",
+            grantToken: opened2.grantToken,
+            callId: opened2.callId,
+            epoch: 2,
+            deviceId: "d1",
+            seq: 1,
+          });
+          expect((yield* mem2.nextControl()).kind).toBe("ready");
+
+          // Disconnect epoch 2 via EOF and let the 60s window expire.
+          yield* mem2.closeIncomingEof();
+          yield* Fiber.await(fiber2);
+          expect(disposeCount).toBe(2);
+
+          yield* TestClock.adjust("61 seconds");
+          const reopenAfterExpiry = yield* calls
+            .open(VALID_SESSION, { callId: opened1.callId, deviceId: "d1", roster: [REF_A] })
+            .pipe(Effect.result);
+          expect(reopenAfterExpiry._tag).toBe("Failure");
+          if (reopenAfterExpiry._tag === "Failure") {
+            expect(reopenAfterExpiry.failure._tag).toBe("ProjectHubNotFoundError");
+          }
+          expect(yield* calls.getStats).toEqual({ activeCalls: 0, pendingGrants: 0 });
+        }).pipe(Effect.provide(makeCallDeps({ engine })));
+      }),
+  );
+
+  it.effect(
+    "discards queued and in-flight partial speech on overflow and caps 0-byte utterance.end markers",
+    () =>
+      Effect.gen(function* () {
+        const blockFeed = yield* Deferred.make<void>();
+        const feedEntered = yield* Deferred.make<void>();
+        let feedCalls = 0;
+        const slowEngine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine({
+          onFeed: () =>
+            Effect.sync(() => {
+              feedCalls += 1;
+            }).pipe(
+              Effect.andThen(Deferred.succeed(feedEntered, undefined)),
+              Effect.andThen(Deferred.await(blockFeed)),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+          const mem = yield* makeMemorySocket();
+          const socketFiber = yield* runVoiceMediaSocket(
+            mem.socket,
+            VALID_SESSION,
+            calls,
+            slowEngine,
+            {
+              maxUnsentInputBytes: 32_000,
+              maxUnsentInputFrames: 2,
+            },
+          ).pipe(Effect.scoped, Effect.forkChild);
+
+          yield* mem.sendText({
+            kind: "auth",
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: 1,
+            deviceId: "d1",
+            seq: 1,
+          });
+          expect((yield* mem.nextControl()).kind).toBe("ready");
+
+          // Frame 1 enters slow feed; wait until it is actively blocked inside onFeed.
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 5,
+              seq: 1,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* Deferred.await(feedEntered);
+
+          // Queue 2 frames (hitting maxUnsentInputFrames = 2), then overflow with 0-byte utterance.end!
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 5,
+              seq: 2,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* mem.sendBinary(
+            encodeProjectHubVoiceBinaryFrame({
+              direction: "uplink_pcm16",
+              epoch: 1,
+              streamId: 5,
+              seq: 3,
+              payload: new Uint8Array(640),
+            }),
+          );
+          yield* mem.sendText({
+            kind: "utterance.end",
+            callId: opened.callId,
+            epoch: 1,
+            seq: 2,
+            utteranceId: 5,
+          });
+
+          const repeat = yield* mem.nextControl();
+          expect(repeat).toMatchObject({
+            kind: "repeat_requested",
+            utteranceId: 5,
+            reason: "input_overflow",
+          });
+
+          // Release the blocked in-flight feed; queued frames and partial speech must produce ZERO heard events.
+          yield* Deferred.succeed(blockFeed, undefined);
+          yield* mem.sendText({ kind: "heartbeat", callId: opened.callId, epoch: 1, seq: 3 });
+
+          const postControls: Array<ProjectHubVoiceServerControlFrame> = [];
+          while (true) {
+            const ctrl = yield* mem.nextControl();
+            postControls.push(ctrl);
+            if (ctrl.kind === "heartbeat.ack") break;
+          }
+          expect(postControls.some((c) => c.kind === "event" && c.event.type === "heard")).toBe(
+            false,
+          );
+          expect(feedCalls).toBe(1);
+
+          yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 4 });
+          yield* Fiber.await(socketFiber);
+        }).pipe(Effect.provide(makeCallDeps({ engine: slowEngine })));
+      }),
+  );
+
+  it.effect("gates turn.ended(done) on client playout.drained over media WS", () =>
+    Effect.gen(function* () {
+      let activeSession: VoiceSessionEngine.VoiceSession | undefined;
+      const baseEngine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine();
+      const capturingEngine = VoiceSessionEngine.VoiceSessionEngine.of({
+        capabilities: baseEngine.capabilities,
+        open: (grant) =>
+          baseEngine.open(grant).pipe(
+            Effect.tap((session) =>
+              Effect.sync(() => {
+                activeSession = session;
+              }),
+            ),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+        yield* configs.upsert({ projectId: PROJ_A, enabled: true, coordinatorThreadId: THREAD_A });
+
+        const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+        const mem = yield* makeMemorySocket();
+        const socketFiber = yield* runVoiceMediaSocket(
+          mem.socket,
+          VALID_SESSION,
+          calls,
+          capturingEngine,
+        ).pipe(Effect.scoped, Effect.forkChild);
+
+        yield* mem.sendText({
+          kind: "auth",
+          grantToken: opened.grantToken,
+          callId: opened.callId,
+          epoch: 1,
+          deviceId: "d1",
+          seq: 1,
+        });
+        expect((yield* mem.nextControl()).kind).toBe("ready");
+
+        yield* activeSession!.say({
+          turnId: "turn-drain-1",
+          speaker: REF_A,
+          generation: 1,
+          textStream: Stream.succeed("All checks passed."),
+        });
+
+        // Receive binary audio frame; verify turn.ended has NOT been emitted yet.
+        const seenEvents: Array<ProjectHubVoiceServerControlFrame> = [];
+        while (true) {
+          const item = yield* mem.nextOutgoing();
+          if (item instanceof Uint8Array) break;
+          if (typeof item === "string") seenEvents.push(decodeServerFrame(item));
+        }
+        yield* mem.sendText({ kind: "heartbeat", callId: opened.callId, epoch: 1, seq: 2 });
+        while (true) {
+          const ctrl = yield* mem.nextControl();
+          seenEvents.push(ctrl);
+          if (ctrl.kind === "heartbeat.ack") break;
+        }
+        expect(seenEvents.some((c) => c.kind === "event" && c.event.type === "turn.ended")).toBe(
+          false,
+        );
+
+        // Sending playout.drained releases turn.ended("done").
+        yield* mem.sendText({
+          kind: "playout.drained",
+          callId: opened.callId,
+          epoch: 1,
+          seq: 3,
+          turnId: "turn-drain-1",
+          generation: 1,
+        });
+        const ended = yield* mem.nextControl();
+        expect(ended).toMatchObject({
+          kind: "event",
+          event: {
+            type: "turn.ended",
+            turnId: "turn-drain-1",
+            generation: 1,
+            reason: "done",
+          },
+        });
+
+        yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 4 });
+        yield* Fiber.await(socketFiber);
+      }).pipe(Effect.provide(makeCallDeps({ engine: capturingEngine })));
+    }),
+  );
+
+  it.effect(
+    "advances server cancelledGeneration on engine-originated turn.ended(interrupted) to drop late audio",
+    () =>
+      Effect.gen(function* () {
+        const eventsQueue =
+          yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+        const audioQueue = yield* Queue.unbounded<VoiceSessionEngine.VoiceDownlinkAudioChunk>();
+        const customEngine = VoiceSessionEngine.VoiceSessionEngine.of({
+          capabilities: { nativeTurnDetection: true, nativeBargeIn: true, voices: "single" },
+          open: () =>
+            Effect.succeed({
+              capabilities: { nativeTurnDetection: true, nativeBargeIn: true, voices: "single" },
+              events: Stream.fromQueue(eventsQueue),
+              audio: Stream.fromQueue(audioQueue),
+              feed: () => Effect.void,
+              abortUtterance: () => Effect.void,
+              say: () => Effect.void,
+              cancel: () => Effect.void,
+              playoutDrained: () => Effect.void,
+              mute: () => Effect.void,
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+          const mem = yield* makeMemorySocket();
+          const socketFiber = yield* runVoiceMediaSocket(
+            mem.socket,
+            VALID_SESSION,
+            calls,
+            customEngine,
+          ).pipe(Effect.scoped, Effect.forkChild);
+
+          yield* mem.sendText({
+            kind: "auth",
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: 1,
+            deviceId: "d1",
+            seq: 1,
+          });
+          expect((yield* mem.nextControl()).kind).toBe("ready");
+
+          // Engine originates turn.started + turn.ended("interrupted") for generation 1.
+          yield* Queue.offer(eventsQueue, {
+            type: "turn.started",
+            turnId: "turn-barge-srv",
+            generation: 1,
+            speaker: REF_A,
+          });
+          yield* Queue.offer(eventsQueue, {
+            type: "turn.ended",
+            turnId: "turn-barge-srv",
+            generation: 1,
+            reason: "interrupted",
+          });
+          expect(yield* mem.nextControl()).toMatchObject({
+            kind: "event",
+            event: { type: "turn.started", generation: 1 },
+          });
+          expect(yield* mem.nextControl()).toMatchObject({
+            kind: "event",
+            event: { type: "turn.ended", generation: 1, reason: "interrupted" },
+          });
+
+          // Late generation 1 audio chunk must be dropped; generation 2 audio chunk passes through.
+          yield* Queue.offer(audioQueue, {
+            epoch: 1,
+            turnId: "turn-barge-srv",
+            generation: 1,
+            seq: 1,
+            audio: new Uint8Array([1, 2, 3, 4]),
+          });
+          yield* Queue.offer(audioQueue, {
+            epoch: 1,
+            turnId: "turn-next",
+            generation: 2,
+            seq: 2,
+            audio: new Uint8Array([5, 6, 7, 8]),
+          });
+
+          const firstBinary = yield* mem.nextOutgoing();
+          expect(firstBinary).toBeInstanceOf(Uint8Array);
+          const decoded = decodeProjectHubVoiceBinaryFrame(
+            firstBinary as Uint8Array,
+            "downlink_mp3",
+          );
+          expect(decoded.ok).toBe(true);
+          if (decoded.ok) {
+            expect(decoded.frame.streamId).toBe(2);
+            expect(decoded.frame.seq).toBe(2);
+          }
+
+          yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 2 });
+          yield* Fiber.await(socketFiber);
+        }).pipe(Effect.provide(makeCallDeps({ engine: customEngine })));
+      }),
   );
 });

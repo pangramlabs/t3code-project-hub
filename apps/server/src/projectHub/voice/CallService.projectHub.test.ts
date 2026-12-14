@@ -7,6 +7,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSessionId,
+  CommandId,
   EnvironmentId,
   PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   ProjectId,
@@ -21,6 +22,7 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -32,8 +34,17 @@ import * as TestClock from "effect/testing/TestClock";
 import { describe, expect } from "vite-plus/test";
 
 import * as SessionStore from "../../auth/SessionStore.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProjectEnrichmentService from "../../project/ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "../../project/ProjectFaviconResolver.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as CallService from "./CallService.ts";
@@ -71,8 +82,11 @@ const VALID_SESSION: CallService.VoiceCallActorSession = {
 
 function makeHarness(options?: {
   readonly callOptions?: CallService.CallServiceOptions;
-  readonly deletedProjects?: ReadonlySet<ProjectId>;
+  readonly deletedProjects?: Set<ProjectId>;
   readonly sessionChanges?: Queue.Queue<SessionStore.SessionCredentialChange>;
+  readonly proofKeysBySession?: ReadonlyMap<AuthSessionId, string | undefined>;
+  readonly installVoiceEngine?: boolean;
+  readonly onProjectLookup?: (id: ProjectId) => Effect.Effect<void>;
 }) {
   return Layer.unwrap(
     Effect.gen(function* () {
@@ -107,31 +121,47 @@ function makeHarness(options?: {
       const deleted = options?.deletedProjects ?? new Set<ProjectId>();
       const projectStoreLayer = Layer.mock(ProjectStore.ProjectStoreV2)({
         get: (id) =>
-          Effect.succeed(
-            deleted.has(id)
-              ? Option.none()
-              : Option.some({
-                  id,
-                  title: String(id),
-                  workspaceRoot: "/tmp",
-                  repositoryIdentity: null,
-                  defaultModelSelection: null,
-                  scripts: [],
-                  createdAt: "2026-12-14T00:00:00.000Z",
-                  updatedAt: "2026-12-14T00:00:00.000Z",
-                  deletedAt: null,
-                } as never),
+          (options?.onProjectLookup?.(id) ?? Effect.void).pipe(
+            Effect.andThen(
+              Effect.succeed(
+                deleted.has(id)
+                  ? Option.none()
+                  : Option.some({
+                      id,
+                      title: String(id),
+                      workspaceRoot: "/tmp",
+                      repositoryIdentity: null,
+                      defaultModelSelection: null,
+                      scripts: [],
+                      createdAt: "2026-12-14T00:00:00.000Z",
+                      updatedAt: "2026-12-14T00:00:00.000Z",
+                      deletedAt: null,
+                    } as never),
+              ),
+            ),
           ),
       });
       const sessionLayer =
-        options?.sessionChanges === undefined
+        options?.sessionChanges === undefined && options?.proofKeysBySession === undefined
           ? Layer.empty
           : Layer.mock(SessionStore.SessionStore)({
               cookieName: "t3_session",
               legacyCookieName: undefined,
-              streamChanges: Stream.fromQueue(options.sessionChanges),
+              streamChanges:
+                options?.sessionChanges === undefined
+                  ? Stream.empty
+                  : Stream.fromQueue(options.sessionChanges),
+              ...(options?.proofKeysBySession === undefined
+                ? {}
+                : {
+                    proofKeyThumbprintOf: (sessionId) =>
+                      Effect.succeed(
+                        Option.fromUndefinedOr(options.proofKeysBySession?.get(sessionId)),
+                      ),
+                  }),
             });
-      const engineLayer = VoiceSessionEngine.layerLoopback();
+      const engineLayer =
+        options?.installVoiceEngine === false ? Layer.empty : VoiceSessionEngine.layerLoopback();
       const callLayer = (
         options?.callOptions === undefined
           ? CallService.layer
@@ -635,5 +665,339 @@ describe("CallService", () => {
       yield* Scope.close(innerScope, Exit.void);
       expect(voiceRegistered).toBe(false);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "leaves projectHubVoiceV1 unadvertised and fails open cleanly when VoiceSessionEngine is not installed",
+    () =>
+      Effect.gen(function* () {
+        yield* seedHubs;
+        const env = yield* ServerEnvironment.ServerEnvironment;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+
+        const descriptor = yield* env.getDescriptor;
+        expect(descriptor.capabilities.projectHubVoiceV1).toBeUndefined();
+
+        const openResult = yield* calls
+          .open(VALID_SESSION, { deviceId: "dev-1", roster: [REF_A] })
+          .pipe(Effect.result);
+        expect(openResult._tag).toBe("Failure");
+        if (openResult._tag === "Failure") {
+          expect(openResult.failure._tag).toBe("ProjectHubNotEnabledError");
+        }
+      }).pipe(Effect.provide(makeHarness({ installVoiceEngine: false }))),
+  );
+
+  it.effect(
+    "allows DPoP media tickets without jkt when SessionStore verifies the session's proof key and rejects unverified/mismatched sessions",
+    () =>
+      Effect.gen(function* () {
+        yield* seedHubs;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+
+        // Open on RPC with DPoP proofKeyThumbprint, redeem on media WS where ticket omits proofKeyThumbprint.
+        const opened = yield* calls.open(VALID_SESSION, { deviceId: "dev-1", roster: [REF_A] });
+        const { proofKeyThumbprint: _omitted, ...mediaSessionWithoutJkt } = VALID_SESSION;
+        const lease = yield* calls.redeemGrant(mediaSessionWithoutJkt, {
+          grantToken: opened.grantToken,
+          callId: opened.callId,
+          epoch: 1,
+          deviceId: "dev-1",
+        });
+        expect(lease.isLive()).toBe(true);
+        yield* lease.end();
+
+        // Fail closed when SessionStore reports a different proof key for the session.
+        const opened2 = yield* calls.open(
+          { ...VALID_SESSION, proofKeyThumbprint: "thumb-mismatch" },
+          { deviceId: "dev-1", roster: [REF_A] },
+        );
+        const rejected = yield* calls
+          .redeemGrant(mediaSessionWithoutJkt, {
+            grantToken: opened2.grantToken,
+            callId: opened2.callId,
+            epoch: 1,
+            deviceId: "dev-1",
+          })
+          .pipe(Effect.result);
+        expect(rejected._tag).toBe("Failure");
+        if (rejected._tag === "Failure") {
+          expect(rejected.failure.code).toBe("unauthorized");
+        }
+      }).pipe(
+        Effect.provide(
+          makeHarness({
+            proofKeysBySession: new Map([[SESSION_1, "thumb-1"]]),
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "immediately revokes an active voice lease when a rostered project is durably deleted via ProjectService",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const projectLayer = Layer.mergeAll(
+          RuntimeLayer.layerProjectService,
+          RuntimeLayer.layerEventInfrastructure,
+          ProjectStore.layer,
+        ).pipe(
+          Layer.provideMerge(ProjectEnrichmentService.layer),
+          Layer.provideMerge(
+            Layer.succeed(WorkspacePaths.WorkspacePaths, {
+              normalizeWorkspaceRoot: (workspaceRoot) =>
+                Effect.succeed(workspaceRoot.replace(/\/$/, "")),
+              resolveRelativePathWithinRoot: ({ workspaceRoot, relativePath }) =>
+                Effect.succeed({ absolutePath: `${workspaceRoot}/${relativePath}`, relativePath }),
+            }),
+          ),
+          Layer.provideMerge(
+            Layer.merge(
+              Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+                resolve: () => Effect.succeed(null),
+              }),
+              Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+                invalidate: () => Effect.void,
+                resolvePath: () => Effect.succeed(null),
+              }),
+            ),
+          ),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provideMerge(ServerSettings.layerTest()),
+          Layer.provide(ServerConfig.layerTest(dir, { prefix: "voice-proj-del-" })),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const envLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(ENV_ID),
+          registerProjectHubVoice: Effect.void,
+        });
+        const hubLayer = CallService.layer.pipe(
+          Layer.provideMerge(
+            ProjectHubConfigService.layer.pipe(Layer.provideMerge(ProjectHubDb.layerMemory(dir))),
+          ),
+          Layer.provideMerge(envLayer),
+          Layer.provideMerge(VoiceSessionEngine.layerLoopback()),
+          Layer.provideMerge(projectLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const projectService = yield* ProjectService.ProjectService;
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          yield* projectService.create({
+            commandId: CommandId.make("cmd:voice-del:create"),
+            projectId: PROJ_A,
+            title: "Voice Project",
+            workspaceRoot: "/tmp/voice-project",
+          });
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(VALID_SESSION, { deviceId: "dev-1", roster: [REF_A] });
+          const lease = yield* calls.redeemGrant(VALID_SESSION, {
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: 1,
+            deviceId: "dev-1",
+          });
+          expect(lease.isLive()).toBe(true);
+
+          yield* projectService.delete({
+            commandId: CommandId.make("cmd:voice-del:delete"),
+            projectId: PROJ_A,
+          });
+
+          expect(yield* Deferred.await(lease.revocation)).toBe("access_revoked");
+          expect(lease.isLive()).toBe(false);
+        }).pipe(Effect.provide(hubLayer));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("re-verifies project existence on heartbeat and revokes if project disappears", () =>
+    Effect.gen(function* () {
+      const deletedProjects = new Set<ProjectId>();
+      yield* Effect.gen(function* () {
+        yield* seedHubs;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+        const opened = yield* calls.open(VALID_SESSION, { deviceId: "dev-1", roster: [REF_A] });
+        const lease = yield* calls.redeemGrant(VALID_SESSION, {
+          grantToken: opened.grantToken,
+          callId: opened.callId,
+          epoch: 1,
+          deviceId: "dev-1",
+        });
+
+        expect(yield* lease.recordHeartbeat()).toBe(true);
+        deletedProjects.add(PROJ_A);
+        expect(yield* lease.recordHeartbeat()).toBe(false);
+        expect(yield* Deferred.await(lease.revocation)).toBe("access_revoked");
+      }).pipe(Effect.provide(makeHarness({ deletedProjects })));
+    }),
+  );
+
+  it.effect(
+    "evicts ended calls, expired abandoned grants, and expired suspended calls from maps",
+    () =>
+      Effect.gen(function* () {
+        yield* seedHubs;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+
+        // 1. Abandoned grant is evicted automatically after 30s TTL without ever calling redeemGrant.
+        yield* calls.open(VALID_SESSION, { deviceId: "dev-abandoned", roster: [REF_A] });
+        expect(yield* calls.getStats).toEqual({ activeCalls: 1, pendingGrants: 1 });
+
+        // 2. Live call is evicted immediately on lease.end().
+        const liveOpen = yield* calls.open(VALID_SESSION, {
+          deviceId: "dev-live",
+          roster: [REF_A],
+        });
+        const liveLease = yield* calls.redeemGrant(VALID_SESSION, {
+          grantToken: liveOpen.grantToken,
+          callId: liveOpen.callId,
+          epoch: 1,
+          deviceId: "dev-live",
+        });
+        expect(yield* calls.getStats).toEqual({ activeCalls: 2, pendingGrants: 1 });
+        yield* liveLease.end();
+        expect(yield* calls.getStats).toEqual({ activeCalls: 1, pendingGrants: 1 });
+
+        // Advance past 30s grant TTL -> abandoned grant & pending call are evicted automatically.
+        yield* TestClock.adjust("31 seconds");
+        expect(yield* calls.getStats).toEqual({ activeCalls: 0, pendingGrants: 0 });
+
+        // 3. Disconnected/suspended call is evicted automatically after 60s expiry window.
+        const discOpen = yield* calls.open(VALID_SESSION, {
+          deviceId: "dev-disc",
+          roster: [REF_A],
+        });
+        const discLease = yield* calls.redeemGrant(VALID_SESSION, {
+          grantToken: discOpen.grantToken,
+          callId: discOpen.callId,
+          epoch: 1,
+          deviceId: "dev-disc",
+        });
+        expect(yield* discLease.disconnect()).toBe(true);
+        expect(yield* calls.getStats).toEqual({ activeCalls: 1, pendingGrants: 0 });
+        yield* TestClock.adjust("61 seconds");
+        expect(yield* calls.getStats).toEqual({ activeCalls: 0, pendingGrants: 0 });
+      }).pipe(Effect.provide(makeHarness())),
+  );
+
+  it.effect(
+    "confirm revalidates full roster and rechecks live call epoch immediately before invoking executor",
+    () =>
+      Effect.gen(function* () {
+        let executorCalls = 0;
+        let pauseLookupFor: ProjectId | null = null;
+        const lookupEntered = yield* Deferred.make<void>();
+        const releaseLookup = yield* Deferred.make<void>();
+
+        yield* Effect.gen(function* () {
+          yield* seedHubs;
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          // 1. Disabling non-target roster Hub REF_B must reject confirm targeting REF_A.
+          const opened1 = yield* calls.open(VALID_SESSION, {
+            deviceId: "dev-1",
+            roster: [REF_A, REF_B],
+          });
+          yield* calls.redeemGrant(VALID_SESSION, {
+            grantToken: opened1.grantToken,
+            callId: opened1.callId,
+            epoch: 1,
+            deviceId: "dev-1",
+          });
+          yield* configs.updateExisting({ projectId: PROJ_B, enabled: false });
+          const afterDisable = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened1.callId,
+              epoch: 1,
+              proposalId: "prop-1",
+              utteranceId: "u-1",
+              target: REF_A,
+              action: { kind: "send", text: "Do it" },
+            })
+            .pipe(Effect.result);
+          expect(afterDisable._tag).toBe("Failure");
+          expect(executorCalls).toBe(0);
+
+          // 2. Superseding epoch while confirm's async roster verification is in flight must abort before executor.
+          yield* configs.updateExisting({ projectId: PROJ_B, enabled: true });
+          const opened2 = yield* calls.open(VALID_SESSION, {
+            deviceId: "dev-1",
+            roster: [REF_A, REF_B],
+          });
+          yield* calls.redeemGrant(VALID_SESSION, {
+            grantToken: opened2.grantToken,
+            callId: opened2.callId,
+            epoch: 1,
+            deviceId: "dev-1",
+          });
+
+          pauseLookupFor = PROJ_B;
+          const confirmFiber = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened2.callId,
+              epoch: 1,
+              proposalId: "prop-2",
+              utteranceId: "u-2",
+              target: REF_A,
+              action: { kind: "send", text: "Race check" },
+            })
+            .pipe(Effect.result, Effect.forkChild);
+
+          yield* Deferred.await(lookupEntered);
+          pauseLookupFor = null;
+
+          // Supersede epoch 1 -> epoch 2 while confirm is awaiting async roster lookup.
+          const reopened = yield* calls.open(VALID_SESSION, {
+            callId: opened2.callId,
+            deviceId: "dev-2",
+            roster: [REF_A, REF_B],
+          });
+          expect(reopened.epoch).toBe(2);
+
+          yield* Deferred.succeed(releaseLookup, undefined);
+          const raceResult = yield* Fiber.join(confirmFiber);
+          expect(raceResult._tag).toBe("Failure");
+          if (raceResult._tag === "Failure") {
+            expect(raceResult.failure._tag).toBe("ProjectHubConflictError");
+          }
+          expect(executorCalls).toBe(0);
+        }).pipe(
+          Effect.provide(
+            makeHarness({
+              onProjectLookup: (id) =>
+                pauseLookupFor === id
+                  ? Deferred.succeed(lookupEntered, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseLookup)),
+                    )
+                  : Effect.void,
+              callOptions: {
+                confirmExecutor: ({ callId, epoch, request }) => {
+                  executorCalls += 1;
+                  return Effect.succeed({
+                    callId,
+                    epoch,
+                    proposalId: request.proposalId,
+                    target: request.target,
+                    status: "queued",
+                    deliveryId: "deliv-confirm",
+                    runId: RunId.make("run-confirm"),
+                  });
+                },
+              },
+            }),
+          ),
+        );
+      }),
   );
 });

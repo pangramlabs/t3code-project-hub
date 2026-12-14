@@ -13,7 +13,6 @@ import {
   type ProjectHubVoiceCallEventBody,
   type ProjectHubVoiceMediaErrorCode,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -32,6 +31,7 @@ import * as CallService from "./CallService.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_UNSENT_INPUT_FRAMES = 64;
 const EMPTY_PCM = new Uint8Array(0);
 
 const textEncoder = new TextEncoder();
@@ -46,7 +46,13 @@ export interface VoiceMediaSocketOptions {
   readonly handshakeTimeoutMs?: number;
   readonly heartbeatIntervalMs?: number;
   readonly maxUnsentInputBytes?: number;
+  readonly maxUnsentInputFrames?: number;
   readonly sessionInvalidated?: Effect.Effect<void>;
+}
+
+interface QueuedUplinkFrame {
+  readonly inputGeneration: number;
+  readonly frame: VoiceSessionEngine.VoiceUplinkAudioFrame;
 }
 
 function isForbiddenMediaSubject(subject: string): boolean {
@@ -99,8 +105,10 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     options.heartbeatIntervalMs ?? PROJECT_HUB_VOICE_HEARTBEAT_INTERVAL_MS;
   const maxUnsentInputBytes =
     options.maxUnsentInputBytes ?? PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES;
+  const maxUnsentInputFrames = options.maxUnsentInputFrames ?? DEFAULT_MAX_UNSENT_INPUT_FRAMES;
 
   let closed = false;
+  let exitDisposition: "disconnect" | "ended" = "disconnect";
   let serverSeq = 0;
   let callId: string | undefined;
   let epoch: number | undefined;
@@ -108,8 +116,11 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   let lastUplinkAudioSeq = 0;
   let muted = false;
   let cancelledGeneration = 0;
+  let activeSpeakingGeneration = 0;
   let abortedUtteranceId: number | null = null;
+  let inputGeneration = 0;
   let queuedInputBytes = 0;
+  let queuedInputFrames = 0;
 
   const nextServerSeq = () => {
     serverSeq += 1;
@@ -139,6 +150,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   ) {
     if (closed) return;
     closed = true;
+    exitDisposition = "ended";
     yield* writer
       .write(
         encodeServerControlFrame({
@@ -219,7 +231,16 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   callId = lease.callId;
   epoch = lease.epoch;
 
-  yield* Scope.addFinalizer(scope, lease.end().pipe(Effect.ignore));
+  // Unexpected transport EOF suspends the call for the bounded 60s window so the client can
+  // reconnect with a fresh grant; explicit end or fatal protocol error terminates the call.
+  yield* Scope.addFinalizer(
+    scope,
+    Effect.suspend(() =>
+      exitDisposition === "ended"
+        ? lease.end().pipe(Effect.ignore)
+        : lease.disconnect().pipe(Effect.ignore),
+    ),
+  );
 
   const voiceSessionResult = yield* voiceEngine
     .open({
@@ -234,27 +255,30 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   }
   const voiceSession = voiceSessionResult.success;
 
-  // Bounded input queue (1s unsent PCM16 enforced via queuedInputBytes) and bounded output queue (1 clause ahead).
-  const inputQueue = yield* Queue.unbounded<VoiceSessionEngine.VoiceUplinkAudioFrame, Cause.Done>();
-  const outputAudioQueue = yield* Queue.bounded<VoiceSessionEngine.VoiceDownlinkAudioChunk>(1);
+  // Bounded input queue (enforced by queuedInputBytes + queuedInputFrames) drained 1 frame at a time.
+  const inputQueue = yield* Queue.unbounded<QueuedUplinkFrame>();
 
-  const flushInputBuffer = () =>
-    Queue.clear(inputQueue).pipe(
-      Effect.andThen(
-        Effect.sync(() => {
-          queuedInputBytes = 0;
-        }),
-      ),
+  const flushInputBuffer = (utteranceId?: number) =>
+    Effect.sync(() => {
+      inputGeneration += 1;
+      queuedInputBytes = 0;
+      queuedInputFrames = 0;
+    }).pipe(
+      Effect.andThen(Queue.clear(inputQueue)),
+      Effect.andThen(voiceSession.abortUtterance(utteranceId).pipe(Effect.ignore)),
     );
 
-  const flushOutputBuffer = () => Queue.clear(outputAudioQueue).pipe(Effect.asVoid);
+  const cancelActiveOutput = () =>
+    Effect.suspend(() => {
+      if (activeSpeakingGeneration <= cancelledGeneration) {
+        return Effect.void;
+      }
+      const generationToCancel = activeSpeakingGeneration;
+      cancelledGeneration = generationToCancel;
+      return voiceSession.cancel(generationToCancel, 0).pipe(Effect.ignore);
+    });
 
-  yield* Scope.addFinalizer(
-    scope,
-    Effect.all([Queue.end(inputQueue), Queue.shutdown(outputAudioQueue)], {
-      discard: true,
-    }).pipe(Effect.ignore),
-  );
+  yield* Scope.addFinalizer(scope, Queue.shutdown(inputQueue).pipe(Effect.ignore));
 
   yield* sendControl({
     kind: "ready",
@@ -266,23 +290,36 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     heartbeatIntervalMs,
   });
 
-  // Drain bounded uplink queue into VoiceSessionEngine.feed.
-  yield* Stream.fromQueue(inputQueue).pipe(
-    Stream.runForEach((frame) =>
-      Effect.gen(function* () {
-        queuedInputBytes = Math.max(0, queuedInputBytes - frame.pcm16.byteLength);
-        if (!lease.isLive() || muted) return;
-        if (abortedUtteranceId !== null && frame.utteranceId === abortedUtteranceId) return;
-        yield* voiceSession.feed(frame);
-      }),
+  // Drain bounded uplink queue strictly 1 frame at a time so flushed frames never survive in batches.
+  yield* Effect.forever(
+    Queue.take(inputQueue).pipe(
+      Effect.flatMap((entry) =>
+        Effect.gen(function* () {
+          if (entry.inputGeneration !== inputGeneration) return;
+          queuedInputBytes = Math.max(0, queuedInputBytes - entry.frame.pcm16.byteLength);
+          queuedInputFrames = Math.max(0, queuedInputFrames - 1);
+          if (!lease.isLive() || muted) return;
+          if (abortedUtteranceId !== null && entry.frame.utteranceId === abortedUtteranceId) return;
+          yield* voiceSession.feed(entry.frame);
+        }),
+      ),
     ),
-    Effect.catch(() => failAndClose("engine_error", "Voice input processing failed.")),
+  ).pipe(
+    Effect.catchTags({
+      VoiceSessionEngineError: () => failAndClose("engine_error", "Voice input processing failed."),
+    }),
+    Effect.ignore,
     Effect.forkIn(scope),
   );
 
-  // Forward engine events with callId/epoch/seq envelope.
+  // Forward engine events with callId/epoch/seq envelope, advancing cancelledGeneration on engine barge-in.
   yield* voiceSession.events.pipe(
     Stream.runForEach((eventBody) => {
+      if (eventBody.type === "turn.started") {
+        activeSpeakingGeneration = Math.max(activeSpeakingGeneration, eventBody.generation);
+      } else if (eventBody.type === "turn.ended" && eventBody.reason === "interrupted") {
+        cancelledGeneration = Math.max(cancelledGeneration, eventBody.generation);
+      }
       if (
         (eventBody.type === "turn.started" ||
           eventBody.type === "turn.text" ||
@@ -298,7 +335,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     Effect.forkIn(scope),
   );
 
-  // Buffer downlink audio chunks in the bounded sliding queue (1 clause ahead), dropping stale generations.
+  // Write bounded downlink binary audio frames directly (1-clause-ahead bound enforced by engine).
   yield* voiceSession.audio.pipe(
     Stream.runForEach((chunk) => {
       if (closed || !lease.isLive()) return Effect.void;
@@ -310,30 +347,18 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       ) {
         return Effect.void;
       }
-      return Queue.offer(outputAudioQueue, chunk).pipe(Effect.asVoid);
+      const encoded = encodeProjectHubVoiceBinaryFrame({
+        direction: "downlink_mp3",
+        epoch: chunk.epoch,
+        streamId: chunk.generation,
+        seq: chunk.seq,
+        payload: chunk.audio,
+      });
+      return writer.write(encoded).pipe(Effect.ignore);
     }),
     Effect.catch(() => failAndClose("engine_error", "Voice audio stream failed.")),
     Effect.forkIn(scope),
   );
-
-  // Write bounded downlink binary audio frames to the socket.
-  yield* Effect.forever(
-    Queue.take(outputAudioQueue).pipe(
-      Effect.flatMap((chunk) => {
-        if (closed || !lease.isLive() || chunk.generation <= cancelledGeneration) {
-          return Effect.void;
-        }
-        const encoded = encodeProjectHubVoiceBinaryFrame({
-          direction: "downlink_mp3",
-          epoch: chunk.epoch,
-          streamId: chunk.generation,
-          seq: chunk.seq,
-          payload: chunk.audio,
-        });
-        return writer.write(encoded).pipe(Effect.ignore);
-      }),
-    ),
-  ).pipe(Effect.ignore, Effect.forkIn(scope));
 
   // Heartbeat watchdog: every 10s check misses -> suspend on 3 misses, expire after 60s suspended.
   const heartbeatLoop = Effect.forever(
@@ -342,7 +367,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       Effect.flatMap((tick) => {
         if (tick.kind === "suspended") {
           return flushInputBuffer().pipe(
-            Effect.andThen(flushOutputBuffer()),
+            Effect.andThen(cancelActiveOutput()),
             Effect.andThen(sendEvent({ type: "suspended", reason: tick.reason })),
           );
         }
@@ -389,7 +414,8 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
     switch (frame.kind) {
       case "heartbeat": {
-        yield* lease.recordHeartbeat();
+        const alive = yield* lease.recordHeartbeat();
+        if (!alive) return;
         yield* sendControl({
           kind: "heartbeat.ack",
           callId: lease.callId,
@@ -407,9 +433,8 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         return;
       }
       case "cancel": {
-        // Prioritized cancel: bypass input audio queue, flush buffered output immediately.
+        // Prioritized cancel: bypass input audio queue, cancel & flush output immediately.
         cancelledGeneration = Math.max(cancelledGeneration, frame.generation);
-        yield* flushOutputBuffer();
         yield* voiceSession.cancel(frame.generation, frame.playedMs).pipe(Effect.ignore);
         return;
       }
@@ -419,23 +444,42 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           return;
         }
         if (!lease.isLive() || muted) return;
+        if (queuedInputFrames + 1 > maxUnsentInputFrames) {
+          abortedUtteranceId = frame.utteranceId;
+          yield* flushInputBuffer(frame.utteranceId);
+          yield* sendControl({
+            kind: "repeat_requested",
+            callId: lease.callId,
+            epoch: lease.epoch,
+            seq: nextServerSeq(),
+            utteranceId: frame.utteranceId,
+            reason: "input_overflow",
+          });
+          return;
+        }
+        queuedInputFrames += 1;
         yield* Queue.offer(inputQueue, {
-          epoch: lease.epoch,
-          utteranceId: frame.utteranceId,
-          seq: lastUplinkAudioSeq + 1,
-          pcm16: EMPTY_PCM,
-          endOfUtterance: true,
+          inputGeneration,
+          frame: {
+            epoch: lease.epoch,
+            utteranceId: frame.utteranceId,
+            seq: lastUplinkAudioSeq + 1,
+            pcm16: EMPTY_PCM,
+            endOfUtterance: true,
+          },
         });
         return;
       }
       case "playout.drained": {
+        if (!lease.isLive() || frame.generation <= cancelledGeneration) return;
+        yield* voiceSession.playoutDrained(frame.turnId, frame.generation).pipe(Effect.ignore);
         return;
       }
       case "suspend": {
         const transitioned = yield* lease.suspend(frame.reason);
         if (transitioned) {
           yield* flushInputBuffer();
-          yield* flushOutputBuffer();
+          yield* cancelActiveOutput();
           yield* sendEvent({ type: "suspended", reason: frame.reason });
         }
         return;
@@ -450,6 +494,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       }
       case "end": {
         closed = true;
+        exitDisposition = "ended";
         yield* lease.end();
         yield* writer.write(new Socket.CloseEvent(1000, "Voice call ended")).pipe(Effect.ignore);
         return;
@@ -492,10 +537,13 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       abortedUtteranceId = null;
     }
 
-    // Bounded 1s unsent input buffer: overflow aborts the utterance and requests a repeat.
-    if (queuedInputBytes + frame.payload.byteLength > maxUnsentInputBytes) {
+    // Bounded 1s unsent input buffer (bytes + frame count): overflow aborts the utterance.
+    if (
+      queuedInputBytes + frame.payload.byteLength > maxUnsentInputBytes ||
+      queuedInputFrames + 1 > maxUnsentInputFrames
+    ) {
       abortedUtteranceId = frame.streamId;
-      yield* flushInputBuffer();
+      yield* flushInputBuffer(frame.streamId);
       yield* sendControl({
         kind: "repeat_requested",
         callId: lease.callId,
@@ -508,11 +556,15 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     }
 
     queuedInputBytes += frame.payload.byteLength;
+    queuedInputFrames += 1;
     yield* Queue.offer(inputQueue, {
-      epoch: frame.epoch,
-      utteranceId: frame.streamId,
-      seq: frame.seq,
-      pcm16: frame.payload,
+      inputGeneration,
+      frame: {
+        epoch: frame.epoch,
+        utteranceId: frame.streamId,
+        seq: frame.seq,
+        pcm16: frame.payload,
+      },
     });
   });
 
@@ -557,8 +609,8 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
   Effect.gen(function* () {
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
-    const callService = yield* CallService.ProjectHubVoiceCallService;
-    const voiceEngine = yield* VoiceSessionEngine.VoiceSessionEngine;
+    const callServiceOpt = yield* Effect.serviceOption(CallService.ProjectHubVoiceCallService);
+    const voiceEngineOpt = yield* Effect.serviceOption(VoiceSessionEngine.VoiceSessionEngine);
 
     return HttpRouter.add(
       "GET",
@@ -575,11 +627,14 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
         if (!hasRequiredMediaScopes(session)) {
           return HttpServerResponse.empty({ status: 403 });
         }
+        if (Option.isNone(callServiceOpt) || Option.isNone(voiceEngineOpt)) {
+          return HttpServerResponse.empty({ status: 503 });
+        }
         const socket = yield* request.upgrade;
         const sessionInvalidated = sessions
           .awaitInvalidation(session.sessionId, session.proofKeyThumbprint)
           .pipe(Effect.ignore);
-        yield* runVoiceMediaSocket(socket, session, callService, voiceEngine, {
+        yield* runVoiceMediaSocket(socket, session, callServiceOpt.value, voiceEngineOpt.value, {
           sessionInvalidated,
         }).pipe(Effect.scoped);
         return HttpServerResponse.empty();
