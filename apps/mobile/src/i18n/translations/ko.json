@@ -14597,32 +14597,32 @@
   "af6b61c511995709": ["기본 프로젝트 · ", ["name"], " (+", ["count"], ")"],
   "f636a06002e8be68": "직접 대화",
   "ed4725b7314ce315": "모든 Hub의 질문과 진행 중인 작업을 보려면 서버를 업데이트하세요.",
-  "578c49f897ef1791": [["count"], "-PR Stack · #", ["base"], " → #", ["tip"]],
-  "b5fcd20f17f4fa83": [["repo"], " · targeting ", ["branch"], " · branching stack"],
-  "2f0705347471fbb6": [["repo"], " · targeting ", ["branch"]],
-  "640d0daed88d7292": "Open tip in Graphite",
-  "6cda76d769c1d1ce": "Open tip on GitHub",
-  "f28be46bc3333f90": "Open Hub",
-  "24258c009df18244": "CI passing",
-  "9736d4fc14e5243d": "CI failing",
-  "a7d2f9201cdc53fe": "CI running",
-  "6659aef701c3a113": "Draft",
-  "b18e3e588eda37c4": "Approved",
-  "d6f79f38195c3115": "Needs review",
-  "e691c48e0d0e5e03": "Tip",
-  "5b9f16eeef0162fe": "Base · merges first",
-  "79df14e35068a4f0": "Branch fork",
-  "68ee7e4b0fd710d9": ["Open #", ["number"], " in Graphite"],
-  "72e31eb97d7d6810": ["Open #", ["number"], " on GitHub"],
-  "1aea5439433e6cf1": "Needs restack",
-  "a8c732107ca2dc7f": "trunk branch",
+  "578c49f897ef1791": [["count"], "-PR 스택 · #", ["base"], " → #", ["tip"]],
+  "b5fcd20f17f4fa83": [["repo"], " · 대상 ", ["branch"], " · 분기 스택"],
+  "2f0705347471fbb6": [["repo"], " · 대상 ", ["branch"]],
+  "640d0daed88d7292": "Graphite에서 최상단 열기",
+  "6cda76d769c1d1ce": "GitHub에서 최상단 열기",
+  "f28be46bc3333f90": "Hub 열기",
+  "24258c009df18244": "CI 통과",
+  "9736d4fc14e5243d": "CI 실패",
+  "a7d2f9201cdc53fe": "CI 실행 중",
+  "6659aef701c3a113": "초안",
+  "b18e3e588eda37c4": "승인됨",
+  "d6f79f38195c3115": "리뷰 필요",
+  "e691c48e0d0e5e03": "최상단",
+  "5b9f16eeef0162fe": "베이스 · 먼저 병합",
+  "79df14e35068a4f0": "분기 브랜치",
+  "68ee7e4b0fd710d9": ["Graphite에서 #", ["number"], " 열기"],
+  "72e31eb97d7d6810": ["GitHub에서 #", ["number"], " 열기"],
+  "1aea5439433e6cf1": "리스택 필요",
+  "a8c732107ca2dc7f": "트렁크 브랜치",
   "966869e6e4da42a1": [
     [
       "stackCount",
       "plural",
       {
-        "one": [["stackCount"], " stack"],
-        "other": [["stackCount"], " stacks"]
+        "one": [["stackCount"], " 스택"],
+        "other": [["stackCount"], " 스택"]
       }
     ],
     " · ",
@@ -14631,29 +14631,29 @@
       "plural",
       {
         "one": [["prCount"], " PR"],
-        "other": [["prCount"], " PRs"]
+        "other": [["prCount"], " PR"]
       }
     ]
   ],
-  "e2af698ff94d6100": "PR Stacks",
-  "49a3108d60b17635": "Grouping…",
-  "5575eed4b38aaadb": "Recategorize",
-  "5f7766ea5ef1761d": "Mine",
-  "e8d2d404560b2512": "All",
-  "92c5fa9daaefc76e": "Stacks only",
-  "050b427435dbb4c1": "Could not load PR stacks.",
-  "a343dea1b8a3f941": "PR stacks may be out of date.",
-  "bb4a0d92571ce93a": "No open PR stacks",
+  "e2af698ff94d6100": "PR 스택",
+  "49a3108d60b17635": "그룹화 중…",
+  "5575eed4b38aaadb": "다시 분류",
+  "5f7766ea5ef1761d": "내 PR",
+  "e8d2d404560b2512": "전체",
+  "92c5fa9daaefc76e": "스택만",
+  "050b427435dbb4c1": "PR 스택을 불러올 수 없습니다.",
+  "a343dea1b8a3f941": "PR 스택이 최신 상태가 아닐 수 있습니다.",
+  "bb4a0d92571ce93a": "열린 PR 스택이 없습니다",
   "860acc7003329bbd": [
     [
       "count",
       "plural",
       {
         "one": [["count"], " PR"],
-        "other": [["count"], " PRs"]
+        "other": [["count"], " PR"]
       }
     ],
-    " · fork"
+    " · 분기"
   ],
   "c8fb00dedf618f0c": [
     [
@@ -14661,10 +14661,10 @@
       "plural",
       {
         "one": [["count"], " PR"],
-        "other": [["count"], " PRs"]
+        "other": [["count"], " PR"]
       }
     ]
   ],
-  "5885f3653b3d22d2": [["count"], " failing"],
-  "4682cb9ac6ad04d9": "Running"
+  "5885f3653b3d22d2": [["count"], "개 실패"],
+  "4682cb9ac6ad04d9": "실행 중"
 }

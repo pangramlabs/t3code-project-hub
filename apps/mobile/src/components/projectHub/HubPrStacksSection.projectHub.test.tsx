@@ -594,7 +594,7 @@ it("preserves loaded stacks across AppState background -> active without skeleto
   expect(screen.read).toHaveBeenCalledTimes(readsBefore);
 });
 
-it("flows decks into two hinge-aligned columns in split Duo layout", async () => {
+it("flows decks into two hinge-aligned columns in split Duo layout without horizontal overflow", async () => {
   using screen = await setup({
     supportsPrStacks: true,
     split: {
@@ -608,12 +608,54 @@ it("flows decks into two hinge-aligned columns in split Duo layout", async () =>
       trailingWidth: 330,
     },
   });
-  const row = Array.from(screen.container.querySelectorAll<HTMLElement>("div")).find(
-    (node) => node.style.flexDirection === "row" && node.style.columnGap === "20px",
-  );
+  const section = screen.container.querySelector<HTMLElement>('[data-testid="pr-stacks-section"]');
+  const row = screen.container.querySelector<HTMLElement>('[data-testid="pr-stacks-split-row"]');
+  expect(section).not.toBeNull();
   expect(row).not.toBeNull();
-  expect(Array.from(row!.children, (child) => (child as HTMLElement).style.width)).toEqual([
-    "350px",
-    "330px",
-  ]);
+  expect(row!.style.flexDirection).toBe("row");
+  expect(row!.style.columnGap).toBe("20px");
+
+  // No ancestor from the split row through the section root may add horizontal padding,
+  // or leadingWidth + gap + trailingWidth would spill onto the Duo hinge and right edge.
+  let ancestor: HTMLElement | null = row!.parentElement;
+  while (ancestor) {
+    const tokens = (ancestor.getAttribute("data-class") ?? "").split(/\s+/).filter(Boolean);
+    expect(tokens.some((token) => /^p[xlr]-/.test(token))).toBe(false);
+    if (ancestor === section) break;
+    ancestor = ancestor.parentElement;
+  }
+
+  const lanes = Array.from(row!.children) as HTMLElement[];
+  expect(lanes.map((lane) => lane.style.width)).toEqual(["350px", "330px"]);
+  for (const lane of lanes) {
+    const tokens = (lane.getAttribute("data-class") ?? "").split(/\s+/).filter(Boolean);
+    expect(tokens).toContain("px-4");
+    expect(tokens).toContain("min-w-0");
+  }
+});
+
+it("gives each non-hinge split lane flex:1 and inner px-4 padding for card separation", async () => {
+  using screen = await setup({
+    supportsPrStacks: true,
+    split: {
+      mode: "split",
+      contentWidth: 800,
+      gap: 1,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+      alignedToHinge: false,
+      leadingWidth: null,
+      trailingWidth: null,
+    },
+  });
+  const row = screen.container.querySelector<HTMLElement>('[data-testid="pr-stacks-split-row"]');
+  expect(row).not.toBeNull();
+  const lanes = Array.from(row!.children) as HTMLElement[];
+  expect(lanes.map((lane) => lane.style.flexGrow)).toEqual(["1", "1"]);
+  expect(lanes.map((lane) => lane.style.width)).toEqual(["", ""]);
+  for (const lane of lanes) {
+    const tokens = (lane.getAttribute("data-class") ?? "").split(/\s+/).filter(Boolean);
+    expect(tokens).toContain("px-4");
+    expect(tokens).toContain("min-w-0");
+  }
 });

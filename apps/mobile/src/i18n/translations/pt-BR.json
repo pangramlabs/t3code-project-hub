@@ -15477,24 +15477,24 @@
   "f636a06002e8be68": "Diretas",
   "ed4725b7314ce315": "Atualize o servidor para ver as perguntas e tarefas em andamento de todos os Hubs.",
   "578c49f897ef1791": [["count"], "-PR Stack · #", ["base"], " → #", ["tip"]],
-  "b5fcd20f17f4fa83": [["repo"], " · targeting ", ["branch"], " · branching stack"],
-  "2f0705347471fbb6": [["repo"], " · targeting ", ["branch"]],
-  "640d0daed88d7292": "Open tip in Graphite",
-  "6cda76d769c1d1ce": "Open tip on GitHub",
-  "f28be46bc3333f90": "Open Hub",
-  "24258c009df18244": "CI passing",
-  "9736d4fc14e5243d": "CI failing",
-  "a7d2f9201cdc53fe": "CI running",
-  "6659aef701c3a113": "Draft",
-  "b18e3e588eda37c4": "Approved",
-  "d6f79f38195c3115": "Needs review",
-  "e691c48e0d0e5e03": "Tip",
-  "5b9f16eeef0162fe": "Base · merges first",
-  "79df14e35068a4f0": "Branch fork",
-  "68ee7e4b0fd710d9": ["Open #", ["number"], " in Graphite"],
-  "72e31eb97d7d6810": ["Open #", ["number"], " on GitHub"],
-  "1aea5439433e6cf1": "Needs restack",
-  "a8c732107ca2dc7f": "trunk branch",
+  "b5fcd20f17f4fa83": [["repo"], " · para ", ["branch"], " · pilha ramificada"],
+  "2f0705347471fbb6": [["repo"], " · para ", ["branch"]],
+  "640d0daed88d7292": "Abrir topo no Graphite",
+  "6cda76d769c1d1ce": "Abrir topo no GitHub",
+  "f28be46bc3333f90": "Abrir Hub",
+  "24258c009df18244": "CI aprovado",
+  "9736d4fc14e5243d": "CI falhou",
+  "a7d2f9201cdc53fe": "CI em execução",
+  "6659aef701c3a113": "Rascunho",
+  "b18e3e588eda37c4": "Aprovado",
+  "d6f79f38195c3115": "Precisa de revisão",
+  "e691c48e0d0e5e03": "Topo",
+  "5b9f16eeef0162fe": "Base · mescla primeiro",
+  "79df14e35068a4f0": "Ramificação",
+  "68ee7e4b0fd710d9": ["Abrir #", ["number"], " no Graphite"],
+  "72e31eb97d7d6810": ["Abrir #", ["number"], " no GitHub"],
+  "1aea5439433e6cf1": "Precisa reempilhar",
+  "a8c732107ca2dc7f": "branch principal",
   "966869e6e4da42a1": [
     [
       "stackCount",
@@ -15515,14 +15515,14 @@
     ]
   ],
   "e2af698ff94d6100": "PR Stacks",
-  "49a3108d60b17635": "Grouping…",
-  "5575eed4b38aaadb": "Recategorize",
-  "5f7766ea5ef1761d": "Mine",
-  "e8d2d404560b2512": "All",
-  "92c5fa9daaefc76e": "Stacks only",
-  "050b427435dbb4c1": "Could not load PR stacks.",
-  "a343dea1b8a3f941": "PR stacks may be out of date.",
-  "bb4a0d92571ce93a": "No open PR stacks",
+  "49a3108d60b17635": "Agrupando…",
+  "5575eed4b38aaadb": "Recategorizar",
+  "5f7766ea5ef1761d": "Meus",
+  "e8d2d404560b2512": "Todos",
+  "92c5fa9daaefc76e": "Apenas stacks",
+  "050b427435dbb4c1": "Não foi possível carregar os PR stacks.",
+  "a343dea1b8a3f941": "Os PR stacks podem estar desatualizados.",
+  "bb4a0d92571ce93a": "Nenhum PR stack aberto",
   "860acc7003329bbd": [
     [
       "count",
@@ -15532,7 +15532,7 @@
         "other": [["count"], " PRs"]
       }
     ],
-    " · fork"
+    " · ramificação"
   ],
   "c8fb00dedf618f0c": [
     [
@@ -15544,6 +15544,6 @@
       }
     ]
   ],
-  "5885f3653b3d22d2": [["count"], " failing"],
-  "4682cb9ac6ad04d9": "Running"
+  "5885f3653b3d22d2": [["count"], " falhando"],
+  "4682cb9ac6ad04d9": "Em execução"
 }

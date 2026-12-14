@@ -15541,32 +15541,32 @@
   "af6b61c511995709": ["Projet principal · ", ["name"], " (+", ["count"], ")"],
   "f636a06002e8be68": "Directs",
   "ed4725b7314ce315": "Mettez à jour le serveur pour voir les questions et les tâches en cours de tous les Hubs.",
-  "578c49f897ef1791": [["count"], "-PR Stack · #", ["base"], " → #", ["tip"]],
-  "b5fcd20f17f4fa83": [["repo"], " · targeting ", ["branch"], " · branching stack"],
-  "2f0705347471fbb6": [["repo"], " · targeting ", ["branch"]],
-  "640d0daed88d7292": "Open tip in Graphite",
-  "6cda76d769c1d1ce": "Open tip on GitHub",
-  "f28be46bc3333f90": "Open Hub",
-  "24258c009df18244": "CI passing",
-  "9736d4fc14e5243d": "CI failing",
-  "a7d2f9201cdc53fe": "CI running",
-  "6659aef701c3a113": "Draft",
-  "b18e3e588eda37c4": "Approved",
-  "d6f79f38195c3115": "Needs review",
-  "e691c48e0d0e5e03": "Tip",
-  "5b9f16eeef0162fe": "Base · merges first",
-  "79df14e35068a4f0": "Branch fork",
-  "68ee7e4b0fd710d9": ["Open #", ["number"], " in Graphite"],
-  "72e31eb97d7d6810": ["Open #", ["number"], " on GitHub"],
-  "1aea5439433e6cf1": "Needs restack",
-  "a8c732107ca2dc7f": "trunk branch",
+  "578c49f897ef1791": [["count"], " PR · #", ["base"], " → #", ["tip"]],
+  "b5fcd20f17f4fa83": [["repo"], " · ciblant ", ["branch"], " · pile ramifiée"],
+  "2f0705347471fbb6": [["repo"], " · ciblant ", ["branch"]],
+  "640d0daed88d7292": "Ouvrir le sommet dans Graphite",
+  "6cda76d769c1d1ce": "Ouvrir le sommet sur GitHub",
+  "f28be46bc3333f90": "Ouvrir le Hub",
+  "24258c009df18244": "CI réussie",
+  "9736d4fc14e5243d": "CI en échec",
+  "a7d2f9201cdc53fe": "CI en cours",
+  "6659aef701c3a113": "Brouillon",
+  "b18e3e588eda37c4": "Approuvée",
+  "d6f79f38195c3115": "Revue requise",
+  "e691c48e0d0e5e03": "Sommet",
+  "5b9f16eeef0162fe": "Base · fusionne en premier",
+  "79df14e35068a4f0": "Branche parallèle",
+  "68ee7e4b0fd710d9": ["Ouvrir #", ["number"], " dans Graphite"],
+  "72e31eb97d7d6810": ["Ouvrir #", ["number"], " sur GitHub"],
+  "1aea5439433e6cf1": "Réempilement requis",
+  "a8c732107ca2dc7f": "branche principale",
   "966869e6e4da42a1": [
     [
       "stackCount",
       "plural",
       {
-        "one": [["stackCount"], " stack"],
-        "other": [["stackCount"], " stacks"]
+        "one": [["stackCount"], " pile"],
+        "other": [["stackCount"], " piles"]
       }
     ],
     " · ",
@@ -15575,29 +15575,29 @@
       "plural",
       {
         "one": [["prCount"], " PR"],
-        "other": [["prCount"], " PRs"]
+        "other": [["prCount"], " PR"]
       }
     ]
   ],
-  "e2af698ff94d6100": "PR Stacks",
-  "49a3108d60b17635": "Grouping…",
-  "5575eed4b38aaadb": "Recategorize",
-  "5f7766ea5ef1761d": "Mine",
-  "e8d2d404560b2512": "All",
-  "92c5fa9daaefc76e": "Stacks only",
-  "050b427435dbb4c1": "Could not load PR stacks.",
-  "a343dea1b8a3f941": "PR stacks may be out of date.",
-  "bb4a0d92571ce93a": "No open PR stacks",
+  "e2af698ff94d6100": "Piles de PR",
+  "49a3108d60b17635": "Regroupement…",
+  "5575eed4b38aaadb": "Recatégoriser",
+  "5f7766ea5ef1761d": "Les miennes",
+  "e8d2d404560b2512": "Toutes",
+  "92c5fa9daaefc76e": "Piles uniquement",
+  "050b427435dbb4c1": "Impossible de charger les piles de PR.",
+  "a343dea1b8a3f941": "Les piles de PR ne sont peut-être pas à jour.",
+  "bb4a0d92571ce93a": "Aucune pile de PR ouverte",
   "860acc7003329bbd": [
     [
       "count",
       "plural",
       {
         "one": [["count"], " PR"],
-        "other": [["count"], " PRs"]
+        "other": [["count"], " PR"]
       }
     ],
-    " · fork"
+    " · branchement"
   ],
   "c8fb00dedf618f0c": [
     [
@@ -15605,10 +15605,10 @@
       "plural",
       {
         "one": [["count"], " PR"],
-        "other": [["count"], " PRs"]
+        "other": [["count"], " PR"]
       }
     ]
   ],
-  "5885f3653b3d22d2": [["count"], " failing"],
-  "4682cb9ac6ad04d9": "Running"
+  "5885f3653b3d22d2": [["count"], " en échec"],
+  "4682cb9ac6ad04d9": "En cours"
 }

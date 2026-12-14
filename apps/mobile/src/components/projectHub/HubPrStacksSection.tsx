@@ -131,10 +131,10 @@ function HubPrStacksContent({
   return (
     <View
       testID="pr-stacks-section"
-      className="border-border-subtle px-4 pt-3 pb-4"
+      className="border-border-subtle pt-3 pb-4"
       style={{ borderTopWidth: StyleSheet.hairlineWidth }}
     >
-      <View className="flex-row items-center justify-between gap-2">
+      <View className="flex-row items-center justify-between gap-2 px-4">
         <View className="min-w-0 flex-1 flex-row flex-wrap items-baseline gap-x-2">
           <Text accessibilityRole="header" textRole="headline" className="font-t3-semibold">
             {gt`PR Stacks`}
@@ -167,7 +167,7 @@ function HubPrStacksContent({
         ) : null}
       </View>
 
-      <View className="flex-row flex-wrap items-center gap-2 pt-2">
+      <View className="flex-row flex-wrap items-center gap-2 px-4 pt-2">
         <View className="shrink-0 flex-row flex-nowrap items-center gap-1">
           <Chip
             size="small"
@@ -192,7 +192,7 @@ function HubPrStacksContent({
 
       {merged.hasFailure || merged.hasStale || merged.errors.length > 0 ? (
         <View
-          className="mt-2 flex-row flex-wrap items-center justify-between gap-2 border-border-subtle py-2"
+          className="mx-4 mt-2 flex-row flex-wrap items-center justify-between gap-2 border-border-subtle py-2"
           style={{ borderBottomWidth: StyleSheet.hairlineWidth }}
         >
           <Text textRole="caption" className="min-w-0 flex-1 text-foreground-muted">
@@ -212,7 +212,7 @@ function HubPrStacksContent({
           accessible
           accessibilityRole="progressbar"
           accessibilityLabel={gt`Loading…`}
-          className="gap-3 pt-3"
+          className="gap-3 px-4 pt-3"
         >
           {[0, 1].map((index) => (
             <View
@@ -229,7 +229,7 @@ function HubPrStacksContent({
           ))}
         </View>
       ) : visibleGroups.length === 0 && merged.hasAnyData ? (
-        <View className="flex-row flex-wrap items-center justify-between gap-2 pt-3">
+        <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 pt-3">
           <Text textRole="footnote" className="text-foreground-muted">
             {gt`No open PR stacks`}
           </Text>
@@ -250,7 +250,7 @@ function HubPrStacksContent({
             return (
               <View key={group.id} className="gap-2.5">
                 <View
-                  className="flex-row items-baseline justify-between gap-2 border-border-subtle pb-1.5"
+                  className="mx-4 flex-row items-baseline justify-between gap-2 border-border-subtle pb-1.5"
                   style={{ borderBottomWidth: StyleSheet.hairlineWidth }}
                 >
                   <Text
@@ -291,7 +291,7 @@ function DeckList({
 }) {
   if (!split) {
     return (
-      <View className="gap-3">
+      <View className="gap-3 px-4">
         {stacks.map(({ stack }) => (
           <PrStackDeckCard
             key={stack.stackKey}
@@ -311,11 +311,15 @@ function DeckList({
   return (
     <View className="gap-3">
       {rows.map(([left, right]) => (
-        <View key={left.stack.stackKey} style={{ flexDirection: "row", columnGap: split.gap }}>
-          <View style={laneStyle(true)}>
+        <View
+          key={left.stack.stackKey}
+          testID="pr-stacks-split-row"
+          style={{ flexDirection: "row", columnGap: split.gap }}
+        >
+          <View className="min-w-0 px-4" style={laneStyle(true)}>
             <PrStackDeckCard stack={left.stack} onSelect={() => onSelect(left.stack.stackKey)} />
           </View>
-          <View style={laneStyle(false)}>
+          <View className="min-w-0 px-4" style={laneStyle(false)}>
             {right ? (
               <PrStackDeckCard
                 stack={right.stack}

@@ -14260,32 +14260,32 @@
   "af6b61c511995709": ["主项目 · ", ["name"], " (+", ["count"], ")"],
   "f636a06002e8be68": "直接会话",
   "ed4725b7314ce315": "更新服务器即可查看所有 Hub 中的问题和进行中的任务。",
-  "578c49f897ef1791": [["count"], "-PR Stack · #", ["base"], " → #", ["tip"]],
-  "b5fcd20f17f4fa83": [["repo"], " · targeting ", ["branch"], " · branching stack"],
-  "2f0705347471fbb6": [["repo"], " · targeting ", ["branch"]],
-  "640d0daed88d7292": "Open tip in Graphite",
-  "6cda76d769c1d1ce": "Open tip on GitHub",
-  "f28be46bc3333f90": "Open Hub",
-  "24258c009df18244": "CI passing",
-  "9736d4fc14e5243d": "CI failing",
-  "a7d2f9201cdc53fe": "CI running",
-  "6659aef701c3a113": "Draft",
-  "b18e3e588eda37c4": "Approved",
-  "d6f79f38195c3115": "Needs review",
-  "e691c48e0d0e5e03": "Tip",
-  "5b9f16eeef0162fe": "Base · merges first",
-  "79df14e35068a4f0": "Branch fork",
-  "68ee7e4b0fd710d9": ["Open #", ["number"], " in Graphite"],
-  "72e31eb97d7d6810": ["Open #", ["number"], " on GitHub"],
-  "1aea5439433e6cf1": "Needs restack",
-  "a8c732107ca2dc7f": "trunk branch",
+  "578c49f897ef1791": [["count"], " 个 PR 堆叠 · #", ["base"], " → #", ["tip"]],
+  "b5fcd20f17f4fa83": [["repo"], " · 目标 ", ["branch"], " · 分叉堆叠"],
+  "2f0705347471fbb6": [["repo"], " · 目标 ", ["branch"]],
+  "640d0daed88d7292": "在 Graphite 中打开顶部",
+  "6cda76d769c1d1ce": "在 GitHub 中打开顶部",
+  "f28be46bc3333f90": "打开 Hub",
+  "24258c009df18244": "CI 通过",
+  "9736d4fc14e5243d": "CI 失败",
+  "a7d2f9201cdc53fe": "CI 运行中",
+  "6659aef701c3a113": "草稿",
+  "b18e3e588eda37c4": "已批准",
+  "d6f79f38195c3115": "待评审",
+  "e691c48e0d0e5e03": "顶部",
+  "5b9f16eeef0162fe": "底层 · 最先合并",
+  "79df14e35068a4f0": "分叉分支",
+  "68ee7e4b0fd710d9": ["在 Graphite 中打开 #", ["number"]],
+  "72e31eb97d7d6810": ["在 GitHub 中打开 #", ["number"]],
+  "1aea5439433e6cf1": "需要重新堆叠",
+  "a8c732107ca2dc7f": "主干分支",
   "966869e6e4da42a1": [
     [
       "stackCount",
       "plural",
       {
-        "one": [["stackCount"], " stack"],
-        "other": [["stackCount"], " stacks"]
+        "one": [["stackCount"], " 个堆叠"],
+        "other": [["stackCount"], " 个堆叠"]
       }
     ],
     " · ",
@@ -14293,41 +14293,41 @@
       "prCount",
       "plural",
       {
-        "one": [["prCount"], " PR"],
-        "other": [["prCount"], " PRs"]
+        "one": [["prCount"], " 个 PR"],
+        "other": [["prCount"], " 个 PR"]
       }
     ]
   ],
-  "e2af698ff94d6100": "PR Stacks",
-  "49a3108d60b17635": "Grouping…",
-  "5575eed4b38aaadb": "Recategorize",
-  "5f7766ea5ef1761d": "Mine",
-  "e8d2d404560b2512": "All",
-  "92c5fa9daaefc76e": "Stacks only",
-  "050b427435dbb4c1": "Could not load PR stacks.",
-  "a343dea1b8a3f941": "PR stacks may be out of date.",
-  "bb4a0d92571ce93a": "No open PR stacks",
+  "e2af698ff94d6100": "PR 堆叠",
+  "49a3108d60b17635": "分组中…",
+  "5575eed4b38aaadb": "重新分类",
+  "5f7766ea5ef1761d": "我的",
+  "e8d2d404560b2512": "全部",
+  "92c5fa9daaefc76e": "仅堆叠",
+  "050b427435dbb4c1": "无法加载 PR 堆叠。",
+  "a343dea1b8a3f941": "PR 堆叠可能已过期。",
+  "bb4a0d92571ce93a": "没有打开的 PR 堆叠",
   "860acc7003329bbd": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " PR"],
-        "other": [["count"], " PRs"]
+        "one": [["count"], " 个 PR"],
+        "other": [["count"], " 个 PR"]
       }
     ],
-    " · fork"
+    " · 分支"
   ],
   "c8fb00dedf618f0c": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " PR"],
-        "other": [["count"], " PRs"]
+        "one": [["count"], " 个 PR"],
+        "other": [["count"], " 个 PR"]
       }
     ]
   ],
-  "5885f3653b3d22d2": [["count"], " failing"],
-  "4682cb9ac6ad04d9": "Running"
+  "5885f3653b3d22d2": [["count"], " 项失败"],
+  "4682cb9ac6ad04d9": "运行中"
 }
