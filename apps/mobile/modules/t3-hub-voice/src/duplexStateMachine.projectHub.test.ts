@@ -201,6 +201,31 @@ describe("DuplexAudioStateMachine", () => {
     expect(reasons).toEqual(["started", "cap"]);
   });
 
+  it("flushes prior generation cleanly when a newer playout generation arrives", () => {
+    const machine = new DuplexAudioStateMachine();
+    machine.start();
+    const voice = makeTestPcm16Frame(0.35);
+
+    expect(
+      machine.enqueuePlayout({ generation: 1, seq: 1, format: "pcm16", data: voice }).accepted,
+    ).toBe(true);
+    const next = machine.enqueuePlayout({ generation: 2, seq: 1, format: "pcm16", data: voice });
+    expect(next.accepted).toBe(true);
+    expect(next.actions).toEqual([
+      { type: "playout.flush", generation: 1 },
+      { type: "playout.enqueue", chunk: { generation: 2, seq: 1, format: "pcm16", data: voice } },
+    ]);
+    expect(machine.getSnapshot().playout).toEqual({ kind: "playing", generation: 2 });
+    // Late chunk for superseded generation 1 is rejected; draining gen 2 returns cleanly to quiet.
+    expect(
+      machine.enqueuePlayout({ generation: 1, seq: 2, format: "pcm16", data: voice }).accepted,
+    ).toBe(false);
+    machine.markPlayoutDrained(1);
+    expect(machine.getSnapshot().playout).toEqual({ kind: "playing", generation: 2 });
+    machine.markPlayoutDrained(2);
+    expect(machine.getSnapshot().playout).toEqual({ kind: "quiet" });
+  });
+
   it("passes the synthetic loopback check within the <= 150ms barge-in cutoff budget", () => {
     const report = runSyntheticLoopbackCheck();
     expect(report.falseTriggerRestores).toBe(1);

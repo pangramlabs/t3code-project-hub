@@ -178,11 +178,20 @@ export class DuplexAudioStateMachine {
     ) {
       return { accepted: false, actions: [] };
     }
-    if (chunk.generation > this.#activeGeneration || this.#playout.kind === "quiet") {
+    const actions: Array<DuplexMachineAction> = [];
+    if (chunk.generation > this.#activeGeneration) {
+      if (this.#playout.kind !== "quiet") {
+        const prior = this.#playout.generation;
+        this.#cancelled.add(prior);
+        actions.push({ type: "playout.flush", generation: prior });
+      }
       this.#activeGeneration = chunk.generation;
       this.#playout = { kind: "playing", generation: chunk.generation };
+    } else if (this.#playout.kind === "quiet") {
+      this.#playout = { kind: "playing", generation: chunk.generation };
     }
-    return { accepted: true, actions: [{ type: "playout.enqueue", chunk }] };
+    actions.push({ type: "playout.enqueue", chunk });
+    return { accepted: true, actions };
   }
 
   markPlayoutDrained(generation: number): void {

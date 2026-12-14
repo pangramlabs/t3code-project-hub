@@ -1,5 +1,27 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+const expoAudio = vi.hoisted(() => ({
+  setAudioSessionOwner: vi.fn(),
+  setAudioModeAsync: vi.fn(async () => {}),
+  setIsAudioActiveAsync: vi.fn(async () => {}),
+}));
+
+vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
+vi.mock("react-native", () => ({
+  AppState: { currentState: "active" },
+}));
+vi.mock("expo-audio", () => ({
+  AudioModule: { setAudioSessionOwner: expoAudio.setAudioSessionOwner },
+  setAudioModeAsync: expoAudio.setAudioModeAsync,
+  setIsAudioActiveAsync: expoAudio.setIsAudioActiveAsync,
+}));
+
+import {
+  acquireAudioSession,
+  activateAudioSession,
+  isAudioSessionOwner,
+  releaseAudioSession,
+} from "../../../src/lib/audioSession.ts";
 import {
   createDuplexLoopbackHarness,
   createHubVoiceController,
@@ -12,16 +34,6 @@ import {
   type HubVoiceNativeEvents,
   type HubVoiceRouteInfo,
 } from "../index.ts";
-
-vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
-vi.mock("react-native", () => ({
-  AppState: { currentState: "active" },
-}));
-vi.mock("expo-audio", () => ({
-  AudioModule: { setAudioSessionOwner: vi.fn() },
-  setAudioModeAsync: vi.fn(async () => {}),
-  setIsAudioActiveAsync: vi.fn(async () => {}),
-}));
 
 const AIRPODS_ROUTE: HubVoiceRouteInfo = {
   inputName: "AirPods Pro",
@@ -106,19 +118,22 @@ describe("T3HubVoiceModule bridge & loopback harness", () => {
     await expect(controller.stop()).resolves.toBeUndefined();
   });
 
-  it("refuses to start the microphone from the background", async () => {
-    const { bridge } = createFakeNativeBridge();
-    const { arbiter } = createFakeArbiter();
-    const controller = createHubVoiceController({
-      nativeBridge: bridge,
-      audioSession: arbiter,
-      getAppState: () => "background",
-    });
+  it.each(["background", "inactive", "unknown"] as const)(
+    "refuses to start the microphone when app state is %s",
+    async (appState) => {
+      const { bridge } = createFakeNativeBridge();
+      const { arbiter } = createFakeArbiter();
+      const controller = createHubVoiceController({
+        nativeBridge: bridge,
+        audioSession: arbiter,
+        getAppState: () => appState,
+      });
 
-    await expect(controller.start()).rejects.toBeInstanceOf(HubVoiceBackgroundStartError);
-    expect(bridge.start).not.toHaveBeenCalled();
-    expect(arbiter.acquire).not.toHaveBeenCalled();
-  });
+      await expect(controller.start()).rejects.toBeInstanceOf(HubVoiceBackgroundStartError);
+      expect(bridge.start).not.toHaveBeenCalled();
+      expect(arbiter.acquire).not.toHaveBeenCalled();
+    },
+  );
 
   it("tracks route/interruption suspension and tears down audio session cleanly", async () => {
     const { bridge, emit } = createFakeNativeBridge();
@@ -190,5 +205,124 @@ describe("T3HubVoiceModule bridge & loopback harness", () => {
     expect(report.capturedBytes).toBe(2_560);
     expect(report.leakedFramesWhileMuted).toBe(0);
     expect(report.suspendedEvents).toEqual([{ reason: "interruption", detail: "began" }]);
+    // Confirmed barge-in on gen 1 advances echo generation to 2 for subsequent captured frames.
+    expect(bridge.enqueuePlayout).toHaveBeenLastCalledWith(2, 1, "pcm16", expect.any(Uint8Array));
+  });
+
+  it("never passes loopback target with zero confirmed barge-ins", async () => {
+    const { bridge } = createFakeNativeBridge();
+    const { arbiter } = createFakeArbiter();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      audioSession: arbiter,
+      getAppState: () => "active",
+    });
+    const harness = createDuplexLoopbackHarness(controller);
+
+    await harness.start();
+    const report = await harness.stop();
+    expect(report.confirmedBargeIns).toBe(0);
+    expect(report.bargeInCutoffP95Ms).toBeNull();
+    expect(report.meetsBargeInTarget).toBe(false);
+  });
+
+  it("serializes overlapping stop, restart, stop, and failed-start races cleanly", async () => {
+    const { bridge } = createFakeNativeBridge();
+    const { arbiter } = createFakeArbiter();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      audioSession: arbiter,
+      getAppState: () => "active",
+    });
+
+    await controller.start();
+
+    // Slow first stop: state must not flip to idle before teardown resolves, and a
+    // subsequent start + stop must never lose the second stop to the stale first stop promise.
+    const firstStopGate = Promise.withResolvers<void>();
+    vi.mocked(bridge.stop).mockImplementationOnce(() => firstStopGate.promise);
+
+    const stop1 = controller.stop();
+    await Promise.resolve();
+    expect(controller.getState()).not.toEqual({ phase: "idle" });
+
+    const start2 = controller.start();
+    const stop2 = controller.stop();
+
+    firstStopGate.resolve();
+    await stop1;
+    await start2;
+    await stop2;
+
+    expect(controller.getState()).toEqual({ phase: "idle" });
+    expect(bridge.start).toHaveBeenCalledTimes(2);
+    expect(bridge.stop).toHaveBeenCalledTimes(2);
+    expect(arbiter.release).toHaveBeenCalledTimes(2);
+
+    // Failed start followed immediately by a healthy queued start: stale error cleanup
+    // must tear down only the failed session and leave the newer session live.
+    const failStartGate = Promise.withResolvers<HubVoiceRouteInfo>();
+    vi.mocked(bridge.start).mockImplementationOnce(() => failStartGate.promise);
+
+    const failedStart = controller.start();
+    const healthyStart = controller.start();
+    failStartGate.reject(new Error("native start failed"));
+
+    await expect(failedStart).rejects.toThrow("native start failed");
+    await expect(healthyStart).resolves.toEqual(AIRPODS_ROUTE);
+    expect(controller.getState()).toEqual({ phase: "live" });
+
+    await controller.stop();
+    expect(controller.getState()).toEqual({ phase: "idle" });
+  });
+
+  it("integrates with the real audioSession for dictation rejection and takeover teardown", async () => {
+    vi.clearAllMocks();
+    const { bridge } = createFakeNativeBridge();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+
+    // 1. Active dictation rejects concurrent duplex start without calling native start/stop.
+    const dictation = acquireAudioSession("recording");
+    expect(await activateAudioSession(dictation)).toBe(true);
+    await expect(controller.start()).rejects.toThrow("preempted");
+    expect(controller.getState()).toEqual({ phase: "idle" });
+    expect(bridge.start).not.toHaveBeenCalled();
+    expect(bridge.stop).not.toHaveBeenCalled();
+    expect(isAudioSessionOwner(dictation)).toBe(true);
+    await releaseAudioSession(dictation);
+
+    // 2. Live duplex taken over by dictation awaits native bridge.stop() before expo-audio activates.
+    expoAudio.setAudioModeAsync.mockClear();
+    await controller.start();
+    expect(controller.getState()).toEqual({ phase: "live" });
+
+    const order: Array<string> = [];
+    const nativeStopGate = Promise.withResolvers<void>();
+    vi.mocked(bridge.stop).mockImplementationOnce(async () => {
+      order.push("native:stop:start");
+      await nativeStopGate.promise;
+      order.push("native:stop:done");
+    });
+    expoAudio.setAudioModeAsync.mockImplementationOnce(async () => {
+      order.push("dictation:setAudioMode");
+    });
+
+    const takeover = acquireAudioSession("recording");
+    const activateTakeover = activateAudioSession(takeover);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(["native:stop:start"]);
+    expect(expoAudio.setAudioModeAsync).not.toHaveBeenCalled();
+
+    nativeStopGate.resolve();
+    expect(await activateTakeover).toBe(true);
+    expect(order).toEqual(["native:stop:start", "native:stop:done", "dictation:setAudioMode"]);
+    expect(controller.getState()).toEqual({ phase: "idle" });
+
+    await releaseAudioSession(takeover);
   });
 });

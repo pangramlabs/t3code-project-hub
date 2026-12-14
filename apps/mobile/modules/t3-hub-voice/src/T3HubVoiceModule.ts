@@ -32,7 +32,7 @@ const UNAVAILABLE_CAPABILITIES: HubVoiceCapabilities = {
 
 export interface HubVoiceAudioSessionArbiter {
   acquire(
-    onCancel: () => void,
+    onCancel: () => void | Promise<void>,
     onRelease: () => void | Promise<void>,
   ): AudioSessionToken | { readonly released: boolean };
   activate(token: unknown): Promise<boolean>;
@@ -116,29 +116,61 @@ export function createHubVoiceController(
   const getAppState = options.getAppState ?? (() => AppState.currentState);
   const capabilities = getHubVoiceCapabilities(bridge);
 
-  let state: HubVoiceSessionState = { phase: "idle" };
-  let sessionToken: unknown = null;
-  let suspendedSub: HubVoiceNativeSubscription | null = null;
-  let stopping: Promise<void> | null = null;
+  interface ActiveSession {
+    readonly id: number;
+    readonly token: unknown;
+    suspendedSub: HubVoiceNativeSubscription | null;
+    cancelled: boolean;
+    nativeStarted: boolean;
+  }
 
-  const stop = async (): Promise<void> => {
-    if (stopping) return stopping;
-    const token = sessionToken;
-    sessionToken = null;
-    suspendedSub?.remove();
-    suspendedSub = null;
-    state = { phase: "idle" };
-    const run = token
-      ? audioSession.release(token)
-      : bridge
-        ? bridge.stop().catch(() => {})
-        : Promise.resolve();
-    stopping = run;
-    try {
-      await run;
-    } finally {
-      if (stopping === run) stopping = null;
+  let nextSessionId = 0;
+  let activeSession: ActiveSession | null = null;
+  let state: HubVoiceSessionState = { phase: "idle" };
+  let opChain: Promise<void> = Promise.resolve();
+
+  const serialize = <T>(op: () => Promise<T>): Promise<T> => {
+    const result = opChain.then(op);
+    opChain = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  };
+
+  const teardownActive = async (expectedId?: number): Promise<void> => {
+    const current = activeSession;
+    if (!current) {
+      if (expectedId === undefined && bridge && capabilities.available) {
+        await bridge.stop().catch(() => {});
+      }
+      state = { phase: "idle" };
+      return;
     }
+    if (expectedId !== undefined && current.id !== expectedId) {
+      return;
+    }
+    current.cancelled = true;
+    current.suspendedSub?.remove();
+    current.suspendedSub = null;
+    try {
+      await audioSession.release(current.token);
+    } finally {
+      if (activeSession?.id === current.id) {
+        activeSession = null;
+        state = { phase: "idle" };
+      }
+    }
+  };
+
+  const stop = (): Promise<void> => {
+    if (activeSession) activeSession.cancelled = true;
+    return serialize(() => teardownActive());
+  };
+
+  const cancelSession = (sessionId: number): Promise<void> => {
+    if (activeSession?.id === sessionId) activeSession.cancelled = true;
+    return serialize(() => teardownActive(sessionId));
   };
 
   return {
@@ -146,37 +178,61 @@ export function createHubVoiceController(
     capabilities,
     getState: () => state,
     getRouteInfo: async () => (bridge && capabilities.available ? bridge.getRouteInfo() : null),
-    async start(config?: HubVoiceConfig) {
-      if (!bridge || !capabilities.available) throw new HubVoiceUnavailableError({});
-      if (getAppState() === "background") throw new HubVoiceBackgroundStartError({});
-      if (state.phase === "starting" || state.phase === "live") await stop();
-
-      state = { phase: "starting" };
-      const token = audioSession.acquire(
-        () => void stop(),
-        async () => {
-          await bridge.stop().catch(() => {});
-        },
-      );
-      sessionToken = token;
-      try {
-        if (!(await audioSession.activate(token)) || sessionToken !== token) {
-          throw new Error("Audio session ownership was preempted before duplex start.");
-        }
-        suspendedSub = bridge.addListener("suspended", (event) => {
-          if (sessionToken === token) state = { phase: "suspended", reason: event.reason };
-        });
-        const route = await bridge.start(resolveHubVoiceConfig(config));
-        if (sessionToken !== token) {
-          await bridge.stop().catch(() => {});
-          throw new Error("Duplex session stopped during startup.");
-        }
-        state = { phase: "live" };
-        return route;
-      } catch (error) {
-        await stop();
-        throw error;
+    start(config?: HubVoiceConfig) {
+      if (!bridge || !capabilities.available) {
+        return Promise.reject(new HubVoiceUnavailableError({}));
       }
+      if (getAppState() !== "active") {
+        return Promise.reject(new HubVoiceBackgroundStartError({}));
+      }
+      return serialize(async () => {
+        if (getAppState() !== "active") throw new HubVoiceBackgroundStartError({});
+        if (activeSession) await teardownActive();
+
+        const sessionId = ++nextSessionId;
+        state = { phase: "starting" };
+        let nativeStarted = false;
+        const token = audioSession.acquire(
+          () => cancelSession(sessionId),
+          async () => {
+            if (nativeStarted) await bridge.stop().catch(() => {});
+          },
+        );
+        const session: ActiveSession = {
+          id: sessionId,
+          token,
+          suspendedSub: null,
+          cancelled: false,
+          nativeStarted: false,
+        };
+        activeSession = session;
+
+        try {
+          const activated = await audioSession.activate(token);
+          if (!activated || session.cancelled || activeSession?.id !== sessionId) {
+            throw new Error("Audio session ownership was preempted before duplex start.");
+          }
+          if (getAppState() !== "active") {
+            throw new HubVoiceBackgroundStartError({});
+          }
+          session.suspendedSub = bridge.addListener("suspended", (event) => {
+            if (activeSession?.id === sessionId && !session.cancelled) {
+              state = { phase: "suspended", reason: event.reason };
+            }
+          });
+          nativeStarted = true;
+          session.nativeStarted = true;
+          const route = await bridge.start(resolveHubVoiceConfig(config));
+          if (session.cancelled || activeSession?.id !== sessionId) {
+            throw new Error("Duplex session stopped during startup.");
+          }
+          state = { phase: "live" };
+          return route;
+        } catch (error) {
+          await teardownActive(sessionId);
+          throw error;
+        }
+      });
     },
     stop,
     setMuted: async (muted) => {

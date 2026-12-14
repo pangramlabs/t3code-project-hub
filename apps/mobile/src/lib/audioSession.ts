@@ -4,13 +4,27 @@ export type AudioSessionKind = "playback" | "recording" | "duplex";
 
 export type AudioSessionToken = {
   readonly kind: AudioSessionKind;
-  readonly onCancel?: () => void;
+  readonly onCancel?: () => void | Promise<void>;
   readonly onRelease?: () => void | Promise<void>;
   released: boolean;
 };
 
 let owner: AudioSessionToken | null = null;
 let pending = Promise.resolve();
+const grantedTokens = new WeakSet<AudioSessionToken>();
+const duplexTeardowns = new WeakMap<AudioSessionToken, Promise<void>>();
+
+function teardownDuplexOnce(token: AudioSessionToken): Promise<void> {
+  if (!grantedTokens.has(token)) return Promise.resolve();
+  const existing = duplexTeardowns.get(token);
+  if (existing) return existing;
+  token.released = true;
+  const run = Promise.resolve()
+    .then(() => token.onRelease?.())
+    .catch(() => {});
+  duplexTeardowns.set(token, run);
+  return run;
+}
 
 // Native session calls are async. Finish an old activation before releasing it
 // or configuring its successor, so it cannot reactivate a released session.
@@ -45,14 +59,15 @@ export function disposeAudioPlayer(player: {
 
 export function acquireAudioSession(
   kind: AudioSessionKind,
-  onCancel?: () => void,
+  onCancel?: () => void | Promise<void>,
   onRelease?: () => void | Promise<void>,
 ) {
   const token: AudioSessionToken = { kind, onCancel, onRelease, released: false };
   if (
-    kind === "playback" &&
-    (owner?.kind === "recording" || owner?.kind === "duplex") &&
-    !owner.released
+    owner &&
+    !owner.released &&
+    ((kind === "playback" && (owner.kind === "recording" || owner.kind === "duplex")) ||
+      (kind === "duplex" && owner.kind === "recording"))
   ) {
     return token;
   }
@@ -60,7 +75,23 @@ export function acquireAudioSession(
   // Publish before cancelling the old player, including callbacks already queued by Expo.
   AudioModule.setAudioSessionOwner?.(true);
   owner = token;
-  if (previous && !previous.released) previous.onCancel?.();
+  grantedTokens.add(token);
+  if (previous?.kind === "duplex") {
+    const wasActive = !previous.released;
+    previous.released = true;
+    let cancelPromise: Promise<unknown> = Promise.resolve();
+    if (wasActive && previous.onCancel) {
+      try {
+        cancelPromise = Promise.resolve(previous.onCancel()).catch(() => {});
+      } catch {}
+    }
+    void enqueue(async () => {
+      await cancelPromise;
+      await teardownDuplexOnce(previous);
+    });
+  } else if (previous && !previous.released) {
+    void previous.onCancel?.();
+  }
   return token;
 }
 
@@ -101,6 +132,18 @@ export function activateAudioSession(
 
 export function releaseAudioSession(token: AudioSessionToken): Promise<void> {
   token.released = true;
+  if (token.kind === "duplex") {
+    if (!grantedTokens.has(token)) return Promise.resolve();
+    // Ownership already transferred: run teardown directly so a queued successor awaiting us cannot deadlock.
+    if (owner !== token) return teardownDuplexOnce(token);
+    return enqueue(async () => {
+      await teardownDuplexOnce(token);
+      if (owner === token) {
+        AudioModule.setAudioSessionOwner?.(false);
+        owner = null;
+      }
+    });
+  }
   return enqueue(async () => {
     if (owner !== token) return;
     try {

@@ -4,7 +4,7 @@ import ExpoModulesCore
 import Foundation
 import UIKit
 
-private struct VoiceConfig {
+private struct VoiceConfig: Sendable {
   let vadThresholdDbfs: Double
   let bargeInConfirmMs: Int
   let endpointQuietMs: Int
@@ -24,6 +24,65 @@ private struct VoiceConfig {
   }
 }
 
+private struct RouteInfo: Sendable {
+  let inputName: String
+  let outputName: String
+  let kind: String
+  let isPrivateRoute: Bool
+  let voiceProcessingActive: Bool
+
+  func toDictionary() -> [String: Any] {
+    [
+      "inputName": inputName,
+      "outputName": outputName,
+      "kind": kind,
+      "isPrivateRoute": isPrivateRoute,
+      "voiceProcessingActive": voiceProcessingActive,
+    ]
+  }
+}
+
+private enum VoiceEvent: Sendable {
+  case captureFrame(utteranceId: String, seq: Int, pcm16: Data, durationMs: Int, rmsDbfs: Double, isPreRoll: Bool)
+  case utterance(utteranceId: String, reason: String, durationMs: Int)
+  case bargeIn(kind: String, generation: Int, cutoffLatencyMs: Int)
+  case playoutDrained(generation: Int, playedMs: Int)
+  case routeChange(RouteInfo)
+  case suspended(reason: String, detail: String, route: RouteInfo?)
+  case error(code: String, message: String)
+
+  func toPayload() -> (String, [String: Any]) {
+    switch self {
+    case let .captureFrame(utteranceId, seq, pcm16, durationMs, rmsDbfs, isPreRoll):
+      return (
+        "captureFrame",
+        [
+          "utteranceId": utteranceId,
+          "seq": seq,
+          "pcm16": pcm16,
+          "durationMs": durationMs,
+          "rmsDbfs": rmsDbfs,
+          "isPreRoll": isPreRoll,
+        ]
+      )
+    case let .utterance(utteranceId, reason, durationMs):
+      return ("utterance", ["utteranceId": utteranceId, "reason": reason, "durationMs": durationMs])
+    case let .bargeIn(kind, generation, cutoffLatencyMs):
+      return ("bargeIn", ["kind": kind, "generation": generation, "cutoffLatencyMs": cutoffLatencyMs])
+    case let .playoutDrained(generation, playedMs):
+      return ("playoutDrained", ["generation": generation, "playedMs": playedMs])
+    case let .routeChange(route):
+      return ("routeChange", route.toDictionary())
+    case let .suspended(reason, detail, route):
+      var payload: [String: Any] = ["reason": reason, "detail": detail]
+      if let route { payload["route"] = route.toDictionary() }
+      return ("suspended", payload)
+    case let .error(code, message):
+      return ("error", ["code": code, "message": message])
+    }
+  }
+}
+
 private enum SessionPhase { case idle, live, suspended }
 private enum CaptureState { case muted, listening, utterance(id: String, durationMs: Int, quietMs: Int) }
 private enum PlayoutState { case quiet, playing(gen: Int), ducked(gen: Int, candidateMs: Int, startedNs: UInt64) }
@@ -34,7 +93,291 @@ private struct SavedSession {
   let options: AVAudioSession.CategoryOptions
 }
 
-public final class T3HubVoiceModule: Module {
+private final class EventEmitter: @unchecked Sendable {
+  private weak var module: T3HubVoiceModule?
+
+  init(_ module: T3HubVoiceModule) {
+    self.module = module
+  }
+
+  func emit(_ event: VoiceEvent) {
+    DispatchQueue.main.async { [weak self] in
+      guard let module = self?.module else { return }
+      let (name, payload) = event.toPayload()
+      module.sendEvent(name, payload)
+    }
+  }
+}
+
+/// Converts CoreAudio tap buffers into Sendable 16 kHz mono PCM16 Data on the serial tap thread.
+private final class TapConverter: @unchecked Sendable {
+  private let converter: AVAudioConverter
+  private let outputFormat: AVAudioFormat
+  private let targetSampleRate: Double
+
+  init(converter: AVAudioConverter, outputFormat: AVAudioFormat, targetSampleRate: Double) {
+    self.converter = converter
+    self.outputFormat = outputFormat
+    self.targetSampleRate = targetSampleRate
+  }
+
+  func convertToPcm16(_ input: AVAudioPCMBuffer) -> Data? {
+    let ratio = targetSampleRate / max(1.0, input.format.sampleRate)
+    let cap = max(320, Int(ceil(Double(input.frameLength) * ratio)) + 32)
+    guard let out = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(cap)) else {
+      return nil
+    }
+    var fed = false
+    var err: NSError?
+    converter.convert(to: out, error: &err) { _, status in
+      if fed { status.pointee = .noDataNow; return nil }
+      fed = true
+      status.pointee = .haveData
+      return input
+    }
+    guard err == nil, out.frameLength > 0, let ptr = out.int16ChannelData?[0] else { return nil }
+    return Data(bytes: ptr, count: Int(out.frameLength) * MemoryLayout<Int16>.size)
+  }
+}
+
+/// Streaming MP3 decoder backed by AudioFileStream + AudioConverter so arbitrary chunk
+/// boundaries decode cleanly into 16 kHz mono Float32 samples within a single generation.
+private final class StreamingMp3Decoder {
+  static let inputDrainedStatus: OSStatus = 0x7433_6472
+
+  struct PacketSlice {
+    let offset: Int
+    let size: UInt32
+    let variableFrames: UInt32
+  }
+
+  struct FeedContext {
+    let basePtr: UnsafeRawPointer
+    let packets: [PacketSlice]
+    let sourceChannels: UInt32
+    let packetDescPtr: UnsafeMutablePointer<AudioStreamPacketDescription>
+    var index: Int = 0
+  }
+
+  private let targetSampleRate: Double
+  private var streamID: AudioFileStreamID?
+  private var converter: AudioConverterRef?
+  private var sourceASBD = AudioStreamBasicDescription()
+  private var decodedFloats: [Float] = []
+  private var lastError: OSStatus = noErr
+  private let packetDescPtr = UnsafeMutablePointer<AudioStreamPacketDescription>.allocate(capacity: 1)
+
+  init(targetSampleRate: Double) {
+    self.targetSampleRate = targetSampleRate
+    packetDescPtr.initialize(to: AudioStreamPacketDescription())
+  }
+
+  deinit {
+    reset()
+    packetDescPtr.deinitialize(count: 1)
+    packetDescPtr.deallocate()
+  }
+
+  func reset() {
+    if let conv = converter {
+      AudioConverterDispose(conv)
+      converter = nil
+    }
+    if let sid = streamID {
+      AudioFileStreamClose(sid)
+      streamID = nil
+    }
+    sourceASBD = AudioStreamBasicDescription()
+    decodedFloats.removeAll(keepingCapacity: false)
+    lastError = noErr
+  }
+
+  func decode(chunk: Data) throws -> [Float] {
+    if streamID == nil {
+      var sid: AudioFileStreamID?
+      let status = AudioFileStreamOpen(
+        Unmanaged.passUnretained(self).toOpaque(),
+        mp3PropertyListenerProc,
+        mp3PacketsProc,
+        kAudioFileMP3Type,
+        &sid
+      )
+      guard status == noErr, let opened = sid else {
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+      }
+      streamID = opened
+    }
+    guard let sid = streamID else {
+      throw NSError(domain: "T3HubVoice", code: 5, userInfo: [NSLocalizedDescriptionKey: "MP3 stream failed to open."])
+    }
+    decodedFloats.removeAll(keepingCapacity: true)
+    lastError = noErr
+    let parseStatus: OSStatus = chunk.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return noErr }
+      return AudioFileStreamParseBytes(sid, UInt32(chunk.count), base, [])
+    }
+    if parseStatus != noErr {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(parseStatus))
+    }
+    if lastError != noErr {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(lastError))
+    }
+    return decodedFloats
+  }
+
+  fileprivate func handleProperty(_ stream: AudioFileStreamID, propertyID: AudioFileStreamPropertyID) {
+    guard propertyID == kAudioFileStreamProperty_DataFormat else { return }
+    var asbd = AudioStreamBasicDescription()
+    var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+    let status = AudioFileStreamGetProperty(stream, kAudioFileStreamProperty_DataFormat, &size, &asbd)
+    guard status == noErr else {
+      lastError = status
+      return
+    }
+    sourceASBD = asbd
+    if let existing = converter {
+      AudioConverterDispose(existing)
+      converter = nil
+    }
+    var dst = AudioStreamBasicDescription(
+      mSampleRate: targetSampleRate,
+      mFormatID: kAudioFormatLinearPCM,
+      mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+      mBytesPerPacket: 4,
+      mFramesPerPacket: 1,
+      mBytesPerFrame: 4,
+      mChannelsPerFrame: 1,
+      mBitsPerChannel: 32,
+      mReserved: 0
+    )
+    var nextConv: AudioConverterRef?
+    let convStatus = AudioConverterNew(&sourceASBD, &dst, &nextConv)
+    guard convStatus == noErr, let created = nextConv else {
+      lastError = convStatus
+      return
+    }
+    converter = created
+  }
+
+  fileprivate func handlePackets(
+    numberBytes: UInt32,
+    numberPackets: UInt32,
+    inputData: UnsafeRawPointer,
+    packetDescriptions: UnsafeMutablePointer<AudioStreamPacketDescription>?
+  ) {
+    guard numberPackets > 0, let conv = converter else { return }
+    var packets: [PacketSlice] = []
+    packets.reserveCapacity(Int(numberPackets))
+    if let descs = packetDescriptions {
+      for i in 0..<Int(numberPackets) {
+        let d = descs[i]
+        if d.mDataByteSize > 0 {
+          packets.append(PacketSlice(offset: Int(d.mStartOffset), size: d.mDataByteSize, variableFrames: d.mVariableFramesInPacket))
+        }
+      }
+    } else if sourceASBD.mBytesPerPacket > 0 {
+      let step = Int(sourceASBD.mBytesPerPacket)
+      for i in 0..<Int(numberPackets) where (i + 1) * step <= Int(numberBytes) {
+        packets.append(PacketSlice(offset: i * step, size: sourceASBD.mBytesPerPacket, variableFrames: 0))
+      }
+    }
+    guard !packets.isEmpty else { return }
+
+    var feed = FeedContext(
+      basePtr: inputData,
+      packets: packets,
+      sourceChannels: max(1, sourceASBD.mChannelsPerFrame),
+      packetDescPtr: packetDescPtr
+    )
+    var scratch = [Float](repeating: 0, count: 2048)
+    withUnsafeMutablePointer(to: &feed) { feedPtr in
+      while true {
+        var outPackets = UInt32(scratch.count)
+        let status: OSStatus = scratch.withUnsafeMutableBytes { outBytes in
+          var outList = AudioBufferList(
+            mNumberBuffers: 1,
+            mBuffers: AudioBuffer(
+              mNumberChannels: 1,
+              mDataByteSize: UInt32(outBytes.count),
+              mData: outBytes.baseAddress
+            )
+          )
+          return AudioConverterFillComplexBuffer(conv, mp3InputDataProc, feedPtr, &outPackets, &outList, nil)
+        }
+        if outPackets > 0 {
+          decodedFloats.append(contentsOf: scratch.prefix(Int(outPackets)))
+        }
+        if status == Self.inputDrainedStatus || outPackets == 0 {
+          break
+        }
+        if status != noErr {
+          lastError = status
+          break
+        }
+      }
+    }
+  }
+}
+
+private func mp3PropertyListenerProc(
+  _ clientData: UnsafeMutableRawPointer,
+  _ audioFileStream: AudioFileStreamID,
+  _ propertyID: AudioFileStreamPropertyID,
+  _ ioFlags: UnsafeMutablePointer<AudioFileStreamPropertyFlags>
+) {
+  let decoder = Unmanaged<StreamingMp3Decoder>.fromOpaque(clientData).takeUnretainedValue()
+  decoder.handleProperty(audioFileStream, propertyID: propertyID)
+}
+
+private func mp3PacketsProc(
+  _ clientData: UnsafeMutableRawPointer,
+  _ numberBytes: UInt32,
+  _ numberPackets: UInt32,
+  _ inputData: UnsafeRawPointer,
+  _ packetDescriptions: UnsafeMutablePointer<AudioStreamPacketDescription>?
+) {
+  let decoder = Unmanaged<StreamingMp3Decoder>.fromOpaque(clientData).takeUnretainedValue()
+  decoder.handlePackets(
+    numberBytes: numberBytes,
+    numberPackets: numberPackets,
+    inputData: inputData,
+    packetDescriptions: packetDescriptions
+  )
+}
+
+private func mp3InputDataProc(
+  _ converter: AudioConverterRef,
+  _ ioNumberDataPackets: UnsafeMutablePointer<UInt32>,
+  _ ioData: UnsafeMutablePointer<AudioBufferList>,
+  _ outDataPacketDescription: UnsafeMutablePointer<UnsafeMutablePointer<AudioStreamPacketDescription>?>?,
+  _ inUserData: UnsafeMutableRawPointer?
+) -> OSStatus {
+  guard let userData = inUserData else {
+    ioNumberDataPackets.pointee = 0
+    return StreamingMp3Decoder.inputDrainedStatus
+  }
+  let feedPtr = userData.assumingMemoryBound(to: StreamingMp3Decoder.FeedContext.self)
+  guard feedPtr.pointee.index < feedPtr.pointee.packets.count else {
+    ioNumberDataPackets.pointee = 0
+    return StreamingMp3Decoder.inputDrainedStatus
+  }
+  let packet = feedPtr.pointee.packets[feedPtr.pointee.index]
+  feedPtr.pointee.index += 1
+  ioData.pointee.mNumberBuffers = 1
+  ioData.pointee.mBuffers.mNumberChannels = feedPtr.pointee.sourceChannels
+  ioData.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: feedPtr.pointee.basePtr).advanced(by: packet.offset)
+  ioData.pointee.mBuffers.mDataByteSize = packet.size
+  feedPtr.pointee.packetDescPtr.pointee = AudioStreamPacketDescription(
+    mStartOffset: 0,
+    mVariableFramesInPacket: packet.variableFrames,
+    mDataByteSize: packet.size
+  )
+  outDataPacketDescription?.pointee = feedPtr.pointee.packetDescPtr
+  ioNumberDataPackets.pointee = 1
+  return noErr
+}
+
+private final class HubVoiceCore: @unchecked Sendable {
   private static let sampleRate: Double = 16_000
   private static let frameMs = 20
   private static let frameBytes = 640
@@ -42,15 +385,16 @@ public final class T3HubVoiceModule: Module {
   private static let maxBatchFrames = 4
 
   private let queue = DispatchQueue(label: "com.t3tools.hubvoice.state")
+  private var emitter: EventEmitter?
   private var engine: AVAudioEngine?
   private var playerNode: AVAudioPlayerNode?
-  private var converter: AVAudioConverter?
-  private var pcm16Format: AVAudioFormat?
   private var playoutFormat: AVAudioFormat?
   private var observers: [NSObjectProtocol] = []
   private var savedSession: SavedSession?
   private var config = VoiceConfig()
   private var voiceProcessingActive = false
+  private var lastRouteWasPrivate = false
+  private let mp3Decoder = StreamingMp3Decoder(targetSampleRate: sampleRate)
 
   private var phase: SessionPhase = .idle
   private var capture: CaptureState = .listening
@@ -66,167 +410,207 @@ public final class T3HubVoiceModule: Module {
   private var utteranceCounter = 0
   private var frameSeq = 0
 
-  public func definition() -> ModuleDefinition {
-    Name("T3HubVoice")
-    Events("captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
-
-    Function("getCapabilities") { () -> [String: Any] in
-      ["available": true, "platform": "ios", "voiceProcessing": true, "hardwareAec": true, "hardwareNs": true, "bluetoothHfp": true, "bluetoothBle": false]
-    }
-    AsyncFunction("start") { (raw: [String: Any]) throws -> [String: Any] in try self.startSession(VoiceConfig(raw)) }
-    AsyncFunction("stop") { self.stopSession() }
-    AsyncFunction("setMuted") { (muted: Bool) in self.queue.sync { self.applyMuteLocked(muted) } }
-    AsyncFunction("enqueuePlayout") { (gen: Int, seq: Int, format: String, bytes: Uint8Array) throws -> Bool in
-      try self.enqueuePlayoutChunk(gen: gen, seq: seq, format: format, data: Data(bytes: bytes.rawPointer, count: bytes.byteLength))
-    }
-    AsyncFunction("cancelPlayout") { (gen: Int) -> Int in self.queue.sync { self.cancelPlayoutLocked(gen) } }
-    AsyncFunction("getRouteInfo") { () -> [String: Any] in self.currentRouteInfo() }
-    OnDestroy { self.stopSession() }
+  func setEmitter(_ emitter: EventEmitter) {
+    queue.sync { self.emitter = emitter }
   }
 
-  private func isBackground() -> Bool {
-    Thread.isMainThread ? UIApplication.shared.applicationState == .background : DispatchQueue.main.sync { UIApplication.shared.applicationState == .background }
+  func setMuted(_ muted: Bool) {
+    queue.sync { applyMuteLocked(muted) }
   }
 
-  private func startSession(_ nextConfig: VoiceConfig) throws -> [String: Any] {
-    guard !isBackground() else {
-      throw NSError(domain: "T3HubVoice", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot start duplex microphone from the background."])
-    }
+  func cancelPlayout(_ gen: Int) -> Int {
+    queue.sync { cancelPlayoutLocked(gen) }
+  }
+
+  func currentRouteInfo() -> RouteInfo {
+    let vpActive = queue.sync { voiceProcessingActive }
+    return Self.readCurrentRoute(voiceProcessingActive: vpActive)
+  }
+
+  func startSession(_ nextConfig: VoiceConfig) throws -> RouteInfo {
     stopSession()
 
     let session = AVAudioSession.sharedInstance()
     let prev = SavedSession(category: session.category, mode: session.mode, options: session.categoryOptions)
-    var opts: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP]
-    if nextConfig.preferSpeaker { opts.insert(.defaultToSpeaker) }
-    if nextConfig.allowBluetoothHfp {
-      #if compiler(>=6.2)
-      opts.insert(.allowBluetoothHFP)
-      #else
-      opts.insert(.allowBluetooth)
-      #endif
-    }
-    try session.setCategory(.playAndRecord, mode: .voiceChat, options: opts)
-    try? session.setPreferredSampleRate(Self.sampleRate)
-    try? session.setPreferredIOBufferDuration(0.02)
-    try session.setActive(true)
+    // Capture prior session settings before any AVAudioSession mutation so mid-start failures restore cleanly.
+    queue.sync { savedSession = prev }
 
-    let audioEngine = AVAudioEngine()
-    let player = AVAudioPlayerNode()
-    let vpEnabled: Bool
-    do { try audioEngine.inputNode.setVoiceProcessingEnabled(true); vpEnabled = true } catch { vpEnabled = false }
-
-    guard
-      let playFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false),
-      let capFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Self.sampleRate, channels: 1, interleaved: true)
-    else {
-      stopSession()
-      throw NSError(domain: "T3HubVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to create 16 kHz formats."])
-    }
-    audioEngine.attach(player)
-    audioEngine.connect(player, to: audioEngine.mainMixerNode, format: playFmt)
-    audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
-
-    let inFmt = audioEngine.inputNode.outputFormat(forBus: 0)
-    guard inFmt.sampleRate > 0, inFmt.channelCount > 0, let conv = AVAudioConverter(from: inFmt, to: capFmt) else {
-      stopSession()
-      throw NSError(domain: "T3HubVoice", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to create input resampler."])
-    }
-
-    queue.sync {
-      config = nextConfig; savedSession = prev; engine = audioEngine; playerNode = player
-      converter = conv; pcm16Format = capFmt; playoutFormat = playFmt; voiceProcessingActive = vpEnabled
-      phase = .live; capture = .listening; playout = .quiet
-      activeGeneration = 0; cancelledGenerations.removeAll(); scheduledCount = 0; playedMs = 0
-      carryPcm.removeAll(); preRoll.removeAll(); pendingBatch.removeAll(); frameSeq = 0
-    }
-
-    audioEngine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: inFmt) { [weak self] buf, _ in self?.handleInput(buf) }
-    registerObservers()
     do {
+      var opts: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP]
+      if nextConfig.preferSpeaker { opts.insert(.defaultToSpeaker) }
+      if nextConfig.allowBluetoothHfp {
+        #if compiler(>=6.2)
+        opts.insert(.allowBluetoothHFP)
+        #else
+        opts.insert(.allowBluetooth)
+        #endif
+      }
+      try session.setCategory(.playAndRecord, mode: .voiceChat, options: opts)
+      try? session.setPreferredSampleRate(Self.sampleRate)
+      try? session.setPreferredIOBufferDuration(0.02)
+      try session.setActive(true)
+
+      let audioEngine = AVAudioEngine()
+      let player = AVAudioPlayerNode()
+      let vpEnabled: Bool
+      do {
+        try audioEngine.inputNode.setVoiceProcessingEnabled(true)
+        vpEnabled = true
+      } catch {
+        vpEnabled = false
+      }
+
+      guard
+        let playFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false),
+        let capFmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Self.sampleRate, channels: 1, interleaved: true)
+      else {
+        throw NSError(domain: "T3HubVoice", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to create 16 kHz formats."])
+      }
+      audioEngine.attach(player)
+      audioEngine.connect(player, to: audioEngine.mainMixerNode, format: playFmt)
+      audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
+
+      let inFmt = audioEngine.inputNode.outputFormat(forBus: 0)
+      guard inFmt.sampleRate > 0, inFmt.channelCount > 0, let conv = AVAudioConverter(from: inFmt, to: capFmt) else {
+        throw NSError(domain: "T3HubVoice", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to create input resampler."])
+      }
+      let tapConverter = TapConverter(converter: conv, outputFormat: capFmt, targetSampleRate: Self.sampleRate)
+      let initialRoute = Self.readCurrentRoute(voiceProcessingActive: vpEnabled)
+
+      queue.sync {
+        config = nextConfig
+        engine = audioEngine
+        playerNode = player
+        playoutFormat = playFmt
+        voiceProcessingActive = vpEnabled
+        lastRouteWasPrivate = initialRoute.isPrivateRoute
+        mp3Decoder.reset()
+        phase = .live
+        capture = .listening
+        playout = .quiet
+        activeGeneration = 0
+        cancelledGenerations.removeAll()
+        scheduledCount = 0
+        playedMs = 0
+        carryPcm.removeAll()
+        preRoll.removeAll()
+        pendingBatch.removeAll()
+        frameSeq = 0
+      }
+
+      audioEngine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: inFmt) { [weak self] buf, _ in
+        guard let pcm = tapConverter.convertToPcm16(buf) else { return }
+        self?.enqueueCapturedPcm(pcm)
+      }
+      registerObservers()
       audioEngine.prepare()
       try audioEngine.start()
       player.volume = 1.0
       player.play()
+      return Self.readCurrentRoute(voiceProcessingActive: vpEnabled)
     } catch {
       stopSession()
       throw error
     }
-    return currentRouteInfo()
   }
 
-  private func stopSession() {
+  func stopSession() {
     let prev: SavedSession? = queue.sync {
-      let saved = savedSession; savedSession = nil
+      let saved = savedSession
+      savedSession = nil
       if case let .utterance(id, durationMs, _) = capture {
-        sendEvent("utterance", ["utteranceId": id, "reason": "stopped", "durationMs": durationMs])
+        emitLocked(.utterance(utteranceId: id, reason: "stopped", durationMs: durationMs))
       }
-      phase = .idle; capture = .listening; playout = .quiet; scheduledCount = 0; voiceProcessingActive = false
-      preRoll.removeAll(); pendingBatch.removeAll(); carryPcm.removeAll()
-      observers.forEach { NotificationCenter.default.removeObserver($0) }; observers.removeAll()
-      playerNode?.stop(); playerNode?.reset(); playerNode = nil
-      if let eng = engine { eng.inputNode.removeTap(onBus: 0); eng.stop(); engine = nil }
-      converter = nil
+      phase = .idle
+      capture = .listening
+      playout = .quiet
+      scheduledCount = 0
+      voiceProcessingActive = false
+      lastRouteWasPrivate = false
+      mp3Decoder.reset()
+      preRoll.removeAll()
+      pendingBatch.removeAll()
+      carryPcm.removeAll()
+      observers.forEach { NotificationCenter.default.removeObserver($0) }
+      observers.removeAll()
+      playerNode?.stop()
+      playerNode?.reset()
+      playerNode = nil
+      if let eng = engine {
+        eng.inputNode.removeTap(onBus: 0)
+        eng.stop()
+        engine = nil
+      }
+      playoutFormat = nil
       return saved
     }
-    let session = AVAudioSession.sharedInstance()
-    if let prev, session.category == .playAndRecord, session.mode == .voiceChat {
+    if let prev {
+      let session = AVAudioSession.sharedInstance()
       try? session.setCategory(prev.category, mode: prev.mode, options: prev.options)
+      try? session.setActive(false, options: [.notifyOthersOnDeactivation])
     }
-    try? session.setActive(false, options: [.notifyOthersOnDeactivation])
   }
 
   private func registerObservers() {
     let nc = NotificationCenter.default
-    observers = [
-      nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] n in
-        guard let self else { return }
-        let raw = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
-        let route = self.currentRouteInfo()
-        self.queue.async {
-          guard self.phase != .idle else { return }
-          self.sendEvent("routeChange", route)
-          // Flush immediately before private playback can leak onto speakerphone.
-          if AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable {
-            self.suspendLocked(reason: "route", detail: "oldDeviceUnavailable", route: route)
-          }
+    let routeObs = nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] n in
+      let raw = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+      self?.queue.async { [weak self] in
+        guard let self, self.phase != .idle else { return }
+        let route = Self.readCurrentRoute(voiceProcessingActive: self.voiceProcessingActive)
+        self.emitLocked(.routeChange(route))
+        let reason = AVAudioSession.RouteChangeReason(rawValue: raw)
+        let leftPrivateRoute = self.lastRouteWasPrivate && !route.isPrivateRoute
+        self.lastRouteWasPrivate = route.isPrivateRoute
+        // Flush immediately before private playback can leak onto speakerphone.
+        if reason == .oldDeviceUnavailable || leftPrivateRoute {
+          let detail = reason == .oldDeviceUnavailable ? "oldDeviceUnavailable" : "privateRouteLost"
+          self.suspendLocked(reason: "route", detail: detail, route: route)
         }
-      },
-      nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] n in
-        guard let self, let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-          let type = AVAudioSession.InterruptionType(rawValue: raw)
-        else { return }
-        self.queue.async {
-          guard self.phase != .idle else { return }
-          if type == .began { self.suspendLocked(reason: "interruption", detail: "began", route: nil) }
-          else if type == .ended { self.sendEvent("routeChange", self.currentRouteInfo()) }
+      }
+    }
+    let interruptObs = nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] n in
+      guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+      self?.queue.async { [weak self] in
+        guard let self, self.phase != .idle, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began {
+          self.suspendLocked(reason: "interruption", detail: "began", route: nil)
+        } else if type == .ended {
+          let route = Self.readCurrentRoute(voiceProcessingActive: self.voiceProcessingActive)
+          self.lastRouteWasPrivate = route.isPrivateRoute
+          self.emitLocked(.routeChange(route))
         }
-      },
-    ]
+      }
+    }
+    queue.sync { observers = [routeObs, interruptObs] }
   }
 
-  private func suspendLocked(reason: String, detail: String, route: [String: Any]?) {
+  private func suspendLocked(reason: String, detail: String, route: RouteInfo?) {
     phase = .suspended
     flushPlayoutLocked()
-    preRoll.removeAll(); pendingBatch.removeAll(); carryPcm.removeAll()
+    preRoll.removeAll()
+    pendingBatch.removeAll()
+    carryPcm.removeAll()
     if case let .utterance(id, durationMs, _) = capture {
-      sendEvent("utterance", ["utteranceId": id, "reason": "suspended", "durationMs": durationMs])
+      emitLocked(.utterance(utteranceId: id, reason: "suspended", durationMs: durationMs))
       capture = .listening
     }
     engine?.pause()
-    var payload: [String: Any] = ["reason": reason, "detail": detail]
-    if let route { payload["route"] = route }
-    sendEvent("suspended", payload)
+    emitLocked(.suspended(reason: reason, detail: detail, route: route))
   }
 
   private func applyMuteLocked(_ nextMuted: Bool) {
-    preRoll.removeAll(); pendingBatch.removeAll(); carryPcm.removeAll()
+    preRoll.removeAll()
+    pendingBatch.removeAll()
+    carryPcm.removeAll()
     if nextMuted {
       if case let .utterance(id, durationMs, _) = capture {
-        sendEvent("utterance", ["utteranceId": id, "reason": "muted", "durationMs": durationMs])
+        emitLocked(.utterance(utteranceId: id, reason: "muted", durationMs: durationMs))
       }
       if case let .ducked(gen, _, _) = playout {
-        playout = .playing(gen: gen); playerNode?.volume = 1.0
-        sendEvent("bargeIn", ["kind": "restored", "generation": gen, "cutoffLatencyMs": 0])
+        playout = .playing(gen: gen)
+        playerNode?.volume = 1.0
+        emitLocked(.bargeIn(kind: "restored", generation: gen, cutoffLatencyMs: 0))
       }
       capture = .muted
     } else if case .muted = capture {
@@ -234,24 +618,55 @@ public final class T3HubVoiceModule: Module {
     }
   }
 
-  private func enqueuePlayoutChunk(gen: Int, seq: Int, format: String, data: Data) throws -> Bool {
+  func enqueuePlayoutChunk(gen: Int, seq: Int, format: String, data: Data) throws -> Bool {
     guard seq >= 0, !data.isEmpty else { return false }
-    let buf = format == "mp3" ? try decodeMp3(data) : try pcm16ToFloat(data)
-    let chunkMs = Int((Double(buf.frameLength) / Self.sampleRate) * 1000.0)
-    return queue.sync {
-      guard phase == .live, gen > 0, gen >= activeGeneration, !cancelledGenerations.contains(gen), let player = playerNode else { return false }
-      if gen > activeGeneration { activeGeneration = gen; playedMs = 0 }
-      if case .quiet = playout { playout = .playing(gen: gen); player.volume = 1.0 }
+    return try queue.sync {
+      guard phase == .live, gen > 0, gen >= activeGeneration, !cancelledGenerations.contains(gen), let player = playerNode else {
+        return false
+      }
+      if gen > activeGeneration {
+        // Flush prior generation cleanly so old callbacks cannot strand playing state or corrupt streaming decode.
+        if activeGeneration > 0 {
+          cancelledGenerations.insert(activeGeneration)
+        }
+        scheduledCount = 0
+        playedMs = 0
+        mp3Decoder.reset()
+        player.stop()
+        player.reset()
+        player.volume = 1.0
+        activeGeneration = gen
+        playout = .quiet
+      }
+
+      let buf: AVAudioPCMBuffer?
+      if format == "mp3" {
+        let floats = try mp3Decoder.decode(chunk: data)
+        if floats.isEmpty {
+          // Valid streaming chunk that buffered a partial MPEG frame or header.
+          return true
+        }
+        buf = try floatsToBuffer(floats)
+      } else {
+        buf = try pcm16ToFloat(data)
+      }
+      guard let readyBuf = buf else { return true }
+
+      if case .quiet = playout {
+        playout = .playing(gen: gen)
+        player.volume = 1.0
+      }
       if !player.isPlaying { player.play() }
+      let chunkMs = Int((Double(readyBuf.frameLength) / Self.sampleRate) * 1000.0)
       scheduledCount += 1
-      player.scheduleBuffer(buf) { [weak self] in
-        self?.queue.async {
+      player.scheduleBuffer(readyBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        self?.queue.async { [weak self] in
           guard let self, self.activeGeneration == gen, !self.cancelledGenerations.contains(gen) else { return }
           self.playedMs += chunkMs
           self.scheduledCount = max(0, self.scheduledCount - 1)
           if self.scheduledCount == 0 {
             self.playout = .quiet
-            self.sendEvent("playoutDrained", ["generation": gen, "playedMs": self.playedMs])
+            self.emitLocked(.playoutDrained(generation: gen, playedMs: self.playedMs))
           }
         }
       }
@@ -268,28 +683,22 @@ public final class T3HubVoiceModule: Module {
 
   private func flushPlayoutLocked() {
     if activeGeneration > 0 { cancelledGenerations.insert(activeGeneration) }
-    playout = .quiet; scheduledCount = 0
+    playout = .quiet
+    scheduledCount = 0
+    mp3Decoder.reset()
     if let player = playerNode {
-      player.stop(); player.reset(); player.volume = 1.0
+      player.stop()
+      player.reset()
+      player.volume = 1.0
       if phase == .live { player.play() }
     }
   }
 
-  private func handleInput(_ input: AVAudioPCMBuffer) {
-    queue.async {
-      guard self.phase == .live else { return }
+  private func enqueueCapturedPcm(_ pcm: Data) {
+    queue.async { [weak self] in
+      guard let self, self.phase == .live else { return }
       if case .muted = self.capture { return }
-      guard let conv = self.converter, let fmt = self.pcm16Format else { return }
-      let cap = max(320, Int(ceil(Double(input.frameLength) * (Self.sampleRate / max(1.0, input.format.sampleRate)))) + 32)
-      guard let out = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(cap)) else { return }
-      var fed = false
-      var err: NSError?
-      conv.convert(to: out, error: &err) { _, status in
-        if fed { status.pointee = .noDataNow; return nil }
-        fed = true; status.pointee = .haveData; return input
-      }
-      guard err == nil, out.frameLength > 0, let ptr = out.int16ChannelData?[0] else { return }
-      self.carryPcm.append(UnsafeBufferPointer(start: ptr, count: Int(out.frameLength)))
+      self.carryPcm.append(pcm)
       while self.carryPcm.count >= Self.frameBytes {
         let frame = Data(self.carryPcm.prefix(Self.frameBytes))
         self.carryPcm.removeFirst(Self.frameBytes)
@@ -308,15 +717,16 @@ public final class T3HubVoiceModule: Module {
       if voiced {
         playout = .ducked(gen: gen, candidateMs: Self.frameMs, startedNs: DispatchTime.now().uptimeNanoseconds)
         playerNode?.volume = config.duckGain
-        sendEvent("bargeIn", ["kind": "ducked", "generation": gen, "cutoffLatencyMs": 0])
+        emitLocked(.bargeIn(kind: "ducked", generation: gen, cutoffLatencyMs: 0))
       }
       return
     case let .ducked(gen, candidateMs, startedNs):
       let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - startedNs) / 1_000_000)
       if !voiced {
         pushPreRoll(frame)
-        playout = .playing(gen: gen); playerNode?.volume = 1.0
-        sendEvent("bargeIn", ["kind": "restored", "generation": gen, "cutoffLatencyMs": elapsedMs])
+        playout = .playing(gen: gen)
+        playerNode?.volume = 1.0
+        emitLocked(.bargeIn(kind: "restored", generation: gen, cutoffLatencyMs: elapsedMs))
         return
       }
       if candidateMs + Self.frameMs < config.bargeInConfirmMs {
@@ -325,7 +735,7 @@ public final class T3HubVoiceModule: Module {
         return
       }
       flushPlayoutLocked()
-      sendEvent("bargeIn", ["kind": "confirmed", "generation": gen, "cutoffLatencyMs": elapsedMs])
+      emitLocked(.bargeIn(kind: "confirmed", generation: gen, cutoffLatencyMs: elapsedMs))
       startUtteranceLocked(frame)
       return
     case .quiet:
@@ -345,42 +755,63 @@ public final class T3HubVoiceModule: Module {
       if pendingBatch.count >= Self.maxBatchFrames { flushBatchLocked(id: id, rms: rms, isPreRoll: false) }
       if nextDur >= config.maxUtteranceMs || nextQuiet >= config.endpointQuietMs {
         flushBatchLocked(id: id, rms: rms, isPreRoll: false)
-        sendEvent("utterance", ["utteranceId": id, "reason": nextDur >= config.maxUtteranceMs ? "cap" : "endpoint", "durationMs": nextDur])
-        capture = .listening; preRoll.removeAll()
+        emitLocked(.utterance(utteranceId: id, reason: nextDur >= config.maxUtteranceMs ? "cap" : "endpoint", durationMs: nextDur))
+        capture = .listening
+        preRoll.removeAll()
       }
     }
   }
 
   private func pushPreRoll(_ frame: Data) {
     preRoll.append(frame)
-    if preRoll.count > Self.preRollMaxFrames { preRoll.removeFirst(preRoll.count - Self.preRollMaxFrames) }
+    if preRoll.count > Self.preRollMaxFrames {
+      preRoll.removeFirst(preRoll.count - Self.preRollMaxFrames)
+    }
   }
 
   private func startUtteranceLocked(_ first: Data) {
-    utteranceCounter += 1; frameSeq = 0
+    utteranceCounter += 1
+    frameSeq = 0
     let id = "utt-\(utteranceCounter)"
-    let drained = preRoll; preRoll.removeAll()
+    let drained = preRoll
+    preRoll.removeAll()
     let dur = (drained.count + 1) * Self.frameMs
     capture = .utterance(id: id, durationMs: dur, quietMs: 0)
-    sendEvent("utterance", ["utteranceId": id, "reason": "started", "durationMs": dur])
+    emitLocked(.utterance(utteranceId: id, reason: "started", durationMs: dur))
     for i in stride(from: 0, to: drained.count, by: Self.maxBatchFrames) {
       let slice = drained[i..<min(drained.count, i + Self.maxBatchFrames)]
-      var combined = Data(); slice.forEach { combined.append($0) }
+      var combined = Data()
+      slice.forEach { combined.append($0) }
       frameSeq += 1
-      sendEvent("captureFrame", ["utteranceId": id, "seq": frameSeq, "pcm16": combined, "durationMs": slice.count * Self.frameMs, "rmsDbfs": Self.rmsDbfs(combined), "isPreRoll": true])
+      emitLocked(
+        .captureFrame(
+          utteranceId: id,
+          seq: frameSeq,
+          pcm16: combined,
+          durationMs: slice.count * Self.frameMs,
+          rmsDbfs: Self.rmsDbfs(combined),
+          isPreRoll: true
+        )
+      )
     }
     pendingBatch = [first]
   }
 
   private func flushBatchLocked(id: String, rms: Double, isPreRoll: Bool) {
     guard !pendingBatch.isEmpty else { return }
-    var combined = Data(); pendingBatch.forEach { combined.append($0) }
+    var combined = Data()
+    pendingBatch.forEach { combined.append($0) }
     let dur = pendingBatch.count * Self.frameMs
-    pendingBatch.removeAll(); frameSeq += 1
-    sendEvent("captureFrame", ["utteranceId": id, "seq": frameSeq, "pcm16": combined, "durationMs": dur, "rmsDbfs": rms, "isPreRoll": isPreRoll])
+    pendingBatch.removeAll()
+    frameSeq += 1
+    emitLocked(.captureFrame(utteranceId: id, seq: frameSeq, pcm16: combined, durationMs: dur, rmsDbfs: rms, isPreRoll: isPreRoll))
   }
 
-  private func currentRouteInfo() -> [String: Any] {
+  private func emitLocked(_ event: VoiceEvent) {
+    emitter?.emit(event)
+  }
+
+  private static func readCurrentRoute(voiceProcessingActive: Bool) -> RouteInfo {
     let route = AVAudioSession.sharedInstance().currentRoute
     let out = route.outputs.first
     let (kind, priv): (String, Bool) = switch out?.portType {
@@ -391,12 +822,23 @@ public final class T3HubVoiceModule: Module {
     case .builtInSpeaker: ("speaker", false)
     default: ("unknown", false)
     }
-    return ["inputName": route.inputs.first?.portName ?? "unknown", "outputName": out?.portName ?? "unknown", "kind": kind, "isPrivateRoute": priv, "voiceProcessingActive": voiceProcessingActive]
+    return RouteInfo(
+      inputName: route.inputs.first?.portName ?? "unknown",
+      outputName: out?.portName ?? "unknown",
+      kind: kind,
+      isPrivateRoute: priv,
+      voiceProcessingActive: voiceProcessingActive
+    )
   }
 
   private func pcm16ToFloat(_ data: Data) throws -> AVAudioPCMBuffer {
     let count = data.count / 2
-    guard count > 0, let fmt = playoutFormat, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(count)), let dst = buf.floatChannelData?[0] else {
+    guard
+      count > 0,
+      let fmt = playoutFormat,
+      let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(count)),
+      let dst = buf.floatChannelData?[0]
+    else {
       throw NSError(domain: "T3HubVoice", code: 4, userInfo: [NSLocalizedDescriptionKey: "Invalid PCM16 playout buffer."])
     }
     buf.frameLength = AVAudioFrameCount(count)
@@ -407,29 +849,21 @@ public final class T3HubVoiceModule: Module {
     return buf
   }
 
-  private func decodeMp3(_ data: Data) throws -> AVAudioPCMBuffer {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("t3-hub-voice-\(UUID().uuidString).mp3")
-    try data.write(to: url, options: .atomic)
-    defer { try? FileManager.default.removeItem(at: url) }
-    var ref: ExtAudioFileRef?
-    let s1 = ExtAudioFileOpenURL(url as CFURL, &ref)
-    guard s1 == noErr, let file = ref else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(s1)) }
-    defer { ExtAudioFileDispose(file) }
-    var asbd = AudioStreamBasicDescription(mSampleRate: Self.sampleRate, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked, mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
-    let s2 = ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &asbd)
-    guard s2 == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(s2)) }
-    var pcm = Data(); var chunk = [Int16](repeating: 0, count: 4096)
-    try chunk.withUnsafeMutableBytes { bytes in
-      while true {
-        var frames = UInt32(bytes.count / 2)
-        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
-        let st = ExtAudioFileRead(file, &frames, &list)
-        guard st == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(st)) }
-        if frames == 0 { break }
-        pcm.append(contentsOf: bytes.prefix(Int(frames) * 2))
-      }
+  private func floatsToBuffer(_ floats: [Float]) throws -> AVAudioPCMBuffer {
+    guard
+      !floats.isEmpty,
+      let fmt = playoutFormat,
+      let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(floats.count)),
+      let dst = buf.floatChannelData?[0]
+    else {
+      throw NSError(domain: "T3HubVoice", code: 6, userInfo: [NSLocalizedDescriptionKey: "Invalid decoded MP3 playout buffer."])
     }
-    return try pcm16ToFloat(pcm)
+    buf.frameLength = AVAudioFrameCount(floats.count)
+    floats.withUnsafeBufferPointer { src in
+      guard let base = src.baseAddress else { return }
+      dst.update(from: base, count: floats.count)
+    }
+    return buf
   }
 
   private static func rmsDbfs(_ data: Data) -> Double {
@@ -438,9 +872,57 @@ public final class T3HubVoiceModule: Module {
     var sumSq = 0.0
     data.withUnsafeBytes { raw in
       let samples = raw.bindMemory(to: Int16.self)
-      for i in 0..<count { let s = Double(Int16(littleEndian: samples[i])) / 32_768.0; sumSq += s * s }
+      for i in 0..<count {
+        let s = Double(Int16(littleEndian: samples[i])) / 32_768.0
+        sumSq += s * s
+      }
     }
     let rms = sqrt(sumSq / Double(count))
     return rms <= 1e-8 ? -160.0 : 20.0 * log10(rms)
+  }
+}
+
+public final class T3HubVoiceModule: Module {
+  private let core = HubVoiceCore()
+
+  public func definition() -> ModuleDefinition {
+    let core = self.core
+    core.setEmitter(EventEmitter(self))
+
+    Name("T3HubVoice")
+    Events("captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
+
+    Function("getCapabilities") { () -> [String: Any] in
+      [
+        "available": true,
+        "platform": "ios",
+        "voiceProcessing": true,
+        "hardwareAec": true,
+        "hardwareNs": true,
+        "bluetoothHfp": true,
+        "bluetoothBle": false,
+      ]
+    }
+    AsyncFunction("start") { (raw: [String: Any]) async throws -> [String: Any] in
+      let config = VoiceConfig(raw)
+      let isActive = await MainActor.run { UIApplication.shared.applicationState == .active }
+      guard isActive else {
+        throw NSError(
+          domain: "T3HubVoice",
+          code: 1,
+          userInfo: [NSLocalizedDescriptionKey: "Cannot start duplex microphone unless app is active in the foreground."]
+        )
+      }
+      return try core.startSession(config).toDictionary()
+    }
+    AsyncFunction("stop") { core.stopSession() }
+    AsyncFunction("setMuted") { (muted: Bool) in core.setMuted(muted) }
+    AsyncFunction("enqueuePlayout") { (gen: Int, seq: Int, format: String, bytes: Uint8Array) throws -> Bool in
+      let data = Data(bytes: bytes.rawPointer, count: bytes.byteLength)
+      return try core.enqueuePlayoutChunk(gen: gen, seq: seq, format: format, data: data)
+    }
+    AsyncFunction("cancelPlayout") { (gen: Int) -> Int in core.cancelPlayout(gen) }
+    AsyncFunction("getRouteInfo") { () -> [String: Any] in core.currentRouteInfo().toDictionary() }
+    OnDestroy { core.stopSession() }
   }
 }

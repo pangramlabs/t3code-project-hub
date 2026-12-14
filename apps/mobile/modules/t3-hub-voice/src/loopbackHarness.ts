@@ -88,7 +88,8 @@ export function createDuplexLoopbackHarness(
       bargeInCutoffLatenciesMs: [...bargeInLatencies],
       bargeInCutoffP50Ms: p50,
       bargeInCutoffP95Ms: p95,
-      meetsBargeInTarget: p95 === null || p95 <= BARGE_IN_CUTOFF_P95_TARGET_MS,
+      meetsBargeInTarget:
+        confirmedBargeIns > 0 && p95 !== null && p95 <= BARGE_IN_CUTOFF_P95_TARGET_MS,
       suspendedEvents: [...suspendedEvents],
       routeTransitions: [...routeTransitions],
       leakedFramesWhileMuted,
@@ -120,6 +121,10 @@ export function createDuplexLoopbackHarness(
           if (event.kind === "confirmed") {
             confirmedBargeIns += 1;
             bargeInLatencies.push(event.cutoffLatencyMs);
+            if (event.generation >= generation) {
+              generation = event.generation + 1;
+              seq = 0;
+            }
           } else if (event.kind === "restored") {
             falseTriggerRestores += 1;
           }
@@ -204,7 +209,7 @@ export function runSyntheticLoopbackCheck(config?: HubVoiceConfig): DuplexLoopba
     bargeInCutoffLatenciesMs: latencies,
     bargeInCutoffP50Ms: p50,
     bargeInCutoffP95Ms: p95,
-    meetsBargeInTarget: p95 !== null && p95 <= BARGE_IN_CUTOFF_P95_TARGET_MS,
+    meetsBargeInTarget: confirmed > 0 && p95 !== null && p95 <= BARGE_IN_CUTOFF_P95_TARGET_MS,
     suspendedEvents: [],
     routeTransitions: [],
     leakedFramesWhileMuted: 0,
