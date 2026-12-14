@@ -741,24 +741,112 @@ describe("What to Test formatting and localization upsert", () => {
     assert.strictEqual(Buffer.byteLength(cappedAscii, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
     assert.isTrue(cappedAscii.endsWith("..."));
 
-    // Multibyte emojis ("🚀" = 4 UTF-8 bytes, 2 UTF-16 code units): 1500 emojis is only 3000 UTF-16
-    // units (< 4000 chars) but 6000 UTF-8 bytes; must cap <= 4000 bytes without splitting surrogates.
-    const hugeEmoji = "🚀".repeat(1500);
-    assert.isBelow(hugeEmoji.length, TESTFLIGHT_WHATS_NEW_MAX_BYTES);
-    const cappedEmoji = formatTestFlightWhatsNew(hugeEmoji);
-    assert.isAtMost(Buffer.byteLength(cappedEmoji, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
-    assert.isTrue(cappedEmoji.endsWith("..."));
+    // Multibyte 4-byte UTF-8 letters ("𠀀" = 4 UTF-8 bytes, 2 UTF-16 code units): 1500 chars is
+    // only 3000 UTF-16 units (< 4000 chars) but 6000 UTF-8 bytes; must cap <= 4000 bytes without
+    // splitting surrogates.
+    const hugeMultibyte = "𠀀".repeat(1500);
+    assert.isBelow(hugeMultibyte.length, TESTFLIGHT_WHATS_NEW_MAX_BYTES);
+    const cappedMultibyte = formatTestFlightWhatsNew(hugeMultibyte);
+    assert.isAtMost(Buffer.byteLength(cappedMultibyte, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
+    assert.isTrue(cappedMultibyte.endsWith("..."));
     // Valid UTF-8 round-trip proves no broken surrogate pairs or replacement characters.
-    assert.strictEqual(Buffer.from(cappedEmoji, "utf8").toString("utf8"), cappedEmoji);
-    assert.notInclude(cappedEmoji, "\uFFFD");
+    assert.strictEqual(Buffer.from(cappedMultibyte, "utf8").toString("utf8"), cappedMultibyte);
+    assert.notInclude(cappedMultibyte, "\uFFFD");
 
     // Mixed 1/2/3/4-byte boundary test right on an odd byte budget.
-    const mixed = `aé日🚀`.repeat(600);
+    const mixed = `aé日𠀀`.repeat(600);
     const cappedMixed = formatTestFlightWhatsNew(mixed);
     assert.isAtMost(Buffer.byteLength(cappedMixed, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
     assert.isTrue(cappedMixed.endsWith("..."));
     assert.strictEqual(Buffer.from(cappedMixed, "utf8").toString("utf8"), cappedMixed);
   });
+
+  it("sanitizes ASC-rejected symbols (★, emojis, dingbats, control chars) while preserving readable text and byte cap", () => {
+    // Exact Release .42 failure case (`★`) plus ☆, arrows, and ⌘ shortcut glyph.
+    const release42Changelog = `# B3 Project Hub Changelog
+
+## v0.1.15-nightly.20261212.42 — 2026-12-12
+
+Summary with \`⌘+1–9\` shortcuts and **Settings → Hub ← Sync ↔ Mobile**.
+
+### New
+
+- **Recommended highlights**: Keep \`★\` and ☆ highlights readable.
+- **Launch polish**: 🚀 Shipped ✨ faster builds 👍🏽 with ⚠️ alerts and 👨‍👩‍👧‍👦 teams.
+`;
+    const derived = deriveWhatsNewFromChangelogMarkdown({
+      markdown: release42Changelog,
+      tag: "v0.1.15-nightly.20261212.42",
+      version: "2.6.0",
+    });
+    assert.strictEqual(derived.source, "changelog");
+    assert.strictEqual(
+      derived.text,
+      [
+        "Summary with Cmd+1–9 shortcuts and Settings -> Hub <- Sync <-> Mobile.",
+        "",
+        "New:",
+        "- Recommended highlights: Keep * and * highlights readable.",
+        "- Launch polish: Shipped faster builds with alerts and teams.",
+      ].join("\n"),
+    );
+    assert.notMatch(derived.text, /[★☆→←↔⌘]/u);
+    assert.notMatch(derived.text, /[\p{So}\p{Cf}\p{Co}\uFE0E\uFE0F]/u);
+    assert.notInclude(derived.text, "  ");
+
+    // Control characters except \n and \t are stripped; printable ASCII like ^ stays intact;
+    // symbol-only lines are dropped without leaving extra blank lines or double spaces.
+    const withControls = [
+      "Line\u0000 1\u0007\u001B\u007F\u009F\u000B\u000C ^1.2.3\taligned",
+      "🚀✨✓\uF8FF",
+      "Line  🚀  2",
+      "",
+      "🎉",
+      "",
+      "- Bullet — keeps – punctuation…",
+    ].join("\n");
+    assert.strictEqual(
+      formatTestFlightWhatsNew(withControls),
+      "Line 1 ^1.2.3\taligned\nLine 2\n\n- Bullet — keeps – punctuation…",
+    );
+
+    // Changelog entry containing only stripped symbols falls back instead of returning empty text.
+    const symbolOnlyChangelog = `# B3 Project Hub Changelog
+
+## v0.1.15-nightly.20261213.43 — 2026-12-13
+
+🚀✨🎉
+`;
+    const fallback = deriveWhatsNewFromChangelogMarkdown({
+      markdown: symbolOnlyChangelog,
+      tag: "v0.1.15-nightly.20261213.43",
+      version: "2.6.0",
+    });
+    assert.strictEqual(fallback.source, "fallback");
+    assert.strictEqual(fallback.text, "B3 Project Hub v0.1.15-nightly.20261213.43");
+  });
+
+  it.effect(
+    "sanitizes real HUB_CHANGELOG.md Release .42 entry without ASC-rejected characters",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const repoRoot = yield* path.fromFileUrl(new URL("../..", import.meta.url));
+        const changelog = yield* fs.readFileString(path.join(repoRoot, "HUB_CHANGELOG.md"));
+
+        const derived = deriveWhatsNewFromChangelogMarkdown({
+          markdown: changelog,
+          tag: "v0.1.15-nightly.20261212.42",
+          version: "2.6.0",
+        });
+        assert.strictEqual(derived.source, "changelog");
+        assert.include(derived.text, "(* on Mobile, Recommended badge on Web)");
+        assert.notInclude(derived.text, "★");
+        assert.notMatch(derived.text, /[\p{So}\p{Cf}\p{Co}\uFE0E\uFE0F]/u);
+        assert.isAtMost(Buffer.byteLength(derived.text, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.effect(
     "creates en-US localization via POST when absent and updates via PATCH when present",

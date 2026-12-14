@@ -1125,11 +1125,48 @@ function truncateUtf8Bytes(text: string, maxBytes: number, ellipsis = "..."): st
   return `${prefix.trimEnd()}${ellipsis}`;
 }
 
+const ASC_WHATS_NEW_REPLACEMENTS: Readonly<Record<string, string>> = {
+  "★": "*",
+  "☆": "*",
+  "→": "->",
+  "←": "<-",
+  "↔": "<->",
+  "⌘": "Cmd",
+};
+const ASC_WHATS_NEW_REPLACEMENT_RE = /[★☆→←↔⌘]/gu;
+// App Store Connect rejects Unicode symbols/dingbats/emojis (\p{So}, non-ASCII \p{Sk}),
+// format/private-use/surrogate code points, variation selectors, and control chars except \n/\t.
+const ASC_WHATS_NEW_DISALLOWED_RE =
+  /[\p{So}\p{Cf}\p{Co}\p{Cs}\uFE0E\uFE0F\u20E3]|(?![ -~])\p{Sk}|(?![\n\t])\p{Cc}/gu;
+
+function sanitizeTestFlightWhatsNew(text: string): string {
+  const sanitizedLines: Array<string> = [];
+  for (const rawLine of text.replace(/\r\n?/gu, "\n").split("\n")) {
+    if (rawLine.trim().length === 0) {
+      sanitizedLines.push("");
+      continue;
+    }
+    const line = rawLine
+      .replace(ASC_WHATS_NEW_REPLACEMENT_RE, (char) => ASC_WHATS_NEW_REPLACEMENTS[char] ?? "")
+      .replace(ASC_WHATS_NEW_DISALLOWED_RE, "")
+      .replace(/[^\S\n\t]+/gu, " ")
+      .replace(/^ +/gu, "")
+      .trimEnd();
+    if (line.length > 0) {
+      sanitizedLines.push(line);
+    }
+  }
+  return sanitizedLines
+    .join("\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
 export function formatTestFlightWhatsNew(
   rawText: string,
   maxBytes = TESTFLIGHT_WHATS_NEW_MAX_BYTES,
 ): string {
-  const cleaned = stripRawMarkdownToPlainText(rawText);
+  const cleaned = sanitizeTestFlightWhatsNew(stripRawMarkdownToPlainText(rawText));
   return truncateUtf8Bytes(cleaned, maxBytes);
 }
 
@@ -1178,10 +1215,13 @@ export function deriveWhatsNewFromChangelogMarkdown(input: {
   const tag = input.tag.trim();
   const matched = parsed.changelog.releases.find((release) => release.tag === tag);
   if (matched && hasChangelogBody(matched)) {
-    return {
-      text: formatTestFlightWhatsNew(formatChangelogEntryForTestFlight(matched), input.maxBytes),
-      source: "changelog",
-    };
+    const formatted = formatTestFlightWhatsNew(
+      formatChangelogEntryForTestFlight(matched),
+      input.maxBytes,
+    );
+    if (formatted.length > 0) {
+      return { text: formatted, source: "changelog" };
+    }
   }
 
   if (
@@ -1189,13 +1229,13 @@ export function deriveWhatsNewFromChangelogMarkdown(input: {
     parsed.changelog.unreleased &&
     hasChangelogBody(parsed.changelog.unreleased)
   ) {
-    return {
-      text: formatTestFlightWhatsNew(
-        formatChangelogEntryForTestFlight(parsed.changelog.unreleased),
-        input.maxBytes,
-      ),
-      source: "changelog",
-    };
+    const formatted = formatTestFlightWhatsNew(
+      formatChangelogEntryForTestFlight(parsed.changelog.unreleased),
+      input.maxBytes,
+    );
+    if (formatted.length > 0) {
+      return { text: formatted, source: "changelog" };
+    }
   }
 
   return { text: fallback, source: "fallback" };
