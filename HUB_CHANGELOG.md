@@ -12,6 +12,19 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.16-nightly.20261215.45 — 2026-12-15
+
+Foreground Coordinator Voice Calls on iOS and Android (Program B5), fixed Coordinator voice calls failing after hourly B3 Connect DPoP token rotation, and cleaner spoken replies that skip raw Markdown links and custom URI schemes.
+
+### New
+
+- **Coordinator Voice Calls on iOS & Android (Program B5)**: Tap **Talk** in any Project Hub Coordinator header on mobile to start a foreground hands-free voice call powered by native full-duplex audio, live speech destination and consent disclosure, instant barge-in interruption, **Mute / Speaker / Stop speaking / Repeat / Resume / End** controls, bounded in-memory captions, an active-call return pill when navigating away, and **ActionStrip** foreground confirmation for proposed Coordinator work.
+
+### Fixed
+
+- **Voice calls after hourly B3 Connect session rotation**: Bound DPoP voice call grants and confirmed-action proposals to the stable device/key identity so starting a voice call from Desktop or Mobile against a remote Hub keeps working smoothly across hourly B3 Connect token refreshes.
+- **Spoken replies reading Markdown links & custom URIs aloud**: Stripped Markdown link syntax (keeping readable labels), custom `<scheme>://` URIs (like `t3-thread://` links), and leading list bullets from spoken voice replies and streaming clauses.
+
 ## v0.1.16-nightly.20261215.44 — 2026-12-15
 
 Confirmed Coordinator actions during voice calls (Program B4), direct inline replies on any Inbox card across Web, Desktop, and Mobile, instant cached PR Stacks loading on All Hubs, fixed macOS microphone capture on signed desktop builds, and upstream T3 Code v0.1.16 sync.
