@@ -625,11 +625,13 @@ describe("hubCallStore", () => {
     expect(getHubCallSnapshot().routeInfo?.kind).toBe("speaker");
     expect(sock.sentControl.some((f) => f.kind === "suspend" && f.reason === "route")).toBe(true);
 
-    // Same-socket foreground resume restarts native audio and sends `resume`.
+    // Same-socket foreground resume sends `resume` FIRST while keeping native audio stopped,
+    // and only restarts native duplex audio after a matching foreground `resumed` arrives.
     h.controller.nextRoute = SPEAKER_ROUTE;
     await resumeHubCall();
-    expect(h.controller.startCalls).toHaveLength(2);
+    expect(h.controller.startCalls).toHaveLength(1);
     expect(sock.sentControl.some((f) => f.kind === "resume")).toBe(true);
+    expect(getHubCallSnapshot().call.lifecycle.kind).toBe("suspended");
 
     sock.triggerServerJson({
       kind: "event",
@@ -641,6 +643,9 @@ describe("hubCallStore", () => {
         actionsSupported: true,
       },
     });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.controller.startCalls).toHaveLength(2);
     expect(getHubCallSnapshot().call.lifecycle.kind).toBe("live");
   });
 
@@ -758,5 +763,798 @@ describe("hubCallStore", () => {
     }
     expect(captions).toHaveLength(MAX_HUB_CALL_CAPTIONS);
     expect(captions[0]!.id).toBe("cap-25");
+  });
+
+  // P1-1: Mute intent during pending voiceOpen / media setup must persist through ready and block uplink PCM.
+  it("preserves mute intent toggled while voiceOpen and media setup are pending", async () => {
+    const voiceOpenGate = Promise.withResolvers<ProjectHubVoiceOpenOutput>();
+    const h = makeHarness({
+      voiceOpen: vi.fn(() => voiceOpenGate.promise),
+    });
+
+    const startPromise = startConsentedHubCall({
+      target: TEST_TARGET,
+      speech: TEST_SPEECH,
+      deps: h.deps,
+    });
+    await Promise.resolve();
+
+    // User taps Mute before voiceOpen / media WS ticket completes.
+    toggleHubCallMute();
+    expect(getHubCallSnapshot().call.localMuted).toBe(true);
+
+    voiceOpenGate.resolve({
+      callId: "voice-call-1",
+      epoch: 1,
+      grantToken: "grant-1",
+      expiresAt: new Date(1_700_000_030_000).toISOString(),
+      roster: [TEST_TARGET.hubRef],
+      capabilities: {
+        nativeTurnDetection: true,
+        nativeBargeIn: true,
+        voices: "per-speaker",
+      },
+    });
+    await startPromise;
+
+    expect(getHubCallSnapshot().call.localMuted).toBe(true);
+    const sock = h.sockets[0]!;
+    sock.triggerOpen();
+    sock.triggerServerJson({
+      kind: "ready",
+      callId: "voice-call-1",
+      epoch: 1,
+      seq: 1,
+      capabilities: {
+        nativeTurnDetection: true,
+        nativeBargeIn: true,
+        voices: "per-speaker",
+      },
+      roster: [TEST_TARGET.hubRef],
+      heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
+    });
+    await vi.waitFor(() => {
+      expect(getHubCallSnapshot().routeInfo).not.toBeNull();
+    });
+
+    expect(getHubCallSnapshot().call.localMuted).toBe(true);
+    expect(h.controller.mutedCalls).toEqual([true]);
+    expect(sock.sentControl.some((f) => f.kind === "mute" && f.muted === true)).toBe(true);
+
+    // Zero PCM frames may be transmitted while muted.
+    h.controller.emit("utterance", { utteranceId: "utt-muted", reason: "started", durationMs: 20 });
+    h.controller.emit("captureFrame", {
+      utteranceId: "utt-muted",
+      seq: 1,
+      pcm16: new Uint8Array(640).fill(5),
+      durationMs: 20,
+      rmsDbfs: -20,
+      isPreRoll: false,
+    });
+    expect(sock.sentBinary).toHaveLength(0);
+
+    // Unmuting enables PCM uplink transmission again.
+    toggleHubCallMute();
+    expect(getHubCallSnapshot().call.localMuted).toBe(false);
+    h.controller.emit("utterance", { utteranceId: "utt-live", reason: "started", durationMs: 20 });
+    h.controller.emit("captureFrame", {
+      utteranceId: "utt-live",
+      seq: 2,
+      pcm16: new Uint8Array(640).fill(6),
+      durationMs: 20,
+      rmsDbfs: -20,
+      isPreRoll: false,
+    });
+    expect(sock.sentBinary).toHaveLength(1);
+  });
+
+  // P1-2: Backgrounding and returning during slow voiceOpen / media ticket fetch must invalidate setup.
+  it("invalidates setup if app backgrounds and returns during slow voiceOpen or media ticket fetch", async () => {
+    const voiceOpenGate = Promise.withResolvers<ProjectHubVoiceOpenOutput>();
+    const h = makeHarness({
+      voiceOpen: vi.fn(() => voiceOpenGate.promise),
+    });
+
+    const startPromise = startConsentedHubCall({
+      target: TEST_TARGET,
+      speech: TEST_SPEECH,
+      deps: h.deps,
+    });
+    await Promise.resolve();
+
+    // User backgrounds AND returns to foreground before voiceOpen settles.
+    h.setAppState("background");
+    h.setAppState("active");
+
+    voiceOpenGate.resolve({
+      callId: "voice-call-1",
+      epoch: 1,
+      grantToken: "grant-1",
+      expiresAt: new Date(1_700_000_030_000).toISOString(),
+      roster: [TEST_TARGET.hubRef],
+      capabilities: {
+        nativeTurnDetection: true,
+        nativeBargeIn: true,
+        voices: "per-speaker",
+      },
+    });
+    await startPromise;
+
+    expect(h.getMediaUrl).not.toHaveBeenCalled();
+    expect(h.sockets).toHaveLength(0);
+    expect(h.controller.startCalls).toHaveLength(0);
+    expect(getHubCallSnapshot().error?.code).toBe("background_start_forbidden");
+  });
+
+  // P1-2: Tolerate transient "inactive" OS permission sheet flicker during requestMicPermission,
+  // but abort if "background" occurs or if AppState is still not "active" after permission resolves.
+  it("tolerates transient inactive flicker during OS mic permission sheet but aborts on background or lingering inactive", async () => {
+    // 1. Transient inactive -> active during requestMicPermission succeeds.
+    const permGate1 = Promise.withResolvers<{ granted: boolean; canAskAgain: boolean }>();
+    const h1 = makeHarness({
+      requestMicPermission: vi.fn(() => permGate1.promise),
+    });
+    const start1 = startConsentedHubCall({
+      target: TEST_TARGET,
+      speech: TEST_SPEECH,
+      deps: h1.deps,
+    });
+    await Promise.resolve();
+    h1.setAppState("inactive");
+    h1.setAppState("active");
+    permGate1.resolve({ granted: true, canAskAgain: true });
+    await start1;
+    expect(h1.voiceOpen).toHaveBeenCalledOnce();
+    await resetHubCallStoreForTests();
+
+    // 2. Background -> active during requestMicPermission aborts setup.
+    const permGate2 = Promise.withResolvers<{ granted: boolean; canAskAgain: boolean }>();
+    const h2 = makeHarness({
+      requestMicPermission: vi.fn(() => permGate2.promise),
+    });
+    const start2 = startConsentedHubCall({
+      target: TEST_TARGET,
+      speech: TEST_SPEECH,
+      deps: h2.deps,
+    });
+    await Promise.resolve();
+    h2.setAppState("background");
+    h2.setAppState("active");
+    permGate2.resolve({ granted: true, canAskAgain: true });
+    await start2;
+    expect(h2.voiceOpen).not.toHaveBeenCalled();
+    expect(h2.controller.startCalls).toHaveLength(0);
+    expect(getHubCallSnapshot().error?.code).toBe("background_start_forbidden");
+    await resetHubCallStoreForTests();
+
+    // 3. Still inactive when requestMicPermission resolves aborts setup.
+    const permGate3 = Promise.withResolvers<{ granted: boolean; canAskAgain: boolean }>();
+    const h3 = makeHarness({
+      requestMicPermission: vi.fn(() => permGate3.promise),
+    });
+    const start3 = startConsentedHubCall({
+      target: TEST_TARGET,
+      speech: TEST_SPEECH,
+      deps: h3.deps,
+    });
+    await Promise.resolve();
+    h3.setAppState("inactive");
+    permGate3.resolve({ granted: true, canAskAgain: true });
+    await start3;
+    expect(h3.voiceOpen).not.toHaveBeenCalled();
+    expect(h3.controller.startCalls).toHaveLength(0);
+    expect(getHubCallSnapshot().error?.code).toBe("background_start_forbidden");
+  });
+
+  // P1-3: Single-flight resume prevents duplicate resume frames and handles drop-before-resumed & late resumed after suspend.
+  it("enforces single-flight same-socket resume and ignores late resumed after socket drop or suspend", async () => {
+    const h = makeHarness();
+    const sock = await h.bringLive();
+
+    h.controller.emit("suspended", { reason: "route", detail: "headsetRemoved" });
+    expect(getHubCallSnapshot().call.lifecycle.kind).toBe("suspended");
+
+    // Concurrent double-tap sends only one `resume` frame and keeps native audio stopped.
+    await Promise.all([resumeHubCall(), resumeHubCall()]);
+    expect(sock.sentControl.filter((f) => f.kind === "resume")).toHaveLength(1);
+    expect(h.controller.startCalls).toHaveLength(1);
+
+    // Delayed `suspended` echo invalidates the pending resume; a late `resumed` must NOT mark call live or start mic.
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 2,
+        type: "suspended",
+        reason: "route",
+      },
+    });
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 3,
+        type: "resumed",
+        actionsSupported: true,
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getHubCallSnapshot().call.lifecycle.kind).toBe("suspended");
+    expect(h.controller.startCalls).toHaveLength(1);
+
+    // Retry resume, then drop socket before `resumed`: native mic stays stopped and call stays suspended (socketDisconnected).
+    await resumeHubCall();
+    expect(sock.sentControl.filter((f) => f.kind === "resume")).toHaveLength(2);
+    expect(h.controller.startCalls).toHaveLength(1);
+    sock.triggerClose();
+    expect(getHubCallSnapshot().call.lifecycle.kind).toBe("suspended");
+    expect(getHubCallSnapshot().socketDisconnected).toBe(true);
+    expect(h.controller.startCalls).toHaveLength(1);
+  });
+
+  // P1-3: Backgrounding while native controller.start() is awaiting after `resumed` stops mic and never marks call live.
+  it("stops native audio and stays suspended if app backgrounds while resume controller.start() is in flight", async () => {
+    const h = makeHarness();
+    const sock = await h.bringLive();
+
+    h.controller.emit("suspended", { reason: "route", detail: "headsetRemoved" });
+    await resumeHubCall();
+
+    const startGate = Promise.withResolvers<HubVoiceRouteInfo>();
+    const startSpy = vi
+      .spyOn(h.controller, "start")
+      .mockImplementationOnce(() => startGate.promise);
+
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 2,
+        type: "resumed",
+        actionsSupported: true,
+      },
+    });
+    expect(startSpy).toHaveBeenCalledOnce();
+    const stopCountBefore = h.controller.stopCount;
+
+    // Background before controller.start() resolves.
+    h.setAppState("background");
+    startGate.resolve(SPEAKER_ROUTE);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getHubCallSnapshot().call.lifecycle.kind).toBe("suspended");
+    expect(h.controller.stopCount).toBeGreaterThan(stopCountBefore);
+    expect(sock.sentControl.filter((f) => f.kind === "suspend").length).toBeGreaterThanOrEqual(2);
+  });
+
+  // P2-1: Speaker toggle while speaking sends cancel and flushes queued playout before restarting native controller.
+  it("cancels active playout before restarting native controller on Speaker toggle", async () => {
+    const h = makeHarness();
+    h.controller.nextRoute = SPEAKER_ROUTE;
+    const sock = await h.bringLive();
+
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 2,
+        type: "turn.started",
+        turnId: "turn-1",
+        generation: 1,
+        speaker: TEST_TARGET.hubRef,
+      },
+    });
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 3,
+        type: "turn.text",
+        turnId: "turn-1",
+        generation: 1,
+        clauseSeq: 1,
+        text: "First clause.",
+      },
+    });
+    sock.triggerServerBinary(
+      encodeProjectHubVoiceBinaryFrame({
+        direction: "downlink_mp3",
+        epoch: 1,
+        streamId: 1,
+        seq: 1,
+        payload: new Uint8Array([1, 2, 3, 4]),
+      }),
+    );
+    await Promise.resolve();
+
+    const callOrder: string[] = [];
+    const origSend = sock.send.bind(sock);
+    sock.send = (data) => {
+      if (typeof data === "string") {
+        const parsed = JSON.parse(data) as { kind?: string };
+        if (parsed.kind === "cancel") callOrder.push("ws:cancel");
+      }
+      origSend(data);
+    };
+    const origStart = h.controller.start.bind(h.controller);
+    h.controller.start = async (cfg) => {
+      callOrder.push("controller:start");
+      return origStart(cfg);
+    };
+
+    await setHubCallPreferSpeaker(false);
+    expect(callOrder).toEqual(["ws:cancel", "controller:start"]);
+    expect(getHubCallSnapshot().call.playback.kind).toBe("quiet");
+    expect(getHubCallSnapshot().call.cancelledGeneration).toBe(1);
+  });
+
+  // P2-1: Rejected enqueuePlayout cancels active generation so neither client nor server sticks in Speaking.
+  it("cancels active generation and exits Speaking when enqueuePlayout rejects", async () => {
+    const h = makeHarness();
+    const sock = await h.bringLive();
+
+    vi.spyOn(h.controller, "enqueuePlayout").mockRejectedValueOnce(new Error("decode failed"));
+
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 2,
+        type: "turn.started",
+        turnId: "turn-1",
+        generation: 1,
+        speaker: TEST_TARGET.hubRef,
+      },
+    });
+    sock.triggerServerBinary(
+      encodeProjectHubVoiceBinaryFrame({
+        direction: "downlink_mp3",
+        epoch: 1,
+        streamId: 1,
+        seq: 1,
+        payload: new Uint8Array([0xff, 0xfb, 0x00]),
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(getHubCallSnapshot().call.playback.kind).toBe("quiet");
+    });
+    expect(getHubCallSnapshot().call.cancelledGeneration).toBe(1);
+    expect(
+      sock.sentControl.some((f) => f.kind === "cancel" && f.generation === 1 && f.playedMs === 0),
+    ).toBe(true);
+    expect(getHubCallSnapshot().hasRepeatableClause).toBe(false);
+  });
+
+  // P2-2: 1-active-clause queue holds clause 2 until clause 1 drains, and cancel during clause 1 reports clauseSeq=1.
+  it("queues subsequent clauses until active clause drains and reports only playing clauseSeq on cancel", async () => {
+    const h = makeHarness();
+    const sock = await h.bringLive();
+
+    // Server buffers clause 1 and clause 2 ahead for generation 1.
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 2,
+        type: "turn.started",
+        turnId: "turn-1",
+        generation: 1,
+        speaker: TEST_TARGET.hubRef,
+      },
+    });
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 3,
+        type: "turn.text",
+        turnId: "turn-1",
+        generation: 1,
+        clauseSeq: 1,
+        text: "Clause one.",
+      },
+    });
+    sock.triggerServerBinary(
+      encodeProjectHubVoiceBinaryFrame({
+        direction: "downlink_mp3",
+        epoch: 1,
+        streamId: 1,
+        seq: 1,
+        payload: new Uint8Array([1, 2, 3, 4]),
+      }),
+    );
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 4,
+        type: "turn.audio_end",
+        turnId: "turn-1",
+        generation: 1,
+        clauseSeq: 1,
+        lastAudioSeq: 1,
+      },
+    });
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 5,
+        type: "turn.text",
+        turnId: "turn-1",
+        generation: 1,
+        clauseSeq: 2,
+        text: "Clause two.",
+      },
+    });
+    sock.triggerServerBinary(
+      encodeProjectHubVoiceBinaryFrame({
+        direction: "downlink_mp3",
+        epoch: 1,
+        streamId: 1,
+        seq: 2,
+        payload: new Uint8Array([5, 6, 7, 8]),
+      }),
+    );
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 6,
+        type: "turn.audio_end",
+        turnId: "turn-1",
+        generation: 1,
+        clauseSeq: 2,
+        lastAudioSeq: 2,
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Only clause 1 (seq 1) should be enqueued to native; clause 2 (seq 2) is held in memory.
+    expect(h.controller.enqueuedChunks).toEqual([
+      { generation: 1, seq: 1, format: "mp3", bytes: 4 },
+    ]);
+
+    // Stopping during clause 1 must report clauseSeq: 1 (never 2!) and discard clause 2.
+    await interruptHubCallSpeaking();
+    const cancelFrame = sock.sentControl.find((f) => f.kind === "cancel" && f.generation === 1);
+    expect(cancelFrame).toMatchObject({
+      kind: "cancel",
+      generation: 1,
+      clauseSeq: 1,
+    });
+    expect(h.controller.enqueuedChunks).toHaveLength(1);
+
+    // Now start generation 2 with 2 clauses and verify sequential drain + pumping.
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 7,
+        type: "turn.started",
+        turnId: "turn-2",
+        generation: 2,
+        speaker: TEST_TARGET.hubRef,
+      },
+    });
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 8,
+        type: "turn.text",
+        turnId: "turn-2",
+        generation: 2,
+        clauseSeq: 1,
+        text: "Gen 2 clause 1.",
+      },
+    });
+    sock.triggerServerBinary(
+      encodeProjectHubVoiceBinaryFrame({
+        direction: "downlink_mp3",
+        epoch: 1,
+        streamId: 2,
+        seq: 3,
+        payload: new Uint8Array([9, 10]),
+      }),
+    );
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 9,
+        type: "turn.audio_end",
+        turnId: "turn-2",
+        generation: 2,
+        clauseSeq: 1,
+        lastAudioSeq: 3,
+      },
+    });
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 10,
+        type: "turn.text",
+        turnId: "turn-2",
+        generation: 2,
+        clauseSeq: 2,
+        text: "Gen 2 clause 2.",
+      },
+    });
+    sock.triggerServerBinary(
+      encodeProjectHubVoiceBinaryFrame({
+        direction: "downlink_mp3",
+        epoch: 1,
+        streamId: 2,
+        seq: 4,
+        payload: new Uint8Array([11, 12]),
+      }),
+    );
+    sock.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 11,
+        type: "turn.audio_end",
+        turnId: "turn-2",
+        generation: 2,
+        clauseSeq: 2,
+        lastAudioSeq: 4,
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.controller.enqueuedChunks.filter((c) => c.generation === 2)).toEqual([
+      { generation: 2, seq: 3, format: "mp3", bytes: 2 },
+    ]);
+
+    // Clause 1 drains -> emits playout.drained(clauseSeq: 1) and immediately pumps clause 2!
+    h.controller.emit("playoutDrained", { generation: 2, playedMs: 350 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(
+      sock.sentControl.some(
+        (f) => f.kind === "playout.drained" && f.generation === 2 && f.clauseSeq === 1,
+      ),
+    ).toBe(true);
+    expect(h.controller.enqueuedChunks.filter((c) => c.generation === 2)).toEqual([
+      { generation: 2, seq: 3, format: "mp3", bytes: 2 },
+      { generation: 2, seq: 4, format: "mp3", bytes: 2 },
+    ]);
+
+    // Clause 2 drains -> emits playout.drained(clauseSeq: 2).
+    h.controller.emit("playoutDrained", { generation: 2, playedMs: 280 });
+    expect(
+      sock.sentControl.some(
+        (f) => f.kind === "playout.drained" && f.generation === 2 && f.clauseSeq === 2,
+      ),
+    ).toBe(true);
+  });
+
+  // P2-3: Audio-session preemption (e.g. composer dictation) suspends the call so Resume is exposed.
+  it("suspends the call and notifies server when duplex audio is preempted by dictation", async () => {
+    const h = makeHarness();
+    const sock = await h.bringLive();
+
+    h.controller.emit("suspended", {
+      reason: "interruption",
+      detail: "Audio session preempted by another audio owner.",
+    });
+
+    const lifecycle = getHubCallSnapshot().call.lifecycle;
+    expect(lifecycle.kind).toBe("suspended");
+    expect(lifecycle.kind === "suspended" ? lifecycle.reason : null).toBe("interruption");
+    expect(sock.sentControl.some((f) => f.kind === "suspend" && f.reason === "interruption")).toBe(
+      true,
+    );
+  });
+
+  // P2-4: Fresh-grant reconnect scopes caption IDs by epoch and resets hasRepeatableClause.
+  it("scopes caption IDs by epoch and resets hasRepeatableClause on fresh-grant reconnect", async () => {
+    const h = makeHarness();
+    const sock1 = await h.bringLive();
+
+    // Epoch 1 captions + played clause -> hasRepeatableClause = true.
+    sock1.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 2,
+        type: "heard",
+        utteranceId: "1",
+        text: "Epoch one question",
+        final: true,
+      },
+    });
+    sock1.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 3,
+        type: "turn.text",
+        turnId: "turn-1",
+        generation: 1,
+        clauseSeq: 1,
+        text: "Epoch one reply",
+      },
+    });
+    h.controller.emit("playoutDrained", { generation: 1, playedMs: 400 });
+    expect(getHubCallSnapshot().hasRepeatableClause).toBe(true);
+    expect(getHubCallSnapshot().captions).toHaveLength(2);
+
+    // Background + socket drop -> reconnect in epoch 2.
+    h.setAppState("background");
+    sock1.triggerClose();
+    h.setAppState("active");
+    await resumeHubCall();
+
+    expect(getHubCallSnapshot().hasRepeatableClause).toBe(false);
+    const sock2 = h.sockets[1]!;
+    sock2.triggerOpen();
+    sock2.triggerServerJson({
+      kind: "ready",
+      callId: "voice-call-1",
+      epoch: 2,
+      seq: 1,
+      capabilities: {
+        nativeTurnDetection: true,
+        nativeBargeIn: true,
+        voices: "per-speaker",
+      },
+      roster: [TEST_TARGET.hubRef],
+      heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Epoch 2 restarts utteranceId "1" and turn-1 seq 2 -> must NOT overwrite epoch 1 captions.
+    sock2.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 2,
+        seq: 2,
+        type: "heard",
+        utteranceId: "1",
+        text: "Epoch two question",
+        final: true,
+      },
+    });
+    sock2.triggerServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-1",
+        epoch: 2,
+        seq: 3,
+        type: "turn.text",
+        turnId: "turn-1",
+        generation: 1,
+        clauseSeq: 1,
+        text: "Epoch two reply",
+      },
+    });
+
+    const captions = getHubCallSnapshot().captions;
+    expect(captions).toHaveLength(4);
+    expect(captions.map((c) => c.text)).toEqual([
+      "Epoch one question",
+      "Epoch one reply",
+      "Epoch two question",
+      "Epoch two reply",
+    ]);
+    expect(getHubCallSnapshot().hasRepeatableClause).toBe(false);
+  });
+
+  // P1-3: Fresh-grant reconnect resume enforces single-flight, mute-intent preservation, and foreground invalidation.
+  it("enforces single-flight, mute preservation, and foreground invalidation on fresh-grant reconnect resume", async () => {
+    const reopenGate = Promise.withResolvers<ProjectHubVoiceOpenOutput>();
+    let openCalls = 0;
+    const customVoiceOpen = vi.fn(
+      async (_envId: EnvironmentId, input: { readonly callId?: string }) => {
+        openCalls += 1;
+        if (openCalls === 1) {
+          return {
+            callId: input.callId ?? "voice-call-1",
+            epoch: 1,
+            grantToken: "grant-1",
+            expiresAt: new Date(1_700_000_030_000).toISOString(),
+            roster: [TEST_TARGET.hubRef],
+            capabilities: {
+              nativeTurnDetection: true,
+              nativeBargeIn: true,
+              voices: "per-speaker" as const,
+            },
+          };
+        }
+        return reopenGate.promise;
+      },
+    );
+    const h = makeHarness({
+      voiceOpen: customVoiceOpen,
+    });
+
+    await startConsentedHubCall({ target: TEST_TARGET, speech: TEST_SPEECH, deps: h.deps });
+    const sock1 = h.sockets[0]!;
+    sock1.triggerOpen();
+    sock1.triggerServerJson({
+      kind: "ready",
+      callId: "voice-call-1",
+      epoch: 1,
+      seq: 1,
+      capabilities: {
+        nativeTurnDetection: true,
+        nativeBargeIn: true,
+        voices: "per-speaker",
+      },
+      roster: [TEST_TARGET.hubRef],
+      heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
+    });
+    await vi.waitFor(() => {
+      expect(getHubCallSnapshot().call.lifecycle.kind).toBe("live");
+      expect(getHubCallSnapshot().routeInfo).not.toBeNull();
+    });
+    toggleHubCallMute();
+    expect(getHubCallSnapshot().call.localMuted).toBe(true);
+
+    // Background + socket drop -> suspended with socketDisconnected.
+    h.setAppState("background");
+    sock1.triggerClose();
+    h.setAppState("active");
+
+    // Double-tap Resume during fresh-grant reconnect must only call voiceOpen once (single-flight).
+    const r1 = resumeHubCall();
+    const r2 = resumeHubCall();
+    await vi.waitFor(() => {
+      expect(customVoiceOpen).toHaveBeenCalledTimes(2);
+    });
+    expect(getHubCallSnapshot().call.localMuted).toBe(true);
+
+    // Backgrounding and returning while reconnect voiceOpen is pending invalidates reconnect.
+    h.setAppState("background");
+    h.setAppState("active");
+    reopenGate.resolve({
+      callId: "voice-call-1",
+      epoch: 2,
+      grantToken: "grant-2",
+      expiresAt: new Date(1_700_000_060_000).toISOString(),
+      roster: [TEST_TARGET.hubRef],
+      capabilities: {
+        nativeTurnDetection: true,
+        nativeBargeIn: true,
+        voices: "per-speaker",
+      },
+    });
+    await Promise.all([r1, r2]);
+
+    expect(h.sockets).toHaveLength(1);
+    expect(h.controller.startCalls).toHaveLength(1);
+    expect(getHubCallSnapshot().error?.code).toBe("background_start_forbidden");
   });
 });

@@ -274,4 +274,27 @@ describe("Mobile ActionStrip", () => {
       rotated.unmount();
     }
   });
+
+  it("displays the trusted hubName badge and triggers Review in Hub cleanly for staged actions", () => {
+    const view = renderStrip({
+      kind: "staged",
+      callId: "call-1",
+      epoch: 1,
+      proposal: BASE_PROPOSAL,
+      locked: false,
+    });
+    try {
+      expect(
+        view.container.querySelector('[data-testid="mobile-call-action-hub-badge"]')?.textContent,
+      ).toBe("Pangram Hub");
+      const reviewBtn = Array.from(view.container.querySelectorAll("button")).find(
+        (b) => b.getAttribute("aria-label") === "Review in Hub",
+      );
+      expect(reviewBtn).not.toBeNull();
+      act(() => reviewBtn!.click());
+      expect(view.onReviewInHub).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+    }
+  });
 });

@@ -322,7 +322,7 @@ describe("T3HubVoiceModule bridge & loopback harness", () => {
     nativeStopGate.resolve();
     expect(await activateTakeover).toBe(true);
     expect(order).toEqual(["native:stop:start", "native:stop:done", "dictation:setAudioMode"]);
-    expect(controller.getState()).toEqual({ phase: "idle" });
+    expect(controller.getState()).toEqual({ phase: "suspended", reason: "interruption" });
 
     await releaseAudioSession(takeover);
   });
@@ -441,13 +441,14 @@ describe("T3HubVoiceModule bridge & loopback harness", () => {
     expect(bridge.stop).toHaveBeenCalledTimes(0);
 
     await controllerB.start();
-    expect(controllerA.getState()).toEqual({ phase: "idle" });
+    expect(controllerA.getState()).toEqual({ phase: "suspended", reason: "interruption" });
     expect(controllerB.getState()).toEqual({ phase: "live" });
     expect(bridge.start).toHaveBeenCalledTimes(2);
     expect(bridge.stop).toHaveBeenCalledTimes(1);
 
     // Stale controller A calling stop() must NOT stop controller B's native engine.
     await controllerA.stop();
+    expect(controllerA.getState()).toEqual({ phase: "idle" });
     expect(bridge.stop).toHaveBeenCalledTimes(1);
     expect(controllerB.getState()).toEqual({ phase: "live" });
     expect(getAudioSessionOwnerKind()).toBe("duplex");
@@ -566,5 +567,48 @@ describe("T3HubVoiceModule bridge & loopback harness", () => {
     expect(secondReport.suspendedEvents).toEqual([]);
     expect(secondReport.routeTransitions).toEqual([AIRPODS_ROUTE]);
     expect(secondReport.leakedFramesWhileMuted).toBe(0);
+  });
+
+  it("emits suspended to JS listeners when composer dictation preempts a live duplex session, but not on self-initiated stop", async () => {
+    vi.clearAllMocks();
+    const { bridge } = createFakeNativeBridge();
+    const controller = createHubVoiceController({
+      nativeBridge: bridge,
+      getAppState: () => "active",
+    });
+
+    const suspendedEvents: Array<{ reason: string; detail: string }> = [];
+    const sub = controller.addListener("suspended", (event) => {
+      suspendedEvents.push({ reason: event.reason, detail: event.detail });
+    });
+
+    try {
+      await controller.start();
+      expect(controller.getState()).toEqual({ phase: "live" });
+
+      // Composer dictation acquires the shared audioSession and preempts duplex audio.
+      const dictation = acquireAudioSession("recording");
+      expect(await activateAudioSession(dictation)).toBe(true);
+
+      expect(controller.getState()).toEqual({ phase: "suspended", reason: "interruption" });
+      expect(suspendedEvents).toEqual([
+        {
+          reason: "interruption",
+          detail: "Audio session preempted by another audio owner.",
+        },
+      ]);
+
+      await releaseAudioSession(dictation);
+
+      // Restarting duplex and calling our own stop() must NOT emit a spurious suspended event.
+      suspendedEvents.length = 0;
+      await controller.start();
+      expect(controller.getState()).toEqual({ phase: "live" });
+      await controller.stop();
+      expect(controller.getState()).toEqual({ phase: "idle" });
+      expect(suspendedEvents).toEqual([]);
+    } finally {
+      sub.remove();
+    }
   });
 });

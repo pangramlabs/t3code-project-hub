@@ -16,6 +16,21 @@ const COORD_THREAD_ID = ThreadId.make("thread-call-coord");
 let mockNativeAvailable = true;
 let mockCanOpenVoice = true;
 let mockHasScope = true;
+let mockIsFocused = true;
+let mockProject: { readonly title: string } | null = { title: "Pangram Hub" };
+let mockNavState: {
+  readonly index: number;
+  readonly routes: ReadonlyArray<{ readonly name: string; readonly params?: object }>;
+} = {
+  index: 1,
+  routes: [
+    {
+      name: "ProjectHub",
+      params: { environmentId: String(ENV_ID), projectId: String(PROJECT_ID) },
+    },
+    { name: "ProjectHubVoiceCall" },
+  ],
+};
 let mockCapabilities: Record<string, boolean> = {
   projectHub: true,
   projectHubVoiceV1: true,
@@ -44,6 +59,7 @@ const mockNavigation = {
   goBack: vi.fn(),
   navigate: vi.fn(),
   dispatch: vi.fn(),
+  getState: () => mockNavState,
 };
 
 /* oxlint-disable t3code/no-mock-soup-in-tests -- React Native jsdom tests stub Flow-typed RN/Expo native modules unavailable in Node. */
@@ -86,6 +102,7 @@ vi.mock("@react-navigation/native", () => ({
   StackActions: {
     replace: (name: string, params?: object) => ({ type: "REPLACE", payload: { name, params } }),
   },
+  useIsFocused: () => mockIsFocused,
   useNavigation: () => mockNavigation,
 }));
 
@@ -141,7 +158,7 @@ vi.mock("../../../state/environments", () => ({
 
 vi.mock("../../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({ environment: { capabilities: mockCapabilities } }),
-  useProject: () => ({ title: "Pangram Hub" }),
+  useProject: () => mockProject,
 }));
 
 vi.mock("../../../state/preferences", () => ({
@@ -234,29 +251,35 @@ vi.mock("./hubCallStore", async () => ({
 import { HubVoiceCallHost } from "./CallHost";
 import { ProjectHubVoiceCallScreen } from "./CallScreen";
 
-async function renderCallScreen() {
+async function renderCallScreen(routeParams?: Record<string, unknown>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
+  const renderNode = () => (
+    <ProjectHubVoiceCallScreen
+      route={{
+        params: {
+          environmentId: String(ENV_ID),
+          projectId: String(PROJECT_ID),
+          coordinatorThreadId: String(COORD_THREAD_ID),
+          ...routeParams,
+        },
+      }}
+    />
+  );
   await act(async () => {
-    root.render(
-      <ProjectHubVoiceCallScreen
-        route={{
-          params: {
-            environmentId: String(ENV_ID),
-            projectId: String(PROJECT_ID),
-            coordinatorThreadId: String(COORD_THREAD_ID),
-            projectName: "Pangram Hub",
-          },
-        }}
-      />,
-    );
+    root.render(renderNode());
   });
   await act(async () => {
     await Promise.resolve();
   });
   return {
     container,
+    rerender: async () => {
+      await act(async () => {
+        root.render(renderNode());
+      });
+    },
     unmount: () => {
       act(() => root.unmount());
     },
@@ -268,6 +291,18 @@ describe("Mobile CallScreen & CallHost", () => {
     mockNativeAvailable = true;
     mockCanOpenVoice = true;
     mockHasScope = true;
+    mockIsFocused = true;
+    mockProject = { title: "Pangram Hub" };
+    mockNavState = {
+      index: 1,
+      routes: [
+        {
+          name: "ProjectHub",
+          params: { environmentId: String(ENV_ID), projectId: String(PROJECT_ID) },
+        },
+        { name: "ProjectHubVoiceCall" },
+      ],
+    };
     mockCapabilities = {
       projectHub: true,
       projectHubVoiceV1: true,
@@ -512,5 +547,146 @@ describe("Mobile CallScreen & CallHost", () => {
     } finally {
       act(() => root.unmount());
     }
+  });
+
+  // P1-4: Ignore spoofed `projectName` route param in pre-call consent and ActionStrip; always use trusted project store.
+  it("ignores spoofed projectName query param and falls back safely when project metadata is unloaded", async () => {
+    // 1. Loaded project store overrides any spoofed deep-link param.
+    const view1 = await renderCallScreen({ projectName: "Spoofed Hub B" });
+    try {
+      expect(view1.container.textContent).toContain("Pangram Hub");
+      expect(view1.container.textContent).not.toContain("Spoofed Hub B");
+      const startBtn = Array.from(view1.container.querySelectorAll("button")).find(
+        (b) => b.textContent === "Start call",
+      );
+      act(() => startBtn!.click());
+      expect(startCallSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target: expect.objectContaining({ hubName: "Pangram Hub" }),
+        }),
+      );
+    } finally {
+      view1.unmount();
+    }
+
+    // 2. Unloaded project store still ignores spoofed param and shows safe fallback label.
+    mockProject = null;
+    const view2 = await renderCallScreen({ projectName: "Spoofed Hub B" });
+    try {
+      expect(view2.container.textContent).not.toContain("Spoofed Hub B");
+      expect(view2.container.querySelector('[data-testid="call-app-bar"]')?.textContent).toContain(
+        "proj-call-screen",
+      );
+    } finally {
+      view2.unmount();
+    }
+  });
+
+  // P2-5: Open in Hub navigates explicitly to ProjectHub when previous route is an unrelated thread.
+  it("navigates explicitly to ProjectHub from ActionStrip when previous route is an unrelated Thread", async () => {
+    mockNavState = {
+      index: 1,
+      routes: [
+        { name: "Thread", params: { environmentId: String(ENV_ID), threadId: "other-thread" } },
+        { name: "ProjectHubVoiceCall" },
+      ],
+    };
+    mockSnapshot = {
+      ...mockSnapshot,
+      target: {
+        hubRef: {
+          environmentId: ENV_ID,
+          projectId: PROJECT_ID,
+          coordinatorThreadId: COORD_THREAD_ID,
+        },
+        hubName: "Pangram Hub",
+        environmentLabel: "Devbox",
+      },
+      call: {
+        ...INITIAL_PROJECT_HUB_CALL_STATE,
+        localMuted: false,
+        lifecycle: {
+          kind: "live",
+          callId: "call-1",
+          epoch: 1,
+          roster: [
+            {
+              environmentId: ENV_ID,
+              projectId: PROJECT_ID,
+              coordinatorThreadId: COORD_THREAD_ID,
+            },
+          ],
+          capabilities: {
+            nativeTurnDetection: true,
+            nativeBargeIn: true,
+            voices: "per-speaker",
+          },
+        },
+      },
+      action: {
+        kind: "staged",
+        callId: "call-1",
+        epoch: 1,
+        locked: false,
+        proposal: {
+          proposalId: "prop-open-hub",
+          utteranceId: "utt-1",
+          target: {
+            environmentId: ENV_ID,
+            projectId: PROJECT_ID,
+            coordinatorThreadId: COORD_THREAD_ID,
+          },
+          action: { kind: "send", text: "Deploy build" },
+          summary: "Send instruction",
+          createdAt: "2026-12-15T00:00:00.000Z",
+          expiresAt: "2026-12-16T00:00:00.000Z",
+          locked: false,
+        },
+      },
+    };
+
+    const view = await renderCallScreen({ projectName: "Spoofed Hub B" });
+    try {
+      // ActionStrip also displays trusted Hub name, never spoofed route param.
+      expect(
+        view.container.querySelector('[data-testid="mobile-call-action-hub-badge"]')?.textContent,
+      ).toBe("Pangram Hub");
+
+      const reviewBtn = Array.from(view.container.querySelectorAll("button")).find(
+        (b) => b.getAttribute("aria-label") === "Review in Hub",
+      );
+      expect(reviewBtn).not.toBeNull();
+      act(() => reviewBtn!.click());
+
+      expect(mockNavigation.goBack).not.toHaveBeenCalled();
+      expect(mockNavigation.navigate).toHaveBeenCalledWith("ProjectHub", {
+        environmentId: String(ENV_ID),
+        projectId: String(PROJECT_ID),
+      });
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // P2-6: Pushing another screen over CallScreen blurs focus and immediately restores CallHost return pill.
+  it("tracks focus via useIsFocused so pushing another screen over CallScreen restores the return pill", async () => {
+    mockIsFocused = true;
+    const view = await renderCallScreen();
+    try {
+      expect(setOnScreenSpy).toHaveBeenLastCalledWith(true);
+
+      // Another screen (e.g., Voice Settings) is pushed on top -> CallScreen loses focus while staying mounted.
+      mockIsFocused = false;
+      await view.rerender();
+      expect(setOnScreenSpy).toHaveBeenLastCalledWith(false);
+
+      // Returning to CallScreen hides the return pill again.
+      mockIsFocused = true;
+      await view.rerender();
+      expect(setOnScreenSpy).toHaveBeenLastCalledWith(true);
+    } finally {
+      view.unmount();
+    }
+    expect(setOnScreenSpy).toHaveBeenLastCalledWith(false);
   });
 });

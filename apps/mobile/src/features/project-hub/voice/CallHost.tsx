@@ -71,7 +71,6 @@ export function HubVoiceCallHost() {
         environmentId: String(activeTarget.hubRef.environmentId),
         projectId: String(activeTarget.hubRef.projectId),
         coordinatorThreadId: String(activeTarget.hubRef.coordinatorThreadId),
-        projectName: activeTarget.hubName,
       });
     });
   };

@@ -414,7 +414,6 @@ it("gates onOpenCall strictly on projectHubVoiceV1, voiceOpen permission, operat
           environmentId: String(ENV_ID),
           projectId: String(PROJECT_ID),
           coordinatorThreadId: "thread-coord",
-          projectName: "Pangram Verify",
         },
       },
     });

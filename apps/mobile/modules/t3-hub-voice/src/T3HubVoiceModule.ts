@@ -18,6 +18,7 @@ import type {
   HubVoicePlayoutChunk,
   HubVoiceRouteInfo,
   HubVoiceSessionState,
+  HubVoiceSuspendedEvent,
   HubVoiceSuspendReason,
 } from "./T3HubVoice.types.ts";
 
@@ -143,6 +144,17 @@ export function createHubVoiceController(
   let activeSession: ActiveSession | null = null;
   let state: HubVoiceSessionState = { phase: "idle" };
   let opChain: Promise<void> = Promise.resolve();
+  const suspendedListeners = new Set<(payload: HubVoiceSuspendedEvent) => void>();
+
+  const emitSuspended = (payload: HubVoiceSuspendedEvent) => {
+    for (const listener of Array.from(suspendedListeners)) {
+      try {
+        listener(payload);
+      } catch {
+        // Listener errors must never break audio session teardown.
+      }
+    }
+  };
 
   const serialize = <T>(op: () => Promise<T>): Promise<T> => {
     const result = opChain.then(op);
@@ -155,13 +167,17 @@ export function createHubVoiceController(
 
   // Direct per-session teardown avoids re-entering serialize(), preventing deadlocks when
   // audioSession preemption cancels an active/starting session while a restart is queued.
-  const teardownSession = (session: ActiveSession): Promise<void> => {
+  const teardownSession = (session: ActiveSession, preempted = false): Promise<void> => {
     if (session.teardownPromise) return session.teardownPromise;
     session.cancelled = true;
     session.suspendedSub?.remove();
     session.suspendedSub = null;
     session.errorSub?.remove();
     session.errorSub = null;
+    if (preempted && activeSession?.id === session.id) {
+      session.suspendedReason = "interruption";
+      state = { phase: "suspended", reason: "interruption" };
+    }
     const run = (async () => {
       if (session.nativeStartPromise) {
         await session.nativeStartPromise.catch(() => {});
@@ -171,7 +187,7 @@ export function createHubVoiceController(
       } finally {
         if (activeSession?.id === session.id) {
           activeSession = null;
-          state = { phase: "idle" };
+          state = preempted ? { phase: "suspended", reason: "interruption" } : { phase: "idle" };
         }
       }
     })();
@@ -210,7 +226,18 @@ export function createHubVoiceController(
         state = { phase: "starting" };
         let session!: ActiveSession;
         const token = audioSession.acquire(
-          () => (session ? teardownSession(session) : Promise.resolve()),
+          () => {
+            if (!session || session.cancelled) return Promise.resolve();
+            const isPreempted = session.nativeStarted && activeSession?.id === session.id;
+            const teardown = teardownSession(session, isPreempted);
+            if (isPreempted) {
+              emitSuspended({
+                reason: "interruption",
+                detail: "Audio session preempted by another audio owner.",
+              });
+            }
+            return teardown;
+          },
           async () => {
             if (session?.nativeStarted) await bridge.stop().catch(() => {});
           },
@@ -272,17 +299,30 @@ export function createHubVoiceController(
     },
     stop,
     setMuted: async (muted) => {
-      if (bridge && capabilities.available && state.phase !== "idle") await bridge.setMuted(muted);
+      if (bridge && capabilities.available && activeSession !== null && state.phase !== "idle") {
+        await bridge.setMuted(muted);
+      }
     },
     enqueuePlayout: async (chunk) =>
-      bridge && capabilities.available && state.phase === "live"
+      bridge && capabilities.available && activeSession !== null && state.phase === "live"
         ? bridge.enqueuePlayout(chunk.generation, chunk.seq, chunk.format, chunk.data)
         : false,
     cancelPlayout: async (generation) =>
-      bridge && capabilities.available && state.phase !== "idle"
+      bridge && capabilities.available && activeSession !== null && state.phase !== "idle"
         ? bridge.cancelPlayout(generation)
         : 0,
-    addListener: (event, listener) =>
-      bridge && capabilities.available ? bridge.addListener(event, listener) : { remove() {} },
+    addListener: (event, listener) => {
+      if (!bridge || !capabilities.available) return { remove() {} };
+      const nativeSub = bridge.addListener(event, listener);
+      if (event !== "suspended") return nativeSub;
+      const suspendedListener = listener as (payload: HubVoiceSuspendedEvent) => void;
+      suspendedListeners.add(suspendedListener);
+      return {
+        remove() {
+          suspendedListeners.delete(suspendedListener);
+          nativeSub.remove();
+        },
+      };
+    },
   };
 }

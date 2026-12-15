@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  StackActions,
+  useIsFocused,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
 import {
   isAtomCommandInterrupted,
@@ -71,7 +76,6 @@ export type ProjectHubVoiceCallRouteProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly projectId: string;
   readonly coordinatorThreadId?: string;
-  readonly projectName?: string;
 }>;
 
 interface ResolvedMobileSpeechDestinations {
@@ -389,7 +393,11 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
         ? (live.data.snapshot.config?.coordinatorThreadId ?? null)
         : null;
 
-  const projectName = props.route.params.projectName ?? project?.title ?? String(projectId);
+  const rawProjectId = String(projectId).trim();
+  const fallbackHubName =
+    rawProjectId.length > 16 ? `${rawProjectId.slice(0, 16)}…` : rawProjectId || gt`Project Hub`;
+  // Never trust route query params for consent or ActionStrip identity; always resolve from local project state.
+  const projectName = project?.title?.trim() || fallbackHubName;
   const environmentLabel = environment?.label ?? String(environmentId);
 
   const canOpenVoice = useAtomValue(
@@ -409,13 +417,15 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
 
   const snapshot = useSyncExternalStore(subscribeHubCall, getHubCallSnapshot, getHubCallSnapshot);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Inform persistent CallHost when CallScreen is mounted so the return pill hides while on screen.
+  const isFocused = useIsFocused();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Inform persistent CallHost when CallScreen is focused so pushing another screen over it immediately restores the return pill.
   useEffect(() => {
-    setHubCallOnScreen(true);
+    setHubCallOnScreen(isFocused);
     return () => {
       setHubCallOnScreen(false);
     };
-  }, []);
+  }, [isFocused]);
 
   const isActive = isHubCallActive(snapshot.call);
   const isThisHubActive =
@@ -476,7 +486,20 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
   };
 
   const handleOpenInHub = () => {
-    if (navigation.canGoBack()) {
+    const navState = navigation.getState?.();
+    const prevRoute =
+      navState && typeof navState.index === "number" && navState.index > 0
+        ? navState.routes[navState.index - 1]
+        : undefined;
+    const prevParams = prevRoute?.params as
+      | { readonly environmentId?: string; readonly projectId?: string }
+      | undefined;
+    if (
+      prevRoute?.name === "ProjectHub" &&
+      prevParams?.environmentId === String(environmentId) &&
+      prevParams?.projectId === String(projectId) &&
+      navigation.canGoBack()
+    ) {
       navigation.goBack();
       return;
     }
@@ -493,7 +516,6 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
         environmentId: String(snapshot.target.hubRef.environmentId),
         projectId: String(snapshot.target.hubRef.projectId),
         coordinatorThreadId: String(snapshot.target.hubRef.coordinatorThreadId),
-        projectName: snapshot.target.hubName,
       }),
     );
   };

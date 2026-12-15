@@ -163,7 +163,6 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
         environmentId: String(environmentId),
         projectId: String(projectId),
         coordinatorThreadId: String(coordinatorThreadId),
-        projectName,
       }),
     );
   };
