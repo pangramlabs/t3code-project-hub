@@ -2916,7 +2916,7 @@ describe("ScopedActionGate", () => {
   );
 
   it.effect(
-    "clears proposals staged under rotated sessions when the DPoP device is revoked without clearing other devices",
+    "preserves proposals on an untouched same-key DPoP session when another sessionId is removed, and clears them on device-wide revocation",
     () =>
       Effect.gen(function* () {
         const sessionChanges = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
@@ -2932,8 +2932,16 @@ describe("ScopedActionGate", () => {
         });
         yield* Effect.gen(function* () {
           yield* seedHub;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
           const gate = yield* ScopedActionGate.ScopedActionGate;
 
+          const rpcSession1: CallService.VoiceCallActorSession = {
+            sessionId: SESSION_1,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            proofKeyThumbprint: "thumb-1",
+          };
           const rotatedMediaSession2: CallService.VoiceCallActorSession = {
             sessionId: session2,
             subject: "cloud-connect",
@@ -2948,15 +2956,37 @@ describe("ScopedActionGate", () => {
             proofKeyThumbprint: "thumb-other",
           };
 
-          yield* gate.stageProposal({
-            session: rotatedMediaSession2,
-            callId: "call-dpop-1",
-            epoch: 1,
+          // Open on SESSION_1, redeem on fresh SESSION_2, and stage a proposal on SESSION_2.
+          const openedB = yield* calls.open(rpcSession1, {
             deviceId: "web-dev-1",
             roster: [REF_A],
-            utteranceId: "u-rev-1",
+          });
+          const leaseB = yield* calls.redeemGrant(rotatedMediaSession2, {
+            grantToken: openedB.grantToken,
+            callId: openedB.callId,
+            epoch: openedB.epoch,
+            deviceId: "web-dev-1",
+          });
+
+          yield* gate.stageProposal({
+            session: rpcSession1,
+            callId: "call-dpop-a",
+            epoch: 1,
+            deviceId: "web-dev-a",
+            roster: [REF_A],
+            utteranceId: "u-rev-a",
             target: REF_A,
-            action: { kind: "send", text: "Rotated session proposal" },
+            action: { kind: "send", text: "Session A proposal" },
+          });
+          yield* gate.stageProposal({
+            session: rotatedMediaSession2,
+            callId: openedB.callId,
+            epoch: openedB.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-rev-b",
+            target: REF_A,
+            action: { kind: "send", text: "Rotated session B proposal" },
           });
           yield* gate.stageProposal({
             session: otherDeviceSession,
@@ -2964,20 +2994,33 @@ describe("ScopedActionGate", () => {
             epoch: 1,
             deviceId: "web-dev-2",
             roster: [REF_A],
-            utteranceId: "u-rev-2",
+            utteranceId: "u-rev-other",
             target: REF_A,
             action: { kind: "send", text: "Unrelated device proposal" },
           });
 
-          expect(yield* gate.getPendingProposal("call-dpop-1", 1)).not.toBeNull();
+          expect(yield* gate.getPendingProposal("call-dpop-a", 1)).not.toBeNull();
+          expect(yield* gate.getPendingProposal(openedB.callId, openedB.epoch)).not.toBeNull();
           expect(yield* gate.getPendingProposal("call-dpop-other", 1)).not.toBeNull();
 
-          // Revoking SESSION_1 clears the proposal staged on rotated SESSION_2 (same DPoP key).
+          // Removing SESSION_1 clears ONLY proposals on SESSION_1; the live call and proposal on same-key SESSION_2 survive.
           yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: SESSION_1 });
           yield* Effect.yieldNow;
           yield* Effect.yieldNow;
 
-          expect(yield* gate.getPendingProposal("call-dpop-1", 1)).toBeNull();
+          expect(yield* gate.getPendingProposal("call-dpop-a", 1)).toBeNull();
+          expect(leaseB.isLive()).toBe(true);
+          expect(yield* gate.getPendingProposal(openedB.callId, openedB.epoch)).not.toBeNull();
+          expect(yield* gate.getPendingProposal("call-dpop-other", 1)).not.toBeNull();
+
+          // Device-wide revocation (revokeByProofKey emits clientRemoved for every affected sessionId, including SESSION_2) clears SESSION_2 too.
+          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: session2 });
+          expect(yield* Deferred.await(leaseB.revocation)).toBe("access_revoked");
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          expect(leaseB.isLive()).toBe(false);
+          expect(yield* gate.getPendingProposal(openedB.callId, openedB.epoch)).toBeNull();
           expect(yield* gate.getPendingProposal("call-dpop-other", 1)).not.toBeNull();
         }).pipe(Effect.provide(harness.layer));
       }),

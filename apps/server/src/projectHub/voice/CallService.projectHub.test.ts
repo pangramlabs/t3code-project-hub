@@ -1040,6 +1040,7 @@ describe("CallService", () => {
           deviceId: "dev-1",
         });
         expect(lease.isLive()).toBe(true);
+        expect(lease.sessionId).toBe(SESSION_2);
 
         expect(yield* lease.suspend("route")).toBe(true);
         expect(lease.isLive()).toBe(false);
@@ -1183,10 +1184,11 @@ describe("CallService", () => {
   );
 
   it.effect(
-    "revoking a rotated DPoP session tears down calls opened on an earlier sessionId for the same key without affecting other keys",
+    "scopes session revocation to the affected sessionId without killing independent same-key calls, while device-wide revocation terminates all sessions",
     () =>
       Effect.gen(function* () {
         const sessionChanges = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
+        const session3Id = AuthSessionId.make("session-3");
         const otherSessionId = AuthSessionId.make("session-other-device");
         yield* Effect.gen(function* () {
           yield* seedHubs;
@@ -1205,6 +1207,12 @@ describe("CallService", () => {
             method: "dpop-access-token",
             scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
           };
+          const dpop3Media: CallService.VoiceCallActorSession = {
+            sessionId: session3Id,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          };
           const otherDevice: CallService.VoiceCallActorSession = {
             sessionId: otherSessionId,
             subject: "cloud-connect",
@@ -1213,28 +1221,56 @@ describe("CallService", () => {
             proofKeyThumbprint: "thumb-other-device",
           };
 
-          const opened1 = yield* calls.open(dpop1, { deviceId: "dev-1", roster: [REF_A] });
-          const lease1 = yield* calls.redeemGrant(dpop2Media, {
-            grantToken: opened1.grantToken,
-            callId: opened1.callId,
-            epoch: opened1.epoch,
-            deviceId: "dev-1",
+          // Call A stays on SESSION_1; Call B is opened on SESSION_1 then redeemed on rotated SESSION_2.
+          const openedA = yield* calls.open(dpop1, { deviceId: "dev-a", roster: [REF_A] });
+          const leaseA = yield* calls.redeemGrant(dpop1, {
+            grantToken: openedA.grantToken,
+            callId: openedA.callId,
+            epoch: openedA.epoch,
+            deviceId: "dev-a",
           });
+          const openedB = yield* calls.open(dpop1, { deviceId: "dev-b", roster: [REF_A] });
+          const leaseB = yield* calls.redeemGrant(dpop2Media, {
+            grantToken: openedB.grantToken,
+            callId: openedB.callId,
+            epoch: openedB.epoch,
+            deviceId: "dev-b",
+          });
+          expect(leaseB.sessionId).toBe(SESSION_2);
+
           const openedOther = yield* calls.open(otherDevice, {
-            deviceId: "dev-2",
+            deviceId: "dev-other",
             roster: [REF_B],
           });
           const leaseOther = yield* calls.redeemGrant(otherDevice, {
             grantToken: openedOther.grantToken,
             callId: openedOther.callId,
             epoch: openedOther.epoch,
-            deviceId: "dev-2",
+            deviceId: "dev-other",
           });
 
-          // Removing rotated SESSION_2 revokes the call opened on SESSION_1 (same DPoP key).
+          // Closing/revoking expired SESSION_1 revokes ONLY Call A; Call B (running on fresh SESSION_2) survives.
+          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: SESSION_1 });
+          expect(yield* Deferred.await(leaseA.revocation)).toBe("access_revoked");
+          expect(leaseA.isLive()).toBe(false);
+          expect(leaseB.isLive()).toBe(true);
+          expect(yield* calls.revokeSession(SESSION_1, "access_revoked")).toBe(0);
+          expect(leaseB.isLive()).toBe(true);
+
+          // Suspending Call B and resuming on rotated SESSION_3 re-pins it to SESSION_3 so SESSION_2 removal won't kill it.
+          expect(yield* leaseB.suspend("route")).toBe(true);
+          yield* leaseB.resume(dpop3Media);
+          expect(leaseB.isLive()).toBe(true);
+
           yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: SESSION_2 });
-          expect(yield* Deferred.await(lease1.revocation)).toBe("access_revoked");
-          expect(lease1.isLive()).toBe(false);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          expect(leaseB.isLive()).toBe(true);
+
+          // Device-wide revocation (revokeByProofKey emits clientRemoved for every affected sessionId, including SESSION_3) terminates Call B.
+          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: session3Id });
+          expect(yield* Deferred.await(leaseB.revocation)).toBe("access_revoked");
+          expect(leaseB.isLive()).toBe(false);
 
           // Unrelated DPoP device remains unaffected.
           expect(leaseOther.isLive()).toBe(true);
@@ -1246,6 +1282,7 @@ describe("CallService", () => {
               proofKeysBySession: new Map([
                 [SESSION_1, "thumb-1"],
                 [SESSION_2, "thumb-1"],
+                [session3Id, "thumb-1"],
                 [otherSessionId, "thumb-other-device"],
               ]),
             }),

@@ -1034,18 +1034,11 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   const clearForSession = Effect.fnUntraced(function* (
     sessionId: AuthSessionId,
     reason: ProjectHubVoiceProposalClearReason,
-    proofKeyThumbprint?: string,
   ) {
     yield* gateMutex.withPermits(1)(
       Effect.gen(function* () {
-        const matchProofKey = hasProofKeyThumbprint(proofKeyThumbprint);
         for (const record of Array.from(proposalsById.values())) {
-          if (
-            record.sessionId !== sessionId &&
-            !(matchProofKey && record.proofKeyThumbprint === proofKeyThumbprint)
-          ) {
-            continue;
-          }
+          if (record.sessionId !== sessionId) continue;
           yield* clearRecordLocked(record, reason);
         }
       }),
@@ -1084,15 +1077,10 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
 
   // Automatically invalidate pending proposals when a session is revoked.
   if (Option.isSome(sessionStoreOpt)) {
-    const sessionStore = sessionStoreOpt.value;
-    yield* sessionStore.streamChanges.pipe(
+    yield* sessionStoreOpt.value.streamChanges.pipe(
       Stream.runForEach((change) =>
         change.type === "clientRemoved"
-          ? lookupProofKeyThumbprint(sessionStore, change.sessionId).pipe(
-              Effect.flatMap((proofKeyThumbprint) =>
-                clearForSession(change.sessionId, "revoked", proofKeyThumbprint),
-              ),
-            )
+          ? clearForSession(change.sessionId, "revoked")
           : Effect.void,
       ),
       Effect.ignore,

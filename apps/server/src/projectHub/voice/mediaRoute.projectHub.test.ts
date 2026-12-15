@@ -2368,4 +2368,134 @@ describe("mediaRoute", () => {
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "revokes only the invalidated media socket call without terminating an independent call on another same-key DPoP session",
+    () =>
+      Effect.gen(function* () {
+        const sessionAId = AuthSessionId.make("sess-dpop-a");
+        const sessionBId = AuthSessionId.make("sess-dpop-b");
+        const sessionA: CallService.VoiceCallActorSession = {
+          sessionId: sessionAId,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          proofKeyThumbprint: "shared-jkt-1",
+        };
+        const sessionBMedia: CallService.VoiceCallActorSession = {
+          sessionId: sessionBId,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+        };
+
+        const sessionStoreLayer = Layer.mock(SessionStore.SessionStore)({
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          streamChanges: Stream.empty,
+          proofKeyThumbprintOf: (sessionId) =>
+            Effect.succeed(
+              sessionId === sessionAId || sessionId === sessionBId
+                ? Option.some("shared-jkt-1")
+                : Option.none(),
+            ),
+        });
+
+        const engine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine();
+        const envLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(ENV_ID),
+          registerProjectHubVoice: Effect.void,
+        });
+        const fullLayer = Layer.unwrap(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const dir = yield* fs.makeTempDirectoryScoped();
+            return CallService.layer.pipe(
+              Layer.provideMerge(
+                ProjectHubConfigService.layer.pipe(
+                  Layer.provideMerge(ProjectHubDb.layerMemory(dir)),
+                ),
+              ),
+              Layer.provideMerge(Layer.succeed(VoiceSessionEngine.VoiceSessionEngine, engine)),
+              Layer.provideMerge(envLayer),
+              Layer.provideMerge(sessionStoreLayer),
+              Layer.provide(NodeCrypto.layer),
+            );
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          // Call 1 opens and redeems on session A; Call 2 opens on session A and redeems on rotated session B.
+          const openedA = yield* calls.open(sessionA, { deviceId: "dev-a", roster: [REF_A] });
+          const openedB = yield* calls.open(sessionA, { deviceId: "dev-b", roster: [REF_A] });
+
+          const invalidatedA = yield* Deferred.make<void>();
+          const invalidatedB = yield* Deferred.make<void>();
+          const memA = yield* makeMemorySocket();
+          const memB = yield* makeMemorySocket();
+
+          const fiberA = yield* runVoiceMediaSocket(memA.socket, sessionA, calls, engine, {
+            sessionInvalidated: Deferred.await(invalidatedA),
+          }).pipe(Effect.scoped, Effect.forkChild);
+          const fiberB = yield* runVoiceMediaSocket(memB.socket, sessionBMedia, calls, engine, {
+            sessionInvalidated: Deferred.await(invalidatedB),
+          }).pipe(Effect.scoped, Effect.forkChild);
+
+          yield* memA.sendText({
+            kind: "auth",
+            grantToken: openedA.grantToken,
+            callId: openedA.callId,
+            epoch: openedA.epoch,
+            deviceId: "dev-a",
+            seq: 1,
+          });
+          expect((yield* memA.nextControl()).kind).toBe("ready");
+
+          yield* memB.sendText({
+            kind: "auth",
+            grantToken: openedB.grantToken,
+            callId: openedB.callId,
+            epoch: openedB.epoch,
+            deviceId: "dev-b",
+            seq: 1,
+          });
+          expect((yield* memB.nextControl()).kind).toBe("ready");
+          expect((yield* calls.getStats).activeCalls).toBe(2);
+
+          // Invalidating media socket A tears down ONLY Call 1; Call 2 on same-key session B remains live.
+          yield* Deferred.succeed(invalidatedA, undefined);
+          expect(yield* memA.nextControl()).toMatchObject({
+            kind: "error",
+            code: "access_revoked",
+          });
+          yield* Fiber.await(fiberA);
+          expect((yield* calls.getStats).activeCalls).toBe(1);
+
+          yield* memB.sendText({
+            kind: "heartbeat",
+            callId: openedB.callId,
+            epoch: openedB.epoch,
+            seq: 2,
+          });
+          expect((yield* memB.nextControl()).kind).toBe("heartbeat.ack");
+
+          // Device-wide revocation wakes session B's awaitInvalidation and terminates Call 2 immediately.
+          yield* Deferred.succeed(invalidatedB, undefined);
+          expect(yield* memB.nextControl()).toMatchObject({
+            kind: "error",
+            code: "access_revoked",
+          });
+          yield* Fiber.await(fiberB);
+          expect((yield* calls.getStats).activeCalls).toBe(0);
+        }).pipe(Effect.scoped, Effect.provide(fullLayer.pipe(Layer.provide(NodeServices.layer))));
+      }),
+  );
 });

@@ -166,7 +166,6 @@ export class ProjectHubVoiceCallService extends Context.Service<
     readonly revokeSession: (
       sessionId: AuthSessionId,
       reason?: VoiceCallRevocationReason,
-      proofKeyThumbprint?: string,
     ) => Effect.Effect<number>;
     readonly getStats: Effect.Effect<VoiceCallRegistryStats>;
   }
@@ -541,21 +540,12 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
 
   const revokeSession: ProjectHubVoiceCallService["Service"]["revokeSession"] = Effect.fn(
     "ProjectHubVoiceCallService.revokeSession",
-  )(function* (sessionId, reason = "access_revoked", proofKeyThumbprint) {
-    const effectiveProofKeyThumbprint = ScopedActionGate.hasProofKeyThumbprint(proofKeyThumbprint)
-      ? proofKeyThumbprint
-      : Option.isSome(sessionStoreOpt)
-        ? yield* ScopedActionGate.lookupProofKeyThumbprint(sessionStoreOpt.value, sessionId)
-        : undefined;
+  )(function* (sessionId, reason = "access_revoked") {
     return yield* mutex.withPermits(1)(
       Effect.gen(function* () {
-        const matchProofKey = ScopedActionGate.hasProofKeyThumbprint(effectiveProofKeyThumbprint);
         let count = 0;
         for (const [callId, record] of Array.from(calls.entries())) {
-          if (
-            record.sessionId === sessionId ||
-            (matchProofKey && record.proofKeyThumbprint === effectiveProofKeyThumbprint)
-          ) {
+          if (record.sessionId === sessionId) {
             if (yield* revokeCallLocked(callId, reason)) {
               count += 1;
             }
@@ -888,7 +878,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           kind: "live",
           callId: claimed.callId,
           epoch: claimed.epoch,
-          sessionId: claimed.sessionId,
+          sessionId: resolvedSession.sessionId,
           subject: claimed.subject,
           proofKeyThumbprint: claimed.proofKeyThumbprint,
           deviceId: claimed.deviceId,
@@ -897,7 +887,10 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           missedHeartbeats: 0,
           revocation,
         });
-        return claimed;
+        return {
+          ...claimed,
+          sessionId: resolvedSession.sessionId,
+        };
       }),
     );
 
@@ -1060,7 +1053,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
               kind: "live",
               callId: latest.callId,
               epoch: latest.epoch,
-              sessionId: latest.sessionId,
+              sessionId: resolvedResume.sessionId,
               subject: latest.subject,
               proofKeyThumbprint: latest.proofKeyThumbprint,
               deviceId: latest.deviceId,
