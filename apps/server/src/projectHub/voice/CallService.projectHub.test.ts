@@ -375,7 +375,10 @@ describe("CallService", () => {
         readonly session: CallService.VoiceCallActorSession;
         readonly deviceId: string;
       }> = [
-        { session: { ...VALID_SESSION, sessionId: SESSION_2 }, deviceId: "dev-1" },
+        {
+          session: { ...VALID_SESSION, sessionId: SESSION_2, proofKeyThumbprint: "thumb-2" },
+          deviceId: "dev-1",
+        },
         { session: { ...VALID_SESSION, proofKeyThumbprint: "thumb-other" }, deviceId: "dev-1" },
         { session: VALID_SESSION, deviceId: "dev-other" },
       ];
@@ -422,7 +425,7 @@ describe("CallService", () => {
         // Another session cannot hijack the call.
         const hijack = yield* calls
           .open(
-            { ...VALID_SESSION, sessionId: SESSION_2 },
+            { ...VALID_SESSION, sessionId: SESSION_2, proofKeyThumbprint: "thumb-2" },
             { callId: opened1.callId, deviceId: "dev-2", roster: [REF_A] },
           )
           .pipe(Effect.result);
@@ -995,6 +998,256 @@ describe("CallService", () => {
                   });
                 },
               },
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "allows DPoP grant redemption and resume across rotated sessionIds for the same proofKeyThumbprint and subject",
+    () =>
+      Effect.gen(function* () {
+        yield* seedHubs;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+
+        const session1: CallService.VoiceCallActorSession = {
+          sessionId: SESSION_1,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          proofKeyThumbprint: "thumb-rotated",
+        };
+        const rotatedMediaSession2: CallService.VoiceCallActorSession = {
+          sessionId: SESSION_2,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+        };
+        const session3Id = AuthSessionId.make("session-3");
+        const rotatedMediaSession3: CallService.VoiceCallActorSession = {
+          sessionId: session3Id,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+        };
+
+        const opened = yield* calls.open(session1, { deviceId: "dev-1", roster: [REF_A] });
+        const lease = yield* calls.redeemGrant(rotatedMediaSession2, {
+          grantToken: opened.grantToken,
+          callId: opened.callId,
+          epoch: opened.epoch,
+          deviceId: "dev-1",
+        });
+        expect(lease.isLive()).toBe(true);
+
+        expect(yield* lease.suspend("route")).toBe(true);
+        expect(lease.isLive()).toBe(false);
+
+        yield* lease.resume(rotatedMediaSession3);
+        expect(lease.isLive()).toBe(true);
+        yield* lease.end();
+      }).pipe(
+        Effect.provide(
+          makeHarness({
+            proofKeysBySession: new Map([
+              [SESSION_1, "thumb-rotated"],
+              [SESSION_2, "thumb-rotated"],
+              [AuthSessionId.make("session-3"), "thumb-rotated"],
+            ]),
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "rejects rotated sessionId when proofKeyThumbprint, subject, deviceId, or non-DPoP sessionId mismatches",
+    () =>
+      Effect.gen(function* () {
+        yield* seedHubs;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+        const sessionOtherKey = AuthSessionId.make("session-other-key");
+        const sessionNoKey = AuthSessionId.make("session-no-key");
+
+        const dpopSession1: CallService.VoiceCallActorSession = {
+          sessionId: SESSION_1,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          proofKeyThumbprint: "thumb-1",
+        };
+        const dpopMismatchCases: ReadonlyArray<{
+          readonly session: CallService.VoiceCallActorSession;
+          readonly deviceId: string;
+        }> = [
+          // Different DPoP key resolved from SessionStore
+          {
+            session: {
+              sessionId: sessionOtherKey,
+              subject: "cloud-connect",
+              method: "dpop-access-token",
+              scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            },
+            deviceId: "dev-1",
+          },
+          // Same DPoP key, different subject
+          {
+            session: {
+              sessionId: SESSION_2,
+              subject: "different-subject",
+              method: "dpop-access-token",
+              scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            },
+            deviceId: "dev-1",
+          },
+          // Same DPoP key and subject, different deviceId
+          {
+            session: {
+              sessionId: SESSION_2,
+              subject: "cloud-connect",
+              method: "dpop-access-token",
+              scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            },
+            deviceId: "dev-other",
+          },
+          // SessionStore confirms no proof key for incoming session (fail closed)
+          {
+            session: {
+              sessionId: sessionNoKey,
+              subject: "cloud-connect",
+              method: "browser-session-cookie",
+              scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            },
+            deviceId: "dev-1",
+          },
+        ];
+
+        for (const testCase of dpopMismatchCases) {
+          const opened = yield* calls.open(dpopSession1, { deviceId: "dev-1", roster: [REF_A] });
+          const res = yield* calls
+            .redeemGrant(testCase.session, {
+              grantToken: opened.grantToken,
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: testCase.deviceId,
+            })
+            .pipe(Effect.result);
+          expect(res._tag).toBe("Failure");
+          if (res._tag === "Failure") {
+            expect(res.failure.code).toBe("unauthorized");
+          }
+        }
+
+        // Non-DPoP cookie session must still require exact sessionId match.
+        const cookieSession1: CallService.VoiceCallActorSession = {
+          sessionId: sessionNoKey,
+          subject: "browser",
+          method: "browser-session-cookie",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+        };
+        const cookieSession2: CallService.VoiceCallActorSession = {
+          sessionId: AuthSessionId.make("session-cookie-2"),
+          subject: "browser",
+          method: "browser-session-cookie",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+        };
+        const openedCookie = yield* calls.open(cookieSession1, {
+          deviceId: "dev-1",
+          roster: [REF_A],
+        });
+        const cookieMismatch = yield* calls
+          .redeemGrant(cookieSession2, {
+            grantToken: openedCookie.grantToken,
+            callId: openedCookie.callId,
+            epoch: openedCookie.epoch,
+            deviceId: "dev-1",
+          })
+          .pipe(Effect.result);
+        expect(cookieMismatch._tag).toBe("Failure");
+        if (cookieMismatch._tag === "Failure") {
+          expect(cookieMismatch.failure.code).toBe("unauthorized");
+        }
+      }).pipe(
+        Effect.provide(
+          makeHarness({
+            proofKeysBySession: new Map<AuthSessionId, string | undefined>([
+              [SESSION_1, "thumb-1"],
+              [SESSION_2, "thumb-1"],
+              [AuthSessionId.make("session-other-key"), "thumb-2"],
+              [AuthSessionId.make("session-no-key"), undefined],
+              [AuthSessionId.make("session-cookie-2"), undefined],
+            ]),
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "revoking a rotated DPoP session tears down calls opened on an earlier sessionId for the same key without affecting other keys",
+    () =>
+      Effect.gen(function* () {
+        const sessionChanges = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
+        const otherSessionId = AuthSessionId.make("session-other-device");
+        yield* Effect.gen(function* () {
+          yield* seedHubs;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          const dpop1: CallService.VoiceCallActorSession = {
+            sessionId: SESSION_1,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            proofKeyThumbprint: "thumb-1",
+          };
+          const dpop2Media: CallService.VoiceCallActorSession = {
+            sessionId: SESSION_2,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          };
+          const otherDevice: CallService.VoiceCallActorSession = {
+            sessionId: otherSessionId,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            proofKeyThumbprint: "thumb-other-device",
+          };
+
+          const opened1 = yield* calls.open(dpop1, { deviceId: "dev-1", roster: [REF_A] });
+          const lease1 = yield* calls.redeemGrant(dpop2Media, {
+            grantToken: opened1.grantToken,
+            callId: opened1.callId,
+            epoch: opened1.epoch,
+            deviceId: "dev-1",
+          });
+          const openedOther = yield* calls.open(otherDevice, {
+            deviceId: "dev-2",
+            roster: [REF_B],
+          });
+          const leaseOther = yield* calls.redeemGrant(otherDevice, {
+            grantToken: openedOther.grantToken,
+            callId: openedOther.callId,
+            epoch: openedOther.epoch,
+            deviceId: "dev-2",
+          });
+
+          // Removing rotated SESSION_2 revokes the call opened on SESSION_1 (same DPoP key).
+          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: SESSION_2 });
+          expect(yield* Deferred.await(lease1.revocation)).toBe("access_revoked");
+          expect(lease1.isLive()).toBe(false);
+
+          // Unrelated DPoP device remains unaffected.
+          expect(leaseOther.isLive()).toBe(true);
+          yield* leaseOther.end();
+        }).pipe(
+          Effect.provide(
+            makeHarness({
+              sessionChanges,
+              proofKeysBySession: new Map([
+                [SESSION_1, "thumb-1"],
+                [SESSION_2, "thumb-1"],
+                [otherSessionId, "thumb-other-device"],
+              ]),
             }),
           ),
         );

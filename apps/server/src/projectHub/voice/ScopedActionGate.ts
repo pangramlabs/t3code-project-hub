@@ -218,10 +218,34 @@ export class ScopedActionGate extends Context.Service<
   }
 >()("t3/projectHub/voice/ScopedActionGate") {}
 
-interface ProposalSessionBinding {
+export interface VoiceSessionBinding {
   readonly sessionId: AuthSessionId;
   readonly subject: string;
   readonly proofKeyThumbprint: string | undefined;
+}
+
+export interface ResolvedVoiceSessionBinding extends VoiceSessionBinding {
+  readonly proofKeyVerified: boolean;
+}
+
+export function hasProofKeyThumbprint(thumbprint: string | undefined): thumbprint is string {
+  return thumbprint !== undefined && thumbprint.length > 0;
+}
+
+export function lookupProofKeyThumbprint(
+  sessionStore: SessionStore.SessionStore["Service"],
+  sessionId: AuthSessionId,
+): Effect.Effect<string | undefined> {
+  if (typeof sessionStore.proofKeyThumbprintOf !== "function") {
+    return Effect.undefined;
+  }
+  return Effect.suspend(() => sessionStore.proofKeyThumbprintOf(sessionId)).pipe(
+    Effect.map(Option.getOrUndefined),
+    Effect.catchCause(() => Effect.undefined),
+  );
+}
+
+interface ProposalSessionBinding extends VoiceSessionBinding {
   readonly deviceId: string;
 }
 
@@ -437,24 +461,23 @@ function summarizeAction(action: ProjectHubVoiceConfirmAction, override?: string
   return `${collapsed.slice(0, PROJECT_HUB_VOICE_MAX_PROPOSAL_SUMMARY_CHARS - 1).trimEnd()}…`;
 }
 
-function sessionMatchesBinding(
-  resolved: {
-    readonly sessionId: AuthSessionId;
-    readonly subject: string;
-    readonly proofKeyThumbprint: string | undefined;
-    readonly proofKeyVerified: boolean;
-  },
-  binding: ProposalSessionBinding,
+export function sessionMatchesBinding(
+  resolved: ResolvedVoiceSessionBinding,
+  binding: VoiceSessionBinding,
 ): boolean {
-  if (resolved.sessionId !== binding.sessionId) return false;
   if (resolved.subject !== binding.subject) return false;
-  if (binding.proofKeyThumbprint === undefined) {
-    return resolved.proofKeyThumbprint === undefined;
+  if (!hasProofKeyThumbprint(binding.proofKeyThumbprint)) {
+    return (
+      !hasProofKeyThumbprint(resolved.proofKeyThumbprint) &&
+      resolved.sessionId === binding.sessionId
+    );
   }
-  if (resolved.proofKeyThumbprint !== undefined) {
+  if (hasProofKeyThumbprint(resolved.proofKeyThumbprint)) {
     return resolved.proofKeyThumbprint === binding.proofKeyThumbprint;
   }
-  return !resolved.proofKeyVerified;
+  // Media WS tickets intentionally omit jkt; fail closed when SessionStore verified no jkt exists,
+  // and only allow unverified fallback on the exact same sessionId when SessionStore is absent.
+  return !resolved.proofKeyVerified && resolved.sessionId === binding.sessionId;
 }
 
 interface SpokenMessageBuffer {
@@ -781,8 +804,10 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   const cancelExpiryFiber = (fiber: Fiber.Fiber<void, never> | null) =>
     fiber === null ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.forkIn(scope), Effect.asVoid);
 
-  const resolveSessionBinding = Effect.fnUntraced(function* (session: VoiceCallActorSession) {
-    if (session.proofKeyThumbprint !== undefined) {
+  const resolveSessionBinding = Effect.fnUntraced(function* (
+    session: VoiceCallActorSession,
+  ): Effect.fn.Return<ResolvedVoiceSessionBinding> {
+    if (hasProofKeyThumbprint(session.proofKeyThumbprint)) {
       return {
         sessionId: session.sessionId,
         subject: session.subject,
@@ -1009,11 +1034,18 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   const clearForSession = Effect.fnUntraced(function* (
     sessionId: AuthSessionId,
     reason: ProjectHubVoiceProposalClearReason,
+    proofKeyThumbprint?: string,
   ) {
     yield* gateMutex.withPermits(1)(
       Effect.gen(function* () {
+        const matchProofKey = hasProofKeyThumbprint(proofKeyThumbprint);
         for (const record of Array.from(proposalsById.values())) {
-          if (record.sessionId !== sessionId) continue;
+          if (
+            record.sessionId !== sessionId &&
+            !(matchProofKey && record.proofKeyThumbprint === proofKeyThumbprint)
+          ) {
+            continue;
+          }
           yield* clearRecordLocked(record, reason);
         }
       }),
@@ -1052,10 +1084,15 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
 
   // Automatically invalidate pending proposals when a session is revoked.
   if (Option.isSome(sessionStoreOpt)) {
-    yield* sessionStoreOpt.value.streamChanges.pipe(
+    const sessionStore = sessionStoreOpt.value;
+    yield* sessionStore.streamChanges.pipe(
       Stream.runForEach((change) =>
         change.type === "clientRemoved"
-          ? clearForSession(change.sessionId, "revoked")
+          ? lookupProofKeyThumbprint(sessionStore, change.sessionId).pipe(
+              Effect.flatMap((proofKeyThumbprint) =>
+                clearForSession(change.sessionId, "revoked", proofKeyThumbprint),
+              ),
+            )
           : Effect.void,
       ),
       Effect.ignore,

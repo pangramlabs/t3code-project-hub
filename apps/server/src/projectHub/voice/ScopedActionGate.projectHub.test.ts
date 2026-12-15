@@ -94,6 +94,7 @@ function makeHarness(options?: {
   readonly waitForThread?: ThreadManagementService.ThreadManagementService["Service"]["waitForThread"];
   readonly getThreadProjection?: ThreadManagementService.ThreadManagementService["Service"]["getThreadProjection"];
   readonly sessionChanges?: Queue.Queue<SessionStore.SessionCredentialChange>;
+  readonly proofKeysBySession?: ReadonlyMap<AuthSessionId, string | undefined>;
   readonly runFollower?: ScopedActionGate.VoiceConfirmedRunFollower;
 }) {
   const sendCalls: Array<SendCallRecord> = [];
@@ -133,7 +134,13 @@ function makeHarness(options?: {
             ? Stream.fromQueue(options.sessionChanges)
             : Stream.empty,
         proofKeyThumbprintOf: (sessionId: AuthSessionId) =>
-          Effect.succeed(sessionId === SESSION_1 ? Option.some("thumb-1") : Option.none()),
+          Effect.succeed(
+            options?.proofKeysBySession !== undefined
+              ? Option.fromUndefinedOr(options.proofKeysBySession.get(sessionId))
+              : sessionId === SESSION_1
+                ? Option.some("thumb-1")
+                : Option.none(),
+          ),
       } as unknown as SessionStore.SessionStore["Service"]);
 
       const receiptStatus = options?.receiptStatus ?? "none";
@@ -2659,6 +2666,319 @@ describe("ScopedActionGate", () => {
             action: { kind: "send", text: "Fresh follow-up action" },
           });
           expect(nextProposal.proposalId).not.toBe(proposal.proposalId);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "allows confirming a proposal staged on rotated media sessionId-2 via RPC sessionId-1 with matching DPoP proofKeyThumbprint and deviceId",
+    () =>
+      Effect.gen(function* () {
+        const session2 = AuthSessionId.make("session-2");
+        const harness = makeHarness({
+          proofKeysBySession: new Map([
+            [SESSION_1, "thumb-1"],
+            [session2, "thumb-1"],
+          ]),
+        });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+
+          const rpcSession1: CallService.VoiceCallActorSession = {
+            sessionId: SESSION_1,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            proofKeyThumbprint: "thumb-1",
+          };
+          const mediaSession2: CallService.VoiceCallActorSession = {
+            sessionId: session2,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          };
+
+          const opened = yield* calls.open(rpcSession1, {
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+          });
+          yield* calls.redeemGrant(mediaSession2, {
+            grantToken: opened.grantToken,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+          });
+          yield* gate.setVisibility({
+            callId: opened.callId,
+            epoch: opened.epoch,
+            state: "foreground",
+          });
+
+          const proposal = yield* gate.stageProposal({
+            session: mediaSession2,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-dpop-rotated",
+            target: REF_A,
+            action: { kind: "send", text: "Deploy rotated DPoP build" },
+          });
+
+          const receipt = yield* calls.confirm(rpcSession1, {
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            proposalId: proposal.proposalId,
+            utteranceId: proposal.utteranceId,
+            target: REF_A,
+            action: proposal.action,
+          });
+          expect(receipt.status).toBe("started");
+          expect(harness.sendCalls).toHaveLength(1);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "rejects confirming a rotated proposal when proofKeyThumbprint, subject, deviceId, or non-DPoP sessionId mismatches",
+    () =>
+      Effect.gen(function* () {
+        const session2 = AuthSessionId.make("session-2");
+        const sessionOtherKey = AuthSessionId.make("session-other-key");
+        const cookieSession1 = AuthSessionId.make("session-cookie-1");
+        const cookieSession2 = AuthSessionId.make("session-cookie-2");
+        const harness = makeHarness({
+          proofKeysBySession: new Map<AuthSessionId, string | undefined>([
+            [SESSION_1, "thumb-1"],
+            [session2, "thumb-1"],
+            [sessionOtherKey, "thumb-2"],
+            [cookieSession1, undefined],
+            [cookieSession2, undefined],
+          ]),
+        });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+
+          const mediaSession2: CallService.VoiceCallActorSession = {
+            sessionId: session2,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          };
+
+          yield* gate.setVisibility({
+            callId: "call-dpop-neg",
+            epoch: 1,
+            state: "foreground",
+          });
+          const proposal = yield* gate.stageProposal({
+            session: mediaSession2,
+            callId: "call-dpop-neg",
+            epoch: 1,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-dpop-neg",
+            target: REF_A,
+            action: { kind: "send", text: "Sensitive directive" },
+          });
+
+          const baseReq = {
+            callId: "call-dpop-neg",
+            epoch: 1,
+            deviceId: "web-dev-1",
+            proposalId: proposal.proposalId,
+            utteranceId: proposal.utteranceId,
+            target: REF_A,
+            action: proposal.action,
+          };
+
+          // Different DPoP key
+          const wrongKey = yield* gate
+            .confirm({
+              session: {
+                sessionId: sessionOtherKey,
+                subject: "cloud-connect",
+                method: "dpop-access-token",
+                scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+                proofKeyThumbprint: "thumb-2",
+              },
+              callId: "call-dpop-neg",
+              epoch: 1,
+              deviceId: "web-dev-1",
+              roster: [REF_A],
+              request: baseReq,
+            })
+            .pipe(Effect.result);
+          expect(wrongKey._tag).toBe("Failure");
+          if (wrongKey._tag === "Failure") {
+            expect(wrongKey.failure._tag).toBe("EnvironmentAuthorizationError");
+          }
+
+          // Same DPoP key, different subject
+          const wrongSubject = yield* gate
+            .confirm({
+              session: {
+                sessionId: SESSION_1,
+                subject: "different-subject",
+                method: "dpop-access-token",
+                scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+                proofKeyThumbprint: "thumb-1",
+              },
+              callId: "call-dpop-neg",
+              epoch: 1,
+              deviceId: "web-dev-1",
+              roster: [REF_A],
+              request: baseReq,
+            })
+            .pipe(Effect.result);
+          expect(wrongSubject._tag).toBe("Failure");
+          if (wrongSubject._tag === "Failure") {
+            expect(wrongSubject.failure._tag).toBe("EnvironmentAuthorizationError");
+          }
+
+          // Same DPoP key and subject, different deviceId
+          const wrongDevice = yield* gate
+            .confirm({
+              session: {
+                sessionId: SESSION_1,
+                subject: "cloud-connect",
+                method: "dpop-access-token",
+                scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+                proofKeyThumbprint: "thumb-1",
+              },
+              callId: "call-dpop-neg",
+              epoch: 1,
+              deviceId: "web-dev-other",
+              roster: [REF_A],
+              request: { ...baseReq, deviceId: "web-dev-other" },
+            })
+            .pipe(Effect.result);
+          expect(wrongDevice._tag).toBe("Failure");
+          if (wrongDevice._tag === "Failure") {
+            expect(wrongDevice.failure._tag).toBe("EnvironmentAuthorizationError");
+          }
+
+          // Non-DPoP cookie session must still require exact sessionId match.
+          yield* gate.setVisibility({
+            callId: "call-cookie-neg",
+            epoch: 1,
+            state: "foreground",
+          });
+          const cookieProposal = yield* gate.stageProposal({
+            session: {
+              sessionId: cookieSession1,
+              subject: "browser",
+              method: "browser-session-cookie",
+              scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            },
+            callId: "call-cookie-neg",
+            epoch: 1,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-cookie-neg",
+            target: REF_A,
+            action: { kind: "send", text: "Cookie directive" },
+          });
+          const cookieMismatch = yield* gate
+            .confirm({
+              session: {
+                sessionId: cookieSession2,
+                subject: "browser",
+                method: "browser-session-cookie",
+                scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+              },
+              callId: "call-cookie-neg",
+              epoch: 1,
+              deviceId: "web-dev-1",
+              roster: [REF_A],
+              request: {
+                callId: "call-cookie-neg",
+                epoch: 1,
+                deviceId: "web-dev-1",
+                proposalId: cookieProposal.proposalId,
+                utteranceId: cookieProposal.utteranceId,
+                target: REF_A,
+                action: cookieProposal.action,
+              },
+            })
+            .pipe(Effect.result);
+          expect(cookieMismatch._tag).toBe("Failure");
+          if (cookieMismatch._tag === "Failure") {
+            expect(cookieMismatch.failure._tag).toBe("EnvironmentAuthorizationError");
+          }
+          expect(harness.sendCalls).toHaveLength(0);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "clears proposals staged under rotated sessions when the DPoP device is revoked without clearing other devices",
+    () =>
+      Effect.gen(function* () {
+        const sessionChanges = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
+        const session2 = AuthSessionId.make("session-2");
+        const otherSession = AuthSessionId.make("session-other");
+        const harness = makeHarness({
+          sessionChanges,
+          proofKeysBySession: new Map([
+            [SESSION_1, "thumb-1"],
+            [session2, "thumb-1"],
+            [otherSession, "thumb-other"],
+          ]),
+        });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+
+          const rotatedMediaSession2: CallService.VoiceCallActorSession = {
+            sessionId: session2,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          };
+          const otherDeviceSession: CallService.VoiceCallActorSession = {
+            sessionId: otherSession,
+            subject: "cloud-connect",
+            method: "dpop-access-token",
+            scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+            proofKeyThumbprint: "thumb-other",
+          };
+
+          yield* gate.stageProposal({
+            session: rotatedMediaSession2,
+            callId: "call-dpop-1",
+            epoch: 1,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-rev-1",
+            target: REF_A,
+            action: { kind: "send", text: "Rotated session proposal" },
+          });
+          yield* gate.stageProposal({
+            session: otherDeviceSession,
+            callId: "call-dpop-other",
+            epoch: 1,
+            deviceId: "web-dev-2",
+            roster: [REF_A],
+            utteranceId: "u-rev-2",
+            target: REF_A,
+            action: { kind: "send", text: "Unrelated device proposal" },
+          });
+
+          expect(yield* gate.getPendingProposal("call-dpop-1", 1)).not.toBeNull();
+          expect(yield* gate.getPendingProposal("call-dpop-other", 1)).not.toBeNull();
+
+          // Revoking SESSION_1 clears the proposal staged on rotated SESSION_2 (same DPoP key).
+          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: SESSION_1 });
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          expect(yield* gate.getPendingProposal("call-dpop-1", 1)).toBeNull();
+          expect(yield* gate.getPendingProposal("call-dpop-other", 1)).not.toBeNull();
         }).pipe(Effect.provide(harness.layer));
       }),
   );

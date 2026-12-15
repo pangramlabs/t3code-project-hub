@@ -166,22 +166,13 @@ export class ProjectHubVoiceCallService extends Context.Service<
     readonly revokeSession: (
       sessionId: AuthSessionId,
       reason?: VoiceCallRevocationReason,
+      proofKeyThumbprint?: string,
     ) => Effect.Effect<number>;
     readonly getStats: Effect.Effect<VoiceCallRegistryStats>;
   }
 >()("t3/projectHub/voice/CallService/ProjectHubVoiceCallService") {}
 
-interface VoiceCallSessionBinding {
-  readonly sessionId: AuthSessionId;
-  readonly subject: string;
-  readonly proofKeyThumbprint: string | undefined;
-}
-
-interface ResolvedSessionBinding extends VoiceCallSessionBinding {
-  readonly proofKeyVerified: boolean;
-}
-
-interface PendingVoiceGrant extends VoiceCallSessionBinding {
+interface PendingVoiceGrant extends ScopedActionGate.VoiceSessionBinding {
   readonly grantTokenHash: string;
   readonly callId: string;
   readonly epoch: number;
@@ -201,7 +192,7 @@ type VoiceCallRecord =
       readonly grantTokenHash: string;
       readonly grantExpiresAtMs: number;
       readonly expiryFiber: Fiber.Fiber<void, never>;
-    } & VoiceCallSessionBinding)
+    } & ScopedActionGate.VoiceSessionBinding)
   | ({
       readonly kind: "live";
       readonly callId: string;
@@ -211,7 +202,7 @@ type VoiceCallRecord =
       readonly lastHeartbeatAtMs: number;
       readonly missedHeartbeats: number;
       readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
-    } & VoiceCallSessionBinding)
+    } & ScopedActionGate.VoiceSessionBinding)
   | ({
       readonly kind: "suspended";
       readonly callId: string;
@@ -223,7 +214,7 @@ type VoiceCallRecord =
       readonly expiresAtMs: number;
       readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
       readonly expiryFiber: Fiber.Fiber<void, never>;
-    } & VoiceCallSessionBinding);
+    } & ScopedActionGate.VoiceSessionBinding);
 
 function isForbiddenVoiceSubject(subject: string): boolean {
   const normalized = subject.trim().toLowerCase();
@@ -257,22 +248,6 @@ function assertAuthorizedVoiceSession(
     }
   }
   return Effect.void;
-}
-
-function sessionMatchesBinding(
-  resolved: ResolvedSessionBinding,
-  binding: VoiceCallSessionBinding,
-): boolean {
-  if (resolved.sessionId !== binding.sessionId) return false;
-  if (resolved.subject !== binding.subject) return false;
-  if (binding.proofKeyThumbprint === undefined) {
-    return resolved.proofKeyThumbprint === undefined;
-  }
-  if (resolved.proofKeyThumbprint !== undefined) {
-    return resolved.proofKeyThumbprint === binding.proofKeyThumbprint;
-  }
-  // Media WS tickets intentionally omit jkt; fail closed when SessionStore verified no jkt exists.
-  return !resolved.proofKeyVerified;
 }
 
 function hubRefEquals(a: ProjectHubVoiceHubRef, b: ProjectHubVoiceHubRef): boolean {
@@ -319,8 +294,8 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
 
   const resolveSessionBinding = Effect.fnUntraced(function* (
     session: VoiceCallActorSession,
-  ): Effect.fn.Return<ResolvedSessionBinding> {
-    if (session.proofKeyThumbprint !== undefined) {
+  ): Effect.fn.Return<ScopedActionGate.ResolvedVoiceSessionBinding> {
+    if (ScopedActionGate.hasProofKeyThumbprint(session.proofKeyThumbprint)) {
       return {
         sessionId: session.sessionId,
         subject: session.subject,
@@ -566,12 +541,21 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
 
   const revokeSession: ProjectHubVoiceCallService["Service"]["revokeSession"] = Effect.fn(
     "ProjectHubVoiceCallService.revokeSession",
-  )(function* (sessionId, reason = "access_revoked") {
+  )(function* (sessionId, reason = "access_revoked", proofKeyThumbprint) {
+    const effectiveProofKeyThumbprint = ScopedActionGate.hasProofKeyThumbprint(proofKeyThumbprint)
+      ? proofKeyThumbprint
+      : Option.isSome(sessionStoreOpt)
+        ? yield* ScopedActionGate.lookupProofKeyThumbprint(sessionStoreOpt.value, sessionId)
+        : undefined;
     return yield* mutex.withPermits(1)(
       Effect.gen(function* () {
+        const matchProofKey = ScopedActionGate.hasProofKeyThumbprint(effectiveProofKeyThumbprint);
         let count = 0;
         for (const [callId, record] of Array.from(calls.entries())) {
-          if (record.sessionId === sessionId) {
+          if (
+            record.sessionId === sessionId ||
+            (matchProofKey && record.proofKeyThumbprint === effectiveProofKeyThumbprint)
+          ) {
             if (yield* revokeCallLocked(callId, reason)) {
               count += 1;
             }
@@ -718,7 +702,10 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           epoch = 1;
         } else {
           const existing = calls.get(input.callId);
-          if (existing === undefined || !sessionMatchesBinding(resolvedSession, existing)) {
+          if (
+            existing === undefined ||
+            !ScopedActionGate.sessionMatchesBinding(resolvedSession, existing)
+          ) {
             return yield* new ProjectHubNotFoundError({
               entity: "VoiceCall",
               id: input.callId,
@@ -844,7 +831,10 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           });
         }
 
-        if (!sessionMatchesBinding(resolvedSession, grant) || grant.deviceId !== input.deviceId) {
+        if (
+          !ScopedActionGate.sessionMatchesBinding(resolvedSession, grant) ||
+          grant.deviceId !== input.deviceId
+        ) {
           yield* revokeCallLocked(grant.callId, "revoked", grant.epoch);
           return yield* new ProjectHubVoiceGrantError({
             code: "unauthorized",
@@ -1035,7 +1025,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             reason: "Voice call is not in a resumable suspended state.",
           });
         }
-        if (!sessionMatchesBinding(resolvedResume, current)) {
+        if (!ScopedActionGate.sessionMatchesBinding(resolvedResume, current)) {
           return yield* new ProjectHubVoiceGrantError({
             code: "unauthorized",
             reason: "Session mismatch on voice call resume.",
@@ -1102,14 +1092,14 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
   });
 
   const assertLiveCallForConfirmLocked = Effect.fnUntraced(function* (
-    resolvedSession: ResolvedSessionBinding,
+    resolvedSession: ScopedActionGate.ResolvedVoiceSessionBinding,
     input: ProjectHubVoiceConfirmInput,
   ) {
     const record = calls.get(input.callId);
     if (record === undefined) {
       return yield* new ProjectHubNotFoundError({ entity: "VoiceCall", id: input.callId });
     }
-    if (!sessionMatchesBinding(resolvedSession, record)) {
+    if (!ScopedActionGate.sessionMatchesBinding(resolvedSession, record)) {
       return yield* new EnvironmentAuthorizationError({
         message: "Voice call belongs to a different authenticated session.",
         ...authScopeRequiredResponse(AuthOrchestrationOperateScope),
@@ -1203,7 +1193,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             current?.kind === "live" &&
             current.epoch === verifiedLive.epoch &&
             current.deviceId === verifiedLive.deviceId &&
-            sessionMatchesBinding(resolvedSession, current)
+            ScopedActionGate.sessionMatchesBinding(resolvedSession, current)
           );
         },
       });

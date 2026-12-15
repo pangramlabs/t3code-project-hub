@@ -24,6 +24,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as NetAddress from "effect/net/NetAddress";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -2221,5 +2222,150 @@ describe("mediaRoute", () => {
         });
         expect(resolvedFreeform?.answerLabel).toBe("deploy after QA");
       }).pipe(Effect.provide(makeCallDeps())),
+  );
+
+  it.live(
+    "resolves proofKeyThumbprint via SessionStore for media WS tickets, passes it to awaitInvalidation, and revokes calls across rotated DPoP sessionIds",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const envId = ENV_ID;
+        const rotatedRpcSessionId = AuthSessionId.make("sess-dpop-rpc-1");
+        const rotatedMediaSessionId = AuthSessionId.make("sess-dpop-media-2");
+        let triggerInvalidated = () => {};
+        const invalidatedPromise = new Promise<void>((resolve) => {
+          triggerInvalidated = resolve;
+        });
+        const awaitInvalidationCalls: Array<{
+          readonly sessionId: AuthSessionId;
+          readonly proofKeyThumbprint: string | undefined;
+        }> = [];
+
+        const rpcSession1: EnvironmentAuth.AuthenticatedSession = {
+          sessionId: rotatedRpcSessionId,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+          proofKeyThumbprint: "rotated-jkt-1",
+        };
+        // Media WS tickets intentionally omit proofKeyThumbprint.
+        const mediaSession2: EnvironmentAuth.AuthenticatedSession = {
+          sessionId: rotatedMediaSessionId,
+          subject: "cloud-connect",
+          method: "dpop-access-token",
+          scopes: [AuthOrchestrationOperateScope, AuthOrchestrationReadScope],
+        };
+
+        const sessionStoreLayer = Layer.mock(SessionStore.SessionStore)({
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          streamChanges: Stream.empty,
+          proofKeyThumbprintOf: (sessionId) =>
+            Effect.succeed(
+              sessionId === rotatedRpcSessionId || sessionId === rotatedMediaSessionId
+                ? Option.some("rotated-jkt-1")
+                : Option.none(),
+            ),
+          awaitInvalidation: (sessionId, proofKeyThumbprint) => {
+            awaitInvalidationCalls.push({ sessionId, proofKeyThumbprint });
+            return Effect.promise(() => invalidatedPromise);
+          },
+        });
+        const authLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateWebSocketUpgrade: () => Effect.succeed(mediaSession2),
+        });
+        const envLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(envId),
+          registerProjectHubVoice: Effect.void,
+        });
+        const depsLayer = CallService.layer.pipe(
+          Layer.provideMerge(
+            ProjectHubConfigService.layer.pipe(Layer.provideMerge(ProjectHubDb.layerMemory(dir))),
+          ),
+          Layer.provideMerge(VoiceSessionEngine.layerLoopback()),
+          Layer.provideMerge(envLayer),
+          Layer.provideMerge(sessionStoreLayer),
+          Layer.provideMerge(authLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          yield* configs.upsert({
+            projectId: PROJ_A,
+            enabled: true,
+            coordinatorThreadId: THREAD_A,
+          });
+
+          const opened = yield* calls.open(rpcSession1, {
+            deviceId: "dev-dpop-rotated",
+            roster: [REF_A],
+          });
+
+          yield* Layer.build(
+            HttpRouter.serve(projectHubVoiceMediaRouteLayer, {
+              disableLogger: true,
+              disableListenLog: true,
+            }),
+          );
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address as NetAddress.InetAddress;
+          const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+          const wsUrl = `ws://${host}:${address.port}${PROJECT_HUB_VOICE_MEDIA_PATH}?wsTicket=rotated`;
+
+          const received: Array<ProjectHubVoiceServerControlFrame> = [];
+          const closeCode = yield* Effect.promise(
+            () =>
+              new Promise<number>((resolve, reject) => {
+                const ws = new WebSocket(wsUrl);
+                ws.addEventListener("open", () => {
+                  ws.send(
+                    JSON.stringify({
+                      kind: "auth",
+                      grantToken: opened.grantToken,
+                      callId: opened.callId,
+                      epoch: opened.epoch,
+                      deviceId: "dev-dpop-rotated",
+                      seq: 1,
+                    }),
+                  );
+                });
+                ws.addEventListener("message", ({ data }) => {
+                  try {
+                    if (typeof data !== "string") return;
+                    const frame = decodeServerFrame(data);
+                    received.push(frame);
+                    if (frame.kind === "ready") {
+                      // Trigger invalidation on rotated media sessionId-2; must revoke call opened on sessionId-1.
+                      triggerInvalidated();
+                    }
+                  } catch (err) {
+                    reject(err);
+                  }
+                });
+                ws.addEventListener("close", (event) => resolve(event.code));
+                ws.addEventListener("error", () => reject(new Error("WebSocket error")));
+              }),
+          );
+
+          expect(awaitInvalidationCalls).toEqual([
+            { sessionId: rotatedMediaSessionId, proofKeyThumbprint: "rotated-jkt-1" },
+          ]);
+          expect(received.some((frame) => frame.kind === "ready")).toBe(true);
+          expect(
+            received.some((frame) => frame.kind === "error" && frame.code === "access_revoked"),
+          ).toBe(true);
+          expect(closeCode).toBe(1008);
+          expect((yield* calls.getStats).activeCalls).toBe(0);
+        }).pipe(
+          Effect.provide(
+            depsLayer.pipe(
+              Layer.provideMerge(Layer.mergeAll(NodeHttpServer.layerTest, FetchHttpClient.layer)),
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

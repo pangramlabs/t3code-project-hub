@@ -63,6 +63,7 @@ export interface VoiceMediaSocketOptions {
   readonly maxUnsentInputBytes?: number;
   readonly maxUnsentInputFrames?: number;
   readonly sessionInvalidated?: Effect.Effect<void>;
+  readonly resolvedProofKeyThumbprint?: string | undefined;
   readonly readHubStatus?: VoiceHubStatusReader | undefined;
   readonly actionGate?: ScopedActionGate.ScopedActionGate["Service"] | undefined;
   readonly outbox?: ProjectOutboxService.ProjectOutboxService["Service"] | undefined;
@@ -1127,7 +1128,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     options.sessionInvalidated === undefined
       ? Effect.never
       : options.sessionInvalidated.pipe(
-          Effect.andThen(callService.revokeSession(session.sessionId, "access_revoked")),
+          Effect.andThen(
+            callService.revokeSession(
+              session.sessionId,
+              "access_revoked",
+              options.resolvedProofKeyThumbprint ?? session.proofKeyThumbprint,
+            ),
+          ),
+          Effect.andThen(callService.revoke(lease.callId, "access_revoked", lease.epoch)),
           Effect.andThen(failAndClose("access_revoked", "Voice call terminated (access_revoked).")),
         );
 
@@ -1190,11 +1198,17 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
           return HttpServerResponse.empty({ status: 503 });
         }
         const socket = yield* request.upgrade;
+        const resolvedProofKeyThumbprint = ScopedActionGate.hasProofKeyThumbprint(
+          session.proofKeyThumbprint,
+        )
+          ? session.proofKeyThumbprint
+          : yield* ScopedActionGate.lookupProofKeyThumbprint(sessions, session.sessionId);
         const sessionInvalidated = sessions
-          .awaitInvalidation(session.sessionId, session.proofKeyThumbprint)
+          .awaitInvalidation(session.sessionId, resolvedProofKeyThumbprint)
           .pipe(Effect.ignore);
         yield* runVoiceMediaSocket(socket, session, callServiceOpt.value, voiceEngineOpt.value, {
           sessionInvalidated,
+          resolvedProofKeyThumbprint,
           readHubStatus,
           actionGate: Option.getOrUndefined(actionGateOpt),
           outbox: Option.getOrUndefined(outboxOpt),
