@@ -217,6 +217,8 @@ interface PlayoutClauseEntry {
   audioEnded: boolean;
   startedAtMs?: number | undefined;
   enqueuedAny: boolean;
+  nativeDrainedWhileStreaming: boolean;
+  lastNativePlayedMs?: number | undefined;
 }
 
 interface GenerationPlayoutState {
@@ -225,6 +227,7 @@ interface GenerationPlayoutState {
   readonly queuedClauses: Array<PlayoutClauseEntry>;
   receivingClause: PlayoutClauseEntry | null;
   readonly knownTextClauseSeqs: Array<number>;
+  priorClausesPlayedMs: number;
 }
 
 interface ActiveMobileCallSession {
@@ -250,6 +253,7 @@ interface ActiveMobileCallSession {
   awaitingHeartbeatAck: boolean;
   missedHeartbeats: number;
   playoutEnqueueChain: Promise<void>;
+  speakerRestartChain: Promise<void>;
   captureArmed: boolean;
   nativeStartSeq: number;
   pendingResumeToken: symbol | null;
@@ -454,6 +458,49 @@ function clearPendingSetupCleanup() {
   }
 }
 
+interface TeardownForegroundGuard {
+  readonly isInterrupted: () => boolean;
+  readonly waitForAbort: () => Promise<void>;
+  readonly dispose: () => void;
+}
+
+function createTeardownForegroundGuard(
+  attemptId: number,
+  deps: HubCallRuntimeDeps,
+): TeardownForegroundGuard {
+  const subscribeAppState = resolveAppStateSubscriber(deps);
+  let interrupted = false;
+  let disposed = false;
+  let abortPromise: Promise<void> | null = null;
+  let sub: { remove(): void } = { remove: () => {} };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    sub.remove();
+    if (cleanupPendingSetup === dispose) {
+      cleanupPendingSetup = null;
+    }
+  };
+
+  sub = subscribeAppState((nextAppState) => {
+    if (currentAttemptId !== attemptId) {
+      dispose();
+      return;
+    }
+    if (nextAppState === "active") return;
+    interrupted = true;
+    dispose();
+    abortPromise = endHubCall("protocol_error", { code: "background_start_forbidden" });
+  });
+
+  return {
+    isInterrupted: () => interrupted,
+    waitForAbort: () => abortPromise ?? Promise.resolve(),
+    dispose,
+  };
+}
+
 function detachActiveSessionSync(sendEnd: boolean): ActiveMobileCallSession | null {
   clearPendingSetupCleanup();
   const session = activeSession;
@@ -589,6 +636,7 @@ function getOrCreateGenerationPlayout(
     queuedClauses: [],
     receivingClause: null,
     knownTextClauseSeqs: [],
+    priorClausesPlayedMs: 0,
   };
   session.generationMeta.set(generation, created);
   return created;
@@ -642,6 +690,7 @@ async function cancelPlaybackGeneration(
   const activeClauseSeq = activeClause?.clauseSeq;
   const startedAtMs = activeClause?.startedAtMs;
   const hadEnqueuedAudio = activeClause?.enqueuedAny === true;
+  const priorClausesPlayedMs = genState?.priorClausesPlayedMs ?? 0;
 
   // Immediately clear active & queued unheard clauses for this generation before awaiting native cancel.
   clearGenerationPlayoutUpTo(session, generation);
@@ -652,7 +701,7 @@ async function cancelPlaybackGeneration(
   } else {
     const nativePlayedMs = await session.controller.cancelPlayout(generation).catch(() => 0);
     if (options.isDecodeFailure) {
-      playedMs = hadEnqueuedAudio ? nativePlayedMs : 0;
+      playedMs = hadEnqueuedAudio ? Math.max(0, nativePlayedMs - priorClausesPlayedMs) : 0;
     } else {
       playedMs =
         nativePlayedMs > 0
@@ -744,6 +793,53 @@ function pumpActiveClauseChunks(
   const toPump = clause.chunks.splice(0);
   for (const chunk of toPump) {
     enqueueChunkToNative(session, generation, clause, chunk);
+  }
+}
+
+function finalizeDrainedClause(
+  session: ActiveMobileCallSession,
+  generation: number,
+  genState: GenerationPlayoutState | undefined,
+  drainedClause: PlayoutClauseEntry | null,
+  playedMs: number,
+): void {
+  if (
+    activeSession?.sessionToken !== session.sessionToken ||
+    snapshot.call.lifecycle.kind !== "live" ||
+    generation <= snapshot.call.cancelledGeneration
+  ) {
+    return;
+  }
+  const drainedClauseSeq = drainedClause?.clauseSeq;
+  const turnId =
+    genState?.turnId ??
+    (snapshot.call.playback.kind === "playing" && snapshot.call.playback.generation === generation
+      ? snapshot.call.playback.turnId
+      : `turn-${generation}`);
+  if (genState !== undefined) {
+    genState.priorClausesPlayedMs = Math.max(genState.priorClausesPlayedMs, playedMs);
+  }
+  if (playedMs > 0 && !snapshot.hasRepeatableClause) {
+    updateSnapshot({ hasRepeatableClause: true });
+  }
+  sendControlFrame(session, {
+    kind: "playout.drained",
+    callId: snapshot.call.lifecycle.callId,
+    epoch: snapshot.call.lifecycle.epoch,
+    turnId,
+    generation,
+    ...(drainedClauseSeq === undefined ? {} : { clauseSeq: drainedClauseSeq }),
+  } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+
+  if (genState !== undefined) {
+    if (genState.receivingClause === drainedClause && drainedClause?.audioEnded) {
+      genState.receivingClause = null;
+    }
+    const nextClause = genState.queuedClauses.shift() ?? null;
+    genState.activeClause = nextClause;
+    if (nextClause !== null) {
+      pumpActiveClauseChunks(session, generation, nextClause);
+    }
   }
 }
 
@@ -1054,6 +1150,7 @@ async function openVoiceMediaSession(input: {
     awaitingHeartbeatAck: false,
     missedHeartbeats: 0,
     playoutEnqueueChain: Promise.resolve(),
+    speakerRestartChain: Promise.resolve(),
     captureArmed: false,
     nativeStartSeq: 0,
     pendingResumeToken: null,
@@ -1179,35 +1276,15 @@ async function openVoiceMediaSession(input: {
       if (event.generation <= snapshot.call.cancelledGeneration) return;
       const genState = session.generationMeta.get(event.generation);
       const drainedClause = genState?.activeClause ?? null;
-      const drainedClauseSeq = drainedClause?.clauseSeq;
-      const turnId =
-        genState?.turnId ??
-        (snapshot.call.playback.kind === "playing" &&
-        snapshot.call.playback.generation === event.generation
-          ? snapshot.call.playback.turnId
-          : `turn-${event.generation}`);
-      if (event.playedMs > 0 && !snapshot.hasRepeatableClause) {
-        updateSnapshot({ hasRepeatableClause: true });
+      if (
+        drainedClause !== null &&
+        (!drainedClause.audioEnded || drainedClause.chunks.length > 0)
+      ) {
+        drainedClause.nativeDrainedWhileStreaming = true;
+        drainedClause.lastNativePlayedMs = event.playedMs;
+        return;
       }
-      sendControlFrame(session, {
-        kind: "playout.drained",
-        callId: snapshot.call.lifecycle.callId,
-        epoch: snapshot.call.lifecycle.epoch,
-        turnId,
-        generation: event.generation,
-        ...(drainedClauseSeq === undefined ? {} : { clauseSeq: drainedClauseSeq }),
-      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
-
-      if (genState !== undefined) {
-        if (genState.receivingClause === drainedClause && drainedClause?.audioEnded) {
-          genState.receivingClause = null;
-        }
-        const nextClause = genState.queuedClauses.shift() ?? null;
-        genState.activeClause = nextClause;
-        if (nextClause !== null) {
-          pumpActiveClauseChunks(session, event.generation, nextClause);
-        }
-      }
+      finalizeDrainedClause(session, event.generation, genState, drainedClause, event.playedMs);
     }),
 
     controller.addListener("routeChange", (route) => {
@@ -1253,23 +1330,11 @@ async function openVoiceMediaSession(input: {
         void endHubCall("protocol_error", { code: event.code, message: event.message });
         return;
       }
-      if (
-        snapshot.call.lifecycle.kind === "live" &&
-        snapshot.call.playback.kind === "playing" &&
-        event.code.startsWith("PLAYOUT_")
-      ) {
-        const activeGen = snapshot.call.playback.generation;
-        const genState = session.generationMeta.get(activeGen);
-        const activeClauseSeq = genState?.activeClause?.clauseSeq;
-        sendControlFrame(session, {
-          kind: "playout.drained",
-          callId: snapshot.call.lifecycle.callId,
-          epoch: snapshot.call.lifecycle.epoch,
-          turnId: snapshot.call.playback.turnId,
-          generation: activeGen,
-          ...(activeClauseSeq === undefined ? {} : { clauseSeq: activeClauseSeq }),
-          decodeFailed: true,
-        } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+      if (snapshot.call.lifecycle.kind === "live" && event.code.startsWith("PLAYOUT_")) {
+        const activeGen = findActivePlayoutGeneration(session);
+        if (activeGen !== null) {
+          void cancelPlaybackGeneration(session, activeGen, { isDecodeFailure: true });
+        }
       }
       updateSnapshot({ error: { code: event.code, message: event.message } });
     }),
@@ -1379,24 +1444,28 @@ async function openVoiceMediaSession(input: {
           void controller
             .start({ preferSpeaker: snapshot.preferSpeaker })
             .then(async (route) => {
-              if (
-                !isCurrentSession() ||
-                session.nativeStartSeq !== startSeq ||
-                snapshot.call.lifecycle.kind !== "live" ||
-                getAppState() !== "active"
-              ) {
+              const stillLiveInForeground =
+                isCurrentSession() &&
+                snapshot.call.lifecycle.kind === "live" &&
+                getAppState() === "active";
+              if (!stillLiveInForeground) {
                 await controller.stop().catch(() => {});
+                return;
+              }
+              if (session.nativeStartSeq !== startSeq) {
                 return;
               }
               if (snapshot.call.localMuted) {
                 await controller.setMuted(true).catch(() => {});
-                if (
-                  !isCurrentSession() ||
-                  session.nativeStartSeq !== startSeq ||
-                  snapshot.call.lifecycle.kind !== "live" ||
-                  getAppState() !== "active"
-                ) {
+                const stillLiveAfterMute =
+                  isCurrentSession() &&
+                  snapshot.call.lifecycle.kind === "live" &&
+                  getAppState() === "active";
+                if (!stillLiveAfterMute) {
                   await controller.stop().catch(() => {});
+                  return;
+                }
+                if (session.nativeStartSeq !== startSeq) {
                   return;
                 }
               }
@@ -1404,8 +1473,15 @@ async function openVoiceMediaSession(input: {
               updateSnapshot({ routeInfo: route });
             })
             .catch((err: unknown) => {
-              if (!isCurrentSession() || session.nativeStartSeq !== startSeq) {
+              const stillLiveInForeground =
+                isCurrentSession() &&
+                snapshot.call.lifecycle.kind === "live" &&
+                getAppState() === "active";
+              if (!stillLiveInForeground) {
                 void controller.stop().catch(() => {});
+                return;
+              }
+              if (session.nativeStartSeq !== startSeq) {
                 return;
               }
               void endHubCall("protocol_error", {
@@ -1528,6 +1604,44 @@ async function openVoiceMediaSession(input: {
                     await session.controller.stop().catch(() => {});
                     return;
                   }
+                  if (!snapshot.call.localMuted) {
+                    await session.controller.setMuted(false).catch(() => {});
+                    if (
+                      !isCurrentSession() ||
+                      session.pendingResumeToken !== resumeToken ||
+                      session.nativeStartSeq !== startSeq ||
+                      snapshot.call.lifecycle.kind !== "suspended" ||
+                      getAppState() !== "active" ||
+                      session.socket.readyState !== WS_OPEN
+                    ) {
+                      await session.controller.stop().catch(() => {});
+                      return;
+                    }
+                  }
+                }
+                const next = transitionProjectHubCallState(snapshot.call, {
+                  type: "server_event",
+                  event: resumedEvent,
+                });
+                if (next.state.lifecycle.kind !== "live") {
+                  session.pendingResumeToken = null;
+                  session.awaitingResumedStart = false;
+                  session.captureArmed = false;
+                  session.nativeStartSeq += 1;
+                  await session.controller.stop().catch(() => {});
+                  if (
+                    isCurrentSession() &&
+                    snapshot.call.lifecycle.kind === "suspended" &&
+                    session.socket.readyState === WS_OPEN
+                  ) {
+                    sendControlFrame(session, {
+                      kind: "suspend",
+                      callId: snapshot.call.lifecycle.callId,
+                      epoch: snapshot.call.lifecycle.epoch,
+                      reason: snapshot.call.lifecycle.reason,
+                    } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+                  }
+                  return;
                 }
                 session.pendingResumeToken = null;
                 session.awaitingResumedStart = false;
@@ -1535,10 +1649,6 @@ async function openVoiceMediaSession(input: {
                 if (resumedEvent.actionsSupported !== undefined) {
                   session.actionsSupported = resumedEvent.actionsSupported === true;
                 }
-                const next = transitionProjectHubCallState(snapshot.call, {
-                  type: "server_event",
-                  event: resumedEvent,
-                });
                 const nextAction = transitionProjectHubCallActionState(snapshot.action, {
                   type: "scope_sync",
                   lifecycle: next.state.lifecycle,
@@ -1549,24 +1659,20 @@ async function openVoiceMediaSession(input: {
                   routeInfo: route,
                   error: null,
                 });
-                if (next.state.lifecycle.kind === "live") {
-                  if (session.actionsSupported) {
-                    sendControlFrame(session, {
-                      kind: "visibility",
-                      callId: next.state.lifecycle.callId,
-                      epoch: next.state.lifecycle.epoch,
-                      state: getVisibilityForAppState(getAppState()),
-                    } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
-                  }
-                  if (next.state.localMuted) {
-                    sendControlFrame(session, {
-                      kind: "mute",
-                      callId: next.state.lifecycle.callId,
-                      epoch: next.state.lifecycle.epoch,
-                      muted: true,
-                    } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
-                  }
+                if (session.actionsSupported) {
+                  sendControlFrame(session, {
+                    kind: "visibility",
+                    callId: next.state.lifecycle.callId,
+                    epoch: next.state.lifecycle.epoch,
+                    state: getVisibilityForAppState(getAppState()),
+                  } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
                 }
+                sendControlFrame(session, {
+                  kind: "mute",
+                  callId: next.state.lifecycle.callId,
+                  epoch: next.state.lifecycle.epoch,
+                  muted: next.state.localMuted,
+                } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
               })
               .catch((err: unknown) => {
                 void session.controller.stop().catch(() => {});
@@ -1602,12 +1708,18 @@ async function openVoiceMediaSession(input: {
           }
 
           if (frame.event.type === "suspended") {
-            session.pendingResumeToken = null;
-            session.awaitingResumedStart = false;
-            session.captureArmed = false;
-            session.nativeStartSeq += 1;
-            session.generationMeta.clear();
-            void session.controller.stop().catch(() => {});
+            const isDelayedSuspendEcho =
+              snapshot.call.lifecycle.kind === "suspended" &&
+              session.pendingResumeToken !== null &&
+              !session.awaitingResumedStart;
+            if (!isDelayedSuspendEcho) {
+              session.pendingResumeToken = null;
+              session.awaitingResumedStart = false;
+              session.captureArmed = false;
+              session.nativeStartSeq += 1;
+              session.generationMeta.clear();
+              void session.controller.stop().catch(() => {});
+            }
           }
 
           const next = transitionProjectHubCallState(snapshot.call, {
@@ -1628,6 +1740,11 @@ async function openVoiceMediaSession(input: {
           }
 
           let nextCaptions = snapshot.captions;
+          let sealedActiveClauseToFinalize: {
+            readonly generation: number;
+            readonly genState: GenerationPlayoutState;
+            readonly clause: PlayoutClauseEntry;
+          } | null = null;
           if (frame.event.type === "heard") {
             nextCaptions = appendBoundedHubCallCaption(nextCaptions, {
               id: `${frame.event.epoch}:heard:${frame.event.utteranceId}`,
@@ -1643,6 +1760,7 @@ async function openVoiceMediaSession(input: {
               queuedClauses: [],
               receivingClause: null,
               knownTextClauseSeqs: [],
+              priorClausesPlayedMs: 0,
             });
           } else if (frame.event.type === "turn.text") {
             const genState = getOrCreateGenerationPlayout(
@@ -1674,9 +1792,21 @@ async function openVoiceMediaSession(input: {
               frame.event.turnId,
             );
             if (genState.receivingClause !== null) {
-              genState.receivingClause.clauseSeq = frame.event.clauseSeq;
-              genState.receivingClause.audioEnded = true;
+              const sealedClause = genState.receivingClause;
+              sealedClause.clauseSeq = frame.event.clauseSeq;
+              sealedClause.audioEnded = true;
               genState.receivingClause = null;
+              if (
+                genState.activeClause === sealedClause &&
+                sealedClause.nativeDrainedWhileStreaming &&
+                sealedClause.chunks.length === 0
+              ) {
+                sealedActiveClauseToFinalize = {
+                  generation: frame.event.generation,
+                  genState,
+                  clause: sealedClause,
+                };
+              }
             }
             const knownIdx = genState.knownTextClauseSeqs.indexOf(frame.event.clauseSeq);
             if (knownIdx >= 0) {
@@ -1698,6 +1828,21 @@ async function openVoiceMediaSession(input: {
             action: nextAction,
             captions: nextCaptions,
           });
+          if (
+            sealedActiveClauseToFinalize !== null &&
+            snapshot.call.lifecycle.kind === "live" &&
+            sealedActiveClauseToFinalize.generation > snapshot.call.cancelledGeneration &&
+            sealedActiveClauseToFinalize.genState.activeClause ===
+              sealedActiveClauseToFinalize.clause
+          ) {
+            finalizeDrainedClause(
+              session,
+              sealedActiveClauseToFinalize.generation,
+              sealedActiveClauseToFinalize.genState,
+              sealedActiveClauseToFinalize.clause,
+              sealedActiveClauseToFinalize.clause.lastNativePlayedMs ?? 0,
+            );
+          }
           return;
         }
       }
@@ -1730,6 +1875,7 @@ async function openVoiceMediaSession(input: {
           chunks: [],
           audioEnded: false,
           enqueuedAny: false,
+          nativeDrainedWhileStreaming: false,
         };
         genState.receivingClause = clause;
         if (genState.activeClause === null) {
@@ -1738,6 +1884,7 @@ async function openVoiceMediaSession(input: {
           genState.queuedClauses.push(clause);
         }
       }
+      clause.nativeDrainedWhileStreaming = false;
       clause.chunks.push({ seq: decoded.frame.seq, payload: decoded.frame.payload });
       if (genState.activeClause === clause) {
         pumpActiveClauseChunks(session, generation, clause);
@@ -1787,7 +1934,9 @@ export async function startConsentedHubCall(input: {
   const attemptId = nextAttemptId;
   currentAttemptId = attemptId;
 
+  const teardownGuard = createTeardownForegroundGuard(attemptId, mergedDeps);
   const priorSession = detachActiveSessionSync(true);
+  cleanupPendingSetup = teardownGuard.dispose;
   const pendingConnect = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
     type: "connect",
     callId: `pending-${attemptId}`,
@@ -1807,7 +1956,15 @@ export async function startConsentedHubCall(input: {
     socketDisconnected: false,
   });
 
-  await disposeDetachedSession(priorSession);
+  try {
+    await disposeDetachedSession(priorSession);
+  } finally {
+    teardownGuard.dispose();
+  }
+  if (teardownGuard.isInterrupted()) {
+    await teardownGuard.waitForAbort();
+    return;
+  }
   if (currentAttemptId !== attemptId) return;
 
   await openVoiceMediaSession({
@@ -1827,16 +1984,18 @@ export function toggleHubCallMute(): void {
     muted: nextMuted,
   });
   updateSnapshot({ call: next.state });
-  if (activeSession !== null) {
+  if (
+    activeSession !== null &&
+    next.state.lifecycle.kind === "live" &&
+    activeSession.pendingResumeToken === null
+  ) {
     void activeSession.controller.setMuted(nextMuted).catch(() => {});
-    if (next.state.lifecycle.kind === "live" || next.state.lifecycle.kind === "suspended") {
-      sendControlFrame(activeSession, {
-        kind: "mute",
-        callId: next.state.lifecycle.callId,
-        epoch: next.state.lifecycle.epoch,
-        muted: nextMuted,
-      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
-    }
+    sendControlFrame(activeSession, {
+      kind: "mute",
+      callId: next.state.lifecycle.callId,
+      epoch: next.state.lifecycle.epoch,
+      muted: nextMuted,
+    } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
   }
 }
 
@@ -1878,64 +2037,94 @@ export async function setHubCallPreferSpeaker(preferSpeaker: boolean): Promise<v
   const attempt = currentAttemptId;
   const getAppState = resolveAppStateGetter(session.deps);
 
-  // Cancel any active or queued playout before restarting native duplex audio so ServerSpeechEngine
-  // never stalls waiting for playout.drained on discarded audio buffers.
-  const activePlayoutGen = findActivePlayoutGeneration(session);
-  if (activePlayoutGen !== null) {
-    await cancelPlaybackGeneration(session, activePlayoutGen);
+  const runRestart = async () => {
     if (
       currentAttemptId !== attempt ||
       activeSession?.sessionToken !== token ||
-      snapshot.call.lifecycle.kind !== "live"
-    ) {
-      return;
-    }
-  }
-
-  const startSeq = ++session.nativeStartSeq;
-  session.captureArmed = false;
-  try {
-    const nextRoute = await session.controller.start({ preferSpeaker });
-    if (
-      currentAttemptId !== attempt ||
-      activeSession?.sessionToken !== token ||
-      session.nativeStartSeq !== startSeq ||
       snapshot.call.lifecycle.kind !== "live" ||
-      getAppState() !== "active"
+      getAppState() !== "active" ||
+      snapshot.preferSpeaker !== preferSpeaker
     ) {
-      await session.controller.stop().catch(() => {});
       return;
     }
-    if (snapshot.call.localMuted) {
-      await session.controller.setMuted(true).catch(() => {});
+    const currentRouteKind = snapshot.routeInfo?.kind;
+    if (
+      currentRouteKind === "bluetoothHfp" ||
+      currentRouteKind === "bluetoothBle" ||
+      currentRouteKind === "wiredHeadset"
+    ) {
+      return;
+    }
+
+    // Cancel any active or queued playout before restarting native duplex audio so ServerSpeechEngine
+    // never stalls waiting for playout.drained on discarded audio buffers.
+    const activePlayoutGen = findActivePlayoutGeneration(session);
+    if (activePlayoutGen !== null) {
+      await cancelPlaybackGeneration(session, activePlayoutGen);
       if (
         currentAttemptId !== attempt ||
         activeSession?.sessionToken !== token ||
-        session.nativeStartSeq !== startSeq ||
         snapshot.call.lifecycle.kind !== "live" ||
-        getAppState() !== "active"
+        getAppState() !== "active" ||
+        snapshot.preferSpeaker !== preferSpeaker
       ) {
-        await session.controller.stop().catch(() => {});
         return;
       }
     }
-    session.captureArmed = true;
-    updateSnapshot({ routeInfo: nextRoute });
-  } catch (err) {
-    if (
-      currentAttemptId !== attempt ||
-      activeSession?.sessionToken !== token ||
-      session.nativeStartSeq !== startSeq
-    ) {
-      return;
+
+    const startSeq = ++session.nativeStartSeq;
+    session.captureArmed = false;
+    try {
+      const nextRoute = await session.controller.start({ preferSpeaker });
+      const stillLiveInForeground =
+        currentAttemptId === attempt &&
+        activeSession?.sessionToken === token &&
+        snapshot.call.lifecycle.kind === "live" &&
+        getAppState() === "active";
+      if (!stillLiveInForeground) {
+        await session.controller.stop().catch(() => {});
+        return;
+      }
+      if (session.nativeStartSeq !== startSeq || snapshot.preferSpeaker !== preferSpeaker) {
+        return;
+      }
+      if (snapshot.call.localMuted) {
+        await session.controller.setMuted(true).catch(() => {});
+        const stillLiveAfterMute =
+          currentAttemptId === attempt &&
+          activeSession?.sessionToken === token &&
+          snapshot.call.lifecycle.kind === "live" &&
+          getAppState() === "active";
+        if (!stillLiveAfterMute) {
+          await session.controller.stop().catch(() => {});
+          return;
+        }
+        if (session.nativeStartSeq !== startSeq || snapshot.preferSpeaker !== preferSpeaker) {
+          return;
+        }
+      }
+      session.captureArmed = true;
+      updateSnapshot({ routeInfo: nextRoute });
+    } catch (err) {
+      if (
+        currentAttemptId !== attempt ||
+        activeSession?.sessionToken !== token ||
+        session.nativeStartSeq !== startSeq
+      ) {
+        return;
+      }
+      updateSnapshot({
+        error: {
+          code: classifyStartFailureCode(err),
+          ...(err instanceof Error && err.message ? { message: err.message } : {}),
+        },
+      });
     }
-    updateSnapshot({
-      error: {
-        code: classifyStartFailureCode(err),
-        ...(err instanceof Error && err.message ? { message: err.message } : {}),
-      },
-    });
-  }
+  };
+
+  const chained = session.speakerRestartChain.then(runRestart, runRestart);
+  session.speakerRestartChain = chained;
+  await chained;
 }
 
 export async function resumeHubCall(): Promise<void> {
@@ -1966,7 +2155,9 @@ export async function resumeHubCall(): Promise<void> {
     nextAttemptId += 1;
     const reconnectAttemptId = nextAttemptId;
     currentAttemptId = reconnectAttemptId;
+    const teardownGuard = createTeardownForegroundGuard(reconnectAttemptId, deps);
     const oldSession = detachActiveSessionSync(false);
+    cleanupPendingSetup = teardownGuard.dispose;
     // Transition immediately to connecting (single-flight) while carrying mute intent and clearing stale Repeat.
     const pendingReconnect = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
       type: "connect",
@@ -1983,7 +2174,15 @@ export async function resumeHubCall(): Promise<void> {
       socketDisconnected: false,
     });
 
-    await disposeDetachedSession(oldSession);
+    try {
+      await disposeDetachedSession(oldSession);
+    } finally {
+      teardownGuard.dispose();
+    }
+    if (teardownGuard.isInterrupted()) {
+      await teardownGuard.waitForAbort();
+      return;
+    }
     if (currentAttemptId !== reconnectAttemptId) return;
 
     await openVoiceMediaSession({
