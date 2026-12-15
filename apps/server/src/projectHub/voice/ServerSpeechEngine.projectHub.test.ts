@@ -1313,4 +1313,51 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
       expect(spoken).toContain(preserved);
     }
   });
+
+  // R4 P1-2 regression: URLs and paths containing internal apostrophes leak zero path/query bytes.
+  it("strips URLs and absolute paths containing internal apostrophes (single-chunk and split)", () => {
+    const single = ServerSpeechEngine.sanitizeSpokenText(
+      "Open https://example.com/O'Brien.pdf?sig=DEMO999 and /Users/O'Brien/report.pdf now.",
+    );
+    expect(single).toContain("Open");
+    expect(single).toContain("now.");
+    for (const forbidden of [
+      "example.com",
+      "O'Brien",
+      "'Brien.pdf",
+      "DEMO999",
+      "/Users/",
+      "report.pdf",
+    ]) {
+      expect(single).not.toContain(forbidden);
+    }
+
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of [
+      "Check ready. Link https://example.com/O'",
+      "Brien.pdf?sig=DEMO999 and /Users/O'",
+      "Brien/secret.pdf done.",
+    ]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    emitted.push(...ServerSpeechEngine.extractStableClauses(buffer, true).clauses);
+
+    const spoken = emitted.join(" ");
+    expect(spoken).toContain("Check ready.");
+    expect(spoken).toContain("done.");
+    for (const forbidden of [
+      "example.com",
+      "O'Brien",
+      "Brien.pdf",
+      "DEMO999",
+      "/Users/",
+      "secret.pdf",
+    ]) {
+      expect(spoken).not.toContain(forbidden);
+    }
+  });
 });
