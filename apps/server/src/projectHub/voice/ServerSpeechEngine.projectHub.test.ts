@@ -1651,4 +1651,77 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
     expect(flushed.remainder).toBe("");
     expect(emitted.join(" ")).toContain("Next step:");
   });
+
+  it("never leaks adjacent credentials across any two-chunk split after a closed Markdown link", () => {
+    const input = "[See](MEMORY.md)password=DEMO999 now.";
+    for (let split = 1; split < input.length; split += 1) {
+      const part1 = input.slice(0, split);
+      const part2 = input.slice(split);
+
+      const step1 = ServerSpeechEngine.extractStableClauses(part1, false);
+      const step2 = ServerSpeechEngine.extractStableClauses(`${step1.remainder}${part2}`, false);
+      const flushed = ServerSpeechEngine.extractStableClauses(step2.remainder, true);
+
+      const allClauses = [...step1.clauses, ...step2.clauses, ...flushed.clauses];
+      for (const clause of allClauses) {
+        expect(clause).not.toContain("DEMO999");
+        expect(clause).not.toContain("password");
+      }
+      expect(allClauses.join(" ")).toBe("See now.");
+    }
+  });
+
+  it("skips Markdown link rewriting inside sensitive spans while still stripping links before sensitive spans", () => {
+    for (const input of [
+      "See password=abc[DEMO999](MEMORY.md) now.",
+      "See https://example.com/a[0](1)?sig=DEMO999 now.",
+    ]) {
+      const single = ServerSpeechEngine.sanitizeSpokenText(input);
+      expect(single).toBe("See now.");
+      expect(single).not.toContain("DEMO999");
+      expect(single).not.toContain("0?sig=");
+
+      for (let split = 1; split < input.length; split += 1) {
+        const step1 = ServerSpeechEngine.extractStableClauses(input.slice(0, split), false);
+        const step2 = ServerSpeechEngine.extractStableClauses(
+          `${step1.remainder}${input.slice(split)}`,
+          false,
+        );
+        const flushed = ServerSpeechEngine.extractStableClauses(step2.remainder, true);
+        const spoken = [...step1.clauses, ...step2.clauses, ...flushed.clauses].join(" ");
+        expect(spoken).toBe("See now.");
+        expect(spoken).not.toContain("DEMO999");
+        expect(spoken).not.toContain("0?sig=");
+      }
+    }
+
+    expect(ServerSpeechEngine.sanitizeSpokenText("See [password=DEMO999](MEMORY.md) now.")).toBe(
+      "See now.",
+    );
+    expect(
+      ServerSpeechEngine.sanitizeSpokenText("See [file.ts](https://example.com/a(1)) now."),
+    ).toBe("See file.ts now.");
+    expect(ServerSpeechEngine.sanitizeSpokenText('password="abc"[See](MEMORY.md)')).toBe("See");
+  });
+
+  it("never bisects a closed Markdown link target containing a secret-like query parameter during streaming holdback", () => {
+    const step1 = ServerSpeechEngine.extractStableClauses(
+      "See [report](docs/report?token=DEMO999)",
+      false,
+    );
+    expect(step1.clauses).toEqual([]);
+    expect(step1.clauses.join(" ")).not.toContain("[report](docs/report?");
+    expect(step1.clauses.join(" ")).not.toContain("DEMO999");
+
+    const flushed = ServerSpeechEngine.extractStableClauses(step1.remainder, true);
+    expect(flushed).toEqual({ clauses: ["See report"], remainder: "" });
+
+    const withPeriod1 = ServerSpeechEngine.extractStableClauses(
+      "See [report](docs/report?token=DEMO999).",
+      false,
+    );
+    expect(withPeriod1.clauses).toEqual([]);
+    const withPeriodFlushed = ServerSpeechEngine.extractStableClauses(withPeriod1.remainder, true);
+    expect(withPeriodFlushed).toEqual({ clauses: ["See report."], remainder: "" });
+  });
 });

@@ -279,9 +279,21 @@ function stripMarkdownLinksAndImages(text: string): string {
   if (!text.includes("](")) {
     return text;
   }
+  const sensitiveSpans = findSensitiveSpans(text);
   let out = "";
   let i = 0;
+  let spanIdx = 0;
   while (i < text.length) {
+    while (spanIdx < sensitiveSpans.length && sensitiveSpans[spanIdx]!.end <= i) {
+      spanIdx += 1;
+    }
+    const activeSpan = sensitiveSpans[spanIdx];
+    if (activeSpan !== undefined && activeSpan.start <= i && i < activeSpan.end) {
+      out += text.slice(i, activeSpan.end);
+      i = activeSpan.end;
+      continue;
+    }
+
     const ch = text[i]!;
     const isImage = ch === "!" && text[i + 1] === "[" && !isEscapedAt(text, i);
     const isLink = ch === "[" && !isEscapedAt(text, i);
@@ -326,14 +338,23 @@ function stripMarkdownLinksAndImages(text: string): string {
   return out;
 }
 
-function findOpenMarkdownLinkHoldbackIndex(
+function scanStreamingMarkdownLinks(
   text: string,
   sensitiveSpans: ReadonlyArray<TextSpan>,
-): number {
-  const scanStart = Math.max(0, text.length - MAX_HELD_MARKDOWN_LINK_CHARS);
+  initialHoldIndex: number,
+): { readonly openHoldIndex: number; readonly closedLinkSpans: ReadonlyArray<TextSpan> } {
+  const scanStart = Math.max(0, initialHoldIndex - MAX_HELD_MARKDOWN_LINK_CHARS);
+  const closedLinkSpans: Array<TextSpan> = [];
+  let openHoldIndex = text.length;
+  const considerOpen = (index: number) => {
+    if (index >= 0 && index < openHoldIndex) {
+      openHoldIndex = index;
+    }
+  };
+
   let i = scanStart;
   let spanIdx = 0;
-  while (i < text.length) {
+  while (i < initialHoldIndex) {
     while (spanIdx < sensitiveSpans.length && sensitiveSpans[spanIdx]!.end <= i) {
       spanIdx += 1;
     }
@@ -347,14 +368,20 @@ function findOpenMarkdownLinkHoldbackIndex(
 
     if (ch === "]") {
       if (i + 1 >= text.length) {
-        return i;
+        considerOpen(i);
+        break;
       }
       if (text[i + 1] === "(") {
         const targetResult = scanMarkdownLinkTarget(text, i + 2);
         if (targetResult === "incomplete") {
-          return i;
+          considerOpen(i);
+          break;
         }
         if (typeof targetResult === "number") {
+          closedLinkSpans.push({ start: i, end: targetResult });
+          if (targetResult === text.length) {
+            considerOpen(i);
+          }
           i = targetResult;
           continue;
         }
@@ -371,18 +398,25 @@ function findOpenMarkdownLinkHoldbackIndex(
         continue;
       }
       if (labelResult.kind === "incomplete") {
-        return linkStart;
+        considerOpen(linkStart);
+        break;
       }
       const afterClose = labelResult.closeBracketIndex + 1;
       if (afterClose >= text.length) {
-        return linkStart;
+        considerOpen(linkStart);
+        break;
       }
       if (text[afterClose] === "(") {
         const targetResult = scanMarkdownLinkTarget(text, afterClose + 1);
         if (targetResult === "incomplete") {
-          return linkStart;
+          considerOpen(linkStart);
+          break;
         }
         if (typeof targetResult === "number") {
+          closedLinkSpans.push({ start: linkStart, end: targetResult });
+          if (targetResult === text.length) {
+            considerOpen(linkStart);
+          }
           i = targetResult;
           continue;
         }
@@ -393,7 +427,7 @@ function findOpenMarkdownLinkHoldbackIndex(
 
     i += 1;
   }
-  return text.length;
+  return { openHoldIndex, closedLinkSpans };
 }
 
 /** Converts 16 kHz mono Int16LE PCM bytes to Float32LE bytes for `SpeechService` / `CloudSpeech`. */
@@ -526,13 +560,40 @@ function findStreamingHoldbackIndex(text: string): number {
   }
 
   const sensitiveSpans = findSensitiveSpans(text);
-  consider(findOpenMarkdownLinkHoldbackIndex(text, sensitiveSpans));
-
   if (holdIndex < text.length) {
     for (const span of sensitiveSpans) {
       if (span.start < holdIndex && holdIndex < span.end) {
         holdIndex = span.start;
         break;
+      }
+    }
+  }
+
+  const { openHoldIndex, closedLinkSpans } = scanStreamingMarkdownLinks(
+    text,
+    sensitiveSpans,
+    holdIndex,
+  );
+  consider(openHoldIndex);
+
+  if (holdIndex < text.length) {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const span of sensitiveSpans) {
+        if (span.start < holdIndex && holdIndex < span.end) {
+          holdIndex = span.start;
+          changed = true;
+        }
+      }
+      for (const link of closedLinkSpans) {
+        if (
+          (link.start < holdIndex && holdIndex < link.end) ||
+          (holdIndex === link.end && isWordChar(text[holdIndex]))
+        ) {
+          holdIndex = link.start;
+          changed = true;
+        }
       }
     }
   }
