@@ -64,23 +64,32 @@ const OPEN_PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
 const CLOSE_PEM_KEY_RE = /-----END [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
 const TRAILING_PARTIAL_PEM_HEADER_RE = /-{3,}(?:B(?:E(?:G(?:I(?:N(?:\s+[A-Z0-9 ]*)?)?)?)?)?)?$/;
 const STRIP_INLINE_CODE_RE = /`([^`]{0,120})`/g;
-const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((?:https?|wss?|file|mailto):[^)]+\)/gi;
-const RAW_URL_RE = /\b(?:https?|wss?|file|ftp):\/\/[^\s<>()]+/gi;
-const TRAILING_PARTIAL_URL_RE = /\b(?:https?|wss?|file|ftp):(?:\/(?:\/[^\s<>()]*)?)?$/i;
+const MARKDOWN_LINK_RE =
+  /\[([^\]]+)\]\((?:https?|wss?|file|mailto):(?:\([^\s<>()]*\)|[^\s<>()"'])+\)/gi;
+const RAW_URL_RE = /\b(?:https?|wss?|file|ftp):\/\/(?:\([^\s<>()]*\)|[^\s<>()"'])+/gi;
+const TRAILING_PARTIAL_URL_RE =
+  /\b(?:https?|wss?|file|ftp):(?:\/(?:\/(?:\([^\s<>()]*\)|[^\s<>()"'])*(?:\([^\s<>()]*)?)?)?$/i;
+const POSIX_ABSOLUTE_PATH_RE =
+  /(?<=^|[\s"'`([{<:,=])\/(?:(?:(?:\([^\s<>()/]*\)|[A-Za-z0-9._~@+-])+\/)+(?:\([^\s<>()]*\)|[^\s<>()"'])+|(?:[A-Za-z0-9_~@+-]*\.+[A-Za-z0-9]+|[A-Za-z0-9._~@+-]+(?:\([^\s<>()]*\)|\?[^\s<>"')]+))(?:\([^\s<>()]*\)|[^\s<>()"'])*)/g;
+const WINDOWS_ABSOLUTE_PATH_RE = /\b[A-Za-z]:\\(?:\([^\s<>()]*\)|[^\s<>()"'])+/g;
+const TRAILING_PARTIAL_POSIX_PATH_RE =
+  /(?<=^|[\s"'`([{<:,=])\/(?:\([^\s<>()]*\)|[^\s<>()"'])*(?:\([^\s<>()]*)?$/;
+const TRAILING_PARTIAL_WINDOWS_PATH_RE =
+  /\b[A-Za-z]:(?:\\(?:\([^\s<>()]*\)|[^\s<>()"'])*(?:\([^\s<>()]*)?)?$/;
 const AUTH_SCHEME_HEADER_RE =
-  /["']?\bauthorization\b["']?\s*[:=]\s*(?:["']\s*)?(?:Bearer|Basic)(?:[ \t]+|[ \t]*\r?\n[ \t]*)\S+/gi;
+  /["']?\bauthorization\b["']?\s*[:=]\s*(?:["']\s*)?(?:Bearer|Basic)(?:[ \t]+|[ \t]*(?:\r\n|\r|\n)[ \t]*)\S+/gi;
 const SECRET_KEY_NAMES =
   "(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|token|secret|password|passwd|authorization)";
 const SECRET_PAIR_RE = new RegExp(
-  `(?:["']?\\b${SECRET_KEY_NAMES}\\b["']?)\\s*[:=]\\s*(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s,;]+)`,
+  `(?:["']?\\b${SECRET_KEY_NAMES}\\b["']?)\\s*[:=]\\s*(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^\\s,;]+)`,
   "gi",
 );
 const TRAILING_INCOMPLETE_SECRET_RE = new RegExp(
-  `(?:["']?\\bauthorization\\b["']?\\s*[:=]\\s*(?:["']\\s*)?(?:Bearer|Basic)(?:(?:[ \\t]+|[ \\t]*\\r?\\n[ \\t]*)[^\\s,;]*)?|(?:["']?\\b${SECRET_KEY_NAMES}\\b["']?)(?:\\s*[:=]\\s*(?:"[^"\\n]*|'[^'\\n]*|[^\\s,;]*)?)?|\\b(?:Bearer|Basic)(?:[ \\t]+|[ \\t]*\\r?\\n[ \\t]*)[A-Za-z0-9._~+/=-]*|\\b(?:sk-[A-Za-z0-9_-]*|gh[pousr]_[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]*|(?:xox[baprs]|xapp)-[A-Za-z0-9-]*|AIza[A-Za-z0-9_-]*|AKIA[A-Z0-9]*|eyJ[A-Za-z0-9._-]*))$`,
+  `(?:["']?\\bauthorization\\b["']?\\s*[:=]\\s*(?:["']\\s*)?(?:Bearer|Basic)(?:(?:[ \\t]+|[ \\t]*(?:\\r\\n|\\r|\\n)[ \\t]*)[^\\s,;]*)?|(?:["']?\\b${SECRET_KEY_NAMES}\\b["']?)(?:\\s*[:=]\\s*(?:"[^"\\r\\n]*|'[^'\\r\\n]*|[^\\s,;]*)?)?|\\b(?:Bearer|Basic)(?:(?:[ \\t]+|[ \\t]*(?:\\r\\n|\\r|\\n)[ \\t]*)[A-Za-z0-9._~+/=-]*)?|\\b(?:sk-[A-Za-z0-9_-]*|gh[pousr]_[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]*|(?:xox[baprs]|xapp)-[A-Za-z0-9-]*|AIza[A-Za-z0-9_-]*|AKIA[A-Z0-9]*|eyJ[A-Za-z0-9._-]*))$`,
   "i",
 );
 const SECRET_TOKEN_RE =
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|(?:Bearer|Basic)(?:[ \t]+|[ \t]*\r?\n[ \t]*)[A-Za-z0-9._~+/=-]{6,})/gi;
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|(?:Bearer|Basic)(?:[ \t]+|[ \t]*(?:\r\n|\r|\n)[ \t]*)[A-Za-z0-9._~+/=-]{6,})/gi;
 const REDACTED_MARKER_RE = /\b(?:Bearer|Basic)\s+\[REDACTED\]|\[REDACTED\]/gi;
 const MARKDOWN_FORMATTING_RE = /(?:^|\s)[#>*_~]+(?=\s|$)|[*_~]{1,3}/g;
 const MAX_HELD_SECRET_TAIL_CHARS = 4_096;
@@ -115,7 +124,9 @@ function redactBufferBeforeSplitting(raw: string): string {
     .replaceAll(RAW_URL_RE, " ")
     .replaceAll(AUTH_SCHEME_HEADER_RE, " ")
     .replaceAll(SECRET_PAIR_RE, " ")
-    .replaceAll(SECRET_TOKEN_RE, " ");
+    .replaceAll(SECRET_TOKEN_RE, " ")
+    .replaceAll(POSIX_ABSOLUTE_PATH_RE, " ")
+    .replaceAll(WINDOWS_ABSOLUTE_PATH_RE, " ");
   cleaned = redactSecretsFromErrorText(cleaned).replaceAll(REDACTED_MARKER_RE, " ");
   return cleaned;
 }
@@ -192,6 +203,16 @@ function findStreamingHoldbackIndex(text: string): number {
   const trailingUrl = TRAILING_PARTIAL_URL_RE.exec(text);
   if (trailingUrl !== null) {
     consider(trailingUrl.index);
+  }
+
+  const trailingPosixPath = TRAILING_PARTIAL_POSIX_PATH_RE.exec(text);
+  if (trailingPosixPath !== null) {
+    consider(trailingPosixPath.index);
+  }
+
+  const trailingWindowsPath = TRAILING_PARTIAL_WINDOWS_PATH_RE.exec(text);
+  if (trailingWindowsPath !== null) {
+    consider(trailingWindowsPath.index);
   }
 
   return holdIndex;

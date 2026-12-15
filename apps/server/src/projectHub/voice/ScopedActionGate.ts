@@ -48,6 +48,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { isProviderSignOutPrompt } from "../../orchestration-v2/CommandPolicy.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as OrchestrationCommandReceipts from "../../persistence/OrchestrationCommandReceipts.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import {
   ProjectHubConflictError,
@@ -733,6 +734,9 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   const threadManagementOpt = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
   );
+  const commandReceiptRepoOpt = yield* Effect.serviceOption(
+    OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+  );
   const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   const sessionStoreOpt = yield* Effect.serviceOption(SessionStore.SessionStore);
   const nextUuid = yield* makeUuidGenerator;
@@ -758,6 +762,21 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
 
   const publishEvent = (event: ScopedActionProposalEvent) =>
     PubSub.publish(eventPubSub, event).pipe(Effect.asVoid);
+
+  const hasAcceptedSendReceipt = (commandId: CommandId): Effect.Effect<boolean> => {
+    if (Option.isNone(commandReceiptRepoOpt)) {
+      return Effect.succeed(false);
+    }
+    return commandReceiptRepoOpt.value.getByCommandId({ commandId }).pipe(
+      Effect.map(
+        (receiptOpt) =>
+          Option.isSome(receiptOpt) &&
+          receiptOpt.value.aggregateKind === "thread" &&
+          receiptOpt.value.status === "accepted",
+      ),
+      Effect.catchCause(() => Effect.succeed(false)),
+    );
+  };
 
   const cancelExpiryFiber = (fiber: Fiber.Fiber<void, never> | null) =>
     fiber === null ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.forkIn(scope), Effect.asVoid);
@@ -1418,14 +1437,9 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               .pipe(Effect.result);
 
             if (sentResult._tag === "Failure") {
-              // If the orchestrator already persisted the command receipt (e.g. a post-dispatch
+              // If the orchestrator already persisted an accepted command receipt (e.g. a post-dispatch
               // projection lookup failed), treat the work as committed and never emit `superseded`.
-              const alreadyCommitted =
-                typeof threadManagement.hasReceipt === "function"
-                  ? yield* threadManagement
-                      .hasReceipt(commandId)
-                      .pipe(Effect.orElseSucceed(() => false))
-                  : false;
+              const alreadyCommitted = yield* hasAcceptedSendReceipt(commandId);
               if (alreadyCommitted) {
                 const fallbackReceipt: ProjectHubVoiceConfirmOutput = {
                   callId: claimed.callId,
@@ -1575,15 +1589,8 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
           if (dispatchStarted) {
             return Effect.gen(function* () {
               const action = claimed.proposal.action;
-              if (
-                action.kind === "send" &&
-                sendCommandId !== null &&
-                Option.isSome(threadManagementOpt) &&
-                typeof threadManagementOpt.value.hasReceipt === "function"
-              ) {
-                const committed = yield* threadManagementOpt.value
-                  .hasReceipt(sendCommandId)
-                  .pipe(Effect.catchCause(() => Effect.succeed(false)));
+              if (action.kind === "send" && sendCommandId !== null) {
+                const committed = yield* hasAcceptedSendReceipt(sendCommandId);
                 if (committed) {
                   yield* finalizeCommitted({
                     receipt: {

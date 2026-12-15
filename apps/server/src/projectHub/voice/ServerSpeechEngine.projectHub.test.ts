@@ -1073,4 +1073,244 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
         }
       }).pipe(Effect.scoped),
   );
+
+  // R3 P1-2a: Splitting Authorization: Basic\r + \n  <base64> and Bearer\r + \n  <token> across chunks leaks zero bytes to captions, local TTS, or cloud TTS.
+  it.effect(
+    "holds back CR/LF-split Authorization Basic and Bearer headers so zero credential bytes leak to captions, local TTS, or cloud TTS",
+    () =>
+      Effect.gen(function* () {
+        const chunks = [
+          "Header check started. Authorization: Basic\r",
+          "\n  c3BsaXQtY3JsZi1iYXNpYzpzZWNyZXQ==\n",
+          "Authorization: Bearer\r",
+          "\n  split-crlf-bearer-token-987654\n",
+          "Bare Bearer\r",
+          "\n  split-crlf-bare-token-123456\n",
+          "Header check done.",
+        ];
+        const forbidden = [
+          "c3BsaXQtY3JsZi1iYXNpYzpzZWNyZXQ",
+          "split-crlf-bearer-token-987654",
+          "split-crlf-bare-token-123456",
+        ];
+
+        // 1. Local TTS + captions
+        const localPorts = makeFakeLocalSpeechPorts();
+        const localEngine = ServerSpeechEngine.makeServerSpeechEngine({
+          speechService: localPorts.speechService,
+          localSynthesis: localPorts.localSynthesis,
+        });
+        const localSession = yield* localEngine.open(GRANT);
+        const localCaptions: Array<string> = [];
+        const localDone = yield* Deferred.make<void>();
+        const localEventsFiber = yield* localSession.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              if (event.type === "turn.text") localCaptions.push(event.text);
+              if (event.type === "turn.ended") {
+                yield* Deferred.succeed(localDone, undefined).pipe(Effect.ignore);
+              }
+            }),
+          ),
+          Effect.forkChild,
+        );
+        const localAudioFiber = yield* localSession.audio.pipe(
+          Stream.runForEach((chunk) =>
+            chunk.isClauseEnd === true && chunk.clauseSeq !== undefined
+              ? localSession.playoutDrained(chunk.turnId, chunk.generation, chunk.clauseSeq)
+              : Effect.void,
+          ),
+          Effect.forkChild,
+        );
+        yield* localSession.say({
+          turnId: "turn-crlf-local",
+          generation: 1,
+          speaker: HUB_A,
+          textStream: Stream.fromIterable(chunks),
+        });
+        yield* Deferred.await(localDone);
+        yield* Fiber.interrupt(localEventsFiber);
+        yield* Fiber.interrupt(localAudioFiber);
+
+        const localCaptionsText = localCaptions.join(" ");
+        const localTtsText = localPorts.synthesizedTexts.join(" ");
+        expect(localCaptionsText).toContain("Header check started.");
+        expect(localCaptionsText).toContain("Header check done.");
+        expect(localTtsText).toContain("Header check started.");
+        expect(localTtsText).toContain("Header check done.");
+        for (const secret of forbidden) {
+          expect(localCaptionsText).not.toContain(secret);
+          expect(localTtsText).not.toContain(secret);
+        }
+
+        // 2. Cloud TTS + captions
+        const cloudSynthesizedTexts: Array<string> = [];
+        const cloudSpeech = {
+          configured: Effect.succeed({
+            openai: false,
+            xai: true,
+            openrouter: false,
+            elevenlabs: false,
+          }),
+          stream: (_provider: string, request: { readonly text: string }) => {
+            cloudSynthesizedTexts.push(request.text);
+            return Stream.succeed(new TextEncoder().encode(`cloud-mp3:${request.text}`));
+          },
+        } as unknown as CloudSpeech.CloudSpeech["Service"];
+        const cloudEngine = ServerSpeechEngine.makeServerSpeechEngine({
+          speechService: localPorts.speechService,
+          localSynthesis: localPorts.localSynthesis,
+          cloudSpeech,
+        });
+        const cloudSession = yield* cloudEngine.open({
+          ...GRANT,
+          speech: {
+            stt: { kind: "local" },
+            tts: { kind: "cloud", provider: "xai", voice: "eve" },
+          },
+        });
+        const cloudCaptions: Array<string> = [];
+        const cloudDone = yield* Deferred.make<void>();
+        const cloudEventsFiber = yield* cloudSession.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              if (event.type === "turn.text") cloudCaptions.push(event.text);
+              if (event.type === "turn.ended") {
+                yield* Deferred.succeed(cloudDone, undefined).pipe(Effect.ignore);
+              }
+            }),
+          ),
+          Effect.forkChild,
+        );
+        const cloudAudioFiber = yield* cloudSession.audio.pipe(
+          Stream.runForEach((chunk) =>
+            chunk.isClauseEnd === true && chunk.clauseSeq !== undefined
+              ? cloudSession.playoutDrained(chunk.turnId, chunk.generation, chunk.clauseSeq)
+              : Effect.void,
+          ),
+          Effect.forkChild,
+        );
+        yield* cloudSession.say({
+          turnId: "turn-crlf-cloud",
+          generation: 1,
+          speaker: HUB_A,
+          textStream: Stream.fromIterable(chunks),
+        });
+        yield* Deferred.await(cloudDone);
+        yield* Fiber.interrupt(cloudEventsFiber);
+        yield* Fiber.interrupt(cloudAudioFiber);
+
+        const cloudCaptionsText = cloudCaptions.join(" ");
+        const cloudTtsText = cloudSynthesizedTexts.join(" ");
+        expect(cloudCaptionsText).toContain("Header check started.");
+        expect(cloudCaptionsText).toContain("Header check done.");
+        expect(cloudTtsText).toContain("Header check started.");
+        expect(cloudTtsText).toContain("Header check done.");
+        for (const secret of forbidden) {
+          expect(cloudCaptionsText).not.toContain(secret);
+          expect(cloudTtsText).not.toContain(secret);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  // R3 P1-2b: URLs with parentheses (single-chunk, markdown links, and streamed split across `(`) leak zero URL/path/query bytes while preserving outer prose parens.
+  it("strips URLs containing parentheses (single-chunk and split across '(') while preserving surrounding prose and enclosing parentheses", () => {
+    const single = ServerSpeechEngine.sanitizeSpokenText(
+      "Review https://example.com/report(1).pdf?sig=DEMO999 and [Q4 report](https://example.com/q4(final).pdf?sig=TOK777) (see https://example.com/a) now.",
+    );
+    expect(single).toContain("Review");
+    expect(single).toContain("Q4 report");
+    expect(single).toContain("(see )");
+    expect(single).toContain("now.");
+    for (const forbidden of [
+      "example.com",
+      "report(1)",
+      "(1).pdf",
+      "DEMO999",
+      "q4(final)",
+      "TOK777",
+    ]) {
+      expect(single).not.toContain(forbidden);
+    }
+
+    // Stream split right across `(` inside URL
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of [
+      "Opening report. See https://example.com/report(",
+      "1).pdf?sig=DEMO999 and (see https://example.com/ref(",
+      "2)) done.",
+    ]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    const flushed = ServerSpeechEngine.extractStableClauses(buffer, true);
+    emitted.push(...flushed.clauses);
+
+    const spoken = emitted.join(" ");
+    expect(spoken).toContain("Opening report.");
+    expect(spoken).toContain("(see )");
+    expect(spoken).toContain("done.");
+    for (const forbidden of ["example.com", "report(", "1).pdf", "DEMO999", "ref(", "2)"]) {
+      expect(spoken).not.toContain(forbidden);
+    }
+  });
+
+  // R3 P1-2c: Plain absolute POSIX and Windows paths (including split chunks) are redacted while normal prose ratios and bare slash commands stay intact.
+  it("redacts plain absolute POSIX and Windows paths while preserving prose ratios and bare slash commands", () => {
+    const sanitized = ServerSpeechEngine.sanitizeSpokenText(
+      "Checked /Users/alice/.ssh/id_rsa, /home/ben/secrets/key.pem, /report(1).pdf?sig=DEMO999, and C:\\Users\\alice\\secret.txt. Keep read/operate, CI/CD, A/B, 24/7, /plan, and /help intact.",
+    );
+    for (const forbidden of [
+      "/Users/alice",
+      "id_rsa",
+      "/home/ben",
+      "key.pem",
+      "report(1)",
+      "DEMO999",
+      "C:\\Users",
+      "secret.txt",
+    ]) {
+      expect(sanitized).not.toContain(forbidden);
+    }
+    for (const preserved of ["read/operate", "CI/CD", "A/B", "24/7", "/plan", "/help"]) {
+      expect(sanitized).toContain(preserved);
+    }
+
+    // Streaming split across POSIX and Windows absolute path boundaries leaks zero path segments.
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of [
+      "Audit ready. Inspect /Users/alice",
+      "/.ssh/id_rsa and /report(",
+      "1).pdf?sig=DEMO999 plus C:\\Users\\",
+      "alice\\secret.txt then run /plan for A/B 24/7 read/operate.",
+    ]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    const flushed = ServerSpeechEngine.extractStableClauses(buffer, true);
+    emitted.push(...flushed.clauses);
+
+    const spoken = emitted.join(" ");
+    for (const forbidden of [
+      "/Users/alice",
+      ".ssh",
+      "id_rsa",
+      "report(",
+      "1).pdf",
+      "DEMO999",
+      "C:\\Users",
+      "secret.txt",
+    ]) {
+      expect(spoken).not.toContain(forbidden);
+    }
+    for (const preserved of ["Audit ready.", "/plan", "A/B", "24/7", "read/operate."]) {
+      expect(spoken).toContain(preserved);
+    }
+  });
 });

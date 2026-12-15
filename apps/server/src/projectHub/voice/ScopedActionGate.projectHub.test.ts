@@ -8,7 +8,9 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   EnvironmentId,
+  IsoDateTime,
   MessageId,
+  NonNegativeInt,
   PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER,
   PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
@@ -34,6 +36,7 @@ import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as OrchestrationCommandReceipts from "../../persistence/OrchestrationCommandReceipts.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as ProjectInboxService from "../ProjectInboxService.ts";
@@ -84,7 +87,7 @@ function makeHarness(options?: {
   readonly sendGate?: Deferred.Deferred<void>;
   readonly sendStartedSignal?: Deferred.Deferred<void>;
   readonly sendFailure?: unknown;
-  readonly hasReceiptResult?: boolean;
+  readonly receiptStatus?: "accepted" | "rejected" | "none";
   readonly getThreadEventSequence?: () => Effect.Effect<number, Error>;
   readonly streamStoredEventsFrom?: ThreadManagementService.ThreadManagementService["Service"]["streamStoredEventsFrom"];
   readonly streamDomainEventsFrom?: ThreadManagementService.ThreadManagementService["Service"]["streamDomainEventsFrom"];
@@ -133,9 +136,34 @@ function makeHarness(options?: {
           Effect.succeed(sessionId === SESSION_1 ? Option.some("thumb-1") : Option.none()),
       } as unknown as SessionStore.SessionStore["Service"]);
 
+      const receiptStatus = options?.receiptStatus ?? "none";
+      const commandReceiptRepoLayer = Layer.succeed(
+        OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+        {
+          insertIfAbsent: () => Effect.succeed(true),
+          upsert: () => Effect.void,
+          getByCommandId: ({ commandId }) =>
+            Effect.succeed(
+              receiptStatus === "none"
+                ? Option.none()
+                : Option.some({
+                    commandId,
+                    aggregateKind: "thread" as const,
+                    aggregateId: THREAD_A,
+                    commandType: "thread.send",
+                    acceptedAt: IsoDateTime.make("2026-12-15T00:00:00.000Z"),
+                    resultSequence: NonNegativeInt.make(43),
+                    status: receiptStatus,
+                    error: receiptStatus === "rejected" ? "provider lookup failed" : null,
+                  }),
+            ),
+        },
+      );
+
       const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
         getThreadEventSequence: options?.getThreadEventSequence ?? (() => Effect.succeed(42)),
-        hasReceipt: () => Effect.succeed(options?.hasReceiptResult ?? false),
+        // Mirrors real ThreadManagementService.hasReceipt returning true for both accepted & rejected receipts.
+        hasReceipt: () => Effect.succeed(receiptStatus !== "none"),
         ...(options?.streamStoredEventsFrom !== undefined
           ? { streamStoredEventsFrom: options.streamStoredEventsFrom }
           : {}),
@@ -182,6 +210,7 @@ function makeHarness(options?: {
         Layer.provideMerge(projectStoreLayer),
         Layer.provideMerge(sessionStoreLayer),
         Layer.provideMerge(threadManagementLayer),
+        Layer.provideMerge(commandReceiptRepoLayer),
         Layer.provide(NodeCrypto.layer),
       );
 
@@ -1411,7 +1440,7 @@ describe("ScopedActionGate", () => {
       Effect.gen(function* () {
         const harness = makeHarness({
           sendFailure: new Error("post-dispatch projection read timed out"),
-          hasReceiptResult: true,
+          receiptStatus: "accepted",
         });
         yield* Effect.gen(function* () {
           yield* seedHub;
@@ -1991,13 +2020,13 @@ describe("ScopedActionGate", () => {
     "reconciles committed sendToThread receipt on interruption in onExit and never emits superseded when commit status is unknown",
     () =>
       Effect.gen(function* () {
-        // 1. Committed receipt (hasReceipt=true) interrupted during post-dispatch lookup -> emits `confirmed`, never `superseded`.
+        // 1. Committed receipt (status="accepted") interrupted during post-dispatch lookup -> emits `confirmed`, never `superseded`.
         const sendStarted1 = yield* Deferred.make<void>();
         const sendGate1 = yield* Deferred.make<void>();
         const harness1 = makeHarness({
           sendStartedSignal: sendStarted1,
           sendGate: sendGate1,
-          hasReceiptResult: true,
+          receiptStatus: "accepted",
         });
         yield* Effect.gen(function* () {
           yield* seedHub;
@@ -2061,13 +2090,13 @@ describe("ScopedActionGate", () => {
           }
         }).pipe(Effect.provide(harness1.layer));
 
-        // 2. Unknown commit (hasReceipt=false) interrupted after dispatchStarted -> NEVER emits `superseded` so client stays uncertain.
+        // 2. Unknown commit (receiptStatus="none") interrupted after dispatchStarted -> NEVER emits `superseded` so client stays uncertain.
         const sendStarted2 = yield* Deferred.make<void>();
         const sendGate2 = yield* Deferred.make<void>();
         const harness2 = makeHarness({
           sendStartedSignal: sendStarted2,
           sendGate: sendGate2,
-          hasReceiptResult: false,
+          receiptStatus: "none",
         });
         yield* Effect.gen(function* () {
           yield* seedHub;
@@ -2462,6 +2491,174 @@ describe("ScopedActionGate", () => {
           );
           yield* Fiber.interrupt(socketFiber);
           yield* Scope.close(socketScope, { _tag: "Success", value: undefined } as never);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // R3 P1-3a: Rejected OrchestrationCommandReceipt on sendToThread failure MUST fail (NOT return queued) and never emit confirmed.
+  it.effect(
+    "returns ProjectHubStorageError and never emits confirmed when sendToThread fails with a rejected command receipt",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          sendFailure: new Error("provider lookup failed"),
+          receiptStatus: "rejected",
+        });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const { opened } = yield* openLiveCall();
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          const eventsScope = yield* Scope.make();
+          const eventsStream = yield* gate.subscribeEvents.pipe(Scope.provide(eventsScope));
+          const collected: Array<ScopedActionGate.ScopedActionProposalEvent> = [];
+          const collectFiber = yield* eventsStream.pipe(
+            Stream.runForEach((ev) =>
+              Effect.sync(() => {
+                collected.push(ev);
+              }),
+            ),
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+
+          const proposal = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-r3-rejected-fail",
+            target: REF_A,
+            action: { kind: "send", text: "Deploy with missing provider" },
+          });
+
+          const result = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              proposalId: proposal.proposalId,
+              utteranceId: proposal.utteranceId,
+              target: REF_A,
+              action: proposal.action,
+            })
+            .pipe(Effect.result);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(collectFiber);
+          yield* Scope.close(eventsScope, { _tag: "Success", value: undefined } as never);
+
+          expect(result._tag).toBe("Failure");
+          if (result._tag === "Failure") {
+            expect(result.failure._tag).toBe("ProjectHubStorageError");
+          }
+          const clearEvents = collected.filter(
+            (ev) =>
+              ev.event.type === "action.cleared" && ev.event.proposalId === proposal.proposalId,
+          );
+          expect(clearEvents).toHaveLength(0);
+          expect(yield* gate.getPendingProposal(opened.callId, opened.epoch)).toBeNull();
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // R3 P1-3b: Interrupted confirm after dispatch with a rejected receipt never emits confirmed, releases active slot, and blocks replay.
+  it.effect(
+    "marks interrupted post-dispatch confirm with rejected command receipt as consumed_failed, releasing active slot and blocking replay without emitting confirmed",
+    () =>
+      Effect.gen(function* () {
+        const sendStarted = yield* Deferred.make<void>();
+        const sendGate = yield* Deferred.make<void>();
+        const harness = makeHarness({
+          sendStartedSignal: sendStarted,
+          sendGate,
+          receiptStatus: "rejected",
+        });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const { opened } = yield* openLiveCall();
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          const eventsScope = yield* Scope.make();
+          const eventsStream = yield* gate.subscribeEvents.pipe(Scope.provide(eventsScope));
+          const collected: Array<ScopedActionGate.ScopedActionProposalEvent> = [];
+          const collectFiber = yield* eventsStream.pipe(
+            Stream.runForEach((ev) =>
+              Effect.sync(() => {
+                collected.push(ev);
+              }),
+            ),
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+
+          const proposal = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-r3-rejected-interrupt",
+            target: REF_A,
+            action: { kind: "send", text: "Run rejected interrupted send" },
+          });
+
+          const confirmFiber = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              proposalId: proposal.proposalId,
+              utteranceId: proposal.utteranceId,
+              target: REF_A,
+              action: proposal.action,
+            })
+            .pipe(Effect.forkChild);
+
+          yield* Deferred.await(sendStarted);
+          yield* Fiber.interrupt(confirmFiber);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(collectFiber);
+          yield* Scope.close(eventsScope, { _tag: "Success", value: undefined } as never);
+
+          const clearEvents = collected.filter(
+            (ev) =>
+              ev.event.type === "action.cleared" && ev.event.proposalId === proposal.proposalId,
+          );
+          expect(clearEvents).toHaveLength(0);
+          expect(yield* gate.getPendingProposal(opened.callId, opened.epoch)).toBeNull();
+
+          // Replay of the failed proposal is permanently blocked.
+          const replay = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              proposalId: proposal.proposalId,
+              utteranceId: proposal.utteranceId,
+              target: REF_A,
+              action: proposal.action,
+            })
+            .pipe(Effect.result);
+          expect(replay._tag).toBe("Failure");
+          if (replay._tag === "Failure") {
+            expect(replay.failure._tag).toBe("ProjectHubConflictError");
+          }
+
+          // Active slot was released, so a fresh proposal can be staged cleanly.
+          const nextProposal = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-r3-next-after-reject",
+            target: REF_A,
+            action: { kind: "send", text: "Fresh follow-up action" },
+          });
+          expect(nextProposal.proposalId).not.toBe(proposal.proposalId);
         }).pipe(Effect.provide(harness.layer));
       }),
   );
