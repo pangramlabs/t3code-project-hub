@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  PullRequestOperationError,
   PullRequestUnavailableError,
   SourceControlProviderKind,
   TextGenerationError,
@@ -18,6 +19,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as StateOwnership from "../environment/StateOwnership.ts";
@@ -94,6 +97,7 @@ function makeHarness(options: {
   readonly runStructured?: TextGeneration.TextGeneration["Service"]["runStructured"];
   readonly copiedFrom?: EnvironmentId | null;
   readonly listPullRequests?: PullRequestService.PullRequestService["Service"]["list"];
+  readonly subscribeRefreshes?: Stream.Stream<number>;
 }) {
   return Layer.unwrap(
     Effect.gen(function* () {
@@ -106,6 +110,9 @@ function makeHarness(options: {
         StateOwnership.layerCopiedFrom(options.copiedFrom ?? null),
         Layer.mock(PullRequestService.PullRequestService)({
           list: options.listPullRequests ?? (() => Effect.succeed(listResult)),
+          ...(options.subscribeRefreshes !== undefined
+            ? { subscribeRefreshes: options.subscribeRefreshes }
+            : {}),
         }),
         Layer.mock(ServerSettings.ServerSettingsService)({
           getSettings: Effect.succeed({
@@ -383,6 +390,236 @@ it.effect(
         const expired = yield* service.list({ scope: "mine", projectIds: [projectId] });
         expect(expired.topologyState).toBe("ready");
         expect(listCalls).toBe(4);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect("invalidates topologyCache on PullRequestService refresh events within 60s", () =>
+  Effect.gen(function* () {
+    const refreshPubSub = yield* PubSub.unbounded<number>();
+    const refreshObserved = yield* Deferred.make<void>();
+    let listCalls = 0;
+    let currentEntries: PullRequestListEntry[] = sampleEntries;
+
+    const mergedAfterEvent: PullRequestListEntry = {
+      ...sampleEntries[0]!,
+      number: 421,
+      title: "feat(pr): landed right after refresh event",
+      url: "https://github.com/pangramlabs/t3code-project-hub/pull/421",
+      headBranch: "feat/post-refresh-event",
+      baseBranch: "main",
+      updatedAt: "2026-12-13T14:00:00.000Z",
+    };
+
+    const subscribeRefreshes = Stream.unwrap(
+      PubSub.subscribe(refreshPubSub).pipe(
+        Effect.map((sub) =>
+          Stream.fromSubscription(sub).pipe(
+            Stream.tap(() => Deferred.succeed(refreshObserved, undefined)),
+          ),
+        ),
+      ),
+    );
+
+    const layer = makeHarness({
+      subscribeRefreshes,
+      listPullRequests: () =>
+        Effect.sync(() => {
+          listCalls++;
+          return { ...listResult, entries: currentEntries };
+        }),
+    });
+
+    yield* Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+      yield* config.upsert({ projectId, enabled: true });
+
+      const initial = yield* service.list({ scope: "mine", projectIds: [projectId] });
+      expect(initial.stacks).toHaveLength(1);
+      expect(listCalls).toBe(1);
+
+      // Within 60s, a normal read hits the fresh cache.
+      yield* TestClock.adjust("10 seconds");
+      const cached = yield* service.list({ scope: "mine", projectIds: [projectId] });
+      expect(cached.stacks).toHaveLength(1);
+      expect(listCalls).toBe(1);
+
+      // A PR refresh event invalidates topologyCache immediately so the next read fetches live.
+      currentEntries = [...sampleEntries, mergedAfterEvent];
+      yield* PubSub.publish(refreshPubSub, 1);
+      yield* Deferred.await(refreshObserved);
+      yield* Effect.yieldNow;
+
+      const afterRefreshEvent = yield* service.list({ scope: "mine", projectIds: [projectId] });
+      expect(afterRefreshEvent.topologyState).toBe("ready");
+      expect(afterRefreshEvent.stacks).toHaveLength(2);
+      expect(listCalls).toBe(2);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect(
+  "records background topology refresh failures, stops returning refreshing during cooldown, and recovers on forceRefresh",
+  () =>
+    Effect.gen(function* () {
+      let listCalls = 0;
+      let mode: "ok" | "throw" | "empty-error" = "ok";
+
+      const layer = makeHarness({
+        listPullRequests: () => {
+          listCalls++;
+          if (mode === "throw") {
+            return Effect.fail(
+              new PullRequestOperationError({
+                operation: "list",
+                detail: "GitHub API rate limit exceeded",
+              }),
+            );
+          }
+          if (mode === "empty-error") {
+            return Effect.succeed({
+              ...listResult,
+              entries: [],
+              errors: [
+                {
+                  projectId,
+                  projectTitle: "t3code-project-hub",
+                  message: "gh auth expired",
+                },
+              ],
+            });
+          }
+          return Effect.succeed(listResult);
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+        yield* config.upsert({ projectId, enabled: true });
+
+        // Warm cache.
+        const cold = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(cold.stacks).toHaveLength(1);
+        expect(listCalls).toBe(1);
+
+        // Move past fresh window and make background refresh throw.
+        mode = "throw";
+        yield* TestClock.adjust("70 seconds");
+        const stale = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(stale.topologyState).toBe("refreshing");
+        expect(stale.stacks).toHaveLength(1);
+        yield* service.drain;
+        expect(listCalls).toBe(2);
+
+        // Subsequent poll during cooldown stops returning "refreshing" and surfaces the error alongside cached stacks.
+        const afterThrow = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(afterThrow.topologyState).toBe("ready");
+        expect(afterThrow.stacks).toHaveLength(1);
+        expect(afterThrow.errors).toContain("GitHub API rate limit exceeded");
+        expect(listCalls).toBe(2);
+
+        // After cooldown expires, a background refresh that returns empty + errors also preserves stale stacks and surfaces the error.
+        mode = "empty-error";
+        yield* TestClock.adjust("65 seconds");
+        const retryAfterCooldown = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(retryAfterCooldown.topologyState).toBe("refreshing");
+        expect(retryAfterCooldown.stacks).toHaveLength(1);
+        yield* service.drain;
+        expect(listCalls).toBe(3);
+
+        const afterEmptyError = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(afterEmptyError.topologyState).toBe("ready");
+        expect(afterEmptyError.stacks).toHaveLength(1);
+        expect(afterEmptyError.errors).toContain("t3code-project-hub: gh auth expired");
+        expect(listCalls).toBe(3);
+
+        // Explicit forceRefresh bypasses cooldown and recovers cleanly.
+        mode = "ok";
+        const recovered = yield* service.list({
+          scope: "mine",
+          projectIds: [projectId],
+          forceRefresh: true,
+        });
+        expect(recovered.topologyState).toBe("ready");
+        expect(recovered.errors).toEqual([]);
+        expect(recovered.stacks).toHaveLength(1);
+        expect(listCalls).toBe(4);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "skips wasted LLM classification on stale stacks when already forking a background topology refresh",
+  () =>
+    Effect.gen(function* () {
+      let listCalls = 0;
+      const classifiedPrompts: string[] = [];
+      const refreshGate = yield* Deferred.make<void>();
+      let currentEntries: PullRequestListEntry[] = sampleEntries;
+
+      const freshEntry: PullRequestListEntry = {
+        ...sampleEntries[0]!,
+        number: 430,
+        title: "feat(fresh): only classify after refresh",
+        url: "https://github.com/pangramlabs/t3code-project-hub/pull/430",
+        headBranch: "feat/fresh-only",
+        baseBranch: "main",
+        updatedAt: "2026-12-13T15:00:00.000Z",
+      };
+
+      const layer = makeHarness({
+        listPullRequests: () =>
+          Effect.gen(function* () {
+            listCalls++;
+            if (listCalls === 2) {
+              yield* Deferred.await(refreshGate);
+            }
+            return { ...listResult, entries: currentEntries };
+          }),
+        runStructured: (input) =>
+          Effect.sync(() => {
+            classifiedPrompts.push(input.prompt);
+            return {
+              groups: [
+                {
+                  label: "Fresh Workstream",
+                  summary: "Classified once on fresh stacks",
+                  stackIds: classifiedPrompts.length === 1 ? ["s1"] : ["s1", "s2"],
+                },
+              ],
+            } as never;
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+        yield* config.upsert({ projectId, enabled: true });
+
+        // Cold miss populates topology cache and classifies initial stack.
+        yield* service.list({ scope: "mine", projectIds: [projectId] });
+        yield* service.drain;
+        expect(classifiedPrompts).toHaveLength(1);
+
+        // Clear SQLite category cache so stale stacks have no cached model groups.
+        yield* db.sql`DELETE FROM hub_pr_stack_categories`;
+
+        // Advance past fresh window: stale hit forks topology refresh and must NOT classify stale stacks.
+        currentEntries = [...sampleEntries, freshEntry];
+        yield* TestClock.adjust("70 seconds");
+        const stale = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(stale.topologyState).toBe("refreshing");
+        expect(stale.classificationState).toBe("fallback");
+        expect(classifiedPrompts).toHaveLength(1);
+
+        // Release topology refresh: now classification runs once on the fresh stacks.
+        yield* Deferred.succeed(refreshGate, undefined);
+        yield* service.drain;
+        expect(classifiedPrompts).toHaveLength(2);
+        expect(classifiedPrompts[1]).toContain("feat(fresh): only classify after refresh");
       }).pipe(Effect.provide(layer));
     }),
 );

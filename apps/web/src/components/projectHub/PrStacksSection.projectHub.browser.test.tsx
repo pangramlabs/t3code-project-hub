@@ -343,11 +343,12 @@ it("hydrates cached stacks without skeleton flash on remount and shows a quiet U
   // Navigate away from All Hubs (unmount triggers prStacks.show([])).
   await firstScreen.unmount();
 
-  // Navigate back while fresh: renders cached cards immediately with zero skeleton flash and no extra RPC.
+  // Navigate back while fresh: renders cached cards immediately with zero skeleton flash while
+  // revalidating in the background so PR changes during unmount are not hidden.
   await using secondScreen = await render(app.ui, { router: "/all-hubs" });
   expect(secondScreen.getByTestId("pr-stacks-cold-placeholder").query()).toBeNull();
   await expect.element(secondScreen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
-  expect(app.readPrStacks).toHaveBeenCalledTimes(readsAfterInitial);
+  await vi.waitFor(() => expect(app.readPrStacks).toHaveBeenCalledTimes(readsAfterInitial + 1));
 
   // Trigger a manual refresh that stays pending: cards remain visible & interactive while "Updating…" shows.
   let resolveRefresh:

@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../environment/StateOwnership.ts";
@@ -46,6 +47,20 @@ interface TopologySnapshot {
   readonly stacks: ReadonlyArray<ProjectHubPrStack>;
   readonly errors: ReadonlyArray<string>;
   readonly fetchedAtMs: number;
+  readonly refreshFailedAtMs?: number;
+  readonly refreshError?: string;
+}
+
+function formatTopologyRefreshError(error: ProjectHubDomainError): string {
+  const cause = error._tag === "ProjectHubStorageError" ? error.cause : undefined;
+  const candidate =
+    cause && typeof cause === "object" && "detail" in cause && typeof cause.detail === "string"
+      ? cause.detail
+      : cause instanceof Error
+        ? cause.message
+        : error.message;
+  const trimmed = candidate.trim();
+  return trimmed.length > 0 ? trimmed : "Failed to refresh PR stacks.";
 }
 
 function topologyCacheKey(
@@ -154,11 +169,27 @@ const make = Effect.gen(function* () {
   const semaphores = new Map<ProjectHubPrStacksScope, Semaphore.Semaphore>();
   const lastAutoRunAt = new Map<ProjectHubPrStacksScope, number>();
   const inFlight = new Map<ProjectHubPrStacksScope, Fiber.Fiber<void, never>>();
+  let topologyEpoch = 0;
   const topologyCache = new Map<string, TopologySnapshot>();
   const topologyInFlight = new Map<
     string,
+    {
+      readonly epoch: number;
+      readonly fiber: Fiber.Fiber<Exit.Exit<TopologySnapshot, ProjectHubDomainError>, never>;
+    }
+  >();
+  const allTopologyFibers = new Set<
     Fiber.Fiber<Exit.Exit<TopologySnapshot, ProjectHubDomainError>, never>
   >();
+
+  if (Option.isSome(pullRequestsOpt) && pullRequestsOpt.value.subscribeRefreshes !== undefined) {
+    yield* Stream.runForEach(pullRequestsOpt.value.subscribeRefreshes, () =>
+      Effect.sync(() => {
+        topologyEpoch++;
+        topologyCache.clear();
+      }),
+    ).pipe(Effect.ignoreCause, Effect.forkIn(serviceScope, { startImmediately: true }));
+  }
 
   const readTopologyCache = (key: string): TopologySnapshot | undefined => {
     const entry = topologyCache.get(key);
@@ -177,6 +208,18 @@ const make = Effect.gen(function* () {
       if (oldestKey === undefined) break;
       topologyCache.delete(oldestKey);
     }
+  };
+
+  const recordTopologyRefreshFailure = (key: string, failedAtMs: number, detail: string): void => {
+    const existing = topologyCache.get(key);
+    if (!existing) return;
+    const trimmed = detail.trim();
+    const refreshError = trimmed.length > 0 ? trimmed : "Failed to refresh PR stacks.";
+    topologyCache.set(key, {
+      ...existing,
+      refreshFailedAtMs: failedAtMs,
+      refreshError,
+    });
   };
 
   const semaphoreFor = (scope: ProjectHubPrStacksScope) => {
@@ -392,8 +435,11 @@ const make = Effect.gen(function* () {
     requestedProjectIds: ReadonlyArray<ProjectId> | undefined,
     options: { readonly scheduleClassification: boolean },
   ) {
-    const existing = topologyInFlight.get(key);
-    if (existing) return existing;
+    const startEpoch = topologyEpoch;
+    const existingInFlight = topologyInFlight.get(key);
+    if (existingInFlight && existingInFlight.epoch === startEpoch) {
+      return existingInFlight.fiber;
+    }
 
     const work = loadTopology(scope, requestedProjectIds).pipe(
       Effect.flatMap((loaded) =>
@@ -404,21 +450,29 @@ const make = Effect.gen(function* () {
             errors: loaded.errors,
             fetchedAtMs,
           };
-          writeTopologyCache(key, snapshot);
-          if (options.scheduleClassification && loaded.stacks.length > 0) {
-            const fingerprint = computeStacksFingerprint(loaded.stacks);
-            const cached = yield* readCache(scope).pipe(Effect.orElseSucceed(() => null));
-            const nowIso = isoFromEpochMs(fetchedAtMs);
-            const hasValidCachedGroups =
-              cached !== null &&
-              cached.classifier_kind === "model" &&
-              cached.fingerprint === fingerprint &&
-              cached.expires_at > nowIso &&
-              Option.isSome(decodeCachedGroups(cached.categories_json));
-            if (!hasValidCachedGroups) {
-              yield* scheduleBackgroundClassification(scope, loaded.stacks, fingerprint).pipe(
-                Effect.ignore,
-              );
+          if (topologyEpoch === startEpoch) {
+            if (loaded.stacks.length === 0 && loaded.errors.length > 0) {
+              if (options.scheduleClassification) {
+                recordTopologyRefreshFailure(key, fetchedAtMs, loaded.errors[0] ?? "");
+              }
+            } else {
+              writeTopologyCache(key, snapshot);
+              if (options.scheduleClassification && loaded.stacks.length > 0) {
+                const fingerprint = computeStacksFingerprint(loaded.stacks);
+                const cached = yield* readCache(scope).pipe(Effect.orElseSucceed(() => null));
+                const nowIso = isoFromEpochMs(fetchedAtMs);
+                const hasValidCachedGroups =
+                  cached !== null &&
+                  cached.classifier_kind === "model" &&
+                  cached.fingerprint === fingerprint &&
+                  cached.expires_at > nowIso &&
+                  Option.isSome(decodeCachedGroups(cached.categories_json));
+                if (!hasValidCachedGroups) {
+                  yield* scheduleBackgroundClassification(scope, loaded.stacks, fingerprint).pipe(
+                    Effect.ignore,
+                  );
+                }
+              }
             }
           }
           return snapshot;
@@ -426,9 +480,18 @@ const make = Effect.gen(function* () {
       ),
       Effect.tapError((error) =>
         options.scheduleClassification
-          ? Effect.logWarning("ProjectHubPrStacksService background topology refresh failed", {
-              scope,
-              error,
+          ? Effect.gen(function* () {
+              const failedAtMs = yield* nowEpochMs;
+              if (topologyEpoch === startEpoch) {
+                recordTopologyRefreshFailure(key, failedAtMs, formatTopologyRefreshError(error));
+              }
+              yield* Effect.logWarning(
+                "ProjectHubPrStacksService background topology refresh failed",
+                {
+                  scope,
+                  error,
+                },
+              );
             })
           : Effect.void,
       ),
@@ -436,17 +499,27 @@ const make = Effect.gen(function* () {
     );
 
     let settled = false;
+    let fiberRef:
+      | Fiber.Fiber<Exit.Exit<TopologySnapshot, ProjectHubDomainError>, never>
+      | undefined;
     const fiber = yield* work.pipe(
       Effect.ensuring(
         Effect.sync(() => {
           settled = true;
-          topologyInFlight.delete(key);
+          if (fiberRef) {
+            allTopologyFibers.delete(fiberRef);
+            if (topologyInFlight.get(key)?.fiber === fiberRef) {
+              topologyInFlight.delete(key);
+            }
+          }
         }),
       ),
       Effect.forkIn(serviceScope),
     );
+    fiberRef = fiber;
     if (!settled) {
-      topologyInFlight.set(key, fiber);
+      allTopologyFibers.add(fiber);
+      topologyInFlight.set(key, { epoch: startEpoch, fiber });
     }
     return fiber;
   });
@@ -479,22 +552,40 @@ const make = Effect.gen(function* () {
 
     const cachedTopology = forceRefresh ? undefined : readTopologyCache(key);
     const ageMs = cachedTopology ? nowMs - cachedTopology.fetchedAtMs : Number.POSITIVE_INFINITY;
+    const failureAgeMs =
+      cachedTopology?.refreshFailedAtMs !== undefined
+        ? nowMs - cachedTopology.refreshFailedAtMs
+        : Number.POSITIVE_INFINITY;
+    const inFailureCooldown =
+      cachedTopology?.refreshError !== undefined &&
+      failureAgeMs >= 0 &&
+      failureAgeMs < TOPOLOGY_FRESH_MS;
 
     if (cachedTopology && ageMs >= 0 && ageMs < TOPOLOGY_FRESH_MS) {
       topology = cachedTopology;
       topologyState = "ready";
     } else if (cachedTopology && ageMs >= 0 && ageMs < TOPOLOGY_STALE_MAX_MS) {
       topology = cachedTopology;
-      topologyState = "refreshing";
-      yield* startTopologyRefresh(key, scope, input.projectIds, {
-        scheduleClassification: true,
-      });
+      if (inFailureCooldown) {
+        topologyState = "ready";
+      } else {
+        topologyState = "refreshing";
+        yield* startTopologyRefresh(key, scope, input.projectIds, {
+          scheduleClassification: true,
+        });
+      }
     } else {
       topology = yield* fetchTopologySync(key, scope, input.projectIds);
       topologyState = "ready";
     }
 
-    const { stacks, errors, fetchedAtMs } = topology;
+    const { stacks, fetchedAtMs } = topology;
+    const errors =
+      inFailureCooldown &&
+      cachedTopology?.refreshError &&
+      !topology.errors.includes(cachedTopology.refreshError)
+        ? [...topology.errors, cachedTopology.refreshError]
+        : topology.errors;
     const asOf = isoFromEpochMs(fetchedAtMs);
     const checkNowIso = isoFromEpochMs(Math.max(nowMs, fetchedAtMs));
     if (stacks.length === 0) {
@@ -542,7 +633,10 @@ const make = Effect.gen(function* () {
     const groups = cachedGroups
       ? mergeStaleGroupsWithFallback(cachedGroups, stacks)
       : buildDeterministicGroups(stacks);
-    const scheduled = yield* scheduleBackgroundClassification(scope, stacks, fingerprint);
+    const scheduled =
+      topologyState === "refreshing"
+        ? false
+        : yield* scheduleBackgroundClassification(scope, stacks, fingerprint);
 
     return {
       scope,
@@ -612,9 +706,9 @@ const make = Effect.gen(function* () {
   });
 
   const drain: ProjectHubPrStacksService["Service"]["drain"] = Effect.gen(function* () {
-    while (topologyInFlight.size > 0 || inFlight.size > 0) {
-      if (topologyInFlight.size > 0) {
-        yield* Effect.forEach(Array.from(topologyInFlight.values()), Fiber.await, {
+    while (allTopologyFibers.size > 0 || inFlight.size > 0) {
+      if (allTopologyFibers.size > 0) {
+        yield* Effect.forEach(Array.from(allTopologyFibers), Fiber.await, {
           discard: true,
         });
       }

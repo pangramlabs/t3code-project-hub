@@ -362,6 +362,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     let lastLoadedAt = 0;
     let requestToken = 0;
     let pendingRefresh = false;
+    let pendingForceRefresh = false;
 
     const currentData = () => ("data" in state ? state.data : undefined);
 
@@ -388,6 +389,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       cancelPoll();
       pollAttempt = 0;
       pendingRefresh = false;
+      pendingForceRefresh = false;
       stopRefresh?.();
       stopRefresh = undefined;
       access = undefined;
@@ -414,7 +416,9 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     }) {
       if (!access?.online) return;
       cancelPoll();
+      const forceRefresh = options?.forceRefresh === true || pendingForceRefresh;
       pendingRefresh = false;
+      pendingForceRefresh = false;
       if (!options?.keepPollAttempt) pollAttempt = 0;
       const token = ++requestToken;
       const requestEpoch = access.epoch;
@@ -434,7 +438,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       const result = await bindings.read(id, {
         scope: requestedScope,
         projectIds: requestedProjects,
-        ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+        ...(forceRefresh ? { forceRefresh: true } : {}),
       });
       if (token !== requestToken) return;
       if (result._tag === "Failure") {
@@ -444,19 +448,21 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       }
       const loadedAt = performance.now();
       lastLoadedAt = loadedAt;
-      writeCachedSnapshot(
-        id,
-        requestEpoch,
-        requestedScope,
-        requestedProjects,
-        result.value,
-        loadedAt,
-      );
-      update({ kind: "ready", data: result.value });
-      if (isResponseRefreshing(result.value)) {
-        scheduleRefreshPoll();
+      const topologyPollExhausted =
+        result.value.topologyState === "refreshing" && pollAttempt >= REFRESH_POLL_DELAYS_MS.length;
+      const nextData: ProjectHubPrStacksResponse = topologyPollExhausted
+        ? { ...result.value, topologyState: "ready" }
+        : result.value;
+      writeCachedSnapshot(id, requestEpoch, requestedScope, requestedProjects, nextData, loadedAt);
+      if (topologyPollExhausted) {
+        update({ kind: "stale", data: nextData, reason: "failed" });
       } else {
-        pollAttempt = 0;
+        update({ kind: "ready", data: nextData });
+        if (isResponseRefreshing(nextData)) {
+          scheduleRefreshPoll();
+        } else {
+          pollAttempt = 0;
+        }
       }
     }
 
@@ -504,6 +510,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       }
       if (
         pendingRefresh ||
+        pendingForceRefresh ||
         state.kind === "stale" ||
         state.kind === "failed" ||
         performance.now() - lastLoadedAt >= FOCUS_REFRESH_INTERVAL_MS
@@ -560,18 +567,18 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       }
       stopRefresh ??= bindings.watchRefresh?.(id, () => {
         markHostCacheDirty(id);
-        if (!visible) {
+        if (!visible || !access?.online) {
           pendingRefresh = true;
+          pendingForceRefresh = true;
           return;
         }
-        void load({ preserveData: true });
+        void load({ preserveData: true, forceRefresh: true });
       });
       if (hydratedEntry) {
-        const needsRefresh = shouldBackgroundRefresh(hydratedEntry, pendingRefresh);
-        if (visible && needsRefresh) {
+        if (visible) {
           void load({ preserveData: true });
         } else {
-          if (needsRefresh) pendingRefresh = true;
+          pendingRefresh = true;
           changed();
         }
       } else if (reconnected || epochChanged || state.kind === "idle") {

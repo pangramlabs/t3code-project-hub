@@ -678,14 +678,15 @@ it("hydrates cached stacks without skeleton flash on remount, Mine/All return, a
   expect(container.textContent).toContain("Voice Mode");
   expect(screen.read).toHaveBeenCalledTimes(readsAfterInitial + 1);
 
-  // Simulate navigating away and returning to All Hubs (show([]) -> remount).
+  // Simulate navigating away and returning to All Hubs (show([]) -> remount): hydrates cached
+  // cards immediately with zero skeleton flash while running a non-blocking background refresh.
   await act(async () => {
     store.show([]);
     store.show([{ environmentId: env, projectId }]);
   });
   expect(container.querySelector('[data-testid="pr-stacks-cold-placeholder"]')).toBeNull();
   expect(container.textContent).toContain("Voice Mode");
-  expect(screen.read).toHaveBeenCalledTimes(readsAfterInitial + 1);
+  expect(screen.read).toHaveBeenCalledTimes(readsAfterInitial + 2);
 
   // Trigger a pending refresh: cards stay visible without skeleton and show quiet "Updating…".
   let resolveRefresh:
