@@ -126,9 +126,12 @@ const SPOKEN_CONFIRM_RE =
 const READ_ONLY_STATUS_RE =
   /^(?:(?:give\s+me\s+(?:a\s+)?|check\s+(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?)?(?:quick\s+|current\s+)?(?:status(?:\s+update)?|standup|summary|catch\s*up|inbox(?:\s+count)?)|catch\s+me\s+up|how(?:'s|\s+is|\s+are)\s+(?:it|things|everything|the\s+hub|the\s+board|work|progress)(?:\s+(?:going|looking|doing))?|(?:what(?:'s|\s+is|\s+are)|any|do\s+i\s+have(?:\s+any)?|how\s+many)\s+(?:(?:the\s+)?(?:current\s+)?status|in\s+progress|running|active|ready|blocking|blockers?|shipped|happening|going\s+on|unread(?:\s+inbox|\s+outbox|\s+items?|\s+messages?)?|in\s+(?:my\s+|the\s+)?(?:inbox|outbox|queue|board)|tasks?(?:\s+(?:are\s+)?(?:ready|in\s+progress|running|claimed|blocked|waiting))?|inbox\s+items?))[.?!,\s]*$/i;
 
+const OUTBOX_BARE_DIRECTIVE_RE =
+  /^(?:please\s+)?(?:(?:answer|reply\s+to)(?:\s+(?:the\s+)?(?:(?:waiting|open|pending|hub|inbox|outbox)\s+)?(?:question|inbox\s+item|outbox\s+item|inbox|outbox|prompt))?(?:\s+(?:with|by\s+saying|saying|as|:))?|(?:pick|choose|select)\s+(?:an?\s+)?(?:option|choice|number)(?:\s*:)?)(?:\s+please)?[.?!,\s]*$/i;
 const OUTBOX_EXPLICIT_QUESTION_RE =
   /^(?:please\s+)?(?:answer|reply\s+to)\s+(?:the\s+)?(?:(?:waiting|open|pending|hub|inbox|outbox)\s+)?(?:question|inbox\s+item|outbox\s+item|inbox|outbox|prompt)(?:\s+(?:with|by\s+saying|saying|as|:))?\s+(.+)$/i;
-const OUTBOX_PICK_OPTION_RE = /^(?:please\s+)?(?:pick|choose|select)\s+(?:option|choice)\s+(.+)$/i;
+const OUTBOX_PICK_OPTION_RE =
+  /^(?:please\s+)?(?:pick|choose|select)\s+(?:(?:option|choice|number)\s+(.+)|(?:the\s+)?([a-z]|\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:\s+(?:option|choice))?)[.?!,\s]*$/i;
 const OUTBOX_SHORT_ANSWER_RE = /^(?:please\s+)?answer(?:\s+(?:with|as|:))?\s+(.+)$/i;
 
 const OUTBOX_ORDINAL_TO_INDEX: Readonly<Record<string, number>> = {
@@ -152,6 +155,30 @@ const OUTBOX_ORDINAL_TO_INDEX: Readonly<Record<string, number>> = {
   sixth: 5,
 };
 
+const OUTBOX_NUMBER_WORD_SET = new Set<string>([
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "first",
+  "second",
+  "third",
+  "fourth",
+  "fifth",
+  "sixth",
+  "seventh",
+  "eighth",
+  "ninth",
+  "tenth",
+]);
+
 export interface ParsedSpokenOutboxAnswer {
   readonly answerText: string;
   readonly allowFreeform: boolean;
@@ -159,15 +186,22 @@ export interface ParsedSpokenOutboxAnswer {
 
 export function parseSpokenOutboxAnswerDirective(text: string): ParsedSpokenOutboxAnswer | null {
   const trimmed = text.trim();
+  if (OUTBOX_BARE_DIRECTIVE_RE.test(trimmed)) {
+    return { answerText: "", allowFreeform: false };
+  }
   const explicitMatch = OUTBOX_EXPLICIT_QUESTION_RE.exec(trimmed);
   if (explicitMatch !== null) {
     const answerText = explicitMatch[1]!.replace(/[.?!]+$/, "").trim();
-    return answerText.length > 0 ? { answerText, allowFreeform: true } : null;
+    return answerText.length > 0
+      ? { answerText, allowFreeform: true }
+      : { answerText: "", allowFreeform: false };
   }
   const pickMatch = OUTBOX_PICK_OPTION_RE.exec(trimmed);
   if (pickMatch !== null) {
-    const answerText = pickMatch[1]!.replace(/[.?!]+$/, "").trim();
-    return answerText.length > 0 ? { answerText, allowFreeform: false } : null;
+    const raw = (pickMatch[1] ?? pickMatch[2] ?? "").replace(/[.?!]+$/, "").trim();
+    return raw.length > 0
+      ? { answerText: raw, allowFreeform: false }
+      : { answerText: "", allowFreeform: false };
   }
   const shortMatch = OUTBOX_SHORT_ANSWER_RE.exec(trimmed);
   if (shortMatch !== null) {
@@ -185,6 +219,7 @@ export function resolveSpokenOutboxAnswer(
 ): {
   readonly action: Extract<ProjectHubVoiceConfirmAction, { readonly kind: "outbox_answer" }>;
   readonly summary: string;
+  readonly answerLabel: string;
 } | null {
   const options = item.options ?? [];
   if (options.length === 0) return null;
@@ -194,14 +229,22 @@ export function resolveSpokenOutboxAnswer(
     .trim();
   if (cleaned.length === 0) return null;
 
+  const hasExplicitOptionQualifier =
+    /^(?:the\s+)?(?:option|choice|number)\b/i.test(cleaned) ||
+    /\b(?:option|choice)$/i.test(cleaned);
   const normalized = cleaned
-    .replace(/^(?:option|choice|number)\s+/i, "")
+    .replace(/^(?:the\s+)?(?:option|choice|number)\s+/i, "")
+    .replace(/^the\s+/i, "")
+    .replace(/\s+(?:option|choice)$/i, "")
     .replace(/[.?!,:;]+$/, "")
     .trim();
+  if (normalized.length === 0) return null;
   const lower = normalized.toLowerCase();
 
   let matched: ProjectOutboxOption | undefined;
-  if (/^[a-z]$/.test(lower)) {
+  const isSingleLetter = /^[a-z]$/.test(lower);
+  const isIntegerOrWord = /^\d+$/.test(lower) || OUTBOX_NUMBER_WORD_SET.has(lower);
+  if (isSingleLetter) {
     const idx = lower.charCodeAt(0) - 97;
     if (idx >= 0 && idx < options.length) {
       matched = options[idx];
@@ -230,9 +273,11 @@ export function resolveSpokenOutboxAnswer(
         expectedRevision,
       },
       summary: titlePrefix ? `${titlePrefix}: ${matched.label}` : matched.label,
+      answerLabel: matched.label,
     };
   }
-  if (!parsed.allowFreeform) {
+  // Never fall back to free-form `__other__` for explicit option numbers, letters, or qualifiers.
+  if (!parsed.allowFreeform || hasExplicitOptionQualifier || isSingleLetter || isIntegerOrWord) {
     return null;
   }
   return {
@@ -244,6 +289,7 @@ export function resolveSpokenOutboxAnswer(
       customText: cleaned,
     },
     summary: titlePrefix ? `${titlePrefix}: ${cleaned}` : cleaned,
+    answerLabel: cleaned,
   };
 }
 

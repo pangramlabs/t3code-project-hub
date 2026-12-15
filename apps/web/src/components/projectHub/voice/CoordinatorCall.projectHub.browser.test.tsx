@@ -920,6 +920,7 @@ it("keeps call suspended on resume failure, waits for server resumed ack before 
       capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
       roster: [target.hubRef],
       heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
     });
     await vi.waitFor(() => expect(fakeAudio.start).toHaveBeenCalledTimes(1));
 
@@ -1341,6 +1342,7 @@ it("ActionStrip renders proposed Coordinator action, confirms with Queued receip
       capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
       roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
       heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
     });
     await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
 
@@ -1480,6 +1482,7 @@ it("ActionStrip disables Confirm when permissionAtom denies voiceConfirm and sho
       capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
       roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
       heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
     });
     await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
 
@@ -1599,6 +1602,7 @@ it("sends explicit visibility frames, renders full untruncated staged payload te
       capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
       roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
       heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
     });
     await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
 
@@ -1673,6 +1677,193 @@ it("sends explicit visibility frames, renders full untruncated staged payload te
     await expect
       .element(screen.getByTestId("coordinator-call-action-status"))
       .toHaveTextContent("Started");
+  } finally {
+    hiddenSpy.mockRestore();
+    visibilitySpy.mockRestore();
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("ActionStrip renders full untruncated Outbox answerLabel separately so long options differing only at the end are distinguishable", async () => {
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    canConfirm: true,
+  });
+  const fakeSocket = makeFakeSocket();
+  const fakeAudio = makeFakeAudioAdapters();
+
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
+    voiceOpen: async () => ({
+      callId: "voice-call-outbox-label",
+      epoch: 1,
+      grantToken: "grant-outbox-label",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+    }),
+    getMediaUrl: async () => "ws://127.0.0.1/api/project-hub/voice/media?wsTicket=t-ob",
+    createWebSocket: () => fakeSocket.socket,
+    createCapture: () => fakeAudio.capture,
+    createPlayout: () => fakeAudio.playout,
+  });
+
+  const longTitle =
+    "Choose the rollout plan for the production database connection pooler migration across regional clusters";
+  const optionEndSuffix = "promote to ap-northeast-1 primary cluster ONLY";
+  const fullSelectedOptionLabel = `Roll out gradually starting with eu-west-1 canary traffic, verify error budget for 30 minutes, and ${optionEndSuffix}`;
+  const truncatedSummary = `${`${longTitle}: ${fullSelectedOptionLabel}`.slice(0, 239)}…`;
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await userEvent.click(page.getByTestId("coordinator-call-consent-start"));
+    await vi.waitFor(() => expect(fakeSocket.socket.onopen).not.toBeNull());
+    fakeSocket.emitOpen();
+    fakeSocket.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-outbox-label",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      heartbeatIntervalMs: 10_000,
+      actionsSupported: true,
+    });
+    await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
+
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-outbox-label",
+        epoch: 1,
+        seq: 2,
+        type: "action.proposed",
+        proposal: {
+          proposalId: "prop-outbox-long-1",
+          utteranceId: "u-outbox-long",
+          target: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+          action: {
+            kind: "outbox_answer",
+            messageId: "outbox-msg-1",
+            optionId: "opt-ap",
+            expectedRevision: 0,
+          },
+          summary: truncatedSummary,
+          answerLabel: fullSelectedOptionLabel,
+          createdAt: "2026-12-15T00:00:00.000Z",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        },
+      },
+    });
+
+    // Even though summary was truncated before the end of the option label, the dedicated block renders the full option label.
+    expect(truncatedSummary).not.toContain(optionEndSuffix);
+    expect(fullSelectedOptionLabel.endsWith(optionEndSuffix)).toBe(true);
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-answer-label"))
+      .toHaveTextContent(fullSelectedOptionLabel);
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-payload"))
+      .toHaveTextContent(fullSelectedOptionLabel);
+  } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("legacy .43 voice servers (ready without actionsSupported) receive zero B4 visibility or action control frames", async () => {
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    canConfirm: true,
+  });
+  const fakeSocket = makeFakeSocket();
+  const fakeAudio = makeFakeAudioAdapters();
+
+  let visibilityState: DocumentVisibilityState = "visible";
+  const visibilitySpy = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockImplementation(() => visibilityState);
+  const hiddenSpy = vi
+    .spyOn(document, "hidden", "get")
+    .mockImplementation(() => visibilityState !== "visible");
+
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
+    voiceOpen: async () => ({
+      callId: "voice-call-legacy-43",
+      epoch: 1,
+      grantToken: "grant-legacy-43",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+    }),
+    getMediaUrl: async () => "ws://127.0.0.1/api/project-hub/voice/media?wsTicket=t-43",
+    createWebSocket: () => fakeSocket.socket,
+    createCapture: () => fakeAudio.capture,
+    createPlayout: () => fakeAudio.playout,
+  });
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await userEvent.click(page.getByTestId("coordinator-call-consent-start"));
+    await vi.waitFor(() => expect(fakeSocket.socket.onopen).not.toBeNull());
+    fakeSocket.emitOpen();
+    // Legacy .43 server omits `actionsSupported` on `ready`.
+    fakeSocket.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-legacy-43",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      heartbeatIntervalMs: 10_000,
+    });
+    await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
+
+    // Trigger visibility & page lifecycle transitions that would emit B4 control frames on new servers.
+    visibilityState = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("pagehide"));
+    visibilityState = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("pageshow"));
+
+    const sentKinds = fakeSocket.sent
+      .filter((raw): raw is string => typeof raw === "string")
+      .map((raw) => (JSON.parse(raw) as { readonly kind: string }).kind);
+    expect(sentKinds).toContain("auth");
+    expect(sentKinds).not.toContain("visibility");
+    expect(sentKinds).not.toContain("action.dismiss");
+    expect(sentKinds).not.toContain("action.restore");
   } finally {
     hiddenSpy.mockRestore();
     visibilitySpy.mockRestore();

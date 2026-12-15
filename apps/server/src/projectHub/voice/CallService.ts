@@ -1197,18 +1197,15 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         deviceId: verifiedLive.deviceId,
         roster: verifiedLive.roster,
         request: input,
-        assertCallStillLive: () =>
-          mutex.withPermits(1)(
-            Effect.sync(() => {
-              const current = calls.get(verifiedLive.callId);
-              return (
-                current?.kind === "live" &&
-                current.epoch === verifiedLive.epoch &&
-                current.deviceId === verifiedLive.deviceId &&
-                sessionMatchesBinding(resolvedSession, current)
-              );
-            }),
-          ),
+        isCallLive: () => {
+          const current = calls.get(verifiedLive.callId);
+          return (
+            current?.kind === "live" &&
+            current.epoch === verifiedLive.epoch &&
+            current.deviceId === verifiedLive.deviceId &&
+            sessionMatchesBinding(resolvedSession, current)
+          );
+        },
       });
     }
 

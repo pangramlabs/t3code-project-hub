@@ -44,6 +44,7 @@ export type ProjectHubCallLifecycleState =
       readonly epoch: number;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
       readonly capabilities: ProjectHubVoiceCapabilities;
+      readonly actionsSupported?: boolean | undefined;
     }
   | {
       readonly kind: "suspended";
@@ -51,6 +52,7 @@ export type ProjectHubCallLifecycleState =
       readonly epoch: number;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
       readonly capabilities: ProjectHubVoiceCapabilities;
+      readonly actionsSupported?: boolean | undefined;
       readonly reason: ProjectHubVoiceSuspendReason;
     }
   | {
@@ -115,6 +117,7 @@ export type ProjectHubCallAction =
       readonly capabilities: ProjectHubVoiceCapabilities;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
       readonly seq: number;
+      readonly actionsSupported?: boolean | undefined;
     }
   | { readonly type: "server_event"; readonly event: ProjectHubVoiceCallEvent }
   | { readonly type: "capture.mute"; readonly muted: boolean }
@@ -200,6 +203,9 @@ function suspendState(
         epoch: state.lifecycle.epoch,
         roster: state.lifecycle.roster,
         capabilities: state.lifecycle.capabilities,
+        ...(state.lifecycle.actionsSupported === undefined
+          ? {}
+          : { actionsSupported: state.lifecycle.actionsSupported }),
         reason,
       },
       localMuted: state.localMuted,
@@ -269,6 +275,9 @@ export function transitionProjectHubCallState(
             epoch: action.epoch,
             roster: [...action.roster],
             capabilities: action.capabilities,
+            ...(action.actionsSupported === undefined
+              ? {}
+              : { actionsSupported: action.actionsSupported }),
           },
           lastServerSeq: Math.max(state.lastServerSeq, action.seq),
         },
@@ -372,6 +381,9 @@ export function transitionProjectHubCallState(
             epoch: state.lifecycle.epoch,
             roster: state.lifecycle.roster,
             capabilities: state.lifecycle.capabilities,
+            ...(state.lifecycle.actionsSupported === undefined
+              ? {}
+              : { actionsSupported: state.lifecycle.actionsSupported }),
           },
         },
         effects: NO_EFFECTS,
@@ -423,6 +435,7 @@ export function transitionProjectHubCallState(
           if (state.lifecycle.kind !== "suspended") {
             return { state: { ...state, lastServerSeq: event.seq }, effects: NO_EFFECTS };
           }
+          const nextActionsSupported = event.actionsSupported ?? state.lifecycle.actionsSupported;
           return {
             state: {
               ...state,
@@ -432,6 +445,9 @@ export function transitionProjectHubCallState(
                 epoch: state.lifecycle.epoch,
                 roster: state.lifecycle.roster,
                 capabilities: state.lifecycle.capabilities,
+                ...(nextActionsSupported === undefined
+                  ? {}
+                  : { actionsSupported: nextActionsSupported }),
               },
               lastServerSeq: event.seq,
             },

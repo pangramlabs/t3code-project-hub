@@ -43,6 +43,7 @@ import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as CallService from "./CallService.ts";
+import * as FloorController from "./FloorController.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 import { projectHubVoiceMediaRouteLayer, runVoiceMediaSocket } from "./mediaRoute.ts";
 
@@ -2141,5 +2142,84 @@ describe("mediaRoute", () => {
           yield* Fiber.await(socketFiber);
         }).pipe(Effect.provide(makeCallDeps({ engine })));
       }),
+  );
+
+  it.effect(
+    "emits actionsSupported: false on ready when actionGate is absent and rejects bare or out-of-range Outbox answers in FloorController",
+    () =>
+      Effect.gen(function* () {
+        const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+        yield* configs.upsert({ projectId: PROJ_A, enabled: true, coordinatorThreadId: THREAD_A });
+
+        const opened = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+        const mem = yield* makeMemorySocket();
+        const engine = VoiceSessionEngine.makeLoopbackVoiceSessionEngine();
+        const socketFiber = yield* runVoiceMediaSocket(
+          mem.socket,
+          VALID_SESSION,
+          calls,
+          engine,
+        ).pipe(Effect.scoped, Effect.forkChild);
+
+        yield* mem.sendText({
+          kind: "auth",
+          grantToken: opened.grantToken,
+          callId: opened.callId,
+          epoch: 1,
+          deviceId: "d1",
+          seq: 1,
+        });
+        const ready = yield* mem.nextControl();
+        expect(ready.kind).toBe("ready");
+        if (ready.kind === "ready") {
+          expect(ready.actionsSupported).toBe(false);
+        }
+
+        yield* mem.sendText({ kind: "end", callId: opened.callId, epoch: 1, seq: 2 });
+        yield* Fiber.await(socketFiber);
+
+        const twoOptionQuestion = {
+          id: "q-two-opts",
+          title: "Choose deploy window",
+          answerRevision: 0,
+          options: [
+            { id: "now", label: "Deploy now" },
+            { id: "tonight", label: "Deploy tonight" },
+          ],
+        };
+
+        const bare = FloorController.parseSpokenOutboxAnswerDirective("answer the question");
+        expect(bare).not.toBeNull();
+        expect(FloorController.resolveSpokenOutboxAnswer(bare!, twoOptionQuestion)).toBeNull();
+
+        for (const utterance of [
+          "answer the question with option three",
+          "answer the question with option C",
+          "pick 3",
+          "choose option 4",
+        ]) {
+          const parsed = FloorController.parseSpokenOutboxAnswerDirective(utterance);
+          expect(parsed).not.toBeNull();
+          expect(FloorController.resolveSpokenOutboxAnswer(parsed!, twoOptionQuestion)).toBeNull();
+        }
+
+        const freeform = FloorController.parseSpokenOutboxAnswerDirective(
+          "answer the question with deploy after QA",
+        );
+        expect(freeform).not.toBeNull();
+        const resolvedFreeform = FloorController.resolveSpokenOutboxAnswer(
+          freeform!,
+          twoOptionQuestion,
+        );
+        expect(resolvedFreeform?.action).toEqual({
+          kind: "outbox_answer",
+          messageId: "q-two-opts",
+          optionId: "__other__",
+          expectedRevision: 0,
+          customText: "deploy after QA",
+        });
+        expect(resolvedFreeform?.answerLabel).toBe("deploy after QA");
+      }).pipe(Effect.provide(makeCallDeps())),
   );
 });

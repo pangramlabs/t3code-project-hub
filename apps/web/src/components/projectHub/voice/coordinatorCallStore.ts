@@ -168,6 +168,7 @@ interface ActiveMediaSession {
   readonly capture: HubCallCapture;
   readonly segmentedGenerations: Set<number>;
   readonly cleanupVisibilityListeners: () => void;
+  actionsSupported: boolean;
   abortedUtteranceId: number | null;
   controlSeq: number;
   audioSeq: number;
@@ -235,7 +236,7 @@ function dispatchActionEffects(
   session: ActiveMediaSession | null,
   effects: ReadonlyArray<ProjectHubCallActionEffect>,
 ) {
-  if (session === null || effects.length === 0) return;
+  if (session === null || !session.actionsSupported || effects.length === 0) return;
   for (const effect of effects) {
     if (effect.type === "send_dismiss") {
       sendControlFrame(session, {
@@ -683,7 +684,7 @@ export async function startConsentedCoordinatorCall(input: {
     if (nextAction.state !== snapshot.action) {
       updateSnapshot({ action: nextAction.state });
     }
-    if (snapshot.call.lifecycle.kind === "live") {
+    if (snapshot.call.lifecycle.kind === "live" && sessionRef.actionsSupported) {
       sendControlFrame(sessionRef, {
         kind: "visibility",
         callId: snapshot.call.lifecycle.callId,
@@ -724,6 +725,7 @@ export async function startConsentedCoordinatorCall(input: {
     capture,
     segmentedGenerations: new Set(),
     cleanupVisibilityListeners,
+    actionsSupported: false,
     abortedUtteranceId: null,
     controlSeq: 0,
     audioSeq: 0,
@@ -754,6 +756,7 @@ export async function startConsentedCoordinatorCall(input: {
       }
       switch (frame.kind) {
         case "ready": {
+          session.actionsSupported = frame.actionsSupported === true;
           const next = transitionProjectHubCallState(snapshot.call, {
             type: "ready",
             callId: frame.callId,
@@ -761,19 +764,22 @@ export async function startConsentedCoordinatorCall(input: {
             capabilities: frame.capabilities,
             roster: frame.roster,
             seq: frame.seq,
+            actionsSupported: session.actionsSupported,
           });
           const nextAction = transitionProjectHubCallActionState(snapshot.action, {
             type: "scope_sync",
             lifecycle: next.state.lifecycle,
           });
           updateSnapshot({ call: next.state, action: nextAction.state });
-          // Explicitly report foreground/background visibility on call ready (server defaults non-foreground).
-          sendControlFrame(session, {
-            kind: "visibility",
-            callId: frame.callId,
-            epoch: frame.epoch,
-            state: getCurrentDocumentVisibility(),
-          } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+          // Only send B4 visibility control frames when the server explicitly negotiated actionsSupported.
+          if (session.actionsSupported) {
+            sendControlFrame(session, {
+              kind: "visibility",
+              callId: frame.callId,
+              epoch: frame.epoch,
+              state: getCurrentDocumentVisibility(),
+            } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+          }
           if (session.heartbeatTimer === null) {
             session.heartbeatTimer = setInterval(() => {
               if (!isCurrentSession()) return;
@@ -898,13 +904,18 @@ export async function startConsentedCoordinatorCall(input: {
             captions: nextCaptions,
             ...(frame.event.type === "resumed" ? { error: null } : {}),
           });
-          if (frame.event.type === "resumed" && next.state.lifecycle.kind === "live") {
-            sendControlFrame(session, {
-              kind: "visibility",
-              callId: next.state.lifecycle.callId,
-              epoch: next.state.lifecycle.epoch,
-              state: getCurrentDocumentVisibility(),
-            } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+          if (frame.event.type === "resumed") {
+            if (frame.event.actionsSupported !== undefined) {
+              session.actionsSupported = frame.event.actionsSupported === true;
+            }
+            if (next.state.lifecycle.kind === "live" && session.actionsSupported) {
+              sendControlFrame(session, {
+                kind: "visibility",
+                callId: next.state.lifecycle.callId,
+                epoch: next.state.lifecycle.epoch,
+                state: getCurrentDocumentVisibility(),
+              } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+            }
           }
           return;
         }

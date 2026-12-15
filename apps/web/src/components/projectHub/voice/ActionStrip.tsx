@@ -100,24 +100,38 @@ export function ActionStrip({
         ) : null}
       </div>
 
-      <div className="max-h-36 overflow-y-auto">
-        <p
-          className="whitespace-pre-wrap break-words text-foreground"
-          data-testid="coordinator-call-action-summary"
-        >
-          {proposal.action.kind === "send" ? proposal.action.text : proposal.summary}
-        </p>
-        {proposal.action.kind === "outbox_answer" &&
-        proposal.action.customText !== undefined &&
-        !proposal.summary.includes(proposal.action.customText) ? (
+      {proposal.action.kind === "send" ? (
+        <div className="max-h-36 overflow-y-auto">
           <p
-            className="mt-1 whitespace-pre-wrap break-words text-muted-foreground"
-            data-testid="coordinator-call-action-payload"
+            className="whitespace-pre-wrap break-words text-foreground"
+            data-testid="coordinator-call-action-summary"
           >
-            {proposal.action.customText}
+            {proposal.action.text}
           </p>
-        ) : null}
-      </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          <p
+            className="whitespace-pre-wrap break-words text-muted-foreground"
+            data-testid="coordinator-call-action-summary"
+          >
+            {proposal.summary}
+          </p>
+          {(proposal.answerLabel ?? proposal.action.customText) !== undefined ? (
+            <div
+              className="max-h-36 overflow-y-auto rounded-md border bg-muted/40 px-2 py-1.5"
+              data-testid="coordinator-call-action-answer-label"
+            >
+              <p
+                className="whitespace-pre-wrap break-words font-medium text-foreground"
+                data-testid="coordinator-call-action-payload"
+              >
+                {proposal.answerLabel ?? proposal.action.customText}
+              </p>
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {action.kind === "staged" && !canConfirm ? (
         <p

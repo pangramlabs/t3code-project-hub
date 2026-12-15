@@ -3216,6 +3216,9 @@ export const ProjectHubVoiceActionProposal = Schema.Struct({
   summary: TrimmedNonEmptyString.check(
     Schema.isMaxLength(PROJECT_HUB_VOICE_MAX_PROPOSAL_SUMMARY_CHARS),
   ),
+  answerLabel: Schema.optionalKey(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS)),
+  ),
   createdAt: IsoDateTime,
   expiresAt: IsoDateTime,
   locked: Schema.optionalKey(Schema.Boolean),
@@ -3281,6 +3284,7 @@ export const ProjectHubVoiceCallEventBody = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("resumed"),
+    actionsSupported: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
 export type ProjectHubVoiceCallEventBody = typeof ProjectHubVoiceCallEventBody.Type;
@@ -3348,6 +3352,7 @@ export const ProjectHubVoiceCallEvent = Schema.Union([
   Schema.Struct({
     ...ProjectHubVoiceEventEnvelopeFields,
     type: Schema.Literal("resumed"),
+    actionsSupported: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
 export type ProjectHubVoiceCallEvent = typeof ProjectHubVoiceCallEvent.Type;
@@ -3574,6 +3579,7 @@ export const ProjectHubVoiceServerControlFrame = Schema.Union([
     capabilities: ProjectHubVoiceCapabilities,
     roster: ProjectHubVoiceRoster,
     heartbeatIntervalMs: PositiveInt,
+    actionsSupported: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("heartbeat.ack"),

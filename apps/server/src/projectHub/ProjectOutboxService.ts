@@ -426,6 +426,10 @@ export class ProjectOutboxService extends Context.Service<
       projectId: ProjectId,
       limit?: number | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
+    readonly listUnansweredQuestions: (
+      projectId: ProjectId,
+      limit?: number | undefined,
+    ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
     readonly counts: (
       projectId: ProjectId,
     ) => Effect.Effect<ProjectOutboxCounts, ProjectHubStorageError>;
@@ -1280,6 +1284,30 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const listUnansweredQuestions: ProjectOutboxService["Service"]["listUnansweredQuestions"] =
+    Effect.fn("ProjectOutboxService.listUnansweredQuestions")(function* (projectId, limit = 10) {
+      const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 50));
+      const rows = yield* db.sql<OutboxRow>`
+        SELECT * FROM hub_outbox_messages
+        WHERE project_id = ${projectId}
+          AND status IN ('pending', 'delivered', 'read')
+          AND options_json IS NOT NULL
+          AND answered_at IS NULL
+        ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, id DESC
+        LIMIT ${safeLimit}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "outbox.listUnansweredQuestions", cause }),
+        ),
+      );
+      return rows
+        .map(decodeRow)
+        .filter(
+          (msg) => msg.options !== undefined && msg.options.length > 0 && msg.answer === null,
+        );
+    });
+
   const listForSnapshot: ProjectOutboxService["Service"]["listForSnapshot"] = Effect.fn(
     "ProjectOutboxService.listForSnapshot",
   )(function* (projectId, limit = 50) {
@@ -1821,6 +1849,7 @@ const make = Effect.gen(function* () {
     list,
     listPage,
     listForSnapshot,
+    listUnansweredQuestions,
     counts,
     markRead,
     markAllRead,

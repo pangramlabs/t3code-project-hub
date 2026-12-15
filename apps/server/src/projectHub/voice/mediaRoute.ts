@@ -10,6 +10,7 @@ import {
   ProjectHubVoiceServerControlFrame,
   decodeProjectHubVoiceBinaryFrame,
   encodeProjectHubVoiceBinaryFrame,
+  isProjectHubMaintainerReviewOutboxMessage,
   type ProjectHubVoiceCallEventBody,
   type ProjectHubVoiceConfirmAction,
   type ProjectHubVoiceHubRef,
@@ -393,6 +394,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
             let actionToStage: ProjectHubVoiceConfirmAction = { kind: "send", text: effect.text };
             let summaryToStage: string | undefined;
+            let answerLabelToStage: string | undefined;
 
             const outboxDirective = FloorController.parseSpokenOutboxAnswerDirective(effect.text);
             if (outboxDirective !== null) {
@@ -400,20 +402,30 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 yield* speakCue("There are no waiting questions for this Hub.");
                 return;
               }
-              const outboxResult = yield* options.outbox
-                .list(effect.speaker.projectId, 50)
-                .pipe(Effect.result);
+              const outboxResult = yield* (
+                typeof options.outbox.listUnansweredQuestions === "function"
+                  ? options.outbox.listUnansweredQuestions(effect.speaker.projectId, 2)
+                  : options.outbox
+                      .list(effect.speaker.projectId, 200)
+                      .pipe(
+                        Effect.map((messages) =>
+                          messages.filter(
+                            (msg) =>
+                              (msg.status === "pending" ||
+                                msg.status === "delivered" ||
+                                msg.status === "read") &&
+                              msg.options !== undefined &&
+                              msg.options.length > 0 &&
+                              msg.answer === null,
+                          ),
+                        ),
+                      )
+              ).pipe(Effect.result);
               if (outboxResult._tag === "Failure") {
                 yield* speakCue("I could not check waiting questions right now.");
                 return;
               }
-              const waitingQuestions = outboxResult.success.filter(
-                (msg) =>
-                  (msg.status === "pending" || msg.status === "delivered") &&
-                  msg.options !== undefined &&
-                  msg.options.length > 0 &&
-                  msg.answer === null,
-              );
+              const waitingQuestions = outboxResult.success;
               if (waitingQuestions.length === 0) {
                 yield* speakCue("There are no waiting questions for this Hub.");
                 return;
@@ -422,16 +434,24 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 yield* speakCue("There are multiple waiting questions; pick one in the Hub.");
                 return;
               }
+              const targetQuestion = waitingQuestions[0]!;
+              if (isProjectHubMaintainerReviewOutboxMessage(targetQuestion)) {
+                yield* speakCue("That review item needs to be approved in the Hub.");
+                return;
+              }
               const resolved = FloorController.resolveSpokenOutboxAnswer(
                 outboxDirective,
-                waitingQuestions[0]!,
+                targetQuestion,
               );
               if (resolved === null) {
-                yield* speakCue("I could not match that option. Pick one in the Hub.");
+                yield* speakCue(
+                  "I didn't match that choice. Pick an option in the Hub or repeat the option name.",
+                );
                 return;
               }
               actionToStage = resolved.action;
               summaryToStage = resolved.summary;
+              answerLabelToStage = resolved.answerLabel;
             }
 
             const staged = yield* actionGate
@@ -445,6 +465,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 target: effect.speaker,
                 action: actionToStage,
                 ...(summaryToStage === undefined ? {} : { summary: summaryToStage }),
+                ...(answerLabelToStage === undefined ? {} : { answerLabel: answerLabelToStage }),
               })
               .pipe(Effect.result);
             const cue =
@@ -453,7 +474,9 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                   ? "I drafted that action. Unlock to review and confirm it on screen."
                   : "I drafted that action. Confirm or dismiss it on screen."
                 : staged.failure._tag === "ProjectHubConflictError"
-                  ? "You already have a pending action. Confirm or dismiss it on screen first."
+                  ? staged.failure.reason.toLowerCase().includes("review")
+                    ? "That review item needs to be approved in the Hub."
+                    : "You already have a pending action. Confirm or dismiss it on screen first."
                   : "I could not stage that action right now.";
             yield* speakCue(cue);
           }).pipe(Effect.ignore, Effect.forkIn(scope));
@@ -565,6 +588,8 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       ? null
       : yield* options.actionGate.subscribeConfirmedRuns.pipe(Scope.provide(scope));
 
+  const actionsSupported = options.actionGate !== undefined;
+
   yield* sendSequencedControl((seq) => ({
     kind: "ready",
     callId: lease.callId,
@@ -573,6 +598,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     capabilities: voiceSession.capabilities,
     roster: lease.roster,
     heartbeatIntervalMs,
+    actionsSupported,
   }));
 
   // Drain bounded uplink queue strictly 1 frame at a time so flushed frames never survive in batches.
@@ -960,7 +986,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         if (resumed._tag === "Failure") {
           return yield* failAndClose(resumed.failure.code, resumed.failure.message);
         }
-        yield* sendEvent({ type: "resumed" });
+        yield* sendEvent({ type: "resumed", actionsSupported });
         return;
       }
       case "action.dismiss": {

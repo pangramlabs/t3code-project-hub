@@ -996,4 +996,81 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
         }
       }).pipe(Effect.scoped),
   );
+
+  // R2 P1-2: Authorization: Bearer/Basic headers (single-line, multiline, chunked) and URLs split after https:/http: leak zero bytes.
+  it.effect(
+    "redacts Authorization Bearer/Basic headers and holds back incomplete URL schemes split after https:",
+    () =>
+      Effect.gen(function* () {
+        const ports = makeFakeLocalSpeechPorts();
+        const engine = ServerSpeechEngine.makeServerSpeechEngine({
+          speechService: ports.speechService,
+          localSynthesis: ports.localSynthesis,
+        });
+        const session = yield* engine.open(GRANT);
+
+        const captionTexts: Array<string> = [];
+        const done = yield* Deferred.make<void>();
+        const eventsFiber = yield* session.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              if (event.type === "turn.text") {
+                captionTexts.push(event.text);
+              }
+              if (event.type === "turn.ended") {
+                yield* Deferred.succeed(done, undefined).pipe(Effect.ignore);
+              }
+            }),
+          ),
+          Effect.forkChild,
+        );
+        const audioFiber = yield* session.audio.pipe(
+          Stream.runForEach((chunk) =>
+            chunk.isClauseEnd === true && chunk.clauseSeq !== undefined
+              ? session.playoutDrained(chunk.turnId, chunk.generation, chunk.clauseSeq)
+              : Effect.void,
+          ),
+          Effect.forkChild,
+        );
+
+        yield* session.say({
+          turnId: "turn-auth-url-redaction",
+          generation: 1,
+          speaker: HUB_A,
+          textStream: Stream.fromIterable([
+            "Auth check ready. Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.synthetic-payload.synthetic-sig\n",
+            "Authorization: Basic dXNlcjpwYXNz==\n",
+            "Authorization: Basic\r\n  bXVsdGlsaW5lOnNlY3JldA==\n",
+            "Authorization: Bearer ",
+            "opaque-streamed-token-999\n",
+            "Inspect https:",
+            "//example.com/secret/path?token=xyz and also http:/",
+            "/internal.local/private/admin done.",
+          ]),
+        });
+        yield* Deferred.await(done);
+        yield* Fiber.interrupt(eventsFiber);
+        yield* Fiber.interrupt(audioFiber);
+
+        const allCaptions = captionTexts.join(" ");
+        const allTts = ports.synthesizedTexts.join(" ");
+        expect(allCaptions).toContain("Auth check ready.");
+        expect(allCaptions).toContain("done.");
+        expect(allTts).toContain("Auth check ready.");
+        expect(allTts).toContain("done.");
+        for (const forbidden of [
+          "eyJhbGciOiJIUzI1NiJ9",
+          "synthetic-payload",
+          "synthetic-sig",
+          "dXNlcjpwYXNz",
+          "bXVsdGlsaW5lOnNlY3JldA",
+          "opaque-streamed-token-999",
+          "example.com/secret/path",
+          "internal.local/private/admin",
+        ]) {
+          expect(allCaptions).not.toContain(forbidden);
+          expect(allTts).not.toContain(forbidden);
+        }
+      }).pipe(Effect.scoped),
+  );
 });
