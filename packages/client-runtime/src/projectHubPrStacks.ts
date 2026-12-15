@@ -69,6 +69,7 @@ export interface MergedPrStacksSnapshot {
   readonly groups: ReadonlyArray<MergedPrStackGroup>;
   readonly stacks: ReadonlyArray<ScopedPrStack>;
   readonly isLoading: boolean;
+  readonly isRefreshingTopology: boolean;
   readonly isRefreshingClassification: boolean;
   readonly canRecategorize: boolean;
   readonly hasAnyData: boolean;
@@ -77,10 +78,41 @@ export interface MergedPrStacksSnapshot {
   readonly errors: ReadonlyArray<string>;
 }
 
+const SWR_FRESH_WINDOW_MS = 60_000;
 const FOCUS_REFRESH_INTERVAL_MS = 5 * 60_000;
-const CLASSIFICATION_POLL_DELAYS_MS = [1_500, 3_000, 5_000, 10_000, 20_000] as const;
+const REFRESH_POLL_DELAYS_MS = [1_500, 3_000, 5_000, 10_000, 20_000] as const;
+const MAX_CACHE_ENTRIES_PER_HOST = 8;
 const isDenied = Schema.is(EnvironmentAuthorizationError);
 const idle: ProjectHubPrStacksHostState = { kind: "idle" };
+
+interface CachedPrStacksEntry {
+  readonly epoch: string;
+  readonly data: ProjectHubPrStacksResponse;
+  readonly loadedAt: number;
+  dirty: boolean;
+}
+
+function sortedProjectIdsKey(projects: ReadonlyArray<ProjectId>): string {
+  return JSON.stringify(Array.from(new Set(projects)).sort());
+}
+
+function snapshotCacheKey(
+  scope: ProjectHubPrStacksScope,
+  projects: ReadonlyArray<ProjectId>,
+): string {
+  return JSON.stringify([scope, Array.from(new Set(projects)).sort()]);
+}
+
+function isResponseRefreshing(data: ProjectHubPrStacksResponse): boolean {
+  return data.classificationState === "refreshing" || data.topologyState === "refreshing";
+}
+
+function shouldBackgroundRefresh(entry: CachedPrStacksEntry, pending: boolean): boolean {
+  if (pending || entry.dirty) return true;
+  if (isResponseRefreshing(entry.data)) return true;
+  const ageMs = performance.now() - entry.loadedAt;
+  return ageMs < 0 || ageMs >= SWR_FRESH_WINDOW_MS;
+}
 
 export function supportsProjectHubPrStacks(caps?: ExecutionEnvironmentCapabilities): boolean {
   return caps?.projectHub === true && caps.projectHubPrStacksV1 === true;
@@ -103,6 +135,7 @@ export function mergeHostPrStacks(
   const errorSet = new Set<string>();
 
   let isLoading = false;
+  let isRefreshingTopology = false;
   let isRefreshingClassification = false;
   let canRecategorize = false;
   let hasAnyData = false;
@@ -117,6 +150,12 @@ export function mergeHostPrStacks(
 
     hasAnyData = true;
     const { data } = host.state;
+    if (
+      host.state.kind === "loading" ||
+      (host.state.kind === "ready" && data.topologyState === "refreshing")
+    ) {
+      isRefreshingTopology = true;
+    }
     if (data.classificationState === "refreshing") isRefreshingClassification = true;
     if (data.canRecategorize && host.canOperate) canRecategorize = true;
     for (const err of data.errors) errorSet.add(err);
@@ -219,6 +258,7 @@ export function mergeHostPrStacks(
     groups,
     stacks,
     isLoading,
+    isRefreshingTopology,
     isRefreshingClassification,
     canRecategorize,
     hasAnyData,
@@ -235,6 +275,77 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
   let version = 0;
   const listeners = new Set<() => void>();
   const hosts = new Map<EnvironmentId, ReturnType<typeof mount>>();
+  const hostCache = new Map<EnvironmentId, Map<string, CachedPrStacksEntry>>();
+
+  function evictHostCache(id: EnvironmentId) {
+    hostCache.delete(id);
+  }
+
+  function evictMismatchedEpoch(id: EnvironmentId, epoch: string) {
+    const entries = hostCache.get(id);
+    if (!entries) return;
+    for (const entry of entries.values()) {
+      if (entry.epoch !== epoch) {
+        hostCache.delete(id);
+        return;
+      }
+    }
+  }
+
+  function readCachedSnapshot(
+    id: EnvironmentId,
+    epoch: string,
+    targetScope: ProjectHubPrStacksScope,
+    targetProjects: ReadonlyArray<ProjectId>,
+  ): CachedPrStacksEntry | undefined {
+    const entries = hostCache.get(id);
+    if (!entries) return undefined;
+    const entry = entries.get(snapshotCacheKey(targetScope, targetProjects));
+    if (!entry) return undefined;
+    if (entry.epoch !== epoch) {
+      hostCache.delete(id);
+      return undefined;
+    }
+    return entry;
+  }
+
+  function writeCachedSnapshot(
+    id: EnvironmentId,
+    epoch: string,
+    targetScope: ProjectHubPrStacksScope,
+    targetProjects: ReadonlyArray<ProjectId>,
+    data: ProjectHubPrStacksResponse,
+    loadedAt: number,
+  ) {
+    let entries = hostCache.get(id);
+    if (!entries) {
+      entries = new Map();
+      hostCache.set(id, entries);
+    } else {
+      for (const existing of entries.values()) {
+        if (existing.epoch !== epoch) {
+          entries.clear();
+          break;
+        }
+      }
+    }
+    const key = snapshotCacheKey(targetScope, targetProjects);
+    entries.delete(key);
+    entries.set(key, { epoch, data, loadedAt, dirty: false });
+    while (entries.size > MAX_CACHE_ENTRIES_PER_HOST) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      entries.delete(oldestKey);
+    }
+  }
+
+  function markHostCacheDirty(id: EnvironmentId) {
+    const entries = hostCache.get(id);
+    if (!entries) return;
+    for (const entry of entries.values()) {
+      entry.dirty = true;
+    }
+  }
 
   function changed() {
     version++;
@@ -272,7 +383,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       else if (reason !== "changed") update({ kind: "failed", reason });
     }
 
-    function reset() {
+    function reset(clearCache = true) {
       requestToken++;
       cancelPoll();
       pollAttempt = 0;
@@ -281,12 +392,13 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       stopRefresh = undefined;
       access = undefined;
       lastLoadedAt = 0;
+      if (clearCache) evictHostCache(id);
       update(idle);
     }
 
-    function scheduleClassificationPoll() {
+    function scheduleRefreshPoll() {
       cancelPoll();
-      const delay = CLASSIFICATION_POLL_DELAYS_MS[pollAttempt];
+      const delay = REFRESH_POLL_DELAYS_MS[pollAttempt];
       if (delay === undefined || !access?.online || !visible) return;
       pollAttempt++;
       pollTimer = setTimeout(() => {
@@ -298,13 +410,16 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     async function load(options?: {
       readonly preserveData?: boolean;
       readonly keepPollAttempt?: boolean;
+      readonly forceRefresh?: boolean;
     }) {
       if (!access?.online) return;
       cancelPoll();
       pendingRefresh = false;
       if (!options?.keepPollAttempt) pollAttempt = 0;
       const token = ++requestToken;
+      const requestEpoch = access.epoch;
       const requestedScope = scope;
+      const requestedProjects = [...projects];
       const previous =
         options?.preserveData === false
           ? undefined
@@ -318,18 +433,28 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       });
       const result = await bindings.read(id, {
         scope: requestedScope,
-        projectIds: projects,
+        projectIds: requestedProjects,
+        ...(options?.forceRefresh ? { forceRefresh: true } : {}),
       });
       if (token !== requestToken) return;
       if (result._tag === "Failure") {
-        if (isDenied(Cause.squash(result.cause))) reset();
+        if (isDenied(Cause.squash(result.cause))) reset(true);
         else markStale("failed");
         return;
       }
-      lastLoadedAt = performance.now();
+      const loadedAt = performance.now();
+      lastLoadedAt = loadedAt;
+      writeCachedSnapshot(
+        id,
+        requestEpoch,
+        requestedScope,
+        requestedProjects,
+        result.value,
+        loadedAt,
+      );
       update({ kind: "ready", data: result.value });
-      if (result.value.classificationState === "refreshing") {
-        scheduleClassificationPoll();
+      if (isResponseRefreshing(result.value)) {
+        scheduleRefreshPoll();
       } else {
         pollAttempt = 0;
       }
@@ -342,19 +467,33 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       cancelPoll();
       pollAttempt = 0;
       const token = ++requestToken;
+      const requestEpoch = access.epoch;
       const requestedScope = scope;
+      const requestedProjects = [...projects];
       const result = await bindings.recategorize(id, {
         scope: requestedScope,
-        projectIds: projects,
+        projectIds: requestedProjects,
       });
       if (token !== requestToken) return;
       if (result._tag === "Failure") {
-        if (isDenied(Cause.squash(result.cause))) reset();
+        if (isDenied(Cause.squash(result.cause))) reset(true);
         else markStale("failed");
         return;
       }
-      lastLoadedAt = performance.now();
+      const loadedAt = performance.now();
+      lastLoadedAt = loadedAt;
+      writeCachedSnapshot(
+        id,
+        requestEpoch,
+        requestedScope,
+        requestedProjects,
+        result.value,
+        loadedAt,
+      );
       update({ kind: "ready", data: result.value });
+      if (isResponseRefreshing(result.value)) {
+        scheduleRefreshPoll();
+      }
     }
 
     function resume() {
@@ -372,12 +511,8 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
         void load({ preserveData: true });
         return;
       }
-      if (
-        state.kind === "ready" &&
-        state.data.classificationState === "refreshing" &&
-        pollTimer === undefined
-      ) {
-        scheduleClassificationPoll();
+      if (state.kind === "ready" && isResponseRefreshing(state.data) && pollTimer === undefined) {
+        scheduleRefreshPoll();
       }
     }
 
@@ -388,7 +523,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
 
     const stopAccess = bindings.watchAccess(id, (next) => {
       if (next.kind === "revoked") {
-        reset();
+        reset(true);
         return;
       }
       if (next.kind === "unknown") {
@@ -399,13 +534,24 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       }
       const epochChanged = access !== undefined && access.epoch !== next.epoch;
       const reconnected = !access?.online;
+      evictMismatchedEpoch(id, next.epoch);
       access = next;
       if (epochChanged) {
+        evictHostCache(id);
         requestToken++;
         cancelPoll();
         pollAttempt = 0;
         lastLoadedAt = 0;
         state = idle;
+      }
+      let hydratedEntry: CachedPrStacksEntry | undefined;
+      if (!currentData()) {
+        const cached = readCachedSnapshot(id, next.epoch, scope, projects);
+        if (cached) {
+          state = { kind: "ready", data: cached.data };
+          lastLoadedAt = cached.loadedAt;
+          hydratedEntry = cached;
+        }
       }
       if (!next.online) {
         cancelPoll();
@@ -413,13 +559,22 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
         return;
       }
       stopRefresh ??= bindings.watchRefresh?.(id, () => {
+        markHostCacheDirty(id);
         if (!visible) {
           pendingRefresh = true;
           return;
         }
         void load({ preserveData: true });
       });
-      if (reconnected || epochChanged || state.kind === "idle") {
+      if (hydratedEntry) {
+        const needsRefresh = shouldBackgroundRefresh(hydratedEntry, pendingRefresh);
+        if (visible && needsRefresh) {
+          void load({ preserveData: true });
+        } else {
+          if (needsRefresh) pendingRefresh = true;
+          changed();
+        }
+      } else if (reconnected || epochChanged || state.kind === "idle") {
         if (visible) {
           void load({ preserveData: !epochChanged });
         } else {
@@ -433,25 +588,70 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
 
     return {
       setProjects(next: ProjectId[]) {
-        if (JSON.stringify(next) === JSON.stringify(projects)) return;
+        if (sortedProjectIdsKey(next) === sortedProjectIdsKey(projects)) return;
         projects = [...next];
-        if (access?.online) {
+        if (!access) return;
+        const cached = readCachedSnapshot(id, access.epoch, scope, projects);
+        if (cached) {
+          requestToken++;
+          cancelPoll();
+          pollAttempt = 0;
+          lastLoadedAt = cached.loadedAt;
+          if (!access.online) {
+            update({ kind: "stale", data: cached.data, reason: "offline" });
+            return;
+          }
+          const needsRefresh = shouldBackgroundRefresh(cached, pendingRefresh);
+          if (visible && needsRefresh) {
+            state = { kind: "ready", data: cached.data };
+            void load({ preserveData: true });
+          } else {
+            if (needsRefresh) pendingRefresh = true;
+            update({ kind: "ready", data: cached.data });
+          }
+          return;
+        }
+        if (access.online) {
           if (visible) void load({ preserveData: true });
           else pendingRefresh = true;
         }
       },
       reloadForScope() {
-        if (access?.online) {
+        requestToken++;
+        cancelPoll();
+        pollAttempt = 0;
+        if (!access) {
+          update(idle);
+          return;
+        }
+        const cached = readCachedSnapshot(id, access.epoch, scope, projects);
+        if (cached) {
+          lastLoadedAt = cached.loadedAt;
+          if (!access.online) {
+            update({ kind: "stale", data: cached.data, reason: "offline" });
+            return;
+          }
+          const needsRefresh = shouldBackgroundRefresh(cached, pendingRefresh);
+          if (visible && needsRefresh) {
+            state = { kind: "ready", data: cached.data };
+            void load({ preserveData: true });
+          } else {
+            if (needsRefresh) pendingRefresh = true;
+            update({ kind: "ready", data: cached.data });
+          }
+          return;
+        }
+        if (access.online) {
           if (visible) void load({ preserveData: false });
           else {
             pendingRefresh = true;
             update(idle);
           }
         } else {
-          update(idle);
+          update({ kind: "failed", reason: "offline" });
         }
       },
-      refresh: () => void load({ preserveData: true }),
+      refresh: () => void load({ preserveData: true, forceRefresh: true }),
       recategorize: runRecategorize,
       pause: cancelPoll,
       resume,
@@ -460,7 +660,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       canOperate: () => access?.operate === true,
       dispose() {
         stopAccess();
-        reset();
+        reset(false);
       },
     };
   }
@@ -542,6 +742,7 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
     canOperate: (id: EnvironmentId): boolean => hosts.get(id)?.canOperate() ?? false,
     dispose() {
       show([]);
+      hostCache.clear();
     },
   };
 }

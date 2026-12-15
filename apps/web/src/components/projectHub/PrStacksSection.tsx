@@ -144,6 +144,10 @@ export function PrStacksSection({ entries }: { entries: SidebarHubEntry[] }) {
             <span role="status" className="text-xs text-muted-foreground">
               <T>Grouping…</T>
             </span>
+          ) : merged.isRefreshingTopology ? (
+            <span role="status" className="text-xs text-muted-foreground">
+              <T>Updating…</T>
+            </span>
           ) : merged.hasAnyData && visibleStackCount > 0 ? (
             <span className="text-xs tabular-nums text-muted-foreground">
               <T>

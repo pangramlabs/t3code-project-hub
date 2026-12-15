@@ -18,6 +18,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -264,10 +265,124 @@ it.effect("returns an empty ready response when the PR CLI is unavailable or una
       yield* config.upsert({ projectId, enabled: true });
 
       const result = yield* service.list({ scope: "mine" });
+      expect(result.topologyState).toBe("ready");
       expect(result.classificationState).toBe("ready");
       expect(result.stacks).toEqual([]);
       expect(result.groups).toEqual([]);
       expect(result.errors).toEqual([]);
     }).pipe(Effect.provide(unavailableLayer));
   }),
+);
+
+it.effect(
+  "serves fresh topology from cache, triggers single-flight SWR refresh when stale, and respects forceRefresh",
+  () =>
+    Effect.gen(function* () {
+      let listCalls = 0;
+      let classifyCalls = 0;
+      const staleRefreshGate = yield* Deferred.make<void>();
+      let currentEntries: PullRequestListEntry[] = sampleEntries;
+
+      const updatedEntry: PullRequestListEntry = {
+        ...sampleEntries[0]!,
+        number: 420,
+        title: "feat(cache): new PR after stale refresh",
+        url: "https://github.com/pangramlabs/t3code-project-hub/pull/420",
+        headBranch: "feat/pr-stacks-swr",
+        baseBranch: "main",
+        updatedAt: "2026-12-13T13:00:00.000Z",
+      };
+
+      const layer = makeHarness({
+        listPullRequests: () =>
+          Effect.gen(function* () {
+            listCalls++;
+            if (listCalls === 2) {
+              yield* Deferred.await(staleRefreshGate);
+            }
+            return {
+              ...listResult,
+              entries: currentEntries,
+            };
+          }),
+        runStructured: () =>
+          Effect.sync(() => {
+            classifyCalls++;
+            return {
+              groups: [
+                {
+                  label: classifyCalls === 1 ? "Voice Duplex" : "Voice & Cache",
+                  summary: "Semantic workstream",
+                  stackIds: classifyCalls === 1 ? ["s1"] : ["s1", "s2"],
+                },
+              ],
+            } as never;
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+        yield* config.upsert({ projectId, enabled: true });
+
+        // Cold miss fetches synchronously and populates topology cache.
+        const cold = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(cold.topologyState).toBe("ready");
+        expect(cold.stacks).toHaveLength(1);
+        expect(listCalls).toBe(1);
+        yield* service.drain;
+        expect(classifyCalls).toBe(1);
+
+        // Fresh cache hit (< 60s) skips pullRequests.list completely.
+        yield* TestClock.adjust("30 seconds");
+        const fresh = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(fresh.topologyState).toBe("ready");
+        expect(fresh.classificationState).toBe("ready");
+        expect(fresh.groups[0]?.label).toBe("Voice Duplex");
+        expect(fresh.stacks).toHaveLength(1);
+        expect(listCalls).toBe(1);
+
+        // Stale cache hit (>= 60s, < 30m) returns cached stacks immediately with
+        // topologyState: "refreshing" and forks a single-flight background refresh.
+        currentEntries = [...sampleEntries, updatedEntry];
+        yield* TestClock.adjust("40 seconds");
+        const staleFirst = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(staleFirst.topologyState).toBe("refreshing");
+        expect(staleFirst.stacks).toHaveLength(1);
+
+        // A second read while the background refresh is still in flight coalesces (no extra gh call).
+        const staleSecond = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(staleSecond.topologyState).toBe("refreshing");
+        expect(staleSecond.stacks).toHaveLength(1);
+
+        yield* Deferred.succeed(staleRefreshGate, undefined);
+        // drain() awaits both the background topology refresh AND the chained classification fiber.
+        yield* service.drain;
+        expect(listCalls).toBe(2);
+        expect(classifyCalls).toBe(2);
+
+        // Subsequent read hits the freshly updated cache and model groups immediately.
+        const refreshed = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(refreshed.topologyState).toBe("ready");
+        expect(refreshed.classificationState).toBe("ready");
+        expect(refreshed.groups[0]?.label).toBe("Voice & Cache");
+        expect(refreshed.stacks).toHaveLength(2);
+        expect(listCalls).toBe(2);
+
+        // Explicit forceRefresh: true bypasses the fresh cache.
+        const forced = yield* service.list({
+          scope: "mine",
+          projectIds: [projectId],
+          forceRefresh: true,
+        });
+        expect(forced.topologyState).toBe("ready");
+        expect(listCalls).toBe(3);
+
+        // Expired cache (>= 30m) blocks synchronously to fetch fresh topology.
+        yield* TestClock.adjust("31 minutes");
+        const expired = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(expired.topologyState).toBe("ready");
+        expect(listCalls).toBe(4);
+      }).pipe(Effect.provide(layer));
+    }),
 );

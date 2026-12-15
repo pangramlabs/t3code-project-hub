@@ -659,3 +659,54 @@ it("gives each non-hinge split lane flex:1 and inner px-4 padding for card separ
     expect(tokens).toContain("min-w-0");
   }
 });
+
+it("hydrates cached stacks without skeleton flash on remount, Mine/All return, and background refresh", async () => {
+  using screen = await setup({ supportsPrStacks: true });
+  const { container } = screen;
+  const store = mocks.store!;
+
+  expect(container.textContent).toContain("Voice Mode");
+  const readsAfterInitial = screen.read.mock.calls.length;
+
+  // Switch Mine -> All (cold) then back to Mine (cached -> instant, no extra read).
+  await screen.clickByText("All");
+  expect(container.textContent).toContain("Team Workstream");
+  expect(screen.read).toHaveBeenCalledTimes(readsAfterInitial + 1);
+
+  await screen.clickByText("Mine");
+  expect(container.querySelector('[data-testid="pr-stacks-cold-placeholder"]')).toBeNull();
+  expect(container.textContent).toContain("Voice Mode");
+  expect(screen.read).toHaveBeenCalledTimes(readsAfterInitial + 1);
+
+  // Simulate navigating away and returning to All Hubs (show([]) -> remount).
+  await act(async () => {
+    store.show([]);
+    store.show([{ environmentId: env, projectId }]);
+  });
+  expect(container.querySelector('[data-testid="pr-stacks-cold-placeholder"]')).toBeNull();
+  expect(container.textContent).toContain("Voice Mode");
+  expect(screen.read).toHaveBeenCalledTimes(readsAfterInitial + 1);
+
+  // Trigger a pending refresh: cards stay visible without skeleton and show quiet "Updating…".
+  let resolveRefresh:
+    | ((value: ReturnType<typeof AsyncResult.success<ProjectHubPrStacksResponse>>) => void)
+    | undefined;
+  screen.read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveRefresh = resolve;
+      }),
+  );
+  await act(async () => {
+    store.refresh(env);
+  });
+  expect(container.querySelector('[data-testid="pr-stacks-cold-placeholder"]')).toBeNull();
+  expect(container.textContent).toContain("Updating…");
+  expect(container.textContent).toContain("Voice Mode");
+
+  await act(async () => {
+    resolveRefresh?.(AsyncResult.success({ ...mineResponse, topologyState: "ready" }));
+  });
+  expect(container.textContent).not.toContain("Updating…");
+  expect(container.textContent).toContain("Voice Mode");
+});

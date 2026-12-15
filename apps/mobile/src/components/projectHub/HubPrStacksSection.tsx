@@ -143,6 +143,10 @@ function HubPrStacksContent({
             <Text textRole="caption" className="text-foreground-muted">
               {gt`Grouping…`}
             </Text>
+          ) : merged.isRefreshingTopology ? (
+            <Text textRole="caption" className="text-foreground-muted">
+              {gt`Updating…`}
+            </Text>
           ) : merged.hasAnyData && visibleStackCount > 0 ? (
             <Text textRole="caption" className="text-foreground-muted">
               {formatCounts(visibleStackCount, visiblePrCount)}

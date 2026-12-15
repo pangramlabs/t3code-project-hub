@@ -2992,6 +2992,9 @@ export type ProjectHubSlackUpdateHubInput = typeof ProjectHubSlackUpdateHubInput
 export const ProjectHubPrStacksScope = Schema.Literals(["mine", "all"]);
 export type ProjectHubPrStacksScope = typeof ProjectHubPrStacksScope.Type;
 
+export const ProjectHubPrStacksTopologyState = Schema.Literals(["ready", "refreshing"]);
+export type ProjectHubPrStacksTopologyState = typeof ProjectHubPrStacksTopologyState.Type;
+
 export const ProjectHubPrStacksClassificationState = Schema.Literals([
   "ready",
   "refreshing",
@@ -3017,6 +3020,7 @@ export type ProjectHubPrStackReviewState = typeof ProjectHubPrStackReviewState.T
 export const ProjectHubPrStacksInput = Schema.Struct({
   scope: Schema.optional(ProjectHubPrStacksScope),
   projectIds: Schema.optional(Schema.Array(ProjectId).check(Schema.isMaxLength(100))),
+  forceRefresh: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubPrStacksInput = typeof ProjectHubPrStacksInput.Type;
 
@@ -3082,6 +3086,7 @@ export type ProjectHubPrStackGroup = typeof ProjectHubPrStackGroup.Type;
 export const ProjectHubPrStacksResponse = Schema.Struct({
   scope: ProjectHubPrStacksScope,
   asOf: IsoDateTime,
+  topologyState: Schema.optional(ProjectHubPrStacksTopologyState),
   classificationState: ProjectHubPrStacksClassificationState,
   classifierKind: ProjectHubPrStacksClassifierKind,
   classifierModel: Schema.NullOr(TrimmedNonEmptyString),

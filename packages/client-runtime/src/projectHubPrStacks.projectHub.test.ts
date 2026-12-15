@@ -253,4 +253,267 @@ describe("projectHubPrStacks client runtime", () => {
       vi.useRealTimers();
     }
   });
+
+  it("hydrates synchronously from epoch-scoped cache across unmount/remount and Mine/All scope switches", async () => {
+    vi.useFakeTimers();
+    try {
+      const mineStack = makeStack({ stackKey: "github.com/pangramlabs/t3code-project-hub#root:1" });
+      const allStack = makeStack({
+        stackKey: "github.com/pangramlabs/t3code-project-hub#root:2",
+        containsMine: false,
+      });
+      const updatedMineStack = makeStack({
+        stackKey: "github.com/pangramlabs/t3code-project-hub#root:3",
+      });
+
+      let resolveStaleRefresh:
+        | ((result: ReturnType<typeof AsyncResult.success<ProjectHubPrStacksResponse>>) => void)
+        | undefined;
+
+      const read = vi
+        .fn<ProjectHubPrStacksBindings["read"]>()
+        .mockResolvedValueOnce(
+          AsyncResult.success(makeResponse({ scope: "mine", stacks: [mineStack], groups: [] })),
+        )
+        .mockResolvedValueOnce(
+          AsyncResult.success(makeResponse({ scope: "all", stacks: [allStack], groups: [] })),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveStaleRefresh = resolve;
+            }),
+        );
+
+      const store = createProjectHubPrStacks({
+        watchAccess(_id, update) {
+          update({ kind: "granted", epoch: "e1", online: true, operate: true });
+          return () => {};
+        },
+        read,
+        recategorize: vi.fn(),
+      });
+
+      // Cold load for "mine"
+      store.show([{ environmentId: devbox, projectId: projectA }]);
+      await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // Unmount (show([])) then remount while fresh (< 60s): synchronous hydration, 0 extra reads.
+      store.show([]);
+      expect(store.hostState(devbox).kind).toBe("idle");
+      store.show([{ environmentId: devbox, projectId: projectA }]);
+      const remountedFresh = store.hostState(devbox);
+      expect(remountedFresh.kind).toBe("ready");
+      if (remountedFresh.kind === "ready") {
+        expect(remountedFresh.data.stacks[0]?.stackKey).toBe(mineStack.stackKey);
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // Switch to "all" (cold miss -> fetches), then switch back to "mine" (fresh cache hit -> 0 reads).
+      store.setScope("all");
+      await vi.waitFor(() => {
+        const s = store.hostState(devbox);
+        expect(s.kind).toBe("ready");
+        if (s.kind === "ready") expect(s.data.scope).toBe("all");
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+
+      store.setScope("mine");
+      const switchedBack = store.hostState(devbox);
+      expect(switchedBack.kind).toBe("ready");
+      if (switchedBack.kind === "ready") {
+        expect(switchedBack.data.stacks[0]?.stackKey).toBe(mineStack.stackKey);
+      }
+      expect(read).toHaveBeenCalledTimes(2);
+
+      // Advance past 60s SWR fresh window, unmount & remount: hydrates cached data immediately
+      // while kicking off a background refresh with preserveData: true (zero blank loading state).
+      vi.advanceTimersByTime(65_000);
+      store.show([]);
+      store.show([{ environmentId: devbox, projectId: projectA }]);
+      const staleRemount = store.hostState(devbox);
+      expect(staleRemount.kind).toBe("loading");
+      if (staleRemount.kind === "loading") {
+        expect(staleRemount.data?.stacks[0]?.stackKey).toBe(mineStack.stackKey);
+      }
+      const mergedWhileLoading = mergeHostPrStacks([
+        {
+          environmentId: devbox,
+          environmentLabel: "devbox",
+          state: staleRemount,
+          canOperate: true,
+        },
+      ]);
+      expect(mergedWhileLoading.hasAnyData).toBe(true);
+      expect(mergedWhileLoading.isRefreshingTopology).toBe(true);
+      expect(read).toHaveBeenCalledTimes(3);
+
+      resolveStaleRefresh?.(
+        AsyncResult.success(
+          makeResponse({ scope: "mine", stacks: [updatedMineStack], groups: [] }),
+        ),
+      );
+      await vi.waitFor(() => {
+        const s = store.hostState(devbox);
+        expect(s.kind).toBe("ready");
+        if (s.kind === "ready") {
+          expect(s.data.stacks[0]?.stackKey).toBe(updatedMineStack.stackKey);
+        }
+      });
+
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("evicts cached snapshots on revoked access or epoch change and sends forceRefresh on manual refresh", async () => {
+    let epoch = "e1";
+    let emitAccess: ((access: ProjectHubPrStacksAccess) => void) | undefined;
+    const read = vi
+      .fn<ProjectHubPrStacksBindings["read"]>()
+      .mockResolvedValue(AsyncResult.success(makeResponse({ scope: "mine" })));
+
+    const store = createProjectHubPrStacks({
+      watchAccess(_id, update) {
+        emitAccess = update;
+        update({ kind: "granted", epoch, online: true, operate: true });
+        return () => {};
+      },
+      read,
+      recategorize: vi.fn(),
+    });
+
+    store.show([{ environmentId: devbox, projectId: projectA }]);
+    await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Manual refresh sends forceRefresh: true while keeping data visible.
+    store.refresh(devbox);
+    const loadingDuringRefresh = store.hostState(devbox);
+    expect(loadingDuringRefresh.kind).toBe("loading");
+    if (loadingDuringRefresh.kind === "loading") {
+      expect(loadingDuringRefresh.data).toBeDefined();
+    }
+    await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+    expect(read).toHaveBeenNthCalledWith(2, devbox, {
+      scope: "mine",
+      projectIds: [projectA],
+      forceRefresh: true,
+    });
+
+    // Revoking evicts cache: unmount + remount must NOT hydrate old data.
+    emitAccess?.({ kind: "revoked" });
+    expect(store.hostState(devbox).kind).toBe("idle");
+    store.show([]);
+    store.show([{ environmentId: devbox, projectId: projectA }]);
+    const afterRevoke = store.hostState(devbox);
+    expect(afterRevoke.kind).toBe("loading");
+    if (afterRevoke.kind === "loading") {
+      expect(afterRevoke.data).toBeUndefined();
+    }
+    await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+    expect(read).toHaveBeenCalledTimes(3);
+
+    // Epoch change across unmount + remount evicts cache too.
+    store.show([]);
+    epoch = "e2";
+    store.show([{ environmentId: devbox, projectId: projectA }]);
+    const afterEpochChange = store.hostState(devbox);
+    expect(afterEpochChange.kind).toBe("loading");
+    if (afterEpochChange.kind === "loading") {
+      expect(afterEpochChange.data).toBeUndefined();
+    }
+    await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+    expect(read).toHaveBeenCalledTimes(4);
+
+    store.dispose();
+  });
+
+  it("polls progressively when topologyState is refreshing and stops once ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const initialStack = makeStack({
+        stackKey: "github.com/pangramlabs/t3code-project-hub#root:10",
+      });
+      const updatedStack = makeStack({
+        stackKey: "github.com/pangramlabs/t3code-project-hub#root:20",
+      });
+      const read = vi
+        .fn<ProjectHubPrStacksBindings["read"]>()
+        .mockResolvedValueOnce(
+          AsyncResult.success(
+            makeResponse({
+              topologyState: "refreshing",
+              classificationState: "ready",
+              stacks: [initialStack],
+              groups: [],
+            }),
+          ),
+        )
+        .mockResolvedValueOnce(
+          AsyncResult.success(
+            makeResponse({
+              topologyState: "ready",
+              classificationState: "ready",
+              stacks: [updatedStack],
+              groups: [],
+            }),
+          ),
+        );
+
+      const store = createProjectHubPrStacks({
+        watchAccess(_id, update) {
+          update({ kind: "granted", epoch: "e1", online: true, operate: true });
+          return () => {};
+        },
+        read,
+        recategorize: vi.fn(),
+      });
+
+      store.show([{ environmentId: devbox, projectId: projectA }]);
+      await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+      expect(read).toHaveBeenCalledTimes(1);
+
+      const refreshingMerged = mergeHostPrStacks([
+        {
+          environmentId: devbox,
+          environmentLabel: "devbox",
+          state: store.hostState(devbox),
+          canOperate: true,
+        },
+      ]);
+      expect(refreshingMerged.isRefreshingTopology).toBe(true);
+      expect(refreshingMerged.isRefreshingClassification).toBe(false);
+
+      // Advance first backoff interval (1.5s): polls once and updates in place.
+      await vi.advanceTimersByTimeAsync(1_500);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      const readyState = store.hostState(devbox);
+      expect(readyState.kind).toBe("ready");
+      if (readyState.kind === "ready") {
+        expect(readyState.data.topologyState).toBe("ready");
+        expect(readyState.data.stacks[0]?.stackKey).toBe(updatedStack.stackKey);
+      }
+
+      const readyMerged = mergeHostPrStacks([
+        {
+          environmentId: devbox,
+          environmentLabel: "devbox",
+          state: readyState,
+          canOperate: true,
+        },
+      ]);
+      expect(readyMerged.isRefreshingTopology).toBe(false);
+
+      // Polling stops immediately once both topologyState and classificationState are ready.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

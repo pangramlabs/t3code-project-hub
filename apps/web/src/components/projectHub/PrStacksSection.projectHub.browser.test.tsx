@@ -242,6 +242,7 @@ function setup(options: { readonly supportsPrStacks: boolean }) {
   );
   return {
     ui,
+    prStacks,
     readPrStacks,
     recategorizePrStacks,
     linkedThreadsSpy,
@@ -329,4 +330,42 @@ it("renders capped stacked-card decks, filters Stacks only, recategorizes, and o
     .element(screen.getByRole("heading", { name: "Refreshed Workstreams" }))
     .toBeVisible();
   expect(app.recategorizePrStacks).toHaveBeenCalledTimes(1);
+});
+
+it("hydrates cached stacks without skeleton flash on remount and shows a quiet Updating caption during background refresh", async () => {
+  using app = setup({ supportsPrStacks: true });
+
+  // Initial load populates the keep-alive client cache.
+  await using firstScreen = await render(app.ui, { router: "/all-hubs" });
+  await expect.element(firstScreen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
+  const readsAfterInitial = app.readPrStacks.mock.calls.length;
+
+  // Navigate away from All Hubs (unmount triggers prStacks.show([])).
+  await firstScreen.unmount();
+
+  // Navigate back while fresh: renders cached cards immediately with zero skeleton flash and no extra RPC.
+  await using secondScreen = await render(app.ui, { router: "/all-hubs" });
+  expect(secondScreen.getByTestId("pr-stacks-cold-placeholder").query()).toBeNull();
+  await expect.element(secondScreen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
+  expect(app.readPrStacks).toHaveBeenCalledTimes(readsAfterInitial);
+
+  // Trigger a manual refresh that stays pending: cards remain visible & interactive while "Updating…" shows.
+  let resolveRefresh:
+    | ((value: ReturnType<typeof AsyncResult.success<ProjectHubPrStacksResponse>>) => void)
+    | undefined;
+  app.readPrStacks.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveRefresh = resolve;
+      }),
+  );
+
+  app.prStacks.refresh(lab);
+  await expect.element(secondScreen.getByText("Updating…")).toBeVisible();
+  expect(secondScreen.getByTestId("pr-stacks-cold-placeholder").query()).toBeNull();
+  await expect.element(secondScreen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
+
+  resolveRefresh?.(AsyncResult.success({ ...mineResponse, topologyState: "ready" }));
+  await vi.waitFor(() => expect(secondScreen.getByText("Updating…").query()).toBeNull());
+  await expect.element(secondScreen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
 });
