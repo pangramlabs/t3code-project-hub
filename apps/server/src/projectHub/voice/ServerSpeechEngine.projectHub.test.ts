@@ -1546,4 +1546,109 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
     const proseColon = ServerSpeechEngine.extractStableClauses("Next step: run tests.", false);
     expect(proseColon).toEqual({ clauses: ["Next step: run tests."], remainder: "" });
   });
+
+  it("never splits streaming credential redaction on '[' inside a secret while still holding open Markdown links before credentials", () => {
+    // Repro: '[' inside a quoted secret must not trigger open-link holdback that splits safePart from DEMO999.
+    const step1 = ServerSpeechEngine.extractStableClauses('password="abc[', false);
+    expect(step1.clauses).toEqual([]);
+    const step2 = ServerSpeechEngine.extractStableClauses(
+      `${step1.remainder}DEMO999" done.`,
+      false,
+    );
+    expect(step2).toEqual({ clauses: ["done."], remainder: "" });
+    const flushed = ServerSpeechEngine.extractStableClauses(step2.remainder, true);
+    expect(flushed).toEqual({ clauses: [], remainder: "" });
+
+    // Open Markdown link starting before a credential still holds at '[' and redacts the credential once closed.
+    const linkStep1 = ServerSpeechEngine.extractStableClauses("See [password=DEMO", false);
+    expect(linkStep1.clauses).toEqual([]);
+    expect(linkStep1.remainder).toBe("See [password=DEMO");
+    const linkStep2 = ServerSpeechEngine.extractStableClauses(
+      `${linkStep1.remainder}999](MEMORY.md) now.`,
+      false,
+    );
+    expect(linkStep2).toEqual({ clauses: ["See now."], remainder: "" });
+  });
+
+  it("preserves word boundaries around stripped Markdown links and images so adjacent credentials redact cleanly without adding stray spaces", () => {
+    for (const input of [
+      "See[password=DEMO999](MEMORY.md) now.",
+      "[See](MEMORY.md)password=DEMO999 now.",
+      "See![password=DEMO999](img.png) now.",
+    ]) {
+      const sanitized = ServerSpeechEngine.sanitizeSpokenText(input);
+      expect(sanitized).toBe("See now.");
+      expect(sanitized).not.toContain("DEMO999");
+      expect(sanitized).not.toContain("password");
+    }
+
+    // Streamed equivalents also redact completely and emit "See now.".
+    const streamedCases: ReadonlyArray<ReadonlyArray<string>> = [
+      ["See[password=DEMO", "999](MEMORY.md) now."],
+      ["[See](MEMORY.", "md)password=DEMO999 now."],
+      ["[See](MEMORY.md)pass", "word=DEMO999 now."],
+      ["See![password=DEMO", "999](img.png) now."],
+    ];
+    for (const chunks of streamedCases) {
+      let buffer = "";
+      const emitted: Array<string> = [];
+      for (const chunk of chunks) {
+        buffer += chunk;
+        const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+        emitted.push(...res.clauses);
+        buffer = res.remainder;
+      }
+      emitted.push(...ServerSpeechEngine.extractStableClauses(buffer, true).clauses);
+      expect(emitted.join(" ")).toBe("See now.");
+    }
+
+    // Punctuation and enclosing parentheses stay free of stray spaces; empty links/images still separate words.
+    expect(ServerSpeechEngine.sanitizeSpokenText("Check [foo.ts](foo.ts).")).toBe("Check foo.ts.");
+    expect(ServerSpeechEngine.sanitizeSpokenText("([foo.ts](foo.ts))")).toBe("(foo.ts)");
+    expect(ServerSpeechEngine.sanitizeSpokenText("See![](img.png)password=DEMO999 now.")).toBe(
+      "See now.",
+    );
+    expect(ServerSpeechEngine.sanitizeSpokenText("See[](MEMORY.md)password=DEMO999 now.")).toBe(
+      "See now.",
+    );
+  });
+
+  it("strips Markdown link targets with nested balanced parentheses in both single-chunk and streamed modes", () => {
+    const single = ServerSpeechEngine.sanitizeSpokenText("[report](docs/file(1(2)).md)");
+    expect(single).toBe("report");
+    expect(single).not.toContain("docs/");
+    expect(single).not.toContain("file(");
+
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of ["[report](docs/file(1(", "2)).md)"]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    emitted.push(...ServerSpeechEngine.extractStableClauses(buffer, true).clauses);
+    expect(emitted).toEqual(["report"]);
+  });
+
+  it("holds back incomplete line-start list markers split before their space and flushes standalone markers on EOF", () => {
+    const step1 = ServerSpeechEngine.extractStableClauses("- Next step:\n-", false);
+    expect(step1.clauses).toEqual([]);
+    const step2 = ServerSpeechEngine.extractStableClauses(`${step1.remainder} Run tests.`, false);
+    expect(step2).toEqual({ clauses: ["Next step: Run tests."], remainder: "" });
+
+    // Standalone incomplete marker flushed with flush=true must flush normally and never stall.
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of ["- Next step:", "\n", "-"]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    const flushed = ServerSpeechEngine.extractStableClauses(buffer, true);
+    emitted.push(...flushed.clauses);
+    expect(flushed.remainder).toBe("");
+    expect(emitted.join(" ")).toContain("Next step:");
+  });
 });

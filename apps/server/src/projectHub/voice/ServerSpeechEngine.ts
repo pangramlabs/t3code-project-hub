@@ -64,18 +64,6 @@ const OPEN_PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
 const CLOSE_PEM_KEY_RE = /-----END [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
 const TRAILING_PARTIAL_PEM_HEADER_RE = /-{3,}(?:B(?:E(?:G(?:I(?:N(?:\s+[A-Z0-9 ]*)?)?)?)?)?)?$/;
 const STRIP_INLINE_CODE_RE = /`([^`]{0,120})`/g;
-const MARKDOWN_LINK_LABEL = "(?:\\[(?:\\\\.|[^\\[\\]\\\\\\r\\n])*\\]|\\\\.|[^\\[\\]\\\\\\r\\n])";
-const MARKDOWN_LINK_TARGET =
-  '(?:<[^<>\\r\\n]+>|(?:\\([^\\s<>()]*\\)|[^\\s<>()"])+)(?:\\s+(?:"[^"\\r\\n]*"|\'[^\'\\r\\n]*\'))?';
-const MARKDOWN_IMAGE_RE = new RegExp(
-  `!\\[(${MARKDOWN_LINK_LABEL}*)\\]\\(${MARKDOWN_LINK_TARGET}\\)`,
-  "g",
-);
-const MARKDOWN_LINK_RE = new RegExp(
-  `\\[(${MARKDOWN_LINK_LABEL}*)\\]\\(${MARKDOWN_LINK_TARGET}\\)`,
-  "g",
-);
-const ORPHANED_MARKDOWN_LINK_TARGET_RE = new RegExp(`\\]\\(${MARKDOWN_LINK_TARGET}\\)`, "g");
 const RAW_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/(?:\([^\s<>()]*\)|[^\s<>()"])+/gi;
 const KNOWN_URI_SCHEMES =
   "(?:https?|wss?|file|ftp|t3-thread|t3-context|t3code|projecthub|conversation)";
@@ -107,10 +95,35 @@ const SECRET_TOKEN_RE =
 const REDACTED_MARKER_RE = /\b(?:Bearer|Basic)\s+\[REDACTED\]|\[REDACTED\]/gi;
 const MARKDOWN_HORIZONTAL_RULE_RE = /(?:^|\r?\n)[ \t]*(?:[-*_][ \t]*){3,}(?=\r?\n|$)/g;
 const MARKDOWN_LIST_BULLET_RE = /(^|\r?\n)[ \t]*(?:>[ \t]+)*(?:[-*+•][ \t]+)+(?:\[[ xX]\][ \t]+)?/g;
+const TRAILING_INCOMPLETE_LIST_MARKER_RE =
+  /(?:^|\r?\n)[ \t]*(?:>[ \t]*)*(?:[-*+•]+(?:[ \t]+\[(?:[ xX]\]?)?)?|>)[ \t]*$/;
 const MARKDOWN_FORMATTING_RE = /(?:^|\s)[#>*_~]+(?=\s|$)|[*_~]{1,3}/g;
+const WORD_CHAR_RE = /^[A-Za-z0-9_]$/;
+const SENSITIVE_SPAN_PATTERNS = [
+  AUTH_SCHEME_HEADER_RE,
+  SECRET_PAIR_RE,
+  SECRET_TOKEN_RE,
+  RAW_URL_RE,
+  POSIX_ABSOLUTE_PATH_RE,
+  WINDOWS_ABSOLUTE_PATH_RE,
+] as const;
 const MAX_HELD_SECRET_TAIL_CHARS = 4_096;
 const MAX_HELD_MARKDOWN_LINK_CHARS = 512;
 const SHORT_COLON_HEADING_MAX_CHARS = 60;
+
+interface TextSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+type MarkdownLabelScanResult =
+  | { readonly kind: "closed"; readonly closeBracketIndex: number }
+  | { readonly kind: "incomplete" }
+  | { readonly kind: "invalid" };
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && WORD_CHAR_RE.test(ch);
+}
 
 function unescapeMarkdownLabel(label: string): string {
   return label.replaceAll(/\\([[\]()*_~`])/g, "$1");
@@ -122,6 +135,71 @@ function isEscapedAt(text: string, index: number): boolean {
     backslashes += 1;
   }
   return backslashes % 2 === 1;
+}
+
+function findSensitiveSpans(text: string): ReadonlyArray<TextSpan> {
+  const raw: Array<TextSpan> = [];
+  for (const pattern of SENSITIVE_SPAN_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      if (match.index !== undefined && match[0].length > 0) {
+        raw.push({ start: match.index, end: match.index + match[0].length });
+      }
+    }
+  }
+  if (raw.length <= 1) return raw;
+  raw.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: Array<TextSpan> = [raw[0]!];
+  for (let i = 1; i < raw.length; i += 1) {
+    const next = raw[i]!;
+    const last = merged[merged.length - 1]!;
+    if (next.start <= last.end) {
+      if (next.end > last.end) {
+        merged[merged.length - 1] = { start: last.start, end: next.end };
+      }
+    } else {
+      merged.push(next);
+    }
+  }
+  return merged;
+}
+
+function scanMarkdownLinkLabel(text: string, openBracketIndex: number): MarkdownLabelScanResult {
+  let pos = openBracketIndex + 1;
+  let bracketDepth = 1;
+  while (pos < text.length && bracketDepth > 0) {
+    const ch = text[pos]!;
+    if (ch === "\r" || ch === "\n") {
+      return { kind: "invalid" };
+    }
+    if (ch === "\\") {
+      if (pos + 1 >= text.length) {
+        return { kind: "incomplete" };
+      }
+      if (text[pos + 1] === "\r" || text[pos + 1] === "\n") {
+        return { kind: "invalid" };
+      }
+      pos += 2;
+      continue;
+    }
+    if (ch === "[") {
+      if (bracketDepth === 1) {
+        bracketDepth = 2;
+      } else {
+        return { kind: "invalid" };
+      }
+    } else if (ch === "]") {
+      bracketDepth -= 1;
+      if (bracketDepth === 0) {
+        return { kind: "closed", closeBracketIndex: pos };
+      }
+      // Links cannot nest inside link labels; an inner `](` means the outer `[` was stray prose.
+      if (bracketDepth === 1 && text[pos + 1] === "(") {
+        return { kind: "invalid" };
+      }
+    }
+    pos += 1;
+  }
+  return { kind: "incomplete" };
 }
 
 function scanMarkdownLinkTarget(text: string, start: number): number | "incomplete" | "invalid" {
@@ -197,10 +275,74 @@ function scanMarkdownLinkTarget(text: string, start: number): number | "incomple
   return "invalid";
 }
 
-function findOpenMarkdownLinkHoldbackIndex(text: string): number {
+function stripMarkdownLinksAndImages(text: string): string {
+  if (!text.includes("](")) {
+    return text;
+  }
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    const isImage = ch === "!" && text[i + 1] === "[" && !isEscapedAt(text, i);
+    const isLink = ch === "[" && !isEscapedAt(text, i);
+
+    if (isImage || isLink) {
+      const openBracketIndex = isImage ? i + 1 : i;
+      const labelResult = scanMarkdownLinkLabel(text, openBracketIndex);
+      if (labelResult.kind === "closed" && text[labelResult.closeBracketIndex + 1] === "(") {
+        const targetEnd = scanMarkdownLinkTarget(text, labelResult.closeBracketIndex + 2);
+        if (typeof targetEnd === "number") {
+          const rawLabel = text.slice(openBracketIndex + 1, labelResult.closeBracketIndex);
+          const cleanedLabel = unescapeMarkdownLabel(rawLabel).trim();
+          if (cleanedLabel.length === 0) {
+            out += " ";
+          } else {
+            const prevChar = out.length > 0 ? out[out.length - 1] : undefined;
+            const nextChar = targetEnd < text.length ? text[targetEnd] : undefined;
+            if (isWordChar(prevChar)) {
+              out += " ";
+            }
+            out += cleanedLabel;
+            if (isWordChar(nextChar)) {
+              out += " ";
+            }
+          }
+          i = targetEnd;
+          continue;
+        }
+      }
+    } else if (ch === "]" && text[i + 1] === "(") {
+      const targetEnd = scanMarkdownLinkTarget(text, i + 2);
+      if (typeof targetEnd === "number") {
+        out += " ";
+        i = targetEnd;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function findOpenMarkdownLinkHoldbackIndex(
+  text: string,
+  sensitiveSpans: ReadonlyArray<TextSpan>,
+): number {
   const scanStart = Math.max(0, text.length - MAX_HELD_MARKDOWN_LINK_CHARS);
   let i = scanStart;
+  let spanIdx = 0;
   while (i < text.length) {
+    while (spanIdx < sensitiveSpans.length && sensitiveSpans[spanIdx]!.end <= i) {
+      spanIdx += 1;
+    }
+    const activeSpan = sensitiveSpans[spanIdx];
+    if (activeSpan !== undefined && activeSpan.start <= i && i < activeSpan.end) {
+      i = activeSpan.end;
+      continue;
+    }
+
     const ch = text[i]!;
 
     if (ch === "]") {
@@ -223,46 +365,20 @@ function findOpenMarkdownLinkHoldbackIndex(text: string): number {
 
     if (ch === "[" && !isEscapedAt(text, i)) {
       const linkStart = i > 0 && text[i - 1] === "!" && !isEscapedAt(text, i - 1) ? i - 1 : i;
-      let pos = i + 1;
-      let bracketDepth = 1;
-      let abandoned = false;
-      while (pos < text.length && bracketDepth > 0) {
-        const c = text[pos]!;
-        if (c === "\r" || c === "\n") {
-          abandoned = true;
-          break;
-        }
-        if (c === "\\") {
-          pos += 2;
-          continue;
-        }
-        if (c === "[") {
-          if (bracketDepth === 1) {
-            bracketDepth = 2;
-          } else {
-            abandoned = true;
-            break;
-          }
-        } else if (c === "]") {
-          bracketDepth -= 1;
-          // Links cannot nest inside link labels; an inner `](` means the outer `[` was stray prose.
-          if (bracketDepth === 1 && text[pos + 1] === "(") {
-            abandoned = true;
-            break;
-          }
-        }
-        pos += 1;
-      }
-
-      if (abandoned) {
+      const labelResult = scanMarkdownLinkLabel(text, i);
+      if (labelResult.kind === "invalid") {
         i += 1;
         continue;
       }
-      if (bracketDepth > 0 || pos >= text.length) {
+      if (labelResult.kind === "incomplete") {
         return linkStart;
       }
-      if (text[pos] === "(") {
-        const targetResult = scanMarkdownLinkTarget(text, pos + 1);
+      const afterClose = labelResult.closeBracketIndex + 1;
+      if (afterClose >= text.length) {
+        return linkStart;
+      }
+      if (text[afterClose] === "(") {
+        const targetResult = scanMarkdownLinkTarget(text, afterClose + 1);
         if (targetResult === "incomplete") {
           return linkStart;
         }
@@ -271,7 +387,7 @@ function findOpenMarkdownLinkHoldbackIndex(text: string): number {
           continue;
         }
       }
-      i = pos;
+      i = afterClose;
       continue;
     }
 
@@ -302,19 +418,12 @@ function pcm16ToFloat32Bytes(pcm16: Uint8Array): Uint8Array {
  */
 function redactBufferBeforeSplitting(raw: string): string {
   if (raw.length === 0) return "";
-  let cleaned = raw
-    .replaceAll(STRIP_BLOCK_TAG_RE, "\n")
-    .replaceAll(STRIP_FENCED_CODE_RE, "\n")
-    .replaceAll(STRIP_PRIVATE_KEY_RE, "\n")
-    .replaceAll(MARKDOWN_IMAGE_RE, (_match, alt: string) => {
-      const label = unescapeMarkdownLabel(alt).trim();
-      return label.length > 0 ? label : " ";
-    })
-    .replaceAll(MARKDOWN_LINK_RE, (_match, label: string) => {
-      const cleanedLabel = unescapeMarkdownLabel(label).trim();
-      return cleanedLabel.length > 0 ? cleanedLabel : " ";
-    })
-    .replaceAll(ORPHANED_MARKDOWN_LINK_TARGET_RE, " ")
+  let cleaned = stripMarkdownLinksAndImages(
+    raw
+      .replaceAll(STRIP_BLOCK_TAG_RE, "\n")
+      .replaceAll(STRIP_FENCED_CODE_RE, "\n")
+      .replaceAll(STRIP_PRIVATE_KEY_RE, "\n"),
+  )
     .replaceAll(RAW_URL_RE, " ")
     .replaceAll(AUTH_SCHEME_HEADER_RE, " ")
     .replaceAll(SECRET_PAIR_RE, " ")
@@ -411,7 +520,22 @@ function findStreamingHoldbackIndex(text: string): number {
     consider(trailingWindowsPath.index);
   }
 
-  consider(findOpenMarkdownLinkHoldbackIndex(text));
+  const trailingListMarker = TRAILING_INCOMPLETE_LIST_MARKER_RE.exec(text);
+  if (trailingListMarker !== null) {
+    consider(trailingListMarker.index);
+  }
+
+  const sensitiveSpans = findSensitiveSpans(text);
+  consider(findOpenMarkdownLinkHoldbackIndex(text, sensitiveSpans));
+
+  if (holdIndex < text.length) {
+    for (const span of sensitiveSpans) {
+      if (span.start < holdIndex && holdIndex < span.end) {
+        holdIndex = span.start;
+        break;
+      }
+    }
+  }
 
   return holdIndex;
 }
