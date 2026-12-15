@@ -15748,5 +15748,148 @@
       "v": "v"
     },
     "“"
-  ]
+  ],
+  "f9ff36987d1255ec": "Sprachanruf",
+  "5115186f356f0c97": "Mit Coordinator sprechen",
+  "021e0f3b9278d5e1": "Sprechen",
+  "fb204625ebb9f4aa": "Zum Bestätigen entsperren",
+  "5228f093f626cff8": "Wird bestätigt…",
+  "d9e1765307098ba6": "Gestartet",
+  "5fd3e9d8430ef53c": "In Warteschlange",
+  "8b7205a5707ce9ca": "Koordinator rotiert",
+  "cc226f56964080b0": "Zugriff widerrufen",
+  "3b920b9d4a91546f": "Abgelaufen",
+  "218eb33ee249f3a2": "Im Hub prüfen",
+  "d39f0af5fbf2c9dc": "Vorgeschlagene Koordinator-Aktion",
+  "6917abdea5aaf2ca": "Im Hub prüfen",
+  "ba786f6304acf9e6": "Posteingangsantwort",
+  "d9e457eb2d3fe863": "Koordinator-Aktion",
+  "d6d14aa9ae4f2c12": "Sie haben keine Berechtigung, Hub-Aktionen in dieser Umgebung zu bestätigen.",
+  "7872d02895122eb5": "Verbindung unterbrochen, bevor eine Bestätigung einging. Prüfen Sie den Hub, bevor Sie es erneut versuchen.",
+  "ce5cbf298c7864bd": "Im Hub prüfen",
+  "d3f03bb3b9155332": "Aktion prüfen",
+  "ef84de1d6d09d9da": "Stumm",
+  "1f743ee23a0ec5ed": "Spricht",
+  "13de75e54231d1f7": "Aktiv",
+  "05fe628ab3f332f4": ["Zurück zum Anruf mit ", ["hub"]],
+  "077f9ec884e17e9e": "Mikrofon aktivieren",
+  "7777229329a92acb": "Mikrofon stummschalten",
+  "4c3eae2b3ccbd8c0": "Sprachanruf beenden",
+  "2f5f8a441ef5a541": "In den Spracheinstellungen deaktiviert",
+  "00acbd789407a4ee": ["Lokale Sprache auf ", ["environment"]],
+  "737bffa9ab1ed504": [
+    "Gesprochene Antworten sind auf ",
+    ["environment"],
+    " nicht konfiguriert. Lade eine lokale Vorlese-Stimme (z. B. Kokoro oder Piper) herunter oder füge in Einstellungen → Sprache einen Cloud-Sprachschlüssel für ",
+    ["environment"],
+    " hinzu."
+  ],
+  "4999f9fe560a6d6d": [
+    "Die Sprachtranskription ist unter Einstellungen → Sprache deaktiviert. Aktiviere das Diktieren und wähle ein Sprachziel für ",
+    ["environment"],
+    ", um einen Anruf zu starten."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Die Mikrofon-Spracherkennung ist auf ",
+    ["environment"],
+    " nicht konfiguriert. Lade ein lokales Sprachmodell herunter oder konfiguriere Cloud-Sprache für ",
+    ["environment"],
+    " in Einstellungen → Sprache."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Die Sprachtranskription ist deaktiviert und gesprochene Antworten sind auf ",
+    ["environment"],
+    " nicht konfiguriert. Aktiviere die Sprachtranskription und konfiguriere eine lokale Vorlese-Stimme oder einen Cloud-Sprachschlüssel für ",
+    ["environment"],
+    " in Einstellungen → Sprache."
+  ],
+  "a98648d2be6c25bd": [
+    "Spracherkennung und gesprochene Antworten sind auf ",
+    ["environment"],
+    " nicht konfiguriert. Lade lokale Modelle herunter oder konfiguriere Cloud-Sprache für ",
+    ["environment"],
+    " in Einstellungen → Sprache."
+  ],
+  "e8e47aa47f3ed89f": "Nicht konfiguriert",
+  "640ae2f4315a39a8": "Coordinator-Sprachanruf konnte nicht gestartet werden.",
+  "71ab5024c125feef": "Diese Sprachaktion konnte nicht bestätigt werden.",
+  "b0e31fd17b86d6cb": "Pausiert",
+  "1c4e8f979f5fe1f0": "Lauscht",
+  "1be55b1db636492b": "Beendet",
+  "d65b418962892d2d": "Koordinator-Sprachanruf",
+  "f2b9cd54ff663186": "Zum aktiven Anruf zurückkehren",
+  "4ade3bcfd754679e": "Aktuellen Anruf beenden",
+  "c7fe931258ac0699": "Anruf starten",
+  "663c5a786e940008": "Spracheinstellungen öffnen",
+  "7995ca9bddaa86cb": "Auf Hörmuschel umschalten",
+  "28c3373f5301df91": "Auf Lautsprecher umschalten",
+  "fa081cfca6657e83": "Ton an",
+  "fdacfa462e6fa207": "Stumm",
+  "6ba1e62fd81951e5": "Ausgabe stoppen",
+  "ccd1176d1d1ca762": "Wiederholen",
+  "8bc42393ce7b5c4b": "Letzte Zeile wiederholen",
+  "65ae1d201eebbc6c": "Beenden",
+  "c1b6407c43948b9d": "Lautsprecher",
+  "5cbdba09045d0240": "Hörmuschel",
+  "fcdb47d9dc704149": "Kabelgebundenes Headset",
+  "ab1a0fd60237771f": "Die Mikrofonberechtigung wurde verweigert. Erlaube den Mikrofonzugriff, um einen Sprachanruf zu starten.",
+  "c9ca6e36f5c74ff8": "Die Mikrofonberechtigung ist in den Systemeinstellungen blockiert. Aktiviere den Mikrofonzugriff, um einen Sprachanruf zu starten.",
+  "fbad6065d5b85685": "Natives Duplex-Audio ist in diesem mobilen Build nicht verfügbar. Erstelle die App neu, um Sprachanrufe zu aktivieren.",
+  "2746c1a759ec7e65": "Sprachanrufe können nur gestartet oder fortgesetzt werden, solange die App im Vordergrund geöffnet ist.",
+  "8ab47c47786acdaf": "Das Mikrofon konnte für diesen Sprachanruf nicht geöffnet werden.",
+  "b562c97155f9bba4": "Der Audio-Upload ist zurückgefallen. Bitte wiederhole, was du gerade gesagt hast.",
+  "5119b04721e209ea": "Das konnte nicht verstanden werden. Bitte wiederhole, was du gerade gesagt hast.",
+  "2c1207b21835814a": "Der pausierte Sprachanruf ist abgelaufen. Starte einen neuen Anruf, um fortzufahren.",
+  "b9212bbf7ee90474": "Umgebungsverbindung ist nicht bereit.",
+  "690b41489c236516": "Sprachmedienstream konnte nicht authentifiziert werden.",
+  "651e88a88eb4cc9a": "Sprachmedienverbindung unterbrochen.",
+  "c3b0e6f455c724a9": "Sprachanruf konnte nicht geöffnet werden.",
+  "a16218802a50eb49": "Ein anderer Sprachanruf ist aktiv",
+  "5ca6c55e70061ce8": [
+    "Du befindest dich derzeit in einem Sprachanruf mit ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Beende diesen Anruf, bevor du einen mit ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " startest."
+  ],
+  "5d136f91904ace71": [
+    "Mit ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sprechen"
+  ],
+  "4c41f330d02c95c1": "Bestätige vor dem Öffnen des Mikrofons, wohin dein Mikrofonaudio und die gesprochenen Antworten gesendet werden.",
+  "469b86a4bc767c6a": "Mikrofon-Audio",
+  "e6ab100ae90cf205": "Gesprochene Antworten",
+  "d07749fcd09c5e67": "Hub-Kontext",
+  "899597c7635d7864": [
+    "Schreibgeschützter Status von ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " auf ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f5035e0bdec5479e": "Live-Untertitel bleiben für diesen Anruf im Arbeitsspeicher und werden beim Beenden gelöscht. Das Verlassen der App pausiert den Anruf sofort. Vorgeschlagene Aktionen erfordern immer deine Bestätigung auf dem Bildschirm.",
+  "72d6a8d6d02345ef": "Natives Duplex-Audio ist in diesem mobilen Build nicht verfügbar. Erstelle die mobile App neu, um Sprachanrufe zu aktivieren.",
+  "01f65a47d6d12128": "Koordinator-Sprachanrufe sind mit deinen aktuellen Berechtigungen in dieser Umgebung nicht verfügbar.",
+  "70009299cbab3ba6": "Dieser Hub hat noch keinen aktiven Koordinator-Thread.",
+  "9cba260394dc6688": "Lautsprecher",
+  "157c73e6f82bbb34": "Audiogerät geändert. Fortsetzen, sobald dein Mikrofon bereit ist.",
+  "853e8357a5d1cea9": "Verbindung pausiert. Fortsetzen, sobald die Umgebung erreichbar ist.",
+  "6a81f06afd3cfd22": "Anruf pausiert, während die App inaktiv war. Fortsetzen, um weiter zuzuhören.",
+  "8a135e63b19b5636": "Einstellungen",
+  "c64eba036a100631": "Frage nach einem Status-Update, ungelesenen Posteingangsnachrichten oder entwirf eine Koordinator-Aktion."
 }

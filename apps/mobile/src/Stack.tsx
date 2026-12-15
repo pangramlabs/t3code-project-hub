@@ -46,6 +46,7 @@ import { IssueLabelsScreen } from "./features/issues/IssueLabelsScreen";
 import { IssueFilterSearchScreen } from "./features/issues/IssueFilterSearchScreen";
 import { IssueRouteScreen } from "./features/issues/IssueRouteScreen";
 import { ProjectHubRouteScreen } from "./features/project-hub/ProjectHubRouteScreen";
+import { ProjectHubVoiceCallScreen } from "./features/project-hub/voice/CallScreen";
 import {
   RenderErrorBoundary,
   RenderFailureView,
@@ -241,6 +242,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   Connections: msg("Environments"),
   ConnectionsNew: msg("Add Environment"),
   ProjectHub: msg("Project Hub"),
+  ProjectHubVoiceCall: msg("Voice Call"),
 };
 
 // Native stack takes a fraction of the safe height. Nitro keeps at least 620pt for the list and options.
@@ -710,6 +712,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ProjectHubRouteScreen,
       linking: { path: "project-hub/:environmentId/:projectId/:tab?" },
       options: pageRoute({ duoMinimize: "never", panes: "split" }),
+    }),
+    ProjectHubVoiceCall: createNativeStackScreen({
+      screen: ProjectHubVoiceCallScreen,
+      linking: { path: "project-hub/:environmentId/:projectId/call" },
+      options: pageRoute({ duoMinimize: "never" }),
     }),
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,

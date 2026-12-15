@@ -15557,5 +15557,147 @@
       "v": "v"
     },
     "”"
-  ]
+  ],
+  "f9ff36987d1255ec": "Röstsamtal",
+  "5115186f356f0c97": "Prata med Coordinator",
+  "021e0f3b9278d5e1": "Prata",
+  "fb204625ebb9f4aa": "Lås upp för att bekräfta",
+  "5228f093f626cff8": "Bekräftar…",
+  "d9e1765307098ba6": "Startad",
+  "5fd3e9d8430ef53c": "I kö",
+  "8b7205a5707ce9ca": "Koordinator roterad",
+  "cc226f56964080b0": "Åtkomst återkallad",
+  "3b920b9d4a91546f": "Utgången",
+  "218eb33ee249f3a2": "Kontrollera i Hub",
+  "d39f0af5fbf2c9dc": "Föreslagen koordinatoråtgärd",
+  "6917abdea5aaf2ca": "Granska i Hub",
+  "ba786f6304acf9e6": "Svar i inkorgen",
+  "d9e457eb2d3fe863": "Koordinatoråtgärd",
+  "d6d14aa9ae4f2c12": "Du har inte behörighet att bekräfta Hub-åtgärder i den här miljön.",
+  "7872d02895122eb5": "Anslutningen bröts innan en bekräftelse kom fram. Kontrollera Hub innan du försöker igen.",
+  "ce5cbf298c7864bd": "Granska i Hub",
+  "d3f03bb3b9155332": "Granska åtgärd",
+  "ef84de1d6d09d9da": "Ljud av",
+  "1f743ee23a0ec5ed": "Talar",
+  "13de75e54231d1f7": "Aktivt",
+  "05fe628ab3f332f4": ["Återgå till samtal med ", ["hub"]],
+  "077f9ec884e17e9e": "Slå på mikrofonen",
+  "7777229329a92acb": "Stäng av mikrofonen",
+  "4c3eae2b3ccbd8c0": "Avsluta röstsamtal",
+  "2f5f8a441ef5a541": "Av i Röstinställningar",
+  "00acbd789407a4ee": ["Lokalt tal på ", ["environment"]],
+  "737bffa9ab1ed504": [
+    "Talade svar är inte konfigurerade på ",
+    ["environment"],
+    ". Ladda ned en lokal uppläsningsröst (t.ex. Kokoro eller Piper) eller lägg till en molnröstnyckel för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ],
+  "4999f9fe560a6d6d": [
+    "Rösttranskribering är avstängd i Inställningar → Röst. Aktivera diktering och välj en röstdestination för ",
+    ["environment"],
+    " för att starta ett samtal."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Mikrofontaligenkänning är inte konfigurerad på ",
+    ["environment"],
+    ". Ladda ned en lokal talmodell eller konfigurera molntal för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Rösttranskribering är avstängd och talade svar är inte konfigurerade på ",
+    ["environment"],
+    ". Aktivera taltranskribering och konfigurera en lokal uppläsningsröst eller en molnröstnyckel för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ],
+  "a98648d2be6c25bd": [
+    "Taligenkänning och talade svar är inte konfigurerade på ",
+    ["environment"],
+    ". Ladda ned lokala modeller eller konfigurera molntal för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ],
+  "e8e47aa47f3ed89f": "Inte konfigurerat",
+  "640ae2f4315a39a8": "Kunde inte starta röstsamtal med Coordinator.",
+  "71ab5024c125feef": "Det gick inte att bekräfta röståtgärden.",
+  "b0e31fd17b86d6cb": "Vilande",
+  "1c4e8f979f5fe1f0": "Lyssnar",
+  "1be55b1db636492b": "Avslutat",
+  "d65b418962892d2d": "Röstsamtal med koordinator",
+  "f2b9cd54ff663186": "Återgå till aktivt samtal",
+  "4ade3bcfd754679e": "Avsluta aktuellt samtal",
+  "c7fe931258ac0699": "Starta samtal",
+  "663c5a786e940008": "Öppna röstinställningar",
+  "7995ca9bddaa86cb": "Byt till hörsnäcka",
+  "28c3373f5301df91": "Byt till högtalare",
+  "fa081cfca6657e83": "Ljud på",
+  "fdacfa462e6fa207": "Ljud av",
+  "6ba1e62fd81951e5": "Sluta tala",
+  "ccd1176d1d1ca762": "Upprepa",
+  "8bc42393ce7b5c4b": "Upprepa senaste raden",
+  "65ae1d201eebbc6c": "Avsluta",
+  "c1b6407c43948b9d": "Högtalare",
+  "5cbdba09045d0240": "Hörsnäcka",
+  "fcdb47d9dc704149": "Trådbundet headset",
+  "ab1a0fd60237771f": "Mikrofonbehörighet nekades. Tillåt mikrofonåtkomst för att starta ett röstsamtal.",
+  "c9ca6e36f5c74ff8": "Mikrofonbehörighet är blockerad i systeminställningarna. Aktivera mikrofonåtkomst för att starta ett röstsamtal.",
+  "fbad6065d5b85685": "Inbyggt duplexljud är inte tillgängligt i den här mobilversionen. Bygg om appen för att aktivera röstsamtal.",
+  "2746c1a759ec7e65": "Röstsamtal kan bara startas eller återupptas medan appen är öppen i förgrunden.",
+  "8ab47c47786acdaf": "Det gick inte att öppna mikrofonen för det här röstsamtalet.",
+  "b562c97155f9bba4": "Ljuduppladdningen hamnade efter. Upprepa det du nyss sa.",
+  "5119b04721e209ea": "Det gick inte att uppfatta det. Upprepa det du nyss sa.",
+  "2c1207b21835814a": "Det pausade röstsamtalet har löpt ut. Starta ett nytt samtal för att fortsätta.",
+  "b9212bbf7ee90474": "Miljöanslutningen är inte redo.",
+  "690b41489c236516": "Kunde inte autentisera röstmediaströmmen.",
+  "651e88a88eb4cc9a": "Röstmediaanslutningen avbröts.",
+  "c3b0e6f455c724a9": "Kunde inte öppna röstsamtalet.",
+  "a16218802a50eb49": "Ett annat röstsamtal är aktivt",
+  "5ca6c55e70061ce8": [
+    "Du är för närvarande i ett röstsamtal med ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Avsluta det samtalet innan du startar ett med ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5d136f91904ace71": [
+    "Prata med ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c41f330d02c95c1": "Bekräfta vart mikrofonljudet och de talade svaren skickas innan mikrofonen öppnas.",
+  "469b86a4bc767c6a": "Mikrofonljud",
+  "e6ab100ae90cf205": "Talade svar",
+  "d07749fcd09c5e67": "Hub-kontext",
+  "899597c7635d7864": [
+    "Skrivskyddad status från ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " på ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f5035e0bdec5479e": "Livetextning sparas bara i minnet under det här samtalet och rensas när du avslutar det. Att lämna appen pausar samtalet omedelbart. Föreslagna åtgärder kräver alltid din bekräftelse på skärmen.",
+  "72d6a8d6d02345ef": "Inbyggt duplexljud är inte tillgängligt i den här mobilversionen. Bygg om mobilappen för att aktivera röstsamtal.",
+  "01f65a47d6d12128": "Röstsamtal med koordinator är inte tillgängliga med dina nuvarande behörigheter i den här miljön.",
+  "70009299cbab3ba6": "Den här Hubben har ingen aktiv koordinatortråd ännu.",
+  "9cba260394dc6688": "Högtalare",
+  "157c73e6f82bbb34": "Ljudenheten ändrades. Återuppta när mikrofonen är redo.",
+  "853e8357a5d1cea9": "Anslutningen pausades. Återuppta när miljön kan nås.",
+  "6a81f06afd3cfd22": "Samtalet pausades medan appen var inaktiv. Återuppta för att fortsätta lyssna.",
+  "8a135e63b19b5636": "Inställningar",
+  "c64eba036a100631": "Be om en statusuppdatering, antal olästa i inkorgen eller utforma en koordinatoråtgärd."
 }

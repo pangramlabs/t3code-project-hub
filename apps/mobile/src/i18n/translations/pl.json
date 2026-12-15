@@ -16869,5 +16869,147 @@
       "v": "v"
     },
     "”"
-  ]
+  ],
+  "f9ff36987d1255ec": "Połączenie głosowe",
+  "5115186f356f0c97": "Porozmawiaj z Coordinator",
+  "021e0f3b9278d5e1": "Rozmowa",
+  "fb204625ebb9f4aa": "Odblokuj, aby potwierdzić",
+  "5228f093f626cff8": "Potwierdzanie…",
+  "d9e1765307098ba6": "Rozpoczęto",
+  "5fd3e9d8430ef53c": "W kolejce",
+  "8b7205a5707ce9ca": "Koordynator zmieniony",
+  "cc226f56964080b0": "Dostęp cofnięty",
+  "3b920b9d4a91546f": "Wygasło",
+  "218eb33ee249f3a2": "Sprawdź w Hubie",
+  "d39f0af5fbf2c9dc": "Proponowana akcja koordynatora",
+  "6917abdea5aaf2ca": "Przejrzyj w Hubie",
+  "ba786f6304acf9e6": "Odpowiedź ze skrzynki",
+  "d9e457eb2d3fe863": "Akcja koordynatora",
+  "d6d14aa9ae4f2c12": "Nie masz uprawnień do potwierdzania akcji Huba w tym środowisku.",
+  "7872d02895122eb5": "Połączenie zostało przerwane przed odebraniem potwierdzenia. Sprawdź Hub przed ponowną próbą.",
+  "ce5cbf298c7864bd": "Przejrzyj w Hubie",
+  "d3f03bb3b9155332": "Przejrzyj akcję",
+  "ef84de1d6d09d9da": "Wyciszono",
+  "1f743ee23a0ec5ed": "Mówi",
+  "13de75e54231d1f7": "Na żywo",
+  "05fe628ab3f332f4": ["Wróć do połączenia z ", ["hub"]],
+  "077f9ec884e17e9e": "Wyłącz wyciszenie mikrofonu",
+  "7777229329a92acb": "Wycisz mikrofon",
+  "4c3eae2b3ccbd8c0": "Zakończ połączenie głosowe",
+  "2f5f8a441ef5a541": "Wyłączono w Ustawieniach głosu",
+  "00acbd789407a4ee": ["Lokalna mowa na ", ["environment"]],
+  "737bffa9ab1ed504": [
+    "Odpowiedzi głosowe nie są skonfigurowane na ",
+    ["environment"],
+    ". Pobierz lokalny głos czytania na głos (np. Kokoro lub Piper) lub dodaj klucz głosowy w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ],
+  "4999f9fe560a6d6d": [
+    "Transkrypcja głosu jest wyłączona w Ustawienia → Głos. Włącz dyktowanie i wybierz cel mowy dla ",
+    ["environment"],
+    ", aby rozpocząć połączenie."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Rozpoznawanie mowy z mikrofonu nie jest skonfigurowane na ",
+    ["environment"],
+    ". Pobierz lokalny model mowy lub skonfiguruj mowę w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Transkrypcja głosu jest wyłączona, a odpowiedzi głosowe nie są skonfigurowane na ",
+    ["environment"],
+    ". Włącz transkrypcję mowy i skonfiguruj lokalny głos czytania na głos lub klucz głosowy w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ],
+  "a98648d2be6c25bd": [
+    "Rozpoznawanie mowy i odpowiedzi głosowe nie są skonfigurowane na ",
+    ["environment"],
+    ". Pobierz lokalne modele lub skonfiguruj mowę w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ],
+  "e8e47aa47f3ed89f": "Nie skonfigurowano",
+  "640ae2f4315a39a8": "Nie udało się otworzyć połączenia głosowego z Coordinator.",
+  "71ab5024c125feef": "Nie udało się potwierdzić tej akcji głosowej.",
+  "b0e31fd17b86d6cb": "Uspiony",
+  "1c4e8f979f5fe1f0": "Nasłuchiwanie",
+  "1be55b1db636492b": "Zakończono",
+  "d65b418962892d2d": "Połączenie głosowe z Koordynatorem",
+  "f2b9cd54ff663186": "Wróć do aktywnego połączenia",
+  "4ade3bcfd754679e": "Zakończ bieżące połączenie",
+  "c7fe931258ac0699": "Rozpocznij rozmowę",
+  "663c5a786e940008": "Otwórz ustawienia głosu",
+  "7995ca9bddaa86cb": "Przełącz na słuchawkę",
+  "28c3373f5301df91": "Przełącz na głośnik",
+  "fa081cfca6657e83": "Włącz",
+  "fdacfa462e6fa207": "Wycisz",
+  "6ba1e62fd81951e5": "Przestań mówić",
+  "ccd1176d1d1ca762": "Powtórz",
+  "8bc42393ce7b5c4b": "Powtórz ostatnie zdanie",
+  "65ae1d201eebbc6c": "Zakończ",
+  "c1b6407c43948b9d": "Głośnik",
+  "5cbdba09045d0240": "Słuchawka",
+  "fcdb47d9dc704149": "Zestaw przewodowy",
+  "ab1a0fd60237771f": "Odmówiono dostępu do mikrofonu. Zezwól na dostęp do mikrofonu, aby rozpocząć połączenie głosowe.",
+  "c9ca6e36f5c74ff8": "Dostęp do mikrofonu jest zablokowany w ustawieniach systemu. Włącz dostęp do mikrofonu, aby rozpocząć połączenie głosowe.",
+  "fbad6065d5b85685": "Natywny głos dupleksowy nie jest dostępny w tej kompilacji mobilnej. Zbuduj aplikację ponownie, aby włączyć połączenia głosowe.",
+  "2746c1a759ec7e65": "Połączenia głosowe można rozpoczynać i wznawiać tylko wtedy, gdy aplikacja jest otwarta na pierwszym planie.",
+  "8ab47c47786acdaf": "Nie udało się otworzyć mikrofonu dla tego połączenia głosowego.",
+  "b562c97155f9bba4": "Przesyłanie dźwięku ma opóźnienie. Powtórz to, co właśnie powiedziałeś.",
+  "5119b04721e209ea": "Nie udało się tego zrozumieć. Powtórz to, co właśnie powiedziałeś.",
+  "2c1207b21835814a": "Wstrzymane połączenie głosowe wygasło. Rozpocznij nowe połączenie, aby kontynuować.",
+  "b9212bbf7ee90474": "Połączenie ze środowiskiem nie jest gotowe.",
+  "690b41489c236516": "Nie udało się uwierzytelnić strumienia audio.",
+  "651e88a88eb4cc9a": "Połączenie strumienia audio zostało przerwane.",
+  "c3b0e6f455c724a9": "Nie udało się otworzyć połączenia głosowego.",
+  "a16218802a50eb49": "Inne połączenie głosowe jest aktywne",
+  "5ca6c55e70061ce8": [
+    "Trwa połączenie głosowe z ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Zakończ je przed rozpoczęciem połączenia z ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5d136f91904ace71": [
+    "Porozmawiaj z ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c41f330d02c95c1": "Potwierdź, dokąd trafia dźwięk z mikrofonu i odpowiedzi głosowe, zanim włączysz mikrofon.",
+  "469b86a4bc767c6a": "Dźwięk z mikrofonu",
+  "e6ab100ae90cf205": "Odpowiedzi głosowe",
+  "d07749fcd09c5e67": "Kontekst Huba",
+  "899597c7635d7864": [
+    "Status tylko do odczytu z ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " na ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f5035e0bdec5479e": "Napisy na żywo pozostają w pamięci tylko podczas tego połączenia i znikają po jego zakończeniu. Opuszczenie aplikacji natychmiast wstrzymuje połączenie. Proponowane działania zawsze wymagają potwierdzenia na ekranie.",
+  "72d6a8d6d02345ef": "Natywny głos dupleksowy nie jest dostępny w tej kompilacji mobilnej. Zbuduj aplikację mobilną ponownie, aby włączyć połączenia głosowe.",
+  "01f65a47d6d12128": "Połączenia głosowe z Koordynatorem nie są dostępne przy Twoich obecnych uprawnieniach w tym środowisku.",
+  "70009299cbab3ba6": "Ten Hub nie ma jeszcze aktywnego wątku Koordynatora.",
+  "9cba260394dc6688": "Głośnik",
+  "157c73e6f82bbb34": "Zmieniono urządzenie audio. Wznów, gdy mikrofon będzie gotowy.",
+  "853e8357a5d1cea9": "Połączenie wstrzymane. Wznów, gdy środowisko będzie osiągalne.",
+  "6a81f06afd3cfd22": "Połączenie zostało wstrzymane, gdy aplikacja była nieaktywna. Wznów, aby kontynuować nasłuchiwanie.",
+  "8a135e63b19b5636": "Ustawienia",
+  "c64eba036a100631": "Poproś o aktualizację statusu, liczbę nieprzeczytanych wiadomości lub przygotuj działanie Koordynatora."
 }

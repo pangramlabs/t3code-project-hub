@@ -151,6 +151,7 @@ function ProjectHubThreadPaneHeader(props: {
   readonly unreadOutboxCount: number;
   readonly onReturnToCoordinator: () => void;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
+  readonly onOpenCall?: () => void;
 }) {
   const gt = useGT();
   const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
@@ -172,6 +173,23 @@ function ProjectHubThreadPaneHeader(props: {
 
   const activeThreadId = props.activeThreadId;
   const onOpenFullscreenThread = props.onOpenFullscreenThread;
+  const onOpenCall = props.onOpenCall;
+  const talkButton =
+    isCoordinatorThread && onOpenCall ? (
+      <Pressable
+        testID="project-hub-talk-button"
+        accessibilityRole="button"
+        accessibilityLabel={gt`Talk to Coordinator`}
+        hitSlop={6}
+        onPress={onOpenCall}
+        className="h-7 shrink-0 flex-row items-center gap-1 rounded-full border border-border-subtle bg-card px-2.5 active:opacity-70"
+      >
+        <SymbolView name="phone" size={12} tintColorClassName="accent-primary-text" />
+        <Text textRole="caption" className="font-t3-semibold text-foreground">
+          {gt({ context: "verb, open Coordinator voice call" })`Talk`}
+        </Text>
+      </Pressable>
+    ) : null;
   const expandButton =
     activeThreadId && onOpenFullscreenThread ? (
       <Pressable
@@ -237,7 +255,14 @@ function ProjectHubThreadPaneHeader(props: {
             mode={coordinatorViewMode}
             onChange={setCoordinatorViewMode}
           />
-          {expandButton}
+          {talkButton ? (
+            <View className="shrink-0 flex-row items-center gap-1.5">
+              {talkButton}
+              {expandButton}
+            </View>
+          ) : (
+            expandButton
+          )}
         </View>
       );
     }
@@ -260,6 +285,7 @@ function ProjectHubThreadPaneHeader(props: {
             mode={coordinatorViewMode}
             onChange={setCoordinatorViewMode}
           />
+          {talkButton}
           {expandButton}
         </View>
       </View>
@@ -299,6 +325,7 @@ export function ProjectHubWorkspace(props: {
   readonly renderThreadPane: (threadId: ThreadId, isVisible: boolean) => ReactNode;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
   readonly onOpenProjectSettings?: () => void;
+  readonly onOpenCall?: () => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -665,6 +692,7 @@ export function ProjectHubWorkspace(props: {
         unreadOutboxCount={openOutboxQuestionCount}
         onReturnToCoordinator={handleJumpToCoordinator}
         onOpenFullscreenThread={props.onOpenFullscreenThread}
+        onOpenCall={props.onOpenCall}
       />
       {!isInspectingWorker && coordinatorThreadId !== null ? (
         showCoordinatorOutbox ? (

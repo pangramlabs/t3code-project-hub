@@ -11,10 +11,17 @@ const dispatchSpy = vi.fn();
 const navigateSpy = vi.fn();
 const threadRouteSpy = vi.fn();
 let mockLiveQueryData: unknown = undefined;
+let mockCapabilities: Record<string, boolean> = { projectHub: true };
+let mockCanOpenVoice = true;
+let mockScopes: Record<string, boolean> = {
+  "orchestration:operate": true,
+  "orchestration:read": true,
+};
 let capturedRenderThreadPane: ((threadId: string, isVisible: boolean) => ReactNode) | null = null;
 let capturedWorkspaceProps: {
   readonly hubSettingsOpen?: boolean;
   readonly onOpenProjectSettings?: () => void;
+  readonly onOpenCall?: () => void;
 } | null = null;
 
 const mockProject: EnvironmentProject = {
@@ -96,6 +103,7 @@ vi.mock("../../components/projectHub/ProjectHubWorkspace", () => ({
     renderThreadPane: (threadId: string, isVisible: boolean) => ReactNode;
     hubSettingsOpen?: boolean;
     onOpenProjectSettings?: () => void;
+    onOpenCall?: () => void;
   }) => {
     capturedRenderThreadPane = props.renderThreadPane;
     capturedWorkspaceProps = props;
@@ -141,7 +149,7 @@ vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/EmptyState", () => ({ EmptyState: () => null }));
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
 vi.mock("../../state/entities", () => ({
-  useEnvironmentServerConfig: () => ({ environment: { capabilities: { projectHub: true } } }),
+  useEnvironmentServerConfig: () => ({ environment: { capabilities: mockCapabilities } }),
   useProject: () => mockProject,
   useThreadShells: () => [],
 }));
@@ -153,7 +161,11 @@ vi.mock("../../state/server", () => ({
   serverEnvironment: {
     projectHubLive: () => null,
     projectHubWake: { permissionAtom: () => Atom.make(true) },
+    projectHubVoiceOpen: { permissionAtom: () => Atom.make(mockCanOpenVoice) },
   },
+}));
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: (_envId: unknown, scope: string) => mockScopes[scope] === true,
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => vi.fn(),
@@ -337,6 +349,81 @@ it("passes embeddedInSplitPane and suspended state to the embedded Coordinator T
       embeddedRoot.unmount();
       root.unmount();
     });
+    vi.unstubAllGlobals();
+  }
+});
+
+it("gates onOpenCall strictly on projectHubVoiceV1, voiceOpen permission, operate/read scopes, and Coordinator thread", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  dispatchSpy.mockClear();
+  mockLiveQueryData = {
+    status: "supported",
+    snapshot: {
+      config: { enabled: true, coordinatorThreadId: "thread-coord" },
+      tasks: [],
+      outbox: [],
+      provisionalHabits: [],
+    },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  const renderRoute = async () => {
+    await act(async () => {
+      root.render(
+        <ProjectHubRouteScreen
+          route={{
+            params: {
+              environmentId: String(ENV_ID),
+              projectId: String(PROJECT_ID),
+            },
+          }}
+        />,
+      );
+    });
+  };
+
+  try {
+    // Missing projectHubVoiceV1 capability -> no onOpenCall.
+    mockCapabilities = { projectHub: true, projectHubVoiceV1: false };
+    mockCanOpenVoice = true;
+    mockScopes = { "orchestration:operate": true, "orchestration:read": true };
+    await renderRoute();
+    expect(capturedWorkspaceProps?.onOpenCall).toBeUndefined();
+
+    // Missing operate scope -> no onOpenCall.
+    mockCapabilities = { projectHub: true, projectHubVoiceV1: true };
+    mockScopes = { "orchestration:operate": false, "orchestration:read": true };
+    await renderRoute();
+    expect(capturedWorkspaceProps?.onOpenCall).toBeUndefined();
+
+    // All gates satisfied -> pushes ProjectHubVoiceCall with Hub context.
+    mockScopes = { "orchestration:operate": true, "orchestration:read": true };
+    await renderRoute();
+    expect(capturedWorkspaceProps?.onOpenCall).toBeTypeOf("function");
+
+    act(() => {
+      capturedWorkspaceProps?.onOpenCall?.();
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      type: "PUSH",
+      payload: {
+        name: "ProjectHubVoiceCall",
+        params: {
+          environmentId: String(ENV_ID),
+          projectId: String(PROJECT_ID),
+          coordinatorThreadId: "thread-coord",
+          projectName: "Pangram Verify",
+        },
+      },
+    });
+  } finally {
+    mockCapabilities = { projectHub: true };
+    mockCanOpenVoice = true;
+    mockScopes = { "orchestration:operate": true, "orchestration:read": true };
+    mockLiveQueryData = undefined;
+    act(() => root.unmount());
     vi.unstubAllGlobals();
   }
 });

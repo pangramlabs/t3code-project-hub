@@ -46,6 +46,7 @@ import {
   handleOutboxNotificationResponse,
   installHubChoiceCategories,
 } from "./features/project-hub/outboxNotificationAnswers";
+import { HubVoiceCallHost } from "./features/project-hub/voice/CallHost";
 import {
   installAppShortcuts,
   republishAppShortcuts,
@@ -415,6 +416,7 @@ function AppContent() {
                   theme={navigationTheme}
                   onStateChange={handleNavigationStateChange}
                 />
+                <HubVoiceCallHost />
                 <Dialog.Host />
                 <ThreadArrangementHost />
                 <AccountSheetHost />

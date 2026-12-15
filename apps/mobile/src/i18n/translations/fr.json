@@ -15758,5 +15758,147 @@
       "v": "v"
     },
     " »"
-  ]
+  ],
+  "f9ff36987d1255ec": "Appel vocal",
+  "5115186f356f0c97": "Parler au Coordinator",
+  "021e0f3b9278d5e1": "Parler",
+  "fb204625ebb9f4aa": "Déverrouiller pour confirmer",
+  "5228f093f626cff8": "Confirmation…",
+  "d9e1765307098ba6": "Démarrée",
+  "5fd3e9d8430ef53c": "En file d’attente",
+  "8b7205a5707ce9ca": "Coordinateur renouvelé",
+  "cc226f56964080b0": "Accès révoqué",
+  "3b920b9d4a91546f": "Expiré",
+  "218eb33ee249f3a2": "Vérifier dans le Hub",
+  "d39f0af5fbf2c9dc": "Action proposée au coordinateur",
+  "6917abdea5aaf2ca": "Examiner dans le Hub",
+  "ba786f6304acf9e6": "Réponse de boîte de réception",
+  "d9e457eb2d3fe863": "Action du coordinateur",
+  "d6d14aa9ae4f2c12": "Vous n’avez pas l’autorisation de confirmer les actions du Hub sur cet environnement.",
+  "7872d02895122eb5": "Connexion interrompue avant la réception de l’accusé. Vérifiez dans le Hub avant de réessayer.",
+  "ce5cbf298c7864bd": "Examiner dans le Hub",
+  "d3f03bb3b9155332": "Examiner l’action",
+  "ef84de1d6d09d9da": "Muet",
+  "1f743ee23a0ec5ed": "En train de parler",
+  "13de75e54231d1f7": "En direct",
+  "05fe628ab3f332f4": ["Revenir à l’appel avec ", ["hub"]],
+  "077f9ec884e17e9e": "Réactiver le microphone",
+  "7777229329a92acb": "Couper le microphone",
+  "4c3eae2b3ccbd8c0": "Terminer l’appel vocal",
+  "2f5f8a441ef5a541": "Désactivé dans Paramètres vocaux",
+  "00acbd789407a4ee": ["Voix locale sur ", ["environment"]],
+  "737bffa9ab1ed504": [
+    "Les réponses vocales ne sont pas configurées sur ",
+    ["environment"],
+    ". Téléchargez une voix locale de lecture à voix haute (comme Kokoro ou Piper) ou ajoutez une clé vocale cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ],
+  "4999f9fe560a6d6d": [
+    "La transcription vocale est désactivée dans Réglages → Voix. Activez la dictée et choisissez une destination vocale pour ",
+    ["environment"],
+    " afin de démarrer un appel."
+  ],
+  "e38bb16d7d3df4fe": [
+    "La reconnaissance vocale du microphone n’est pas configurée sur ",
+    ["environment"],
+    ". Téléchargez un modèle vocal local ou configurez la voix cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "La transcription vocale est désactivée et les réponses vocales ne sont pas configurées sur ",
+    ["environment"],
+    ". Activez la transcription vocale et configurez une voix locale de lecture à voix haute ou une clé vocale cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ],
+  "a98648d2be6c25bd": [
+    "La reconnaissance vocale et les réponses vocales ne sont pas configurées sur ",
+    ["environment"],
+    ". Téléchargez des modèles locaux ou configurez la voix cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ],
+  "e8e47aa47f3ed89f": "Non configuré",
+  "640ae2f4315a39a8": "Impossible d’ouvrir l’appel vocal du Coordinator.",
+  "71ab5024c125feef": "Impossible de confirmer cette action vocale.",
+  "b0e31fd17b86d6cb": "Suspendue",
+  "1c4e8f979f5fe1f0": "À l’écoute",
+  "1be55b1db636492b": "Fin",
+  "d65b418962892d2d": "Appel vocal du Coordinateur",
+  "f2b9cd54ff663186": "Revenir à l’appel actif",
+  "4ade3bcfd754679e": "Terminer l’appel en cours",
+  "c7fe931258ac0699": "Démarrer l’appel",
+  "663c5a786e940008": "Ouvrir les paramètres vocaux",
+  "7995ca9bddaa86cb": "Passer à l’écouteur",
+  "28c3373f5301df91": "Passer au haut-parleur",
+  "fa081cfca6657e83": "Réactiver",
+  "fdacfa462e6fa207": "Couper",
+  "6ba1e62fd81951e5": "Arrêter la voix",
+  "ccd1176d1d1ca762": "Répéter",
+  "8bc42393ce7b5c4b": "Répéter la dernière phrase",
+  "65ae1d201eebbc6c": "Terminer",
+  "c1b6407c43948b9d": "Haut-parleur",
+  "5cbdba09045d0240": "Écouteur",
+  "fcdb47d9dc704149": "Casque filaire",
+  "ab1a0fd60237771f": "L’autorisation du microphone a été refusée. Autorisez l’accès au microphone pour démarrer un appel vocal.",
+  "c9ca6e36f5c74ff8": "L’accès au microphone est bloqué dans les réglages système. Activez l’accès au microphone pour démarrer un appel vocal.",
+  "fbad6065d5b85685": "La voix duplex native n’est pas disponible dans cette version mobile. Recompilez l’application pour activer les appels vocaux.",
+  "2746c1a759ec7e65": "Les appels vocaux ne peuvent démarrer ou reprendre que lorsque l’application est ouverte au premier plan.",
+  "8ab47c47786acdaf": "Impossible d’ouvrir le microphone pour cet appel vocal.",
+  "b562c97155f9bba4": "L’envoi audio a pris du retard. Veuillez répéter ce que vous venez de dire.",
+  "5119b04721e209ea": "Je n’ai pas pu comprendre. Veuillez répéter ce que vous venez de dire.",
+  "2c1207b21835814a": "L’appel vocal en pause a expiré. Démarrez un nouvel appel pour continuer.",
+  "b9212bbf7ee90474": "La connexion à l’environnement n’est pas prête.",
+  "690b41489c236516": "Impossible d’authentifier le flux média vocal.",
+  "651e88a88eb4cc9a": "Connexion média vocale interrompue.",
+  "c3b0e6f455c724a9": "Impossible d’ouvrir l’appel vocal.",
+  "a16218802a50eb49": "Un autre appel vocal est actif",
+  "5ca6c55e70061ce8": [
+    "Vous êtes actuellement en appel vocal avec ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Terminez cet appel avant d’en démarrer un avec ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5d136f91904ace71": [
+    "Parler à ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c41f330d02c95c1": "Confirmez la destination de l’audio de votre microphone et des réponses vocales avant d’ouvrir le microphone.",
+  "469b86a4bc767c6a": "Audio du microphone",
+  "e6ab100ae90cf205": "Réponses vocales",
+  "d07749fcd09c5e67": "Contexte du Hub",
+  "899597c7635d7864": [
+    "Statut en lecture seule de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f5035e0bdec5479e": "Les sous-titres en direct restent en mémoire pour cet appel et sont effacés lorsque vous y mettez fin. Quitter l’application met immédiatement l’appel en pause. Les actions proposées nécessitent toujours votre confirmation à l’écran.",
+  "72d6a8d6d02345ef": "La voix duplex native n’est pas disponible dans cette version mobile. Recompilez l’application mobile pour activer les appels vocaux.",
+  "01f65a47d6d12128": "Les appels vocaux du Coordinateur ne sont pas disponibles avec vos autorisations actuelles sur cet environnement.",
+  "70009299cbab3ba6": "Ce Hub n’a pas encore de fil Coordinateur actif.",
+  "9cba260394dc6688": "Haut-parleur",
+  "157c73e6f82bbb34": "Le périphérique audio a changé. Reprenez lorsque votre microphone est prêt.",
+  "853e8357a5d1cea9": "Connexion en pause. Reprenez lorsque l’environnement est joignable.",
+  "6a81f06afd3cfd22": "Appel mis en pause pendant que l’application était inactive. Reprenez pour continuer l’écoute.",
+  "8a135e63b19b5636": "Paramètres",
+  "c64eba036a100631": "Demandez un point de situation, le nombre de messages non lus ou préparez une action du Coordinateur."
 }

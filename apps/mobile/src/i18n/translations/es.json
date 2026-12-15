@@ -15706,5 +15706,147 @@
       "v": "v"
     },
     "»"
-  ]
+  ],
+  "f9ff36987d1255ec": "Llamada de voz",
+  "5115186f356f0c97": "Hablar con Coordinator",
+  "021e0f3b9278d5e1": "Hablar",
+  "fb204625ebb9f4aa": "Desbloquear para confirmar",
+  "5228f093f626cff8": "Confirmando…",
+  "d9e1765307098ba6": "Iniciada",
+  "5fd3e9d8430ef53c": "En cola",
+  "8b7205a5707ce9ca": "Coordinador rotado",
+  "cc226f56964080b0": "Acceso revocado",
+  "3b920b9d4a91546f": "Caducado",
+  "218eb33ee249f3a2": "Comprobar en el Hub",
+  "d39f0af5fbf2c9dc": "Acción propuesta para el coordinador",
+  "6917abdea5aaf2ca": "Revisar en el Hub",
+  "ba786f6304acf9e6": "Respuesta de bandeja",
+  "d9e457eb2d3fe863": "Acción del coordinador",
+  "d6d14aa9ae4f2c12": "No tienes permiso para confirmar acciones del Hub en este entorno.",
+  "7872d02895122eb5": "Se perdió la conexión antes de recibir confirmación. Comprueba el Hub antes de volver a intentarlo.",
+  "ce5cbf298c7864bd": "Revisar en el Hub",
+  "d3f03bb3b9155332": "Revisar acción",
+  "ef84de1d6d09d9da": "Silenciado",
+  "1f743ee23a0ec5ed": "Hablando",
+  "13de75e54231d1f7": "En vivo",
+  "05fe628ab3f332f4": ["Volver a la llamada con ", ["hub"]],
+  "077f9ec884e17e9e": "Activar micrófono",
+  "7777229329a92acb": "Silenciar micrófono",
+  "4c3eae2b3ccbd8c0": "Finalizar llamada de voz",
+  "2f5f8a441ef5a541": "Desactivado en Ajustes de voz",
+  "00acbd789407a4ee": ["Voz local en ", ["environment"]],
+  "737bffa9ab1ed504": [
+    "Las respuestas habladas no están configuradas en ",
+    ["environment"],
+    ". Descarga una voz local de Lectura en voz alta (como Kokoro o Piper) o añade una clave de voz en la nube para ",
+    ["environment"],
+    " en Ajustes → Voz."
+  ],
+  "4999f9fe560a6d6d": [
+    "La transcripción de voz está desactivada en Ajustes → Voz. Activa el dictado y elige un destino de voz para ",
+    ["environment"],
+    " para iniciar una llamada."
+  ],
+  "e38bb16d7d3df4fe": [
+    "El reconocimiento de voz por micrófono no está configurado en ",
+    ["environment"],
+    ". Descarga un modelo de voz local o configura voz en la nube para ",
+    ["environment"],
+    " en Ajustes → Voz."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "La transcripción de voz está desactivada y las respuestas habladas no están configuradas en ",
+    ["environment"],
+    ". Activa la transcripción de voz y configura una voz local de Lectura en voz alta o una clave de voz en la nube para ",
+    ["environment"],
+    " en Ajustes → Voz."
+  ],
+  "a98648d2be6c25bd": [
+    "El reconocimiento de voz y las respuestas habladas no están configurados en ",
+    ["environment"],
+    ". Descarga modelos locales o configura voz en la nube para ",
+    ["environment"],
+    " en Ajustes → Voz."
+  ],
+  "e8e47aa47f3ed89f": "Sin configurar",
+  "640ae2f4315a39a8": "No se pudo iniciar la llamada de voz con Coordinator.",
+  "71ab5024c125feef": "No se pudo confirmar esta acción de voz.",
+  "b0e31fd17b86d6cb": "Suspendida",
+  "1c4e8f979f5fe1f0": "Escuchando",
+  "1be55b1db636492b": "Finalizado",
+  "d65b418962892d2d": "Llamada de voz con el Coordinador",
+  "f2b9cd54ff663186": "Volver a la llamada activa",
+  "4ade3bcfd754679e": "Finalizar llamada actual",
+  "c7fe931258ac0699": "Iniciar llamada",
+  "663c5a786e940008": "Abrir ajustes de voz",
+  "7995ca9bddaa86cb": "Cambiar al auricular",
+  "28c3373f5301df91": "Cambiar al altavoz",
+  "fa081cfca6657e83": "Activar",
+  "fdacfa462e6fa207": "Silenciar",
+  "6ba1e62fd81951e5": "Dejar de hablar",
+  "ccd1176d1d1ca762": "Repetir",
+  "8bc42393ce7b5c4b": "Repetir última línea",
+  "65ae1d201eebbc6c": "Finalizar",
+  "c1b6407c43948b9d": "Altavoz",
+  "5cbdba09045d0240": "Auricular",
+  "fcdb47d9dc704149": "Auriculares con cable",
+  "ab1a0fd60237771f": "Se denegó el permiso del micrófono. Permite el acceso al micrófono para iniciar una llamada de voz.",
+  "c9ca6e36f5c74ff8": "El permiso del micrófono está bloqueado en los ajustes del sistema. Activa el acceso al micrófono para iniciar una llamada de voz.",
+  "fbad6065d5b85685": "La voz dúplex nativa no está disponible en esta compilación móvil. Recompila la app para habilitar las llamadas de voz.",
+  "2746c1a759ec7e65": "Las llamadas de voz solo pueden iniciarse o reanudarse mientras la app está abierta en primer plano.",
+  "8ab47c47786acdaf": "No se pudo abrir el micrófono para esta llamada de voz.",
+  "b562c97155f9bba4": "La carga de audio se retrasó. Repite lo que acabas de decir.",
+  "5119b04721e209ea": "No se pudo entender. Repite lo que acabas de decir.",
+  "2c1207b21835814a": "La llamada de voz en pausa expiró. Inicia una nueva llamada para continuar.",
+  "b9212bbf7ee90474": "La conexión con el entorno no está lista.",
+  "690b41489c236516": "No se pudo autenticar el flujo de audio de voz.",
+  "651e88a88eb4cc9a": "Conexión de audio de voz interrumpida.",
+  "c3b0e6f455c724a9": "No se pudo abrir la llamada de voz.",
+  "a16218802a50eb49": "Hay otra llamada de voz activa",
+  "5ca6c55e70061ce8": [
+    "Actualmente estás en una llamada de voz con ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Finaliza esa llamada antes de iniciar una con ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5d136f91904ace71": [
+    "Hablar con ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c41f330d02c95c1": "Confirma adónde van el audio del micrófono y las respuestas habladas antes de abrir el micrófono.",
+  "469b86a4bc767c6a": "Audio del micrófono",
+  "e6ab100ae90cf205": "Respuestas habladas",
+  "d07749fcd09c5e67": "Contexto del Hub",
+  "899597c7635d7864": [
+    "Estado de solo lectura de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " en ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f5035e0bdec5479e": "Los subtítulos en vivo permanecen en memoria durante esta llamada y se borran al finalizarla. Salir de la app pausa la llamada de inmediato. Las acciones propuestas siempre requieren tu confirmación en pantalla.",
+  "72d6a8d6d02345ef": "La voz dúplex nativa no está disponible en esta compilación móvil. Recompila la app móvil para habilitar las llamadas de voz.",
+  "01f65a47d6d12128": "Las llamadas de voz con el Coordinador no están disponibles con tus permisos actuales en este entorno.",
+  "70009299cbab3ba6": "Este Hub aún no tiene un hilo de Coordinador activo.",
+  "9cba260394dc6688": "Altavoz",
+  "157c73e6f82bbb34": "Cambió el dispositivo de audio. Reanuda cuando el micrófono esté listo.",
+  "853e8357a5d1cea9": "Conexión pausada. Reanuda cuando el entorno esté disponible.",
+  "6a81f06afd3cfd22": "Llamada en pausa mientras la app estuvo inactiva. Reanuda para seguir escuchando.",
+  "8a135e63b19b5636": "Ajustes",
+  "c64eba036a100631": "Pide una actualización de estado, el conteo de mensajes sin leer o redacta una acción del Coordinador."
 }

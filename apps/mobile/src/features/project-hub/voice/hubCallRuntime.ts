@@ -1,0 +1,1639 @@
+import {
+  acceptProjectHubCallDownlinkChunk,
+  canProjectHubCallTransmitAudio,
+  decodeProjectHubVoiceBinaryFrame,
+  encodeProjectHubVoiceBinaryFrame,
+  INITIAL_PROJECT_HUB_CALL_STATE,
+  transitionProjectHubCallState,
+  type ProjectHubCallEndReason,
+  type ProjectHubCallState,
+} from "@t3tools/client-runtime/project-hub-call";
+import {
+  classifyVoiceConfirmError,
+  extractLiveActionScope,
+  INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
+  transitionProjectHubCallActionState,
+  type ProjectHubCallActionEffect,
+  type ProjectHubCallActionState,
+} from "@t3tools/client-runtime/project-hub-call-actions";
+import {
+  PROJECT_HUB_VOICE_HEARTBEAT_MAX_MISSES,
+  PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES,
+  ProjectHubVoiceServerControlFrame,
+  type CloudSpeechKeys,
+  type EnvironmentId,
+  type ProjectHubVoiceClientControlFrame,
+  type ProjectHubVoiceConfirmInput,
+  type ProjectHubVoiceConfirmOutput,
+  type ProjectHubVoiceHubRef,
+  type ProjectHubVoiceOpenInput,
+  type ProjectHubVoiceOpenOutput,
+  type ProjectHubVoiceSpeechConfig,
+  type ProjectHubVoiceSuspendReason,
+  type ProjectHubVoiceVisibilityState,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+
+import {
+  HUB_VOICE_AUDIO,
+  type HubVoiceNativeSubscription,
+  type HubVoiceRouteInfo,
+} from "../../../../modules/t3-hub-voice/src/T3HubVoice.types.ts";
+import type { HubVoiceController } from "../../../../modules/t3-hub-voice/src/T3HubVoiceModule.ts";
+
+export const MAX_HUB_CALL_CAPTIONS = 100;
+export const MAX_HUB_CALL_CAPTION_BYTES = 512;
+
+export type HubCallAppStateStatus = "active" | "background" | "inactive" | "unknown" | "extension";
+
+export interface HubCallTarget {
+  readonly hubRef: ProjectHubVoiceHubRef;
+  readonly hubName: string;
+  readonly environmentLabel: string;
+}
+
+export interface HubCallCaption {
+  readonly id: string;
+  readonly speaker: "user" | "hub";
+  readonly speakerLabel: string;
+  readonly text: string;
+  readonly final: boolean;
+}
+
+export interface HubCallError {
+  readonly code: string;
+  readonly message?: string | undefined;
+}
+
+export interface HubCallSpeechReadiness {
+  readonly localSttReady: boolean;
+  readonly localTtsInstalledModels: ReadonlyArray<string>;
+  readonly localTtsDefaultModel: string;
+  readonly cloudKeys: CloudSpeechKeys | null;
+}
+
+export const EMPTY_HUB_CALL_SPEECH_READINESS: HubCallSpeechReadiness = {
+  localSttReady: false,
+  localTtsInstalledModels: [],
+  localTtsDefaultModel: "",
+  cloudKeys: null,
+};
+
+export interface HubCallSnapshot {
+  readonly target: HubCallTarget | null;
+  readonly call: ProjectHubCallState;
+  readonly action: ProjectHubCallActionState;
+  readonly captions: ReadonlyArray<HubCallCaption>;
+  readonly routeInfo: HubVoiceRouteInfo | null;
+  readonly preferSpeaker: boolean;
+  readonly error: HubCallError | null;
+  readonly hasRepeatableClause: boolean;
+  readonly socketDisconnected: boolean;
+  readonly onCallScreen: boolean;
+}
+
+export interface HubCallSocketLike {
+  binaryType: string;
+  readonly readyState: number;
+  readonly bufferedAmount?: number | undefined;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { readonly data: unknown }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  onclose: ((event: unknown) => void) | null;
+  send: (data: string | Uint8Array | ArrayBuffer) => void;
+  close: (code?: number, reason?: string) => void;
+}
+
+export interface HubCallMicPermissionResult {
+  readonly granted: boolean;
+  readonly canAskAgain?: boolean | undefined;
+}
+
+export interface HubCallPlatformBindings {
+  readonly createVoiceController: () => HubVoiceController;
+  readonly requestMicPermission: () => Promise<HubCallMicPermissionResult>;
+  readonly getMediaUrl: (environmentId: EnvironmentId) => Promise<string>;
+  readonly getAppState: () => HubCallAppStateStatus | string | null | undefined;
+  readonly subscribeAppState: (listener: (state: string) => void) => { remove(): void };
+  readonly generateId: () => string;
+}
+
+export interface HubCallRuntimeDeps {
+  readonly voiceOpen: (
+    environmentId: EnvironmentId,
+    input: ProjectHubVoiceOpenInput,
+  ) => Promise<ProjectHubVoiceOpenOutput>;
+  readonly voiceConfirm?:
+    | ((
+        environmentId: EnvironmentId,
+        input: ProjectHubVoiceConfirmInput,
+      ) => Promise<ProjectHubVoiceConfirmOutput>)
+    | undefined;
+  readonly probeSpeechReadiness?:
+    | ((environmentId: EnvironmentId) => Promise<HubCallSpeechReadiness>)
+    | undefined;
+  readonly getMediaUrl?: ((environmentId: EnvironmentId) => Promise<string>) | undefined;
+  readonly createWebSocket?: ((url: string) => HubCallSocketLike) | undefined;
+  readonly createVoiceController?: (() => HubVoiceController) | undefined;
+  readonly requestMicPermission?: (() => Promise<HubCallMicPermissionResult>) | undefined;
+  readonly getAppState?: (() => HubCallAppStateStatus | string | null | undefined) | undefined;
+  readonly subscribeAppState?:
+    | ((listener: (state: string) => void) => { remove(): void })
+    | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly generateId?: (() => string) | undefined;
+}
+
+const WS_OPEN = 1;
+const textEncoder = new TextEncoder();
+const decodeServerFrame = Schema.decodeUnknownSync(
+  Schema.fromJsonString(ProjectHubVoiceServerControlFrame),
+);
+
+let defaultPlatformBindings: HubCallPlatformBindings | null = null;
+
+export function registerHubCallPlatformBindings(bindings: HubCallPlatformBindings): void {
+  defaultPlatformBindings = bindings;
+}
+
+function truncateCaptionBytes(text: string, maxBytes = MAX_HUB_CALL_CAPTION_BYTES): string {
+  const trimmed = text.trim();
+  if (textEncoder.encode(trimmed).byteLength <= maxBytes) return trimmed;
+  let result = "";
+  let used = 0;
+  for (const ch of trimmed) {
+    const size = textEncoder.encode(ch).byteLength;
+    if (used + size > maxBytes) break;
+    result += ch;
+    used += size;
+  }
+  return result.trimEnd();
+}
+
+export function appendBoundedHubCallCaption(
+  captions: ReadonlyArray<HubCallCaption>,
+  next: HubCallCaption,
+): ReadonlyArray<HubCallCaption> {
+  const boundedText = truncateCaptionBytes(next.text);
+  if (boundedText.length === 0) return captions;
+  const entry: HubCallCaption = { ...next, text: boundedText };
+  const existingIndex = captions.findIndex((item) => item.id === entry.id);
+  const updated =
+    existingIndex >= 0
+      ? captions.map((item, idx) => (idx === existingIndex ? entry : item))
+      : [...captions, entry];
+  return updated.length > MAX_HUB_CALL_CAPTIONS
+    ? updated.slice(updated.length - MAX_HUB_CALL_CAPTIONS)
+    : updated;
+}
+
+function isFatalNativeVoiceError(code: string): boolean {
+  return (
+    code === "CAPTURE_READ_ERROR" ||
+    code.startsWith("CAPTURE_") ||
+    code.startsWith("SESSION_") ||
+    code.startsWith("ENGINE_") ||
+    code.startsWith("FATAL")
+  );
+}
+
+function toUint8Array(data: unknown): Uint8Array | null {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return null;
+}
+
+interface GenerationPlayoutMeta {
+  turnId: string;
+  lastClauseSeq?: number | undefined;
+  startedAtMs?: number | undefined;
+  audioEnded: boolean;
+}
+
+interface ActiveMobileCallSession {
+  readonly attemptId: number;
+  readonly sessionToken: symbol;
+  readonly deviceId: string;
+  readonly target: HubCallTarget;
+  readonly speech: ProjectHubVoiceSpeechConfig;
+  readonly deps: HubCallRuntimeDeps;
+  readonly socket: HubCallSocketLike;
+  readonly controller: HubVoiceController;
+  readonly nativeSubscriptions: Array<HubVoiceNativeSubscription>;
+  readonly cleanupAppStateListener: () => void;
+  readonly nativeUtteranceIds: Map<string, number>;
+  readonly generationMeta: Map<number, GenerationPlayoutMeta>;
+  nextWireUtteranceId: number;
+  actionsSupported: boolean;
+  abortedUtteranceId: number | null;
+  controlSeq: number;
+  audioSeq: number;
+  heartbeatTimer: ReturnType<typeof setInterval> | null;
+  awaitingHeartbeatAck: boolean;
+  missedHeartbeats: number;
+  playoutEnqueueChain: Promise<void>;
+}
+
+const INITIAL_SNAPSHOT: HubCallSnapshot = {
+  target: null,
+  call: INITIAL_PROJECT_HUB_CALL_STATE,
+  action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
+  captions: [],
+  routeInfo: null,
+  preferSpeaker: true,
+  error: null,
+  hasRepeatableClause: false,
+  socketDisconnected: false,
+  onCallScreen: false,
+};
+
+let snapshot: HubCallSnapshot = INITIAL_SNAPSHOT;
+let activeSession: ActiveMobileCallSession | null = null;
+let actionExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+let stableDeviceId: string | null = null;
+let nextAttemptId = 0;
+let currentAttemptId = 0;
+let testAdapters: Partial<HubCallRuntimeDeps> | null = null;
+const listeners = new Set<() => void>();
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+
+function clearActionExpiryTimer() {
+  if (actionExpiryTimer !== null) {
+    clearTimeout(actionExpiryTimer);
+    actionExpiryTimer = null;
+  }
+}
+
+function getNow(deps?: Pick<HubCallRuntimeDeps, "now">): number {
+  return deps?.now ? deps.now() : Date.now();
+}
+
+function getStableDeviceId(deps?: Pick<HubCallRuntimeDeps, "generateId">): string {
+  if (stableDeviceId === null) {
+    const id = deps?.generateId
+      ? deps.generateId()
+      : defaultPlatformBindings
+        ? defaultPlatformBindings.generateId()
+        : "device";
+    stableDeviceId = `mobile-${id}`;
+  }
+  return stableDeviceId;
+}
+
+function syncActionExpiryTimer(nextAction: ProjectHubCallActionState) {
+  clearActionExpiryTimer();
+  const shouldSchedule =
+    nextAction.kind === "staged" || (nextAction.kind === "dismissed" && nextAction.canUndo);
+  if (!shouldSchedule) return;
+  const expiresAtMs = Date.parse(nextAction.proposal.expiresAt);
+  if (!Number.isFinite(expiresAtMs)) return;
+  const nowMs = getNow(activeSession?.deps ?? testAdapters ?? undefined);
+  const delayMs = Math.max(0, expiresAtMs - nowMs);
+  actionExpiryTimer = setTimeout(() => {
+    actionExpiryTimer = null;
+    const ticked = transitionProjectHubCallActionState(snapshot.action, {
+      type: "tick_expiry",
+      nowMs: getNow(activeSession?.deps ?? testAdapters ?? undefined),
+    });
+    if (ticked.state !== snapshot.action) {
+      updateSnapshot({ action: ticked.state });
+    }
+  }, delayMs);
+}
+
+function updateSnapshot(patch: Partial<HubCallSnapshot>) {
+  snapshot = { ...snapshot, ...patch };
+  if (patch.action !== undefined) {
+    syncActionExpiryTimer(snapshot.action);
+  }
+  notify();
+}
+
+export function subscribeHubCall(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getHubCallSnapshot(): HubCallSnapshot {
+  return snapshot;
+}
+
+export function getHubCallTestAdapters(): Partial<HubCallRuntimeDeps> | null {
+  return testAdapters;
+}
+
+export function isHubCallActive(state: ProjectHubCallState): boolean {
+  return (
+    state.lifecycle.kind === "connecting" ||
+    state.lifecycle.kind === "live" ||
+    state.lifecycle.kind === "suspended"
+  );
+}
+
+export function setHubCallOnScreen(onCallScreen: boolean): void {
+  if (snapshot.onCallScreen === onCallScreen) return;
+  updateSnapshot({ onCallScreen });
+}
+
+export function clearHubCallError(): void {
+  if (snapshot.error === null) return;
+  updateSnapshot({
+    target: isHubCallActive(snapshot.call) ? snapshot.target : null,
+    call: isHubCallActive(snapshot.call) ? snapshot.call : INITIAL_PROJECT_HUB_CALL_STATE,
+    error: null,
+  });
+}
+
+function sendControlFrame(
+  session: ActiveMobileCallSession,
+  frame: Omit<ProjectHubVoiceClientControlFrame, "seq">,
+): void {
+  if (session.socket.readyState !== WS_OPEN) return;
+  session.controlSeq += 1;
+  const payload = { ...frame, seq: session.controlSeq };
+  session.socket.send(JSON.stringify(payload));
+}
+
+function dispatchActionEffects(
+  session: ActiveMobileCallSession | null,
+  effects: ReadonlyArray<ProjectHubCallActionEffect>,
+) {
+  if (session === null || !session.actionsSupported || effects.length === 0) return;
+  for (const effect of effects) {
+    if (effect.type === "send_dismiss") {
+      sendControlFrame(session, {
+        kind: "action.dismiss",
+        callId: effect.callId,
+        epoch: effect.epoch,
+        proposalId: effect.proposalId,
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    } else if (effect.type === "send_restore") {
+      sendControlFrame(session, {
+        kind: "action.restore",
+        callId: effect.callId,
+        epoch: effect.epoch,
+        proposalId: effect.proposalId,
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    }
+  }
+}
+
+function sendUplinkAudio(
+  session: ActiveMobileCallSession,
+  epoch: number,
+  utteranceId: number,
+  pcm16: Uint8Array,
+): boolean {
+  if (session.socket.readyState !== WS_OPEN || pcm16.byteLength === 0) return false;
+  if (
+    (session.socket.bufferedAmount ?? 0) + pcm16.byteLength >
+    PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES
+  ) {
+    return false;
+  }
+  session.audioSeq += 1;
+  const encoded = encodeProjectHubVoiceBinaryFrame({
+    direction: "uplink_pcm16",
+    epoch,
+    streamId: utteranceId,
+    seq: session.audioSeq,
+    payload: pcm16,
+  });
+  session.socket.send(new Uint8Array(encoded));
+  return true;
+}
+
+function resolveWireUtteranceId(session: ActiveMobileCallSession, nativeId: string): number {
+  const existing = session.nativeUtteranceIds.get(nativeId);
+  if (existing !== undefined) return existing;
+  session.nextWireUtteranceId += 1;
+  session.nativeUtteranceIds.set(nativeId, session.nextWireUtteranceId);
+  return session.nextWireUtteranceId;
+}
+
+function getVisibilityForAppState(
+  state: HubCallAppStateStatus | string | null | undefined,
+): ProjectHubVoiceVisibilityState {
+  return state === "active" ? "foreground" : "background";
+}
+
+function detachActiveSessionSync(sendEnd: boolean): ActiveMobileCallSession | null {
+  const session = activeSession;
+  activeSession = null;
+  if (session === null) return null;
+  if (session.heartbeatTimer !== null) {
+    clearInterval(session.heartbeatTimer);
+    session.heartbeatTimer = null;
+  }
+  session.cleanupAppStateListener();
+  for (const sub of session.nativeSubscriptions.splice(0)) {
+    sub.remove();
+  }
+  if (
+    sendEnd &&
+    session.socket.readyState === WS_OPEN &&
+    (snapshot.call.lifecycle.kind === "connecting" ||
+      snapshot.call.lifecycle.kind === "live" ||
+      snapshot.call.lifecycle.kind === "suspended") &&
+    !snapshot.call.lifecycle.callId.startsWith("pending-")
+  ) {
+    sendControlFrame(session, {
+      kind: "end",
+      callId: snapshot.call.lifecycle.callId,
+      epoch: snapshot.call.lifecycle.epoch,
+    } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+  }
+  session.socket.onopen = null;
+  session.socket.onmessage = null;
+  session.socket.onerror = null;
+  session.socket.onclose = null;
+  try {
+    session.socket.close(1000, "Voice call ended");
+  } catch {
+    // Socket may already be closing.
+  }
+  return session;
+}
+
+async function disposeDetachedSession(session: ActiveMobileCallSession | null): Promise<void> {
+  if (session === null) return;
+  await session.controller.stop().catch(() => {});
+}
+
+async function teardownActiveSession(sendEnd: boolean): Promise<void> {
+  const session = detachActiveSessionSync(sendEnd);
+  await disposeDetachedSession(session);
+}
+
+export async function endHubCall(
+  reason: ProjectHubCallEndReason = "user_ended",
+  error: HubCallError | null = null,
+): Promise<void> {
+  nextAttemptId += 1;
+  const endAttemptId = nextAttemptId;
+  currentAttemptId = endAttemptId;
+  await teardownActiveSession(reason === "user_ended");
+  if (currentAttemptId !== endAttemptId) return;
+  const transition = transitionProjectHubCallState(snapshot.call, { type: "end", reason });
+  clearActionExpiryTimer();
+  // Captions and staged action proposals stay strictly in memory and clear on call end.
+  snapshot = {
+    target: error ? snapshot.target : null,
+    call: error ? transition.state : INITIAL_PROJECT_HUB_CALL_STATE,
+    action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
+    captions: [],
+    routeInfo: null,
+    preferSpeaker: snapshot.preferSpeaker,
+    error,
+    hasRepeatableClause: false,
+    socketDisconnected: false,
+    onCallScreen: snapshot.onCallScreen,
+  };
+  notify();
+}
+
+function classifyStartFailureCode(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof (error as { readonly code?: unknown }).code === "string"
+  ) {
+    const code = (error as { readonly code: string }).code;
+    if (code === "HUB_VOICE_UNAVAILABLE") return "native_voice_unavailable";
+    if (code === "HUB_VOICE_BACKGROUND_START_FORBIDDEN") return "background_start_forbidden";
+  }
+  return "mic_unavailable";
+}
+
+function resolveAppStateGetter(
+  deps: HubCallRuntimeDeps,
+): () => HubCallAppStateStatus | string | null | undefined {
+  return deps.getAppState ?? defaultPlatformBindings?.getAppState ?? (() => "active");
+}
+
+function resolveAppStateSubscriber(
+  deps: HubCallRuntimeDeps,
+): (listener: (state: string) => void) => { remove(): void } {
+  return (
+    deps.subscribeAppState ??
+    defaultPlatformBindings?.subscribeAppState ??
+    (() => ({ remove: () => {} }))
+  );
+}
+
+function resolveMicPermissionRequester(
+  deps: HubCallRuntimeDeps,
+): () => Promise<HubCallMicPermissionResult> {
+  return (
+    deps.requestMicPermission ??
+    defaultPlatformBindings?.requestMicPermission ??
+    (async () => ({ granted: false, canAskAgain: false }))
+  );
+}
+
+async function openVoiceMediaSession(input: {
+  readonly attemptId: number;
+  readonly target: HubCallTarget;
+  readonly speech: ProjectHubVoiceSpeechConfig;
+  readonly deps: HubCallRuntimeDeps;
+  readonly resumeCallId?: string | undefined;
+  readonly preserveCaptions: boolean;
+  readonly startMuted: boolean;
+}): Promise<void> {
+  const { attemptId, target, speech, deps } = input;
+  const isCurrentAttempt = () => currentAttemptId === attemptId;
+  const getAppState = resolveAppStateGetter(deps);
+  const subscribeAppState = resolveAppStateSubscriber(deps);
+  const createController =
+    deps.createVoiceController ?? defaultPlatformBindings?.createVoiceController;
+
+  if (!createController) {
+    await endHubCall("protocol_error", { code: "native_voice_unavailable" });
+    return;
+  }
+  const controller = createController();
+  if (!controller.isAvailable) {
+    await endHubCall("protocol_error", { code: "native_voice_unavailable" });
+    return;
+  }
+
+  // Foreground-only in B5: refuse mic permission or media open when not active in foreground.
+  if (getAppState() !== "active") {
+    await endHubCall("protocol_error", { code: "background_start_forbidden" });
+    return;
+  }
+
+  let permission: HubCallMicPermissionResult;
+  try {
+    permission = await resolveMicPermissionRequester(deps)();
+  } catch {
+    if (!isCurrentAttempt()) return;
+    await endHubCall("protocol_error", { code: "mic_unavailable" });
+    return;
+  }
+  if (!isCurrentAttempt()) return;
+  if (!permission.granted) {
+    await endHubCall("protocol_error", {
+      code:
+        permission.canAskAgain === false
+          ? "mic_permission_denied_permanent"
+          : "mic_permission_denied",
+    });
+    return;
+  }
+  if (getAppState() !== "active") {
+    await endHubCall("protocol_error", { code: "background_start_forbidden" });
+    return;
+  }
+
+  const deviceId = getStableDeviceId(deps);
+  let opened: ProjectHubVoiceOpenOutput;
+  try {
+    opened = await deps.voiceOpen(target.hubRef.environmentId, {
+      ...(input.resumeCallId === undefined ? {} : { callId: input.resumeCallId }),
+      deviceId,
+      roster: [target.hubRef],
+      speech,
+    });
+  } catch (err) {
+    if (!isCurrentAttempt()) return;
+    const message = err instanceof Error && err.message ? err.message : undefined;
+    const expired =
+      input.resumeCallId !== undefined &&
+      (message?.toLowerCase().includes("not found") === true ||
+        message?.toLowerCase().includes("expired") === true);
+    await endHubCall(expired ? "suspended_expired" : "protocol_error", {
+      code: expired ? "suspended_expired" : "voice_open_failed",
+      ...(message ? { message } : {}),
+    });
+    return;
+  }
+  if (!isCurrentAttempt()) return;
+
+  let mediaUrl: string;
+  try {
+    const getMediaUrl = deps.getMediaUrl ?? defaultPlatformBindings?.getMediaUrl;
+    if (!getMediaUrl) {
+      throw new Error("environment_not_ready");
+    }
+    mediaUrl = await getMediaUrl(target.hubRef.environmentId);
+  } catch (err) {
+    if (!isCurrentAttempt()) return;
+    const isNotReady = err instanceof Error && err.message === "environment_not_ready";
+    await endHubCall("disconnected", {
+      code: isNotReady ? "environment_not_ready" : "media_url_failed",
+      ...(!isNotReady && err instanceof Error && err.message ? { message: err.message } : {}),
+    });
+    return;
+  }
+  if (!isCurrentAttempt()) return;
+  if (getAppState() !== "active") {
+    await endHubCall("protocol_error", { code: "background_start_forbidden" });
+    return;
+  }
+
+  const connectTransition = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+    type: "connect",
+    callId: opened.callId,
+    epoch: opened.epoch,
+    roster: opened.roster,
+    startMuted: input.startMuted,
+  });
+  updateSnapshot({
+    target,
+    call: connectTransition.state,
+    action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
+    ...(input.preserveCaptions ? {} : { captions: [], hasRepeatableClause: false }),
+    error: null,
+    socketDisconnected: false,
+  });
+
+  const sessionToken = Symbol("mobile-hub-call");
+  const isCurrentSession = () => isCurrentAttempt() && activeSession?.sessionToken === sessionToken;
+
+  const socket: HubCallSocketLike = deps.createWebSocket
+    ? deps.createWebSocket(mediaUrl)
+    : (new WebSocket(mediaUrl) as unknown as HubCallSocketLike);
+  socket.binaryType = "arraybuffer";
+
+  const suspendLocally = (reason: ProjectHubVoiceSuspendReason, notifyServer: boolean) => {
+    if (!isCurrentSession() || activeSession === null) return;
+    const current = activeSession;
+    const next = transitionProjectHubCallState(snapshot.call, { type: "suspend", reason });
+    const nextAction = transitionProjectHubCallActionState(snapshot.action, {
+      type: "scope_sync",
+      lifecycle: next.state.lifecycle,
+    });
+    if (next.state.lifecycle.kind === "suspended") {
+      updateSnapshot({
+        call: next.state,
+        action: nextAction.state,
+      });
+      if (notifyServer && current.socket.readyState === WS_OPEN) {
+        sendControlFrame(current, {
+          kind: "suspend",
+          callId: next.state.lifecycle.callId,
+          epoch: next.state.lifecycle.epoch,
+          reason,
+        } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+      }
+    }
+    void current.controller.stop().catch(() => {});
+  };
+
+  const appStateSub = subscribeAppState((nextAppState) => {
+    if (!isCurrentSession() || activeSession === null) return;
+    const current = activeSession;
+    const visibility = getVisibilityForAppState(nextAppState);
+    if (nextAppState !== "active") {
+      // Foreground-only in B5: immediately suspend and flush capture/playout buffers on backgrounding.
+      if (snapshot.call.lifecycle.kind === "live") {
+        if (current.actionsSupported && current.socket.readyState === WS_OPEN) {
+          sendControlFrame(current, {
+            kind: "visibility",
+            callId: snapshot.call.lifecycle.callId,
+            epoch: snapshot.call.lifecycle.epoch,
+            state: "background",
+          } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+        }
+        suspendLocally("interruption", true);
+        return;
+      }
+      if (snapshot.call.lifecycle.kind === "connecting") {
+        void endHubCall("user_ended");
+        return;
+      }
+      if (snapshot.call.lifecycle.kind === "suspended") {
+        void current.controller.stop().catch(() => {});
+      }
+    } else if (snapshot.call.lifecycle.kind === "live" && current.actionsSupported) {
+      const nextAction = transitionProjectHubCallActionState(snapshot.action, {
+        type: "visibility_changed",
+        locked: false,
+      });
+      if (nextAction.state !== snapshot.action) {
+        updateSnapshot({ action: nextAction.state });
+      }
+      sendControlFrame(current, {
+        kind: "visibility",
+        callId: snapshot.call.lifecycle.callId,
+        epoch: snapshot.call.lifecycle.epoch,
+        state: visibility,
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    }
+  });
+
+  const session: ActiveMobileCallSession = {
+    attemptId,
+    sessionToken,
+    deviceId,
+    target,
+    speech,
+    deps,
+    socket,
+    controller,
+    nativeSubscriptions: [],
+    cleanupAppStateListener: () => appStateSub.remove(),
+    nativeUtteranceIds: new Map(),
+    generationMeta: new Map(),
+    nextWireUtteranceId: 0,
+    actionsSupported: false,
+    abortedUtteranceId: null,
+    controlSeq: 0,
+    audioSeq: 0,
+    heartbeatTimer: null,
+    awaitingHeartbeatAck: false,
+    missedHeartbeats: 0,
+    playoutEnqueueChain: Promise.resolve(),
+  };
+
+  session.nativeSubscriptions.push(
+    controller.addListener("utterance", (event) => {
+      if (!isCurrentSession()) return;
+      const wireUtteranceId = resolveWireUtteranceId(session, event.utteranceId);
+      if (event.reason === "started") {
+        if (session.abortedUtteranceId === wireUtteranceId) {
+          session.abortedUtteranceId = null;
+        }
+        const next = transitionProjectHubCallState(snapshot.call, {
+          type: "capture.utterance_started",
+          utteranceId: wireUtteranceId,
+        });
+        const clearRetryPrompt =
+          snapshot.error?.code === "repeat_requested" ||
+          snapshot.error?.code === "repeat_requested_decode";
+        updateSnapshot({
+          call: next.state,
+          ...(clearRetryPrompt ? { error: null } : {}),
+        });
+        return;
+      }
+
+      const next = transitionProjectHubCallState(snapshot.call, {
+        type: "capture.utterance_ended",
+        utteranceId: wireUtteranceId,
+      });
+      if (next.state !== snapshot.call) {
+        updateSnapshot({ call: next.state });
+      }
+      if (session.abortedUtteranceId === wireUtteranceId) {
+        session.abortedUtteranceId = null;
+        return;
+      }
+      if (snapshot.call.lifecycle.kind !== "live") return;
+      if (event.reason === "endpoint" || event.reason === "cap") {
+        sendControlFrame(session, {
+          kind: "utterance.end",
+          callId: snapshot.call.lifecycle.callId,
+          epoch: snapshot.call.lifecycle.epoch,
+          utteranceId: wireUtteranceId,
+        } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+      } else if (event.reason === "muted" || event.reason === "suspended") {
+        sendControlFrame(session, {
+          kind: "utterance.end",
+          callId: snapshot.call.lifecycle.callId,
+          epoch: snapshot.call.lifecycle.epoch,
+          utteranceId: wireUtteranceId,
+          aborted: true,
+        } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+      }
+    }),
+
+    controller.addListener("captureFrame", (event) => {
+      if (!isCurrentSession()) return;
+      if (getAppState() !== "active") return;
+      if (!canProjectHubCallTransmitAudio(snapshot.call)) return;
+      if (snapshot.call.lifecycle.kind !== "live") return;
+      const wireUtteranceId = resolveWireUtteranceId(session, event.utteranceId);
+      if (session.abortedUtteranceId === wireUtteranceId) return;
+      const pcm = toUint8Array(event.pcm16);
+      if (pcm === null || pcm.byteLength === 0) return;
+
+      const maxBatch = HUB_VOICE_AUDIO.maxUplinkBatchBytes;
+      for (let offset = 0; offset < pcm.byteLength; offset += maxBatch) {
+        const slice =
+          offset === 0 && pcm.byteLength <= maxBatch
+            ? pcm
+            : pcm.subarray(offset, Math.min(pcm.byteLength, offset + maxBatch));
+        const sent = sendUplinkAudio(
+          session,
+          snapshot.call.lifecycle.epoch,
+          wireUtteranceId,
+          slice,
+        );
+        if (!sent && session.socket.readyState === WS_OPEN && slice.byteLength > 0) {
+          session.abortedUtteranceId = wireUtteranceId;
+          sendControlFrame(session, {
+            kind: "utterance.end",
+            callId: snapshot.call.lifecycle.callId,
+            epoch: snapshot.call.lifecycle.epoch,
+            utteranceId: wireUtteranceId,
+            aborted: true,
+          } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+          const next = transitionProjectHubCallState(snapshot.call, {
+            type: "capture.utterance_ended",
+            utteranceId: wireUtteranceId,
+          });
+          updateSnapshot({
+            call: next.state,
+            error: { code: "repeat_requested" },
+          });
+          return;
+        }
+      }
+    }),
+
+    controller.addListener("bargeIn", (event) => {
+      if (!isCurrentSession()) return;
+      if (event.kind !== "confirmed") return;
+      const meta = session.generationMeta.get(event.generation);
+      const playedMs =
+        meta?.startedAtMs !== undefined ? Math.max(1, getNow(deps) - meta.startedAtMs) : 0;
+      const next = transitionProjectHubCallState(snapshot.call, {
+        type: "playback.cancel",
+        generation: event.generation,
+        playedMs,
+      });
+      updateSnapshot({
+        call: next.state,
+        ...(playedMs > 0 ? { hasRepeatableClause: true } : {}),
+      });
+      if (next.state.lifecycle.kind === "live") {
+        sendControlFrame(session, {
+          kind: "cancel",
+          callId: next.state.lifecycle.callId,
+          epoch: next.state.lifecycle.epoch,
+          generation: event.generation,
+          playedMs,
+          ...(meta?.lastClauseSeq === undefined ? {} : { clauseSeq: meta.lastClauseSeq }),
+        } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+      }
+    }),
+
+    controller.addListener("playoutDrained", (event) => {
+      if (!isCurrentSession()) return;
+      if (snapshot.call.lifecycle.kind !== "live") return;
+      if (event.generation <= snapshot.call.cancelledGeneration) return;
+      const meta = session.generationMeta.get(event.generation);
+      const turnId =
+        meta?.turnId ??
+        (snapshot.call.playback.kind === "playing" &&
+        snapshot.call.playback.generation === event.generation
+          ? snapshot.call.playback.turnId
+          : `turn-${event.generation}`);
+      if (event.playedMs > 0 && !snapshot.hasRepeatableClause) {
+        updateSnapshot({ hasRepeatableClause: true });
+      }
+      sendControlFrame(session, {
+        kind: "playout.drained",
+        callId: snapshot.call.lifecycle.callId,
+        epoch: snapshot.call.lifecycle.epoch,
+        turnId,
+        generation: event.generation,
+        ...(meta?.lastClauseSeq === undefined ? {} : { clauseSeq: meta.lastClauseSeq }),
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    }),
+
+    controller.addListener("routeChange", (route) => {
+      if (!isCurrentSession()) return;
+      updateSnapshot({ routeInfo: route });
+    }),
+
+    controller.addListener("suspended", (event) => {
+      if (!isCurrentSession()) return;
+      if (event.route) {
+        updateSnapshot({ routeInfo: event.route });
+      }
+      const next = transitionProjectHubCallState(snapshot.call, {
+        type: "suspend",
+        reason: event.reason,
+      });
+      const nextAction = transitionProjectHubCallActionState(snapshot.action, {
+        type: "scope_sync",
+        lifecycle: next.state.lifecycle,
+      });
+      updateSnapshot({
+        call: next.state,
+        action: nextAction.state,
+      });
+      if (next.state.lifecycle.kind === "suspended") {
+        sendControlFrame(session, {
+          kind: "suspend",
+          callId: next.state.lifecycle.callId,
+          epoch: next.state.lifecycle.epoch,
+          reason: event.reason,
+        } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+      }
+    }),
+
+    controller.addListener("error", (event) => {
+      if (!isCurrentSession()) return;
+      if (isFatalNativeVoiceError(event.code)) {
+        void endHubCall("protocol_error", { code: event.code, message: event.message });
+        return;
+      }
+      if (
+        snapshot.call.lifecycle.kind === "live" &&
+        snapshot.call.playback.kind === "playing" &&
+        event.code.startsWith("PLAYOUT_")
+      ) {
+        const activeGen = snapshot.call.playback.generation;
+        const meta = session.generationMeta.get(activeGen);
+        sendControlFrame(session, {
+          kind: "playout.drained",
+          callId: snapshot.call.lifecycle.callId,
+          epoch: snapshot.call.lifecycle.epoch,
+          turnId: snapshot.call.playback.turnId,
+          generation: activeGen,
+          ...(meta?.lastClauseSeq === undefined ? {} : { clauseSeq: meta.lastClauseSeq }),
+          decodeFailed: true,
+        } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+      }
+      updateSnapshot({ error: { code: event.code, message: event.message } });
+    }),
+  );
+
+  activeSession = session;
+
+  socket.onopen = () => {
+    if (!isCurrentSession()) return;
+    sendControlFrame(session, {
+      kind: "auth",
+      grantToken: opened.grantToken,
+      callId: opened.callId,
+      epoch: opened.epoch,
+      deviceId,
+    } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+  };
+
+  socket.onmessage = (event) => {
+    if (!isCurrentSession()) return;
+    if (typeof event.data === "string") {
+      let frame: ProjectHubVoiceServerControlFrame;
+      try {
+        frame = decodeServerFrame(event.data);
+      } catch {
+        return;
+      }
+      switch (frame.kind) {
+        case "ready": {
+          session.actionsSupported = frame.actionsSupported === true;
+          session.awaitingHeartbeatAck = false;
+          session.missedHeartbeats = 0;
+          const next = transitionProjectHubCallState(snapshot.call, {
+            type: "ready",
+            callId: frame.callId,
+            epoch: frame.epoch,
+            capabilities: frame.capabilities,
+            roster: frame.roster,
+            seq: frame.seq,
+            actionsSupported: session.actionsSupported,
+          });
+          const nextAction = transitionProjectHubCallActionState(snapshot.action, {
+            type: "scope_sync",
+            lifecycle: next.state.lifecycle,
+          });
+          updateSnapshot({
+            call: next.state,
+            action: nextAction.state,
+            socketDisconnected: false,
+          });
+          if (session.actionsSupported) {
+            sendControlFrame(session, {
+              kind: "visibility",
+              callId: frame.callId,
+              epoch: frame.epoch,
+              state: getVisibilityForAppState(getAppState()),
+            } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+          }
+          if (session.heartbeatTimer === null) {
+            session.heartbeatTimer = setInterval(() => {
+              if (!isCurrentSession()) return;
+              if (snapshot.call.lifecycle.kind === "live") {
+                if (session.awaitingHeartbeatAck) {
+                  session.missedHeartbeats += 1;
+                  if (session.missedHeartbeats >= PROJECT_HUB_VOICE_HEARTBEAT_MAX_MISSES) {
+                    session.awaitingHeartbeatAck = false;
+                    suspendLocally("network", true);
+                    return;
+                  }
+                }
+                session.awaitingHeartbeatAck = true;
+                sendControlFrame(session, {
+                  kind: "heartbeat",
+                  callId: snapshot.call.lifecycle.callId,
+                  epoch: snapshot.call.lifecycle.epoch,
+                } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+              } else if (
+                snapshot.call.lifecycle.kind === "suspended" &&
+                session.socket.readyState === WS_OPEN
+              ) {
+                sendControlFrame(session, {
+                  kind: "heartbeat",
+                  callId: snapshot.call.lifecycle.callId,
+                  epoch: snapshot.call.lifecycle.epoch,
+                } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+              }
+            }, frame.heartbeatIntervalMs);
+          }
+          void controller
+            .start({ preferSpeaker: snapshot.preferSpeaker })
+            .then(async (route) => {
+              if (!isCurrentSession()) {
+                await controller.stop().catch(() => {});
+                return;
+              }
+              updateSnapshot({ routeInfo: route });
+              if (snapshot.call.localMuted) {
+                await controller.setMuted(true).catch(() => {});
+                if (snapshot.call.lifecycle.kind === "live") {
+                  sendControlFrame(session, {
+                    kind: "mute",
+                    callId: snapshot.call.lifecycle.callId,
+                    epoch: snapshot.call.lifecycle.epoch,
+                    muted: true,
+                  } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+                }
+              }
+            })
+            .catch((err: unknown) => {
+              if (!isCurrentSession()) {
+                void controller.stop().catch(() => {});
+                return;
+              }
+              void endHubCall("protocol_error", {
+                code: classifyStartFailureCode(err),
+                ...(err instanceof Error && err.message ? { message: err.message } : {}),
+              });
+            });
+          return;
+        }
+        case "heartbeat.ack": {
+          session.awaitingHeartbeatAck = false;
+          session.missedHeartbeats = 0;
+          return;
+        }
+        case "repeat_requested": {
+          session.abortedUtteranceId = frame.utteranceId;
+          const next = transitionProjectHubCallState(snapshot.call, {
+            type: "capture.utterance_ended",
+            utteranceId: frame.utteranceId,
+          });
+          updateSnapshot({
+            call: next.state,
+            error: {
+              code:
+                frame.reason === "decode_error" ? "repeat_requested_decode" : "repeat_requested",
+            },
+          });
+          return;
+        }
+        case "error": {
+          const endReason: ProjectHubCallEndReason =
+            frame.code === "access_revoked"
+              ? "access_revoked"
+              : frame.code === "epoch_superseded"
+                ? "epoch_superseded"
+                : frame.code === "suspended_expired"
+                  ? "suspended_expired"
+                  : "protocol_error";
+          if (frame.fatal) {
+            void endHubCall(endReason, { code: frame.code, message: frame.message });
+          } else {
+            updateSnapshot({ error: { code: frame.code, message: frame.message } });
+          }
+          return;
+        }
+        case "event": {
+          session.awaitingHeartbeatAck = false;
+          session.missedHeartbeats = 0;
+          const next = transitionProjectHubCallState(snapshot.call, {
+            type: "server_event",
+            event: frame.event,
+          });
+          let nextAction = transitionProjectHubCallActionState(snapshot.action, {
+            type: "scope_sync",
+            lifecycle: next.state.lifecycle,
+          }).state;
+          if (frame.event.type === "action.proposed" || frame.event.type === "action.cleared") {
+            nextAction = transitionProjectHubCallActionState(nextAction, {
+              type: "server_event",
+              scope: extractLiveActionScope(next.state.lifecycle),
+              event: frame.event,
+              locked: getAppState() !== "active",
+            }).state;
+          }
+
+          let nextCaptions = snapshot.captions;
+          if (frame.event.type === "heard") {
+            nextCaptions = appendBoundedHubCallCaption(nextCaptions, {
+              id: `heard:${frame.event.utteranceId}`,
+              speaker: "user",
+              speakerLabel: "",
+              text: frame.event.text,
+              final: frame.event.final,
+            });
+          } else if (frame.event.type === "turn.started") {
+            session.generationMeta.set(frame.event.generation, {
+              turnId: frame.event.turnId,
+              audioEnded: false,
+            });
+          } else if (frame.event.type === "turn.text") {
+            const existingMeta = session.generationMeta.get(frame.event.generation) ?? {
+              turnId: frame.event.turnId,
+              audioEnded: false,
+            };
+            if (frame.event.clauseSeq !== undefined) {
+              existingMeta.lastClauseSeq = frame.event.clauseSeq;
+            }
+            session.generationMeta.set(frame.event.generation, existingMeta);
+            nextCaptions = appendBoundedHubCallCaption(nextCaptions, {
+              id: `turn:${frame.event.turnId}:${frame.event.seq}`,
+              speaker: "hub",
+              speakerLabel: target.hubName,
+              text: frame.event.text,
+              final: true,
+            });
+          } else if (frame.event.type === "turn.audio_end") {
+            const existingMeta = session.generationMeta.get(frame.event.generation) ?? {
+              turnId: frame.event.turnId,
+              audioEnded: false,
+            };
+            existingMeta.lastClauseSeq = frame.event.clauseSeq;
+            existingMeta.audioEnded = true;
+            session.generationMeta.set(frame.event.generation, existingMeta);
+          }
+
+          for (const effect of next.effects) {
+            if (effect.type === "flush_output_buffer") {
+              void session.controller
+                .cancelPlayout(Math.max(1, next.state.cancelledGeneration))
+                .catch(() => {});
+            }
+          }
+          if (frame.event.type === "suspended") {
+            void session.controller.stop().catch(() => {});
+          }
+
+          updateSnapshot({
+            call: next.state,
+            action: nextAction,
+            captions: nextCaptions,
+            ...(frame.event.type === "resumed" ? { error: null } : {}),
+          });
+
+          if (frame.event.type === "resumed") {
+            if (frame.event.actionsSupported !== undefined) {
+              session.actionsSupported = frame.event.actionsSupported === true;
+            }
+            if (next.state.lifecycle.kind === "live" && session.actionsSupported) {
+              sendControlFrame(session, {
+                kind: "visibility",
+                callId: next.state.lifecycle.callId,
+                epoch: next.state.lifecycle.epoch,
+                state: getVisibilityForAppState(getAppState()),
+              } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    const bytes = toUint8Array(event.data);
+    if (bytes !== null) {
+      const decoded = decodeProjectHubVoiceBinaryFrame(bytes, "downlink_mp3");
+      if (!decoded.ok) return;
+      const accepted = acceptProjectHubCallDownlinkChunk(snapshot.call, {
+        epoch: decoded.frame.epoch,
+        generation: decoded.frame.streamId,
+        seq: decoded.frame.seq,
+      });
+      if (!accepted.accepted) return;
+      updateSnapshot({ call: accepted.state });
+
+      const generation = decoded.frame.streamId;
+      const turnId =
+        accepted.state.playback.kind === "playing" &&
+        accepted.state.playback.generation === generation
+          ? accepted.state.playback.turnId
+          : `turn-${generation}`;
+      const existingMeta = session.generationMeta.get(generation) ?? {
+        turnId,
+        audioEnded: false,
+      };
+      if (existingMeta.startedAtMs === undefined) {
+        existingMeta.startedAtMs = getNow(deps);
+      }
+      session.generationMeta.set(generation, existingMeta);
+
+      // Serialize native async MP3 decode calls so streaming chunks always arrive in wire order.
+      const payload = decoded.frame.payload;
+      const seq = decoded.frame.seq;
+      session.playoutEnqueueChain = session.playoutEnqueueChain
+        .then(async () => {
+          if (!isCurrentSession()) return;
+          if (
+            snapshot.call.lifecycle.kind !== "live" ||
+            generation <= snapshot.call.cancelledGeneration
+          ) {
+            return;
+          }
+          await session.controller.enqueuePlayout({
+            generation,
+            seq,
+            format: "mp3",
+            data: payload,
+          });
+        })
+        .catch(() => {});
+    }
+  };
+
+  socket.onerror = () => {
+    if (!isCurrentSession()) return;
+    updateSnapshot({ error: { code: "network" } });
+  };
+
+  socket.onclose = () => {
+    if (!isCurrentSession()) return;
+    if (snapshot.call.lifecycle.kind === "suspended") {
+      // Preserve suspended state so foreground Resume can re-acquire a fresh grant & media WS.
+      if (session.heartbeatTimer !== null) {
+        clearInterval(session.heartbeatTimer);
+        session.heartbeatTimer = null;
+      }
+      updateSnapshot({ socketDisconnected: true });
+      return;
+    }
+    if (snapshot.call.lifecycle.kind !== "ended" && snapshot.call.lifecycle.kind !== "idle") {
+      void endHubCall("disconnected");
+    }
+  };
+}
+
+export async function startConsentedHubCall(input: {
+  readonly target: HubCallTarget;
+  readonly speech: ProjectHubVoiceSpeechConfig;
+  readonly deps: HubCallRuntimeDeps;
+}): Promise<void> {
+  const mergedDeps: HubCallRuntimeDeps = {
+    ...input.deps,
+    ...testAdapters,
+  };
+
+  nextAttemptId += 1;
+  const attemptId = nextAttemptId;
+  currentAttemptId = attemptId;
+
+  const priorSession = detachActiveSessionSync(true);
+  const pendingConnect = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+    type: "connect",
+    callId: `pending-${attemptId}`,
+    epoch: 1,
+    roster: [input.target.hubRef],
+    startMuted: false,
+  });
+
+  updateSnapshot({
+    target: input.target,
+    call: pendingConnect.state,
+    action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
+    captions: [],
+    routeInfo: null,
+    error: null,
+    hasRepeatableClause: false,
+    socketDisconnected: false,
+  });
+
+  await disposeDetachedSession(priorSession);
+  if (currentAttemptId !== attemptId) return;
+
+  await openVoiceMediaSession({
+    attemptId,
+    target: input.target,
+    speech: input.speech,
+    deps: mergedDeps,
+    preserveCaptions: false,
+    startMuted: false,
+  });
+}
+
+export function toggleHubCallMute(): void {
+  if (!isHubCallActive(snapshot.call)) return;
+  const nextMuted = !snapshot.call.localMuted;
+  const next = transitionProjectHubCallState(snapshot.call, {
+    type: "capture.mute",
+    muted: nextMuted,
+  });
+  updateSnapshot({ call: next.state });
+  if (activeSession !== null) {
+    void activeSession.controller.setMuted(nextMuted).catch(() => {});
+    if (next.state.lifecycle.kind === "live" || next.state.lifecycle.kind === "suspended") {
+      sendControlFrame(activeSession, {
+        kind: "mute",
+        callId: next.state.lifecycle.callId,
+        epoch: next.state.lifecycle.epoch,
+        muted: nextMuted,
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    }
+  }
+}
+
+/** Stops spoken audio immediately; never cancels any Coordinator or Board task. */
+export async function interruptHubCallSpeaking(): Promise<void> {
+  if (snapshot.call.lifecycle.kind !== "live" || snapshot.call.playback.kind !== "playing") {
+    return;
+  }
+  const session = activeSession;
+  const generation = snapshot.call.playback.generation;
+  const { callId, epoch } = snapshot.call.lifecycle;
+  const meta = session?.generationMeta.get(generation);
+
+  let playedMs = 0;
+  if (session !== null) {
+    playedMs = await session.controller.cancelPlayout(generation).catch(() => 0);
+    if (playedMs === 0 && meta?.startedAtMs !== undefined) {
+      playedMs = Math.max(0, getNow(session.deps) - meta.startedAtMs);
+    }
+  }
+  if (activeSession !== session || snapshot.call.lifecycle.kind !== "live") return;
+
+  const next = transitionProjectHubCallState(snapshot.call, {
+    type: "playback.cancel",
+    generation,
+    playedMs,
+  });
+  updateSnapshot({
+    call: next.state,
+    ...(playedMs > 0 ? { hasRepeatableClause: true } : {}),
+  });
+  if (session !== null) {
+    sendControlFrame(session, {
+      kind: "cancel",
+      callId,
+      epoch,
+      generation,
+      playedMs,
+      ...(meta?.lastClauseSeq === undefined ? {} : { clauseSeq: meta.lastClauseSeq }),
+    } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+  }
+}
+
+export function repeatHubCallLastClause(): void {
+  if (snapshot.call.lifecycle.kind !== "live" || activeSession === null) return;
+  sendControlFrame(activeSession, {
+    kind: "repeat",
+    callId: snapshot.call.lifecycle.callId,
+    epoch: snapshot.call.lifecycle.epoch,
+  } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+}
+
+export async function setHubCallPreferSpeaker(preferSpeaker: boolean): Promise<void> {
+  if (snapshot.preferSpeaker === preferSpeaker) return;
+  updateSnapshot({ preferSpeaker });
+
+  const session = activeSession;
+  if (session === null || snapshot.call.lifecycle.kind !== "live") return;
+  const routeKind = snapshot.routeInfo?.kind;
+  // Do not force speaker when the user is on a private headset route (Bluetooth or wired).
+  if (
+    routeKind === "bluetoothHfp" ||
+    routeKind === "bluetoothBle" ||
+    routeKind === "wiredHeadset"
+  ) {
+    return;
+  }
+  const token = session.sessionToken;
+  const attempt = currentAttemptId;
+  try {
+    const nextRoute = await session.controller.start({ preferSpeaker });
+    if (currentAttemptId !== attempt || activeSession?.sessionToken !== token) return;
+    if (snapshot.call.localMuted) {
+      await session.controller.setMuted(true).catch(() => {});
+    }
+    updateSnapshot({ routeInfo: nextRoute });
+  } catch (err) {
+    if (currentAttemptId !== attempt || activeSession?.sessionToken !== token) return;
+    updateSnapshot({
+      error: {
+        code: classifyStartFailureCode(err),
+        ...(err instanceof Error && err.message ? { message: err.message } : {}),
+      },
+    });
+  }
+}
+
+export async function resumeHubCall(): Promise<void> {
+  if (snapshot.call.lifecycle.kind !== "suspended" || activeSession === null) return;
+  const session = activeSession;
+  const getAppState = resolveAppStateGetter(session.deps);
+  if (getAppState() !== "active") {
+    updateSnapshot({ error: { code: "background_start_forbidden" } });
+    return;
+  }
+
+  const token = session.sessionToken;
+  const resumeAttemptId = currentAttemptId;
+  const { callId, epoch, reason } = snapshot.call.lifecycle;
+
+  // If the WebSocket dropped while suspended (or network suspended), re-acquire a fresh grant + media WS.
+  if (
+    snapshot.socketDisconnected ||
+    session.socket.readyState !== WS_OPEN ||
+    reason === "network"
+  ) {
+    const target = session.target;
+    const speech = session.speech;
+    const deps = session.deps;
+    const preserveMuted = snapshot.call.localMuted;
+
+    nextAttemptId += 1;
+    const reconnectAttemptId = nextAttemptId;
+    currentAttemptId = reconnectAttemptId;
+    const oldSession = detachActiveSessionSync(false);
+    await disposeDetachedSession(oldSession);
+    if (currentAttemptId !== reconnectAttemptId) return;
+
+    await openVoiceMediaSession({
+      attemptId: reconnectAttemptId,
+      target,
+      speech,
+      deps,
+      resumeCallId: callId,
+      preserveCaptions: true,
+      startMuted: preserveMuted,
+    });
+    return;
+  }
+
+  // Same-socket foreground resume: verify mic permission and restart native duplex audio before sending `resume`.
+  let permission: HubCallMicPermissionResult;
+  try {
+    permission = await resolveMicPermissionRequester(session.deps)();
+  } catch {
+    if (currentAttemptId !== resumeAttemptId || activeSession?.sessionToken !== token) return;
+    updateSnapshot({ error: { code: "mic_unavailable" } });
+    return;
+  }
+  if (currentAttemptId !== resumeAttemptId || activeSession?.sessionToken !== token) return;
+  if (!permission.granted) {
+    updateSnapshot({
+      error: {
+        code:
+          permission.canAskAgain === false
+            ? "mic_permission_denied_permanent"
+            : "mic_permission_denied",
+      },
+    });
+    return;
+  }
+  if (getAppState() !== "active") {
+    updateSnapshot({ error: { code: "background_start_forbidden" } });
+    return;
+  }
+
+  try {
+    const route = await session.controller.start({ preferSpeaker: snapshot.preferSpeaker });
+    if (currentAttemptId !== resumeAttemptId || activeSession?.sessionToken !== token) return;
+    if (snapshot.call.localMuted) {
+      await session.controller.setMuted(true).catch(() => {});
+    }
+    updateSnapshot({ routeInfo: route, error: null });
+  } catch (err) {
+    if (currentAttemptId !== resumeAttemptId || activeSession?.sessionToken !== token) return;
+    updateSnapshot({
+      error: {
+        code: classifyStartFailureCode(err),
+        ...(err instanceof Error && err.message ? { message: err.message } : {}),
+      },
+    });
+    return;
+  }
+
+  if (
+    currentAttemptId !== resumeAttemptId ||
+    activeSession?.sessionToken !== token ||
+    snapshot.call.lifecycle.kind !== "suspended"
+  ) {
+    return;
+  }
+  session.awaitingHeartbeatAck = false;
+  session.missedHeartbeats = 0;
+  sendControlFrame(session, {
+    kind: "resume",
+    callId,
+    epoch,
+  } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+}
+
+export async function confirmHubCallAction(input: {
+  readonly proposalId: string;
+  readonly voiceConfirm: (
+    environmentId: EnvironmentId,
+    payload: ProjectHubVoiceConfirmInput,
+  ) => Promise<ProjectHubVoiceConfirmOutput>;
+}): Promise<void> {
+  const session = activeSession;
+  if (session === null || snapshot.call.lifecycle.kind !== "live") return;
+  const token = session.sessionToken;
+  const confirmAttemptId = currentAttemptId;
+  const transition = transitionProjectHubCallActionState(snapshot.action, {
+    type: "confirm_requested",
+    proposalId: input.proposalId,
+    deviceId: session.deviceId,
+    nowMs: getNow(session.deps),
+  });
+  if (transition.state !== snapshot.action) {
+    updateSnapshot({ action: transition.state });
+  }
+  if (!transition.accepted || transition.confirmInput === undefined) return;
+
+  const confirmFn = testAdapters?.voiceConfirm ?? session.deps.voiceConfirm ?? input.voiceConfirm;
+  try {
+    const receipt = await confirmFn(
+      transition.confirmInput.target.environmentId,
+      transition.confirmInput,
+    );
+    if (currentAttemptId !== confirmAttemptId || activeSession?.sessionToken !== token) return;
+    const settled = transitionProjectHubCallActionState(snapshot.action, {
+      type: "confirm_succeeded",
+      proposalId: input.proposalId,
+      receipt,
+    });
+    if (settled.state !== snapshot.action) {
+      updateSnapshot({ action: settled.state });
+    }
+  } catch (err) {
+    if (currentAttemptId !== confirmAttemptId || activeSession?.sessionToken !== token) return;
+    const errRecord = err as {
+      readonly _tag?: string;
+      readonly code?: string;
+      readonly message?: string;
+      readonly isTransportDropped?: boolean;
+    } | null;
+    const failure = classifyVoiceConfirmError({
+      tag: typeof errRecord?._tag === "string" ? errRecord._tag : undefined,
+      code: typeof errRecord?.code === "string" ? errRecord.code : undefined,
+      message:
+        err instanceof Error
+          ? err.message
+          : typeof errRecord?.message === "string"
+            ? errRecord.message
+            : undefined,
+      isTransportDropped: errRecord?.isTransportDropped === true,
+    });
+    const settled = transitionProjectHubCallActionState(snapshot.action, {
+      type: "confirm_failed",
+      proposalId: input.proposalId,
+      failure,
+    });
+    if (settled.state !== snapshot.action) {
+      updateSnapshot({ action: settled.state });
+    }
+  }
+}
+
+export function dismissHubCallAction(proposalId: string): void {
+  const transition = transitionProjectHubCallActionState(snapshot.action, {
+    type: "dismiss",
+    proposalId,
+    nowMs: getNow(activeSession?.deps ?? testAdapters ?? undefined),
+  });
+  if (transition.state !== snapshot.action) {
+    updateSnapshot({ action: transition.state });
+  }
+  dispatchActionEffects(activeSession, transition.effects);
+}
+
+export function undoDismissHubCallAction(proposalId: string): void {
+  const transition = transitionProjectHubCallActionState(snapshot.action, {
+    type: "undo_dismiss",
+    proposalId,
+    nowMs: getNow(activeSession?.deps ?? testAdapters ?? undefined),
+  });
+  if (transition.state !== snapshot.action) {
+    updateSnapshot({ action: transition.state });
+  }
+  dispatchActionEffects(activeSession, transition.effects);
+}
+
+export async function resetHubCallStoreForTests(): Promise<void> {
+  testAdapters = null;
+  stableDeviceId = null;
+  clearActionExpiryTimer();
+  nextAttemptId += 1;
+  currentAttemptId = nextAttemptId;
+  await teardownActiveSession(false);
+  snapshot = INITIAL_SNAPSHOT;
+  notify();
+}

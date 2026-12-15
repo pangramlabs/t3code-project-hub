@@ -2,7 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { countActiveHubWorkers } from "@t3tools/client-runtime/project-hub-threads";
-import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts";
+import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  EnvironmentId,
+  ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
@@ -24,6 +31,7 @@ import { useBarOverlap } from "../../components/ui/useBarInset";
 import { useEnvironmentServerConfig, useProject, useThreadShells } from "../../state/entities";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
 import {
@@ -79,6 +87,11 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
   );
 
   const canWake = useAtomValue(serverEnvironment.projectHubWake.permissionAtom(environmentId));
+  const canOpenVoice = useAtomValue(
+    serverEnvironment.projectHubVoiceOpen.permissionAtom(environmentId),
+  );
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake, {
     reportFailure: false,
   });
@@ -132,6 +145,25 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
         ...(projectSettingsKey ? { projectKey: projectSettingsKey } : {}),
         environmentId: String(environmentId),
         projectId: String(projectId),
+      }),
+    );
+  };
+
+  const canOpenCall =
+    coordinatorThreadId !== null &&
+    supportsProjectHubVoice(serverConfig?.environment.capabilities) &&
+    canOpenVoice &&
+    canOperate &&
+    canRead;
+
+  const handleOpenCall = () => {
+    if (!canOpenCall || coordinatorThreadId === null) return;
+    navigation.dispatch(
+      StackActions.push("ProjectHubVoiceCall", {
+        environmentId: String(environmentId),
+        projectId: String(projectId),
+        coordinatorThreadId: String(coordinatorThreadId),
+        projectName,
       }),
     );
   };
@@ -244,6 +276,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             renderThreadPane={renderEmbeddedThread}
             onOpenFullscreenThread={handleOpenFullscreenThread}
             onOpenProjectSettings={project !== null ? handleOpenProjectSettings : undefined}
+            onOpenCall={canOpenCall ? handleOpenCall : undefined}
           />
         ) : (
           <ProjectHubOnboarding

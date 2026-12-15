@@ -15467,5 +15467,148 @@
       "v": "v"
     },
     "”"
-  ]
+  ],
+  "f9ff36987d1255ec": "Voice Call",
+  "5115186f356f0c97": "Talk to Coordinator",
+  "021e0f3b9278d5e1": "Talk",
+  "fb204625ebb9f4aa": "Unlock to confirm",
+  "5228f093f626cff8": "Confirming…",
+  "d9e1765307098ba6": "Started",
+  "5fd3e9d8430ef53c": "Queued",
+  "8b7205a5707ce9ca": "Coordinator rotated",
+  "cc226f56964080b0": "Access revoked",
+  "3b920b9d4a91546f": "Expired",
+  "218eb33ee249f3a2": "Check in Hub",
+  "d39f0af5fbf2c9dc": "Proposed Coordinator action",
+  "6917abdea5aaf2ca": "Review in Hub",
+  "ba786f6304acf9e6": "Inbox reply",
+  "d9e457eb2d3fe863": "Coordinator action",
+  "d6d14aa9ae4f2c12": "You don’t have permission to confirm Hub actions on this environment.",
+  "7872d02895122eb5": "Connection dropped before a receipt arrived. Check the Hub before trying again.",
+  "ce5cbf298c7864bd": "Review in Hub",
+  "d3f03bb3b9155332": "Review action",
+  "ef84de1d6d09d9da": "Muted",
+  "1f743ee23a0ec5ed": "Speaking",
+  "13de75e54231d1f7": "Live",
+  "05fe628ab3f332f4": ["Return to call with ", ["hub"]],
+  "077f9ec884e17e9e": "Unmute microphone",
+  "7777229329a92acb": "Mute microphone",
+  "4c3eae2b3ccbd8c0": "End voice call",
+  "2f5f8a441ef5a541": "Off in Voice Settings",
+  "00acbd789407a4ee": ["Local speech on ", ["environment"]],
+  "737bffa9ab1ed504": [
+    "Spoken replies aren’t configured on ",
+    ["environment"],
+    ". Download a local Read Aloud voice (such as Kokoro or Piper) or add a cloud voice key for ",
+    ["environment"],
+    " in Settings → Voice."
+  ],
+  "4999f9fe560a6d6d": [
+    "Voice transcription is turned off in Settings → Voice. Enable dictation and choose a speech destination for ",
+    ["environment"],
+    " to start a call."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Microphone speech recognition isn’t configured on ",
+    ["environment"],
+    ". Download a local speech model or configure cloud speech for ",
+    ["environment"],
+    " in Settings → Voice."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Voice transcription is turned off and spoken replies aren’t configured on ",
+    ["environment"],
+    ". Enable speech transcription and configure a local Read Aloud voice or cloud voice key for ",
+    ["environment"],
+    " in Settings → Voice."
+  ],
+  "a98648d2be6c25bd": [
+    "Speech recognition and spoken replies aren’t configured on ",
+    ["environment"],
+    ". Download local models or configure cloud speech for ",
+    ["environment"],
+    " in Settings → Voice."
+  ],
+  "e8e47aa47f3ed89f": "Not configured",
+  "640ae2f4315a39a8": "Could not open Coordinator voice call.",
+  "71ab5024c125feef": "Could not confirm this voice action.",
+  "b0e31fd17b86d6cb": "Suspended",
+  "1c4e8f979f5fe1f0": "Listening",
+  "1be55b1db636492b": "Ended",
+  "d65b418962892d2d": "Coordinator Voice Call",
+  "f2b9cd54ff663186": "Return to active call",
+  "4ade3bcfd754679e": "End current call",
+  "c7fe931258ac0699": "Start call",
+  "663c5a786e940008": "Open Voice Settings",
+  "7995ca9bddaa86cb": "Switch to earpiece",
+  "28c3373f5301df91": "Switch to speaker",
+  "fa081cfca6657e83": "Unmute",
+  "fdacfa462e6fa207": "Mute",
+  "6ba1e62fd81951e5": "Stop speaking",
+  "ccd1176d1d1ca762": "Repeat",
+  "8bc42393ce7b5c4b": "Repeat last line",
+  "65ae1d201eebbc6c": "End",
+  "c1b6407c43948b9d": "Speaker",
+  "5cbdba09045d0240": "Earpiece",
+  "fcdb47d9dc704149": "Wired headset",
+  "ab1a0fd60237771f": "Microphone permission was denied. Allow microphone access to start a voice call.",
+  "c9ca6e36f5c74ff8": "Microphone permission is blocked in system settings. Enable microphone access to start a voice call.",
+  "fbad6065d5b85685": "Native duplex voice is not available in this mobile build. Rebuild the app to enable voice calls.",
+  "2746c1a759ec7e65": "Voice calls can only start or resume while the app is open in the foreground.",
+  "8ab47c47786acdaf": "Could not open the microphone for this voice call.",
+  "b562c97155f9bba4": "Audio upload fell behind. Please repeat what you just said.",
+  "5119b04721e209ea": "Couldn’t catch that. Please repeat what you just said.",
+  "2c1207b21835814a": "The paused voice call expired. Start a new call to continue.",
+  "b9212bbf7ee90474": "Environment connection is not ready.",
+  "690b41489c236516": "Could not authenticate the voice media stream.",
+  "651e88a88eb4cc9a": "Voice media connection interrupted.",
+  "c3b0e6f455c724a9": "Could not open the voice call.",
+  "a16218802a50eb49": "Another voice call is active",
+  "5ca6c55e70061ce8": [
+    "You are currently on a voice call with ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". End that call before starting one with ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5d136f91904ace71": [
+    "Talk to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c41f330d02c95c1": "Confirm where your microphone audio and spoken replies go before opening the microphone.",
+  "469b86a4bc767c6a": "Microphone audio",
+  "e6ab100ae90cf205": "Spoken replies",
+  "d07749fcd09c5e67": "Hub context",
+  "899597c7635d7864": [
+    "Read-only status from ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "f5035e0bdec5479e": "Live captions stay in memory for this call and clear when you end it. Leaving the app pauses the call immediately. Proposed actions always require your confirmation on screen.",
+  "72d6a8d6d02345ef": "Native duplex voice is not available in this mobile build. Rebuild the mobile app to enable voice calls.",
+  "01f65a47d6d12128": "Coordinator voice calls aren’t available with your current permissions on this environment.",
+  "70009299cbab3ba6": "This Hub does not have an active Coordinator thread yet.",
+  "9cba260394dc6688": "Speaker",
+  "157c73e6f82bbb34": "Audio device changed. Resume when your microphone is ready.",
+  "853e8357a5d1cea9": "Connection paused. Resume when the environment is reachable.",
+  "6a81f06afd3cfd22": "Call paused while the app was inactive. Resume to continue listening.",
+  "8a135e63b19b5636": "Settings",
+  "c64eba036a100631": "Ask for a status update, unread inbox count, or draft a Coordinator action."
 }

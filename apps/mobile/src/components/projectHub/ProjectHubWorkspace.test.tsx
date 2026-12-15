@@ -76,15 +76,18 @@ vi.mock("react-native", () => {
     accessibilityLabel,
     accessibilityRole,
     accessibilityState,
+    testID,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { selected?: boolean };
+    testID?: string;
   }) => (
     <button
       type="button"
+      data-testid={testID}
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       aria-selected={accessibilityState?.selected}
@@ -1278,6 +1281,105 @@ it("keeps CoordinatorThreadViewToggle defaulting to the segmented variant for fu
     });
     expect(onChange).toHaveBeenCalledWith("all");
   } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders the inline Talk button in compact and split Coordinator headers only when onOpenCall is provided", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onOpenCall = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    // Compact Coordinator header with onOpenCall renders Talk inline beside Expand.
+    mockedSplitPage = {
+      mode: "single",
+      contentWidth: 402,
+      leadingWidth: null,
+      gap: 0,
+      trailingWidth: null,
+      alignedToHinge: false,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    };
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          activeWorkerCount={0}
+          renderThreadPane={() => <div data-testid="thread-pane" />}
+          onOpenCall={onOpenCall}
+        />,
+      );
+    });
+    // Switch to Coordinator compact pane.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-segment="thread"]')!.click();
+    });
+    const compactTalkBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="project-hub-talk-button"]',
+    );
+    expect(compactTalkBtn).not.toBeNull();
+    act(() => compactTalkBtn!.click());
+    expect(onOpenCall).toHaveBeenCalledTimes(1);
+
+    // Split Coordinator header also renders Talk inline; omitted when onOpenCall is undefined.
+    mockedSplitPage = {
+      mode: "split",
+      contentWidth: 900,
+      leadingWidth: 440,
+      gap: 20,
+      trailingWidth: 440,
+      alignedToHinge: false,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    };
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          activeWorkerCount={0}
+          renderThreadPane={() => <div data-testid="thread-pane" />}
+          onOpenCall={onOpenCall}
+        />,
+      );
+    });
+    const splitTalkBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="project-hub-talk-button"]',
+    );
+    expect(splitTalkBtn).not.toBeNull();
+    act(() => splitTalkBtn!.click());
+    expect(onOpenCall).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          activeWorkerCount={0}
+          renderThreadPane={() => <div data-testid="thread-pane" />}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="project-hub-talk-button"]')).toBeNull();
+  } finally {
+    mockedSplitPage = {
+      mode: "single",
+      contentWidth: 402,
+      leadingWidth: null,
+      gap: 0,
+      trailingWidth: null,
+      alignedToHinge: false,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    };
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }
