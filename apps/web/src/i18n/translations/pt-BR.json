@@ -26412,5 +26412,17 @@
   "ce5cbf298c7864bd": "Revisar no Hub",
   "f510356291976f4f": "Desfazer",
   "71ab5024c125feef": "Não foi possível confirmar esta ação de voz.",
-  "b0dfe4257158076d": "Revisar ação"
+  "b0dfe4257158076d": "Revisar ação",
+  "0a484f8cc6afadf8": "Responder",
+  "9df2f3f7ea8f7d27": "Editar resposta",
+  "3a1476e11b945b12": "Responder à mensagem do Coordinator",
+  "d051144cfc95bad2": "Escreva uma resposta para o Coordinator…",
+  "86c646aa279ac5fd": [
+    "Respondido: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ]
 }

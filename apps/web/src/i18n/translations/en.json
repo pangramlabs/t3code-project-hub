@@ -26096,5 +26096,17 @@
   "ce5cbf298c7864bd": "Review in Hub",
   "f510356291976f4f": "Undo",
   "71ab5024c125feef": "Could not confirm this voice action.",
-  "b0dfe4257158076d": "Review action"
+  "b0dfe4257158076d": "Review action",
+  "0a484f8cc6afadf8": "Reply",
+  "9df2f3f7ea8f7d27": "Edit reply",
+  "3a1476e11b945b12": "Reply to Coordinator message",
+  "d051144cfc95bad2": "Write a reply to the Coordinator…",
+  "86c646aa279ac5fd": [
+    "Replied: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ]
 }

@@ -81,8 +81,11 @@ export function OutboxQuestionChoices(props: {
   });
   const [pendingOptionId, setPendingOptionId] = useState<string | null>(null);
   const [localDraft, setLocalDraft] = useState<OutboxCustomReplyDraft | undefined>(undefined);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const choices = outboxQuestionChoices(props.message);
-  if (choices.length === 0) return null;
+  const hasChoices = choices.length > 0;
+  const isClosedStatus =
+    props.message.status === "dismissed" || props.message.status === "suppressed";
 
   const supportsCustomAnswer = props.supportsCustomAnswer === true;
   const draft = props.onCustomReplyDraftChange !== undefined ? props.customReplyDraft : localDraft;
@@ -95,6 +98,12 @@ export function OutboxQuestionChoices(props: {
   };
 
   const otherOpen = supportsCustomAnswer && draft?.open === true;
+  const canOpenOptionlessReply =
+    !hasChoices && supportsCustomAnswer && canAnswer && !isClosedStatus;
+  if (!hasChoices && !canOpenOptionlessReply && !otherOpen && props.message.answer == null) {
+    return null;
+  }
+
   const otherDraft = draft?.text ?? "";
   const customAnswerSelected = isCustomOutboxAnswer(props.message.answer);
   const trimmedOtherDraft = otherDraft.trim();
@@ -111,6 +120,8 @@ export function OutboxQuestionChoices(props: {
     if (result._tag !== "Failure") return;
     const staleCode = outboxAnswerStaleCode(result.cause);
     if (staleCode === "conflict") {
+      const description = gt`This question was already answered while you were typing. Review the latest answer before replying again.`;
+      setErrorNotice(description);
       const currentRevision = outboxMessageAnswerRevision(props.message);
       if (
         draft !== undefined &&
@@ -119,23 +130,18 @@ export function OutboxQuestionChoices(props: {
       ) {
         setDraft({ ...draft, expectedRevision: currentRevision });
       }
-      Dialog.alert(
-        gt`Question already answered`,
-        gt`This question was already answered while you were typing. Review the latest answer before replying again.`,
-      );
+      Dialog.alert(gt`Question already answered`, description);
       return;
     }
     if (staleCode === "not_found") {
-      Dialog.alert(
-        gt`Question no longer available`,
-        gt`This question was dismissed before your reply was sent.`,
-      );
+      const description = gt`This question was dismissed before your reply was sent.`;
+      setErrorNotice(description);
+      Dialog.alert(gt`Question no longer available`, description);
       return;
     }
-    Dialog.alert(
-      gt`Could not send your answer`,
-      formatEnvironmentQueryError(result.cause, resolveMessage),
-    );
+    const description = formatEnvironmentQueryError(result.cause, resolveMessage);
+    setErrorNotice(description);
+    Dialog.alert(gt`Could not send your answer`, description);
   };
 
   const choose = async (optionId: string) => {
@@ -146,6 +152,7 @@ export function OutboxQuestionChoices(props: {
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
+      setErrorNotice(null);
       setDraft(undefined);
       props.onAnswered?.(result.value);
     } else {
@@ -155,6 +162,7 @@ export function OutboxQuestionChoices(props: {
 
   const toggleOther = () => {
     if (!supportsCustomAnswer) return;
+    setErrorNotice(null);
     if (otherOpen) {
       setDraft(undefined);
       return;
@@ -182,6 +190,7 @@ export function OutboxQuestionChoices(props: {
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
+      setErrorNotice(null);
       setDraft(undefined);
       props.onAnswered?.(result.value);
     } else {
@@ -191,60 +200,82 @@ export function OutboxQuestionChoices(props: {
 
   return (
     <View className="gap-2">
-      <View className="flex-row flex-wrap gap-2">
-        {choices.map((choice) => (
+      {hasChoices ? (
+        <View className="flex-row flex-wrap gap-2">
+          {choices.map((choice) => (
+            <Chip
+              key={choice.id}
+              label={choice.label}
+              size="small"
+              selected={choice.selected}
+              {...(choice.selected ? { icon: "checkmark.circle.fill" as const } : {})}
+              {...(choice.recommended ? { trailingIcon: "star.fill" as const } : {})}
+              accessibilityLabel={
+                choice.recommended ? gt`${{ label: choice.label }}, recommended` : choice.label
+              }
+              disabled={!canAnswer || pendingOptionId !== null}
+              onPress={() => {
+                if (!choice.selected) void choose(choice.id);
+              }}
+            />
+          ))}
+          {supportsCustomAnswer ? (
+            <Chip
+              label={gt({ context: "free-form answer option for Coordinator question" })`Other…`}
+              size="small"
+              selected={customAnswerSelected || otherOpen}
+              icon={customAnswerSelected ? "checkmark.circle.fill" : "ellipsis.bubble"}
+              disabled={!canAnswer || pendingOptionId !== null}
+              onPress={toggleOther}
+            />
+          ) : null}
+        </View>
+      ) : canOpenOptionlessReply && !otherOpen && props.message.answer == null ? (
+        <View className="flex-row flex-wrap gap-2">
           <Chip
-            key={choice.id}
-            label={choice.label}
+            label={gt({ context: "open inline reply composer on outbox card" })`Reply`}
             size="small"
-            selected={choice.selected}
-            {...(choice.selected ? { icon: "checkmark.circle.fill" as const } : {})}
-            {...(choice.recommended ? { trailingIcon: "star.fill" as const } : {})}
-            accessibilityLabel={
-              choice.recommended ? gt`${{ label: choice.label }}, recommended` : choice.label
-            }
-            disabled={!canAnswer || pendingOptionId !== null}
-            onPress={() => {
-              if (!choice.selected) void choose(choice.id);
-            }}
-          />
-        ))}
-        {supportsCustomAnswer ? (
-          <Chip
-            label={gt({ context: "free-form answer option for Coordinator question" })`Other…`}
-            size="small"
-            selected={customAnswerSelected || otherOpen}
-            icon={customAnswerSelected ? "checkmark.circle.fill" : "ellipsis.bubble"}
-            disabled={!canAnswer || pendingOptionId !== null}
+            icon="ellipsis.bubble"
+            disabled={pendingOptionId !== null}
             onPress={toggleOther}
           />
-        ) : null}
-      </View>
+        </View>
+      ) : null}
 
       {otherOpen ? (
         <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-2.5">
           <AppTextInput
-            accessibilityLabel={gt`Custom reply to Coordinator question`}
+            accessibilityLabel={
+              hasChoices
+                ? gt`Custom reply to Coordinator question`
+                : gt`Reply to Coordinator message`
+            }
+            autoFocus
             multiline
             numberOfLines={2}
             maxLength={MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS}
             value={otherDraft}
             editable={canAnswer && pendingOptionId === null}
-            onChangeText={(text) =>
+            onChangeText={(text) => {
+              setErrorNotice(null);
               setDraft({
                 open: true,
                 text,
                 expectedRevision:
                   draft?.expectedRevision ?? outboxMessageAnswerRevision(props.message),
-              })
+              });
+            }}
+            placeholder={
+              hasChoices
+                ? gt`Write a custom reply or ask to discuss tradeoffs…`
+                : gt`Write a reply to the Coordinator…`
             }
-            placeholder={gt`Write a custom reply or ask to discuss tradeoffs…`}
             textAlignVertical="top"
             className="min-h-16"
           />
-          {props.message.status === "dismissed" ? (
-            <Text textRole="caption" className="text-danger">
-              {gt`This question was dismissed before your reply was sent.`}
+          {errorNotice !== null || props.message.status === "dismissed" ? (
+            <Text accessibilityRole="alert" textRole="caption" className="text-danger">
+              {errorNotice ?? gt`This question was dismissed before your reply was sent.`}
             </Text>
           ) : null}
           <View className="flex-row justify-end gap-2">
@@ -253,7 +284,10 @@ export function OutboxQuestionChoices(props: {
               tone="secondary"
               size="compact"
               disabled={pendingOptionId !== null}
-              onPress={() => setDraft(undefined)}
+              onPress={() => {
+                setErrorNotice(null);
+                setDraft(undefined);
+              }}
             />
             <Button
               label={
@@ -272,16 +306,39 @@ export function OutboxQuestionChoices(props: {
       ) : null}
 
       {props.message.answer ? (
-        <Text textRole="caption" className="text-foreground-muted">
-          {customAnswerSelected ? (
-            <T>
-              Answered: “<Var>{props.message.answer.label}</Var>”. Pick an option or edit your reply
-              to change it.
-            </T>
-          ) : (
-            <T>Answered. Pick another option to change your answer.</T>
-          )}
-        </Text>
+        hasChoices ? (
+          <Text textRole="caption" className="text-foreground-muted">
+            {customAnswerSelected ? (
+              <T>
+                Answered: “<Var>{props.message.answer.label}</Var>”. Pick an option or edit your
+                reply to change it.
+              </T>
+            ) : (
+              <T>Answered. Pick another option to change your answer.</T>
+            )}
+          </Text>
+        ) : (
+          <View className="gap-1.5">
+            <Text textRole="caption" className="text-foreground-muted">
+              <T context="recorded inline reply on optionless outbox card">
+                Replied: “<Var>{props.message.answer.label}</Var>”
+              </T>
+            </Text>
+            {canOpenOptionlessReply && !otherOpen ? (
+              <View className="flex-row flex-wrap gap-2">
+                <Chip
+                  label={gt({
+                    context: "edit recorded inline reply on optionless outbox card",
+                  })`Edit reply`}
+                  size="small"
+                  icon="ellipsis.bubble"
+                  disabled={pendingOptionId !== null}
+                  onPress={toggleOther}
+                />
+              </View>
+            ) : null}
+          </View>
+        )
       ) : null}
     </View>
   );

@@ -578,14 +578,20 @@ export function ProjectHubOverviewTab(props: {
     return extras.length > 0 ? [...snapshot.outbox, ...extras] : snapshot.outbox;
   })();
   const requiredOpenQuestions = openOutboxQuestions(requiredOutboxPool, retainedDraftMessageIds);
+  const retainedDraftItems =
+    retainedDraftMessageIds.size > 0
+      ? requiredOutboxPool.filter((item) => retainedDraftMessageIds.has(item.id))
+      : [];
   const visibleOutbox = (() => {
-    if (requiredOpenQuestions.length === 0) return baseVisibleOutbox;
+    if (requiredOpenQuestions.length === 0 && retainedDraftItems.length === 0) {
+      return baseVisibleOutbox;
+    }
     const byId = new Map<string, ProjectOutboxMessage>();
     for (const item of baseVisibleOutbox) {
       byId.set(item.id, item);
     }
     let added = false;
-    for (const question of requiredOpenQuestions) {
+    for (const question of [...requiredOpenQuestions, ...retainedDraftItems]) {
       if (!byId.has(question.id)) {
         byId.set(question.id, question);
         added = true;
@@ -683,6 +689,7 @@ export function ProjectHubOverviewTab(props: {
       if (prev === null || prev.scopeKey !== outboxScopeKey || prev.messages === null) return prev;
       const keepUpdated =
         matchesProjectHubOutboxFilter(updated, outboxFilter) ||
+        retainedDraftMessageIds.has(updated.id) ||
         openOutboxQuestions([updated], retainedDraftMessageIds).length > 0;
       const nextMessages = keepUpdated
         ? prev.messages.map((item) => (item.id === updated.id ? updated : item))
@@ -806,7 +813,11 @@ export function ProjectHubOverviewTab(props: {
                 ? { ...item, status: "read" as const, readAt }
                 : item,
             )
-            .filter((item) => openOutboxQuestions([item], retainedDraftMessageIds).length > 0);
+            .filter(
+              (item) =>
+                retainedDraftMessageIds.has(item.id) ||
+                openOutboxQuestions([item], retainedDraftMessageIds).length > 0,
+            );
           return {
             ...prev,
             messages: kept,

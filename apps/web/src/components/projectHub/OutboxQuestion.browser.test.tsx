@@ -605,3 +605,154 @@ it("hides +1 review round in CoordinatorOutboxQuestions when grant permission is
     permission.canGrantReviewRound = true;
   }
 });
+
+it("toggles inline Reply on an optionless card, submits, renders recorded reply, and edits with expectedRevision", async () => {
+  answerSpy.mockClear();
+  nextAnswerResult.current = null;
+  const optionless = (overrides: Partial<ProjectOutboxMessage> = {}): ProjectOutboxMessage =>
+    question({
+      id: "notice-1",
+      title: "Rollout brief ready",
+      body: "Review the stage 2 checklist before deploying.",
+      options: undefined,
+      answer: undefined,
+      ...overrides,
+    });
+
+  await using screen = await render(
+    <OutboxQuestionChoices environmentId={ENV_ID} message={optionless()} supportsCustomAnswer />,
+  );
+
+  // Collapsed by default: flat Reply button visible, no textarea clutter.
+  await expect.element(page.getByRole("button", { name: "Reply" })).toBeVisible();
+  await expect
+    .element(page.getByRole("textbox", { name: "Reply to Coordinator message" }))
+    .not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "Reply" }).click();
+  const textarea = page.getByRole("textbox", { name: "Reply to Coordinator message" });
+  await expect.element(textarea).toBeVisible();
+
+  const sendButton = page.getByRole("button", { name: "Send reply" });
+  await expect.element(sendButton).toBeDisabled();
+
+  await userEvent.type(textarea, "Looks good, go ahead with stage 2.");
+  await expect.element(sendButton).toBeEnabled();
+  await sendButton.click();
+
+  expect(answerSpy).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: "proj-questions",
+      messageId: "notice-1",
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      customText: "Looks good, go ahead with stage 2.",
+      expectedRevision: 0,
+    },
+  });
+
+  // Render updated card with persisted reply and verify Edit reply flow.
+  await screen.rerender(
+    <OutboxQuestionChoices
+      environmentId={ENV_ID}
+      supportsCustomAnswer
+      message={optionless({
+        status: "read",
+        answerRevision: 1,
+        answer: {
+          optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+          label: "Looks good, go ahead with stage 2.",
+          answeredAt: "2026-12-15T10:01:00.000Z",
+          isCustom: true,
+        },
+      })}
+    />,
+  );
+
+  await expect
+    .element(page.getByText("Replied: “Looks good, go ahead with stage 2.”"))
+    .toBeVisible();
+  await page.getByRole("button", { name: "Edit reply" }).click();
+
+  const editTextarea = page.getByRole("textbox", { name: "Reply to Coordinator message" });
+  await expect.element(editTextarea).toHaveValue("Looks good, go ahead with stage 2.");
+  await expect.element(page.getByRole("button", { name: "Send reply" })).toBeDisabled();
+
+  await userEvent.clear(editTextarea);
+  await userEvent.type(editTextarea, "Hold until QA signs off.");
+  await page.getByRole("button", { name: "Send reply" }).click();
+
+  expect(answerSpy).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: "proj-questions",
+      messageId: "notice-1",
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      customText: "Hold until QA signs off.",
+      expectedRevision: 1,
+    },
+  });
+});
+
+it("surfaces mixed-version server errors inline on optionless cards without losing draft text and respects operate permission", async () => {
+  answerSpy.mockClear();
+  const optionless = (overrides: Partial<ProjectOutboxMessage> = {}): ProjectOutboxMessage =>
+    question({
+      id: "notice-err",
+      title: "Rollout brief ready",
+      body: "Review the stage 2 checklist before deploying.",
+      options: undefined,
+      answer: undefined,
+      ...overrides,
+    });
+  nextAnswerResult.current = {
+    _tag: "Failure",
+    cause: Cause.fail(
+      new ProjectHubRequestError({
+        code: "invalid_request",
+        message: "this message has no options to choose from",
+      }),
+    ),
+  };
+
+  try {
+    await using screen = await render(
+      <OutboxQuestionChoices environmentId={ENV_ID} message={optionless()} supportsCustomAnswer />,
+    );
+
+    await page.getByRole("button", { name: "Reply" }).click();
+    const textarea = page.getByRole("textbox", { name: "Reply to Coordinator message" });
+    await userEvent.type(textarea, "Draft that must survive an older host error");
+    await page.getByRole("button", { name: "Send reply" }).click();
+
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("this message has no options to choose from");
+    await expect.element(textarea).toHaveValue("Draft that must survive an older host error");
+
+    // Without operate permission, Reply/Edit triggers stay hidden while a recorded reply remains readable.
+    permission.canAnswer = false;
+    await screen.rerender(
+      <OutboxQuestionChoices
+        environmentId={ENV_ID}
+        supportsCustomAnswer
+        message={optionless({
+          status: "read",
+          answerRevision: 1,
+          answer: {
+            optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+            label: "Recorded reply",
+            answeredAt: "2026-12-15T10:02:00.000Z",
+            isCustom: true,
+          },
+        })}
+      />,
+    );
+    await expect.element(page.getByText("Replied: “Recorded reply”")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Edit reply" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+  } finally {
+    permission.canAnswer = true;
+    nextAnswerResult.current = null;
+  }
+});

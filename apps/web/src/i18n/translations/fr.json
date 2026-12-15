@@ -26515,5 +26515,17 @@
   "ce5cbf298c7864bd": "Examiner dans le Hub",
   "f510356291976f4f": "Annuler",
   "71ab5024c125feef": "Impossible de confirmer cette action vocale.",
-  "b0dfe4257158076d": "Examiner l’action"
+  "b0dfe4257158076d": "Examiner l’action",
+  "0a484f8cc6afadf8": "Répondre",
+  "9df2f3f7ea8f7d27": "Modifier la réponse",
+  "3a1476e11b945b12": "Répondre au message du Coordinator",
+  "d051144cfc95bad2": "Écrire une réponse au Coordinator…",
+  "86c646aa279ac5fd": [
+    "Répondu : « ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " »"
+  ]
 }

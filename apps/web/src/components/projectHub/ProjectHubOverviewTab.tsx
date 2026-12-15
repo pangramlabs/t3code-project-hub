@@ -153,13 +153,19 @@ function mergeRetainedOpenOutboxQuestions(
     }
   }
   const requiredOpenQuestions = openOutboxQuestions(requiredOutboxPool, retainedDraftMessageIds);
-  if (requiredOpenQuestions.length === 0) return baseVisibleOutbox;
+  const retainedDraftItems =
+    retainedDraftMessageIds.size > 0
+      ? requiredOutboxPool.filter((item) => retainedDraftMessageIds.has(item.id))
+      : [];
+  if (requiredOpenQuestions.length === 0 && retainedDraftItems.length === 0) {
+    return baseVisibleOutbox;
+  }
   const byId = new Map<string, ProjectOutboxMessage>();
   for (const item of baseVisibleOutbox) {
     byId.set(item.id, item);
   }
   let added = false;
-  for (const question of requiredOpenQuestions) {
+  for (const question of [...requiredOpenQuestions, ...retainedDraftItems]) {
     if (!byId.has(question.id)) {
       byId.set(question.id, question);
       added = true;
@@ -863,7 +869,8 @@ export function ProjectHubOverviewTab({
       const keepUpdated =
         matchesProjectHubOutboxFilter(updated, outboxFilter) ||
         (outboxFilter === "unread" &&
-          openOutboxQuestions([updated], retainedDraftMessageIds).length > 0);
+          (retainedDraftMessageIds.has(updated.id) ||
+            openOutboxQuestions([updated], retainedDraftMessageIds).length > 0));
       const nextMessages = keepUpdated
         ? prev.messages.map((item) => (item.id === updated.id ? updated : item))
         : prev.messages.filter((item) => item.id !== updated.id);
@@ -976,7 +983,11 @@ export function ProjectHubOverviewTab({
                 ? { ...item, status: "read" as const, readAt }
                 : item,
             )
-            .filter((item) => openOutboxQuestions([item], retainedDraftMessageIds).length > 0);
+            .filter(
+              (item) =>
+                retainedDraftMessageIds.has(item.id) ||
+                openOutboxQuestions([item], retainedDraftMessageIds).length > 0,
+            );
           return {
             ...prev,
             messages: kept,
@@ -2042,7 +2053,7 @@ export function ProjectHubOverviewTab({
                         </div>
                       ) : null}
 
-                      <div className={cn(isUnread && "ps-3.5")}>
+                      <div className={cn("empty:hidden", isUnread && "ps-3.5")}>
                         <OutboxQuestionChoices
                           environmentId={environmentId}
                           message={message}

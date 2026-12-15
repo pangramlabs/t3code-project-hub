@@ -15545,5 +15545,17 @@
     ]
   ],
   "5885f3653b3d22d2": [["count"], " misslyckade"],
-  "4682cb9ac6ad04d9": "Körs"
+  "4682cb9ac6ad04d9": "Körs",
+  "aeb8f0a8cfc83715": "Svara",
+  "c65ecc7403355f68": "Redigera svar",
+  "3a1476e11b945b12": "Svar på meddelande från Coordinator",
+  "d051144cfc95bad2": "Skriv ett svar till Coordinator…",
+  "86c646aa279ac5fd": [
+    "Besvarat: ”",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ]
 }

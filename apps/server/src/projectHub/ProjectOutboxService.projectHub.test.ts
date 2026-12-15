@@ -1,12 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { PROJECT_OUTBOX_OTHER_OPTION_ID, ProjectId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { ProjectHubDb } from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import { ProjectHubService } from "./ProjectHubService.ts";
+import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 
 const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -67,5 +68,183 @@ it.effect(
       expect(
         (yield* hub.answerOutbox({ ...input, expectedRevision: undefined })).answerRevision,
       ).toBe(1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "accepts direct inline __other__ replies on optionless outbox messages with revision updates and excludes them from listUnansweredQuestions",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("optionless-replies");
+      const hub = yield* ProjectHubService;
+      const { sql } = yield* ProjectHubDb;
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const notice = yield* hub.outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Artifact ready for review",
+        body: "Published the updated rollout plan.",
+      });
+      expect(notice.options).toBeUndefined();
+      expect(notice.answer).toBeUndefined();
+
+      // Optionless cards never appear in voice/single-question staging.
+      expect(yield* hub.outbox.listUnansweredQuestions(projectId, 10)).toEqual([]);
+
+      // First inline reply persists, decodes cleanly, marks read, and enqueues user_message with card context.
+      const replied = yield* hub.answerOutbox({
+        projectId,
+        messageId: notice.id,
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        customText: "  Looks great, please proceed with stage 2  ",
+        expectedRevision: 0,
+      });
+      expect(replied.options).toBeUndefined();
+      expect(replied.status).toBe("read");
+      expect(replied.answerRevision).toBe(1);
+      expect(replied.answer).toMatchObject({
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        label: "Looks great, please proceed with stage 2",
+        isCustom: true,
+      });
+
+      const listed = yield* hub.outbox.list(projectId, 10);
+      expect(listed[0]).toMatchObject({
+        id: notice.id,
+        answerRevision: 1,
+        answer: {
+          optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+          label: "Looks great, please proceed with stage 2",
+          isCustom: true,
+        },
+      });
+      expect(listed[0]?.options).toBeUndefined();
+
+      // Revision-guarded edit rejects stale revision and accepts matching revision.
+      const conflict = yield* Effect.flip(
+        hub.answerOutbox({
+          projectId,
+          messageId: notice.id,
+          optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+          customText: "Actually wait until tomorrow",
+          expectedRevision: 0,
+        }),
+      );
+      expect(conflict._tag).toBe("ProjectHubConflictError");
+
+      const updated = yield* hub.answerOutbox({
+        projectId,
+        messageId: notice.id,
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        customText: "Actually wait until tomorrow",
+        expectedRevision: 1,
+      });
+      expect(updated.answerRevision).toBe(2);
+      expect(updated.answer).toMatchObject({
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        label: "Actually wait until tomorrow",
+        isCustom: true,
+      });
+
+      const events = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM hub_inbox_events
+        WHERE project_id = ${projectId} AND kind = 'user_message'
+      `;
+      expect(events).toHaveLength(2);
+      const payloads = events
+        .map((row) => ProjectOutboxService.readOutboxAnswer(JSON.parse(row.payload_json)))
+        .toSorted((left, right) => (left?.revision ?? 0) - (right?.revision ?? 0));
+      expect(payloads[0]).toMatchObject({
+        messageId: notice.id,
+        revision: 1,
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        label: "Looks great, please proceed with stage 2",
+        isCustom: true,
+        question: "Artifact ready for review",
+        detail: "Published the updated rollout plan.",
+      });
+      expect(payloads[1]).toMatchObject({
+        messageId: notice.id,
+        revision: 2,
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        label: "Actually wait until tomorrow",
+        isCustom: true,
+        previousOptionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        previousLabel: "Looks great, please proceed with stage 2",
+        previousIsCustom: true,
+      });
+
+      // Stored custom replies on optionless rows pass bundle answer validation.
+      expect(
+        ProjectOutboxService.outboxAnswerProblem(undefined, {
+          answerOptionId: " __other__:Looks great",
+          answeredAt: "2026-12-15T10:00:00.000Z",
+          answerRevision: 1,
+        }),
+      ).toBeNull();
+      expect(
+        ProjectOutboxService.outboxAnswerProblem(undefined, {
+          answerOptionId: "canned-option",
+          answeredAt: "2026-12-15T10:00:00.000Z",
+          answerRevision: 1,
+        }),
+      ).toMatch(/not one of the options/);
+
+      // Still excluded from unanswered choice questions.
+      expect(yield* hub.outbox.listUnansweredQuestions(projectId, 10)).toEqual([]);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "rejects non-__other__ option IDs and empty customText on optionless outbox messages",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("optionless-rejections");
+      const hub = yield* ProjectHubService;
+      const { sql } = yield* ProjectHubDb;
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const notice = yield* hub.outbox.publish({
+        projectId,
+        level: "digest",
+        title: "Daily summary",
+        body: "All checks green.",
+      });
+
+      const badOption = yield* Effect.flip(
+        hub.answerOutbox({
+          projectId,
+          messageId: notice.id,
+          optionId: "approve",
+          expectedRevision: 0,
+        }),
+      );
+      expect(badOption._tag).toBe("ProjectHubValidationError");
+
+      const emptyCustom = yield* Effect.flip(
+        hub.answerOutbox({
+          projectId,
+          messageId: notice.id,
+          optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+          customText: "   ",
+          expectedRevision: 0,
+        }),
+      );
+      expect(emptyCustom._tag).toBe("ProjectHubValidationError");
+
+      const missingCustom = yield* Effect.flip(
+        hub.answerOutbox({
+          projectId,
+          messageId: notice.id,
+          optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+          expectedRevision: 0,
+        }),
+      );
+      expect(missingCustom._tag).toBe("ProjectHubValidationError");
+
+      expect(yield* sql`SELECT id FROM hub_inbox_events WHERE kind = 'user_message'`).toHaveLength(
+        0,
+      );
     }).pipe(Effect.provide(layer)),
 );

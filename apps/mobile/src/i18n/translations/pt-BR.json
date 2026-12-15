@@ -15673,5 +15673,17 @@
     ]
   ],
   "5885f3653b3d22d2": [["count"], " falhando"],
-  "4682cb9ac6ad04d9": "Em execução"
+  "4682cb9ac6ad04d9": "Em execução",
+  "aeb8f0a8cfc83715": "Responder",
+  "c65ecc7403355f68": "Editar resposta",
+  "3a1476e11b945b12": "Responder à mensagem do Coordinator",
+  "d051144cfc95bad2": "Escreva uma resposta para o Coordinator…",
+  "86c646aa279ac5fd": [
+    "Respondido: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ]
 }

@@ -69,7 +69,13 @@ vi.mock("../ui/AppSymbol", () => ({
 }));
 
 vi.mock("../ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({
+    children,
+    accessibilityRole,
+  }: {
+    children?: ReactNode;
+    accessibilityRole?: string;
+  }) => <span role={accessibilityRole}>{children}</span>,
   AppTextInput: ({
     value,
     onChangeText,
@@ -137,7 +143,10 @@ vi.mock("../ui/Dialog", () => ({
 }));
 
 vi.mock("../../state/query", () => ({
-  formatEnvironmentQueryError: () => "Error",
+  formatEnvironmentQueryError: (cause: Cause.Cause<unknown>) => {
+    const err = Cause.squash(cause);
+    return err instanceof Error ? err.message : "Error";
+  },
 }));
 
 vi.mock("../../state/server", async () => {
@@ -602,6 +611,194 @@ it("keeps an in-progress mobile Coordinator reply draft visible across live answ
       cancelButton.click();
     });
     expect(container.textContent).toBe("");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("toggles inline Reply on an optionless mobile card, submits, displays recorded reply, and supports Edit reply", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  answerSpy.mockClear();
+  alertSpy.mockClear();
+  permission.canAnswer = true;
+  nextAnswerResult.current = null;
+  const makeNotice = (overrides: Partial<ProjectOutboxMessage> = {}): ProjectOutboxMessage =>
+    makeQuestion({
+      id: "mobile-notice-1",
+      title: "Release notes published",
+      body: "Ready for final check.",
+      options: undefined,
+      answer: undefined,
+      ...overrides,
+    });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          message={makeNotice()}
+          supportsCustomAnswer
+        />,
+      );
+    });
+
+    const replyChip = container.querySelector<HTMLButtonElement>('button[aria-label="Reply"]');
+    expect(replyChip).not.toBeNull();
+    expect(
+      container.querySelector('textarea[aria-label="Reply to Coordinator message"]'),
+    ).toBeNull();
+
+    act(() => {
+      replyChip!.click();
+    });
+    const input = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Reply to Coordinator message"]',
+    );
+    expect(input).not.toBeNull();
+
+    act(() => {
+      setTextareaValue(input!, "Ship it after QA checks pass.");
+    });
+    const sendButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Send reply",
+    );
+    expect(sendButton?.disabled).toBe(false);
+
+    await act(async () => {
+      sendButton!.click();
+    });
+    expect(answerSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: "proj-mobile",
+        messageId: "mobile-notice-1",
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        customText: "Ship it after QA checks pass.",
+        expectedRevision: 0,
+      },
+    });
+
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          supportsCustomAnswer
+          message={makeNotice({
+            status: "read",
+            answerRevision: 1,
+            answer: {
+              optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+              label: "Ship it after QA checks pass.",
+              answeredAt: "2026-12-15T10:01:00.000Z",
+              isCustom: true,
+            },
+          })}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Replied: “Ship it after QA checks pass.”");
+
+    const editChip = container.querySelector<HTMLButtonElement>('button[aria-label="Edit reply"]');
+    expect(editChip).not.toBeNull();
+    act(() => {
+      editChip!.click();
+    });
+    const editInput = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Reply to Coordinator message"]',
+    );
+    expect(editInput?.value).toBe("Ship it after QA checks pass.");
+
+    act(() => {
+      setTextareaValue(editInput!, "Hold until Monday.");
+    });
+    const updateButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Send reply",
+    );
+    await act(async () => {
+      updateButton!.click();
+    });
+    expect(answerSpy).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: "proj-mobile",
+        messageId: "mobile-notice-1",
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        customText: "Hold until Monday.",
+        expectedRevision: 1,
+      },
+    });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves mobile draft and surfaces server error inline when an older host rejects optionless reply", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  answerSpy.mockClear();
+  alertSpy.mockClear();
+  permission.canAnswer = true;
+  nextAnswerResult.current = {
+    _tag: "Failure",
+    cause: Cause.fail(
+      new ProjectHubRequestError({
+        code: "invalid_request",
+        message: "this message has no options to choose from",
+      }),
+    ),
+  };
+  const makeNotice = (overrides: Partial<ProjectOutboxMessage> = {}): ProjectOutboxMessage =>
+    makeQuestion({
+      id: "mobile-notice-err",
+      title: "Release notes published",
+      body: "Ready for final check.",
+      options: undefined,
+      answer: undefined,
+      ...overrides,
+    });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          message={makeNotice()}
+          supportsCustomAnswer
+        />,
+      );
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click();
+    });
+    const input = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Reply to Coordinator message"]',
+    )!;
+    act(() => {
+      setTextareaValue(input, "Keep my mobile draft intact");
+    });
+    const sendButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Send reply",
+    )!;
+    await act(async () => {
+      sendButton.click();
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "this message has no options to choose from",
+    );
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Reply to Coordinator message"]',
+      )?.value,
+    ).toBe("Keep my mobile draft intact");
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Could not send your answer",
+      "this message has no options to choose from",
+    );
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

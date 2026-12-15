@@ -26235,5 +26235,17 @@
   "ce5cbf298c7864bd": "Granska i Hub",
   "f510356291976f4f": "Ångra",
   "71ab5024c125feef": "Det gick inte att bekräfta röståtgärden.",
-  "b0dfe4257158076d": "Granska åtgärd"
+  "b0dfe4257158076d": "Granska åtgärd",
+  "0a484f8cc6afadf8": "Svara",
+  "9df2f3f7ea8f7d27": "Redigera svar",
+  "3a1476e11b945b12": "Svar på meddelande från Coordinator",
+  "d051144cfc95bad2": "Skriv ett svar till Coordinator…",
+  "86c646aa279ac5fd": [
+    "Besvarat: ”",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”"
+  ]
 }

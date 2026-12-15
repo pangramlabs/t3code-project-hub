@@ -187,10 +187,7 @@ export const outboxAnswerProblem = (
   if (parts.some((part) => part == null)) {
     return "an answer needs answerOptionId, answeredAt and answerRevision together";
   }
-  if (options === undefined || options.length === 0) {
-    return `answer '${stored.answerOptionId}' is not one of the options`;
-  }
-  if (options.some((option) => option.id === stored.answerOptionId)) {
+  if (options !== undefined && options.some((option) => option.id === stored.answerOptionId)) {
     return null;
   }
   if (decodeStoredCustomAnswer(stored.answerOptionId) !== null) {
@@ -240,19 +237,26 @@ const decodeQuestion = (
   row: OutboxRow,
 ): Pick<ProjectOutboxMessage, "options" | "answer" | "answerRevision"> => {
   const options = decodeOutboxOptions(row.options_json);
-  if (options.length === 0) return {};
   const chosen = decodeStoredAnswerChoice(options, row.answer_option_id);
+  const answer =
+    chosen !== undefined && row.answered_at != null
+      ? {
+          optionId: chosen.id,
+          label: chosen.label,
+          answeredAt: row.answered_at,
+          isCustom: chosen.isCustom,
+        }
+      : null;
+  if (options.length === 0) {
+    if (answer === null) return {};
+    return {
+      answer,
+      answerRevision: row.answer_revision ?? 0,
+    };
+  }
   return {
     options,
-    answer:
-      chosen !== undefined && row.answered_at != null
-        ? {
-            optionId: chosen.id,
-            label: chosen.label,
-            answeredAt: row.answered_at,
-            isCustom: chosen.isCustom,
-          }
-        : null,
+    answer,
     answerRevision: row.answer_revision ?? 0,
   };
 };
@@ -1340,10 +1344,10 @@ const make = Effect.gen(function* () {
         )
         UNION
         SELECT * FROM (
-          -- Questions stay revisable under All after answering moves them out of the windows above.
+          -- Questions and replied notices stay revisable under All after answering moves them out of the windows above.
           SELECT * FROM hub_outbox_messages
           WHERE project_id = ${projectId}
-            AND options_json IS NOT NULL
+            AND (options_json IS NOT NULL OR answered_at IS NOT NULL)
             AND status != 'dismissed'
           ORDER BY unixepoch(COALESCE(answered_at, created_at), 'subsec') DESC NULLS LAST, id DESC
           LIMIT ${safeLimit}
@@ -1498,12 +1502,6 @@ const make = Effect.gen(function* () {
           });
         }
         const options = decodeOutboxOptions(row.options_json);
-        if (options.length === 0) {
-          return yield* new ProjectHubValidationError({
-            field: "optionId",
-            reason: "this message has no options to choose from",
-          });
-        }
         const requiresMaintainer = isProjectHubMaintainerReviewOutboxMessage({
           id: row.id,
           dedupeKey: row.dedupe_key,
@@ -1546,6 +1544,12 @@ const make = Effect.gen(function* () {
             return yield* new ProjectHubValidationError({
               field: "customText",
               reason: `customText is only allowed when optionId is '${PROJECT_OUTBOX_OTHER_OPTION_ID}'`,
+            });
+          }
+          if (options.length === 0) {
+            return yield* new ProjectHubValidationError({
+              field: "optionId",
+              reason: "this message has no options to choose from",
             });
           }
           return yield* new ProjectHubValidationError({

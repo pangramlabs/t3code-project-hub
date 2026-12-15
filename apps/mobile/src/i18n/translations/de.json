@@ -15736,5 +15736,17 @@
     ]
   ],
   "5885f3653b3d22d2": [["count"], " fehlgeschlagen"],
-  "4682cb9ac6ad04d9": "Läuft"
+  "4682cb9ac6ad04d9": "Läuft",
+  "aeb8f0a8cfc83715": "Antworten",
+  "c65ecc7403355f68": "Antwort bearbeiten",
+  "3a1476e11b945b12": "Antwort auf Nachricht des Coordinator",
+  "d051144cfc95bad2": "Antwort an den Coordinator schreiben…",
+  "86c646aa279ac5fd": [
+    "Beantwortet: „",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "“"
+  ]
 }

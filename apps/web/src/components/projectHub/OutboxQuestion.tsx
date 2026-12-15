@@ -70,9 +70,10 @@ export function OutboxQuestionChoices({
   });
   const [pendingOptionId, setPendingOptionId] = useState<string | null>(null);
   const [localDraft, setLocalDraft] = useState<OutboxCustomReplyDraft | undefined>(undefined);
-  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const choices = outboxQuestionChoices(message);
-  if (choices.length === 0) return null;
+  const hasChoices = choices.length > 0;
+  const isClosedStatus = message.status === "dismissed" || message.status === "suppressed";
 
   const draft = onCustomReplyDraftChange !== undefined ? customReplyDraft : localDraft;
   const setDraft = (next: OutboxCustomReplyDraft | undefined) => {
@@ -84,6 +85,12 @@ export function OutboxQuestionChoices({
   };
 
   const otherOpen = supportsCustomAnswer && draft?.open === true;
+  const canOpenOptionlessReply =
+    !hasChoices && supportsCustomAnswer && canAnswer && !isClosedStatus;
+  if (!hasChoices && !canOpenOptionlessReply && !otherOpen && message.answer == null) {
+    return null;
+  }
+
   const otherDraft = draft?.text ?? "";
   const customAnswerSelected = isCustomOutboxAnswer(message.answer);
   const trimmedOtherDraft = otherDraft.trim();
@@ -101,7 +108,7 @@ export function OutboxQuestionChoices({
     const staleCode = outboxAnswerStaleCode(result.cause);
     if (staleCode === "conflict") {
       const description = gt`This question was already answered while you were typing. Review the latest answer before replying again.`;
-      setConflictNotice(description);
+      setErrorNotice(description);
       const currentRevision = outboxMessageAnswerRevision(message);
       if (
         draft !== undefined &&
@@ -119,7 +126,7 @@ export function OutboxQuestionChoices({
     }
     if (staleCode === "not_found") {
       const description = gt`This question was dismissed before your reply was sent.`;
-      setConflictNotice(description);
+      setErrorNotice(description);
       toastManager.add({
         type: "error",
         title: gt`Question no longer available`,
@@ -128,13 +135,15 @@ export function OutboxQuestionChoices({
       return;
     }
     const error = squashAtomCommandFailure(result);
+    const description =
+      error instanceof Error
+        ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+        : gt`An error occurred.`;
+    setErrorNotice(description);
     toastManager.add({
       type: "error",
       title: gt`Could not send your answer`,
-      description:
-        error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-          : gt`An error occurred.`,
+      description,
     });
   };
 
@@ -146,7 +155,7 @@ export function OutboxQuestionChoices({
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
-      setConflictNotice(null);
+      setErrorNotice(null);
       setDraft(undefined);
       onAnswered?.(result.value);
       toastManager.add({
@@ -160,7 +169,7 @@ export function OutboxQuestionChoices({
 
   const toggleOther = () => {
     if (!supportsCustomAnswer) return;
-    setConflictNotice(null);
+    setErrorNotice(null);
     if (otherOpen) {
       setDraft(undefined);
       return;
@@ -188,7 +197,7 @@ export function OutboxQuestionChoices({
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
-      setConflictNotice(null);
+      setErrorNotice(null);
       setDraft(undefined);
       onAnswered?.(result.value);
       toastManager.add({
@@ -202,53 +211,69 @@ export function OutboxQuestionChoices({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <div role="group" aria-label={gt`Answer options`} className="flex flex-wrap gap-1.5">
-        {choices.map((choice) => (
+      {hasChoices ? (
+        <div role="group" aria-label={gt`Answer options`} className="flex flex-wrap gap-1.5">
+          {choices.map((choice) => (
+            <Button
+              key={choice.id}
+              size="sm-multiline"
+              className="max-w-full"
+              variant={choice.selected ? "default" : "outline"}
+              aria-pressed={choice.selected}
+              disabled={!canAnswer || pendingOptionId !== null}
+              onClick={() => {
+                if (!choice.selected) void choose(choice.id, choice.label);
+              }}
+            >
+              {choice.selected ? <CheckIcon /> : null}
+              <span className="min-w-0 text-left wrap-anywhere">{choice.label}</span>
+              {choice.recommended ? (
+                <Badge variant={choice.selected ? "secondary" : "info"} size="sm">
+                  <T>Recommended</T>
+                </Badge>
+              ) : null}
+            </Button>
+          ))}
+          {supportsCustomAnswer ? (
+            <Button
+              size="sm-multiline"
+              variant={customAnswerSelected || otherOpen ? "default" : "outline"}
+              aria-pressed={customAnswerSelected || otherOpen}
+              aria-expanded={otherOpen}
+              disabled={!canAnswer || pendingOptionId !== null}
+              onClick={toggleOther}
+            >
+              {customAnswerSelected ? <CheckIcon /> : <MessageSquareIcon />}
+              <T context="free-form answer option for Coordinator question">Other…</T>
+            </Button>
+          ) : null}
+        </div>
+      ) : canOpenOptionlessReply && !otherOpen && message.answer == null ? (
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
-            key={choice.id}
-            size="sm-multiline"
-            className="max-w-full"
-            variant={choice.selected ? "default" : "outline"}
-            aria-pressed={choice.selected}
-            disabled={!canAnswer || pendingOptionId !== null}
-            onClick={() => {
-              if (!choice.selected) void choose(choice.id, choice.label);
-            }}
-          >
-            {choice.selected ? <CheckIcon /> : null}
-            <span className="min-w-0 text-left wrap-anywhere">{choice.label}</span>
-            {choice.recommended ? (
-              <Badge variant={choice.selected ? "secondary" : "info"} size="sm">
-                <T>Recommended</T>
-              </Badge>
-            ) : null}
-          </Button>
-        ))}
-        {supportsCustomAnswer ? (
-          <Button
-            size="sm-multiline"
-            variant={customAnswerSelected || otherOpen ? "default" : "outline"}
-            aria-pressed={customAnswerSelected || otherOpen}
-            aria-expanded={otherOpen}
-            disabled={!canAnswer || pendingOptionId !== null}
+            size="xs"
+            variant="outline"
+            aria-expanded={false}
+            disabled={pendingOptionId !== null}
             onClick={toggleOther}
           >
-            {customAnswerSelected ? <CheckIcon /> : <MessageSquareIcon />}
-            <T context="free-form answer option for Coordinator question">Other…</T>
+            <MessageSquareIcon />
+            <T context="open inline reply composer on outbox card">Reply</T>
           </Button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       {otherOpen ? (
         <div className="flex min-w-0 flex-col gap-2 rounded-md border border-border/70 bg-background p-2.5">
           <Textarea
             size="sm"
             rows={2}
+            autoFocus
             maxLength={MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS}
             value={otherDraft}
             disabled={!canAnswer || pendingOptionId !== null}
             onChange={(event) => {
-              setConflictNotice(null);
+              setErrorNotice(null);
               setDraft({
                 open: true,
                 text: event.target.value,
@@ -258,26 +283,34 @@ export function OutboxQuestionChoices({
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
-                setConflictNotice(null);
+                setErrorNotice(null);
                 setDraft(undefined);
               } else if (
                 event.key === "Enter" &&
-                !event.shiftKey &&
+                (!event.shiftKey || event.metaKey || event.ctrlKey) &&
                 !event.nativeEvent.isComposing
               ) {
                 event.preventDefault();
                 void submitOther();
               }
             }}
-            placeholder={gt`Write a custom reply or ask to discuss tradeoffs…`}
-            aria-label={gt`Custom reply to Coordinator question`}
+            placeholder={
+              hasChoices
+                ? gt`Write a custom reply or ask to discuss tradeoffs…`
+                : gt`Write a reply to the Coordinator…`
+            }
+            aria-label={
+              hasChoices
+                ? gt`Custom reply to Coordinator question`
+                : gt`Reply to Coordinator message`
+            }
           />
-          {conflictNotice !== null || message.status === "dismissed" ? (
+          {errorNotice !== null || message.status === "dismissed" ? (
             <p
               role="alert"
               className="min-w-0 break-words wrap-anywhere text-xs text-destructive-foreground"
             >
-              {conflictNotice ?? gt`This question was dismissed before your reply was sent.`}
+              {errorNotice ?? gt`This question was dismissed before your reply was sent.`}
             </p>
           ) : null}
           <div className="flex items-center justify-end gap-1.5">
@@ -286,7 +319,7 @@ export function OutboxQuestionChoices({
               variant="ghost"
               disabled={pendingOptionId !== null}
               onClick={() => {
-                setConflictNotice(null);
+                setErrorNotice(null);
                 setDraft(undefined);
               }}
             >
@@ -305,16 +338,36 @@ export function OutboxQuestionChoices({
       ) : null}
 
       {message.answer ? (
-        <p className="min-w-0 break-words wrap-anywhere text-xs text-muted-foreground">
-          {customAnswerSelected ? (
-            <T>
-              Answered: “<Var>{message.answer.label}</Var>”. Pick an option or edit your reply to
-              change it.
-            </T>
-          ) : (
-            <T>Answered. Pick another option to change your answer.</T>
-          )}
-        </p>
+        hasChoices ? (
+          <p className="min-w-0 break-words wrap-anywhere text-xs text-muted-foreground">
+            {customAnswerSelected ? (
+              <T>
+                Answered: “<Var>{message.answer.label}</Var>”. Pick an option or edit your reply to
+                change it.
+              </T>
+            ) : (
+              <T>Answered. Pick another option to change your answer.</T>
+            )}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <p className="min-w-0 break-words wrap-anywhere text-xs text-muted-foreground">
+              <T context="recorded inline reply on optionless outbox card">
+                Replied: “<Var>{message.answer.label}</Var>”
+              </T>
+            </p>
+            {canOpenOptionlessReply && !otherOpen ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={pendingOptionId !== null}
+                onClick={toggleOther}
+              >
+                <T context="edit recorded inline reply on optionless outbox card">Edit reply</T>
+              </Button>
+            ) : null}
+          </div>
+        )
       ) : null}
     </div>
   );

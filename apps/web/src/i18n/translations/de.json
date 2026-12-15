@@ -26478,5 +26478,17 @@
   "ce5cbf298c7864bd": "Im Hub prüfen",
   "f510356291976f4f": "Rückgängig",
   "71ab5024c125feef": "Diese Sprachaktion konnte nicht bestätigt werden.",
-  "b0dfe4257158076d": "Aktion prüfen"
+  "b0dfe4257158076d": "Aktion prüfen",
+  "0a484f8cc6afadf8": "Antworten",
+  "9df2f3f7ea8f7d27": "Antwort bearbeiten",
+  "3a1476e11b945b12": "Antwort auf Nachricht des Coordinator",
+  "d051144cfc95bad2": "Antwort an den Coordinator schreiben…",
+  "86c646aa279ac5fd": [
+    "Beantwortet: „",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "“"
+  ]
 }

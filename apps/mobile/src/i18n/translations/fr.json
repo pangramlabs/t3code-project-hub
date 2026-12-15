@@ -15746,5 +15746,17 @@
     ]
   ],
   "5885f3653b3d22d2": [["count"], " en échec"],
-  "4682cb9ac6ad04d9": "En cours"
+  "4682cb9ac6ad04d9": "En cours",
+  "aeb8f0a8cfc83715": "Répondre",
+  "c65ecc7403355f68": "Modifier la réponse",
+  "3a1476e11b945b12": "Répondre au message du Coordinator",
+  "d051144cfc95bad2": "Écrire une réponse au Coordinator…",
+  "86c646aa279ac5fd": [
+    "Répondu : « ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " »"
+  ]
 }

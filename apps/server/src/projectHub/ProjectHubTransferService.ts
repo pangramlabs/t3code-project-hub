@@ -2074,13 +2074,11 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       if (
         msg.answeredBy !== undefined &&
         msg.answeredBy !== null &&
-        (msg.options === undefined ||
-          msg.answerOptionId === undefined ||
-          msg.answerOptionId === null)
+        (msg.answerOptionId === undefined || msg.answerOptionId === null)
       ) {
         return yield* new ProjectHubValidationError({
           field: `outboxMessages[${msg.id}].answeredBy`,
-          reason: "answeredBy requires an answered outbox question",
+          reason: "answeredBy requires an answered outbox message",
         });
       }
     }
@@ -3178,10 +3176,13 @@ const make = Effect.gen(function* () {
           ? {}
           : { nightlyDreamTimerId }),
         outboxMessages: outboxRows.map((row) => {
+          const hasStoredAnswer =
+            row.answer_option_id != null ||
+            row.answered_at != null ||
+            (row.answer_revision != null && row.answer_revision > 0);
           const matchingActor =
             !omitV13OutboxQuestions &&
             targetSchemaVersion === undefined &&
-            row.options_json != null &&
             row.answer_option_id != null
               ? outboxAnswerActorRows.find(
                   (actorRow) =>
@@ -3207,10 +3208,12 @@ const make = Effect.gen(function* () {
             ...(schema.outboxHasDigestBatchId
               ? { digestBatchId: row.digest_batch_id ?? null }
               : {}),
-            ...(omitV13OutboxQuestions || row.options_json == null
+            ...(omitV13OutboxQuestions || (row.options_json == null && !hasStoredAnswer)
               ? {}
               : {
-                  options: decodeOutboxOptions(row.options_json),
+                  ...(row.options_json != null
+                    ? { options: decodeOutboxOptions(row.options_json) }
+                    : {}),
                   answerOptionId: row.answer_option_id ?? null,
                   answeredAt: row.answered_at ?? null,
                   answerRevision: row.answer_revision ?? null,
@@ -4215,9 +4218,16 @@ const make = Effect.gen(function* () {
                   if (destSchema.outboxHasDigestBatchId) {
                     outboxColumns.push(["digest_batch_id", msg.digestBatchId ?? null]);
                   }
-                  if (destSchema.outboxHasOptions && msg.options !== undefined) {
+                  const hasBundleAnswer =
+                    msg.answerOptionId !== undefined ||
+                    msg.answeredAt !== undefined ||
+                    msg.answerRevision !== undefined;
+                  if (
+                    destSchema.outboxHasOptions &&
+                    (msg.options !== undefined || hasBundleAnswer)
+                  ) {
                     outboxColumns.push(
-                      ["options_json", encodeJson(msg.options)],
+                      ["options_json", msg.options !== undefined ? encodeJson(msg.options) : null],
                       ["answer_option_id", msg.answerOptionId ?? null],
                       ["answered_at", msg.answeredAt ?? null],
                       ["answer_revision", msg.answerRevision ?? null],
