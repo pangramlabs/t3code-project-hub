@@ -1846,6 +1846,9 @@ export function ProjectHubOverviewTab({
                                   supportsCustomAnswer={
                                     snapshot.supportsOutboxCustomAnswer === true
                                   }
+                                  supportsOptionlessReply={
+                                    snapshot.supportsOutboxOptionlessReply === true
+                                  }
                                   customReplyDraft={customDraftsById.get(message.id)}
                                   onCustomReplyDraftChange={(next) =>
                                     setCustomDraft(message.id, next, message)
@@ -2058,6 +2061,7 @@ export function ProjectHubOverviewTab({
                           environmentId={environmentId}
                           message={message}
                           supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                          supportsOptionlessReply={snapshot.supportsOutboxOptionlessReply === true}
                           customReplyDraft={customDraftsById.get(message.id)}
                           onCustomReplyDraftChange={(next) =>
                             setCustomDraft(message.id, next, message)
@@ -2203,6 +2207,7 @@ export function ProjectHubOverviewTab({
                   environmentId={environmentId}
                   message={readingOutboxMessage}
                   supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                  supportsOptionlessReply={snapshot.supportsOutboxOptionlessReply === true}
                   customReplyDraft={customDraftsById.get(readingOutboxMessage.id)}
                   onCustomReplyDraftChange={(next) =>
                     setCustomDraft(readingOutboxMessage.id, next, readingOutboxMessage)

@@ -981,6 +981,7 @@ export function ProjectHubSplitWorkspace({
                 outbox={snapshot.outbox}
                 snapshot={snapshot}
                 supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                supportsOptionlessReply={snapshot.supportsOutboxOptionlessReply === true}
               />
             ) : null}
             <ProjectHubEmbeddedThread

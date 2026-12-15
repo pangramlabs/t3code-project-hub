@@ -673,6 +673,7 @@ export function ProjectHubWorkspace(props: {
             outbox={outboxWithRetainedDrafts}
             snapshot={props.snapshot}
             supportsCustomAnswer={props.snapshot.supportsOutboxCustomAnswer === true}
+            supportsOptionlessReply={props.snapshot.supportsOutboxOptionlessReply === true}
             customDraftsById={outboxCustomDrafts}
             onCustomDraftChange={handleOutboxCustomDraftChange}
           />

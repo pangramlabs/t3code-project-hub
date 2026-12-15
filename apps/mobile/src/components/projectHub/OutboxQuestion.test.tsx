@@ -641,6 +641,7 @@ it("toggles inline Reply on an optionless mobile card, submits, displays recorde
           environmentId={ENV_ID}
           message={makeNotice()}
           supportsCustomAnswer
+          supportsOptionlessReply
         />,
       );
     });
@@ -686,6 +687,7 @@ it("toggles inline Reply on an optionless mobile card, submits, displays recorde
         <OutboxQuestionChoices
           environmentId={ENV_ID}
           supportsCustomAnswer
+          supportsOptionlessReply
           message={makeNotice({
             status: "read",
             answerRevision: 1,
@@ -768,6 +770,7 @@ it("preserves mobile draft and surfaces server error inline when an older host r
           environmentId={ENV_ID}
           message={makeNotice()}
           supportsCustomAnswer
+          supportsOptionlessReply
         />,
       );
     });
@@ -799,6 +802,55 @@ it("preserves mobile draft and surfaces server error inline when an older host r
       "Could not send your answer",
       "this message has no options to choose from",
     );
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hides Reply on optionless mobile cards when supportsOptionlessReply is absent or false (.43 host) while keeping Other… on optioned cards", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  permission.canAnswer = true;
+  const notice = makeQuestion({
+    id: "mobile-notice-legacy-host",
+    title: "Status update",
+    body: "Build finished cleanly.",
+    options: undefined,
+    answer: undefined,
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices environmentId={ENV_ID} message={notice} supportsCustomAnswer />,
+      );
+    });
+    expect(container.querySelector('button[aria-label="Reply"]')).toBeNull();
+
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          message={notice}
+          supportsCustomAnswer
+          supportsOptionlessReply={false}
+        />,
+      );
+    });
+    expect(container.querySelector('button[aria-label="Reply"]')).toBeNull();
+
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          message={makeQuestion()}
+          supportsCustomAnswer
+          supportsOptionlessReply={false}
+        />,
+      );
+    });
+    expect(container.querySelector('button[aria-label="Other…"]')).not.toBeNull();
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

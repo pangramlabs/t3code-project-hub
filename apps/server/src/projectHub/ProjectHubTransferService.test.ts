@@ -857,6 +857,145 @@ it.effect(
 );
 
 it.effect(
+  "preserves optionless outbox replies on current export and omits them on explicit targetSchemaVersion downgrades",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-optless-downgrade-src-",
+        });
+        const currentDestRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-optless-current-dst-",
+        });
+        const downgradeDestRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-optless-downgrade-dst-",
+        });
+        const sourceProjectId = ProjectId.make("proj-optless-src");
+
+        const exported = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          yield* hub.enable({ projectId: sourceProjectId, createCoordinatorThread: false });
+
+          const notice = yield* outbox.publish({
+            projectId: sourceProjectId,
+            level: "attention",
+            title: "Stage 2 brief",
+            body: "No preset options.",
+          });
+          yield* outbox.answer({
+            projectId: sourceProjectId,
+            messageId: notice.id,
+            optionId: "__other__",
+            customText: "Proceed after QA",
+            actor: {
+              sessionId: "sess-1",
+              subject: "user-1",
+              method: "session",
+              role: "owner",
+            },
+          });
+
+          const question = yield* outbox.publish({
+            projectId: sourceProjectId,
+            level: "attention",
+            title: "Ship tonight?",
+            body: "Pick an option.",
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+          });
+          yield* outbox.answer({
+            projectId: sourceProjectId,
+            messageId: question.id,
+            optionId: "yes",
+          });
+
+          const currentBundle = yield* transfer.exportProjectHubBundle(sourceProjectId);
+          const v13Bundle = yield* transfer.exportProjectHubBundle(sourceProjectId, {
+            targetSchemaVersion: 13,
+          });
+          return {
+            noticeId: notice.id,
+            questionId: question.id,
+            currentBundle,
+            v13Bundle,
+          };
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        // Current schema export retains optionless reply metadata and actor.
+        const currentNotice = exported.currentBundle.payload.outboxMessages?.find(
+          (m) => m.id === exported.noticeId,
+        );
+        expect(currentNotice).toBeDefined();
+        expect(currentNotice && "options" in currentNotice).toBe(false);
+        expect(currentNotice?.answerOptionId).toContain("Proceed after QA");
+        expect(currentNotice?.answeredAt).toBeTruthy();
+        expect(currentNotice?.answerRevision).toBe(1);
+        expect(currentNotice?.answeredBy).toMatchObject({ subject: "user-1", role: "owner" });
+
+        // Downgraded v13 (.43) export omits answer fields and orphaned outboxAnswer inbox event on optionless rows.
+        const v13Notice = exported.v13Bundle.payload.outboxMessages?.find(
+          (m) => m.id === exported.noticeId,
+        );
+        expect(v13Notice).toBeDefined();
+        expect(v13Notice && "options" in v13Notice).toBe(false);
+        expect(v13Notice && "answerOptionId" in v13Notice).toBe(false);
+        expect(v13Notice && "answeredAt" in v13Notice).toBe(false);
+        expect(v13Notice && "answerRevision" in v13Notice).toBe(false);
+        expect(v13Notice && "answeredBy" in v13Notice).toBe(false);
+        const v13OptionlessAnswerEvents = (exported.v13Bundle.payload.inboxEvents ?? []).filter(
+          (event) =>
+            ProjectOutboxService.readOutboxAnswer(event.payload)?.messageId === exported.noticeId,
+        );
+        expect(v13OptionlessAnswerEvents).toHaveLength(0);
+
+        // Optioned questions still preserve options and answers on v13 downgrade.
+        const v13Question = exported.v13Bundle.payload.outboxMessages?.find(
+          (m) => m.id === exported.questionId,
+        );
+        expect(v13Question?.options).toHaveLength(2);
+        expect(v13Question?.answerOptionId).toBe("yes");
+        expect(v13Question?.answerRevision).toBe(1);
+
+        // Current bundle round-trips the optionless reply cleanly.
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const destId = ProjectId.make("proj-optless-current-dst");
+          yield* transfer.importProjectHubBundle(destId, exported.currentBundle);
+          const imported = yield* outbox.list(destId, 20);
+          const importedNotice = imported.find((m) => m.id === exported.noticeId);
+          expect(importedNotice?.answerRevision).toBe(1);
+          expect(importedNotice?.answer).toMatchObject({
+            optionId: "__other__",
+            label: "Proceed after QA",
+            isCustom: true,
+          });
+        }).pipe(Effect.provide(makeIsolatedEnv(currentDestRoot)));
+
+        // Downgraded v13 bundle imports cleanly as an unanswered notice while keeping the optioned answer.
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const destId = ProjectId.make("proj-optless-downgrade-dst");
+          yield* transfer.importProjectHubBundle(destId, exported.v13Bundle);
+          const imported = yield* outbox.list(destId, 20);
+          const importedNotice = imported.find((m) => m.id === exported.noticeId);
+          const importedQuestion = imported.find((m) => m.id === exported.questionId);
+          expect(importedNotice?.answer).toBeUndefined();
+          expect(importedQuestion?.answer?.optionId).toBe("yes");
+        }).pipe(Effect.provide(makeIsolatedEnv(downgradeDestRoot)));
+      }),
+    ).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
+);
+
+it.effect(
   "Finding 1: failed staged rename after backup restores original directory intact, and surfaces restore failures",
   () =>
     Effect.scoped(

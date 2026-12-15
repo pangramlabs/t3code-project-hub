@@ -47,6 +47,7 @@ export function OutboxQuestionChoices({
   environmentId,
   message,
   supportsCustomAnswer = false,
+  supportsOptionlessReply = false,
   customReplyDraft,
   onCustomReplyDraftChange,
   onAnswered,
@@ -54,6 +55,7 @@ export function OutboxQuestionChoices({
   readonly environmentId: EnvironmentId;
   readonly message: ProjectOutboxMessage;
   readonly supportsCustomAnswer?: boolean | undefined;
+  readonly supportsOptionlessReply?: boolean | undefined;
   readonly customReplyDraft?: OutboxCustomReplyDraft | undefined;
   readonly onCustomReplyDraftChange?:
     | ((next: OutboxCustomReplyDraft | undefined) => void)
@@ -84,9 +86,10 @@ export function OutboxQuestionChoices({
     }
   };
 
-  const otherOpen = supportsCustomAnswer && draft?.open === true;
+  const canReplyCustom = hasChoices ? supportsCustomAnswer : supportsOptionlessReply;
+  const otherOpen = canReplyCustom && draft?.open === true;
   const canOpenOptionlessReply =
-    !hasChoices && supportsCustomAnswer && canAnswer && !isClosedStatus;
+    !hasChoices && supportsOptionlessReply && canAnswer && !isClosedStatus;
   if (!hasChoices && !canOpenOptionlessReply && !otherOpen && message.answer == null) {
     return null;
   }
@@ -96,7 +99,7 @@ export function OutboxQuestionChoices({
   const trimmedOtherDraft = otherDraft.trim();
   const otherUnchanged = customAnswerSelected && trimmedOtherDraft === message.answer?.label;
   const canSendOther =
-    supportsCustomAnswer &&
+    canReplyCustom &&
     canAnswer &&
     pendingOptionId === null &&
     trimmedOtherDraft.length > 0 &&
@@ -168,7 +171,7 @@ export function OutboxQuestionChoices({
   };
 
   const toggleOther = () => {
-    if (!supportsCustomAnswer) return;
+    if (!canReplyCustom) return;
     setErrorNotice(null);
     if (otherOpen) {
       setDraft(undefined);
@@ -379,6 +382,7 @@ export function CoordinatorOutboxQuestions({
   outbox,
   snapshot,
   supportsCustomAnswer = false,
+  supportsOptionlessReply = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly outbox: ReadonlyArray<ProjectOutboxMessage>;
@@ -386,6 +390,7 @@ export function CoordinatorOutboxQuestions({
     | Pick<ProjectHubSnapshot, "tasks" | "config" | "supportsReviewRoundGrant">
     | undefined;
   readonly supportsCustomAnswer?: boolean | undefined;
+  readonly supportsOptionlessReply?: boolean | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -610,6 +615,7 @@ export function CoordinatorOutboxQuestions({
                   environmentId={environmentId}
                   message={message}
                   supportsCustomAnswer={supportsCustomAnswer}
+                  supportsOptionlessReply={supportsOptionlessReply}
                   customReplyDraft={customDraftsById.get(message.id)}
                   onCustomReplyDraftChange={(next) => setCustomDraft(message.id, next)}
                 />

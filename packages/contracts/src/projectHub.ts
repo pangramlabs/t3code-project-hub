@@ -1747,6 +1747,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   guardsOutboxAnswerRevision: Schema.optional(Schema.Boolean),
   // True when outbox answers accept free-form "Other" customText replies; older hosts reject them.
   supportsOutboxCustomAnswer: Schema.optional(Schema.Boolean),
+  // True when optionless outbox messages accept free-form inline replies; older hosts reject them.
+  supportsOutboxOptionlessReply: Schema.optional(Schema.Boolean),
   // True when the host supports `projectHub.grantReviewRound`; older hosts omit it.
   supportsReviewRoundGrant: Schema.optional(Schema.Boolean),
   // Passive read-only Board grooming suggestion count; absent on older servers.

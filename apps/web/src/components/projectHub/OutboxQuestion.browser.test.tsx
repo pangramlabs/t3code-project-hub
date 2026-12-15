@@ -620,7 +620,12 @@ it("toggles inline Reply on an optionless card, submits, renders recorded reply,
     });
 
   await using screen = await render(
-    <OutboxQuestionChoices environmentId={ENV_ID} message={optionless()} supportsCustomAnswer />,
+    <OutboxQuestionChoices
+      environmentId={ENV_ID}
+      message={optionless()}
+      supportsCustomAnswer
+      supportsOptionlessReply
+    />,
   );
 
   // Collapsed by default: flat Reply button visible, no textarea clutter.
@@ -656,6 +661,7 @@ it("toggles inline Reply on an optionless card, submits, renders recorded reply,
     <OutboxQuestionChoices
       environmentId={ENV_ID}
       supportsCustomAnswer
+      supportsOptionlessReply
       message={optionless({
         status: "read",
         answerRevision: 1,
@@ -717,7 +723,12 @@ it("surfaces mixed-version server errors inline on optionless cards without losi
 
   try {
     await using screen = await render(
-      <OutboxQuestionChoices environmentId={ENV_ID} message={optionless()} supportsCustomAnswer />,
+      <OutboxQuestionChoices
+        environmentId={ENV_ID}
+        message={optionless()}
+        supportsCustomAnswer
+        supportsOptionlessReply
+      />,
     );
 
     await page.getByRole("button", { name: "Reply" }).click();
@@ -736,6 +747,7 @@ it("surfaces mixed-version server errors inline on optionless cards without losi
       <OutboxQuestionChoices
         environmentId={ENV_ID}
         supportsCustomAnswer
+        supportsOptionlessReply
         message={optionless({
           status: "read",
           answerRevision: 1,
@@ -755,4 +767,40 @@ it("surfaces mixed-version server errors inline on optionless cards without losi
     permission.canAnswer = true;
     nextAnswerResult.current = null;
   }
+});
+
+it("hides Reply on optionless cards when supportsOptionlessReply is absent or false (.43 host) while keeping Other… on optioned cards", async () => {
+  const optionless = question({
+    id: "notice-legacy-host",
+    title: "Status update",
+    body: "Build finished cleanly.",
+    options: undefined,
+    answer: undefined,
+  });
+
+  await using screen = await render(
+    <OutboxQuestionChoices environmentId={ENV_ID} message={optionless} supportsCustomAnswer />,
+  );
+  await expect.element(page.getByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+
+  await screen.rerender(
+    <OutboxQuestionChoices
+      environmentId={ENV_ID}
+      message={optionless}
+      supportsCustomAnswer
+      supportsOptionlessReply={false}
+    />,
+  );
+  await expect.element(page.getByRole("button", { name: "Reply" })).not.toBeInTheDocument();
+
+  // Optioned cards on a .43 host still render Other….
+  await screen.rerender(
+    <OutboxQuestionChoices
+      environmentId={ENV_ID}
+      message={question()}
+      supportsCustomAnswer
+      supportsOptionlessReply={false}
+    />,
+  );
+  await expect.element(page.getByRole("button", { name: "Other…" })).toBeVisible();
 });

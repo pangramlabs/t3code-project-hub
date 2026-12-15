@@ -1441,6 +1441,9 @@ export function ProjectHubOverviewTab(props: {
                                 environmentId={environmentId}
                                 message={item}
                                 supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                                supportsOptionlessReply={
+                                  snapshot.supportsOutboxOptionlessReply === true
+                                }
                                 customReplyDraft={customDraftsById.get(item.id)}
                                 onCustomReplyDraftChange={(next) =>
                                   setCustomDraft(item.id, next, item)
@@ -1609,6 +1612,7 @@ export function ProjectHubOverviewTab(props: {
                     environmentId={environmentId}
                     message={item}
                     supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                    supportsOptionlessReply={snapshot.supportsOutboxOptionlessReply === true}
                     customReplyDraft={customDraftsById.get(item.id)}
                     onCustomReplyDraftChange={(next) => setCustomDraft(item.id, next, item)}
                     onAnswered={applyOutboxMessageUpdate}
@@ -1748,6 +1752,7 @@ export function ProjectHubOverviewTab(props: {
               environmentId={environmentId}
               message={readingOutboxMessage}
               supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+              supportsOptionlessReply={snapshot.supportsOutboxOptionlessReply === true}
               customReplyDraft={customDraftsById.get(readingOutboxMessage.id)}
               onCustomReplyDraftChange={(next) =>
                 setCustomDraft(readingOutboxMessage.id, next, readingOutboxMessage)

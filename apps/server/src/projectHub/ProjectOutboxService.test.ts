@@ -913,6 +913,7 @@ it.effect("getSnapshot keeps the question that leads the Coordinator's push", ()
     expect(snapshot.outbox.some((item) => item.id === lead?.id)).toBe(true);
     expect(snapshot.guardsOutboxAnswerRevision).toBe(true);
     expect(snapshot.supportsOutboxCustomAnswer).toBe(true);
+    expect(snapshot.supportsOutboxOptionlessReply).toBe(true);
 
     // The push stays pinned to it after it is marked read, still unanswered.
     if (lead === null) return yield* Effect.die("the question should lead");

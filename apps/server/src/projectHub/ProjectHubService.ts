@@ -3625,6 +3625,7 @@ const make = Effect.gen(function* () {
         ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
         guardsOutboxAnswerRevision: true,
         supportsOutboxCustomAnswer: true,
+        supportsOutboxOptionlessReply: true,
         supportsReviewRoundGrant: true,
         revision,
       };
@@ -3704,6 +3705,7 @@ const make = Effect.gen(function* () {
       ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
       guardsOutboxAnswerRevision: true,
       supportsOutboxCustomAnswer: true,
+      supportsOutboxOptionlessReply: true,
       supportsReviewRoundGrant: true,
       boardGroomingSummary,
       revision,

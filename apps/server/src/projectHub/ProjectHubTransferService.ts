@@ -2595,6 +2595,9 @@ const make = Effect.gen(function* () {
         targetSchemaVersion === 11;
       // Before v13 an Outbox question exports as a plain notice, so older importers verify it.
       const omitV13OutboxQuestions = omitV12ArtifactComments || targetSchemaVersion === 12;
+      // Older servers (including v13 / .43) reject answers on optionless outbox rows during import.
+      const omitOptionlessOutboxAnswers = targetSchemaVersion !== undefined;
+      const omittedOptionlessAnswerIds = new Set<string>();
 
       yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
 
@@ -3176,12 +3179,20 @@ const make = Effect.gen(function* () {
           ? {}
           : { nightlyDreamTimerId }),
         outboxMessages: outboxRows.map((row) => {
+          const decodedOptions =
+            row.options_json == null ? [] : decodeOutboxOptions(row.options_json);
+          const hasOptions = decodedOptions.length > 0;
           const hasStoredAnswer =
             row.answer_option_id != null ||
             row.answered_at != null ||
             (row.answer_revision != null && row.answer_revision > 0);
+          const omitOptionlessAnswer = !hasOptions && omitOptionlessOutboxAnswers;
+          if (omitOptionlessAnswer && hasStoredAnswer) {
+            omittedOptionlessAnswerIds.add(row.id);
+          }
           const matchingActor =
             !omitV13OutboxQuestions &&
+            !omitOptionlessAnswer &&
             targetSchemaVersion === undefined &&
             row.answer_option_id != null
               ? outboxAnswerActorRows.find(
@@ -3208,12 +3219,11 @@ const make = Effect.gen(function* () {
             ...(schema.outboxHasDigestBatchId
               ? { digestBatchId: row.digest_batch_id ?? null }
               : {}),
-            ...(omitV13OutboxQuestions || (row.options_json == null && !hasStoredAnswer)
+            ...(omitV13OutboxQuestions ||
+            (!hasOptions && (omitOptionlessAnswer || !hasStoredAnswer))
               ? {}
               : {
-                  ...(row.options_json != null
-                    ? { options: decodeOutboxOptions(row.options_json) }
-                    : {}),
+                  ...(hasOptions ? { options: decodedOptions } : {}),
                   answerOptionId: row.answer_option_id ?? null,
                   answeredAt: row.answered_at ?? null,
                   answerRevision: row.answer_revision ?? null,
@@ -3233,20 +3243,31 @@ const make = Effect.gen(function* () {
             readAt: row.read_at,
           };
         }),
-        inboxEvents: inboxRows.map((row) => ({
-          id: row.id,
-          kind: row.kind,
-          sourceType: row.source_type,
-          sourceId: row.source_id,
-          dedupeKey: row.dedupe_key,
-          priority: Number(row.priority),
-          payload: decodeJson<Schema.Json>(row.payload_json),
-          status: row.status,
-          coalescedIntoBatchId: row.coalesced_into_batch_id,
-          coordinatorRunId: row.coordinator_run_id as RunId | null,
-          createdAt: row.created_at,
-          processedAt: row.processed_at,
-        })),
+        inboxEvents: inboxRows.flatMap((row) => {
+          const payload = decodeJson<Schema.Json>(row.payload_json);
+          if (omittedOptionlessAnswerIds.size > 0) {
+            const outboxAnswer = readOutboxAnswer(payload);
+            if (outboxAnswer !== null && omittedOptionlessAnswerIds.has(outboxAnswer.messageId)) {
+              return [];
+            }
+          }
+          return [
+            {
+              id: row.id,
+              kind: row.kind,
+              sourceType: row.source_type,
+              sourceId: row.source_id,
+              dedupeKey: row.dedupe_key,
+              priority: Number(row.priority),
+              payload,
+              status: row.status,
+              coalescedIntoBatchId: row.coalesced_into_batch_id,
+              coordinatorRunId: row.coordinator_run_id as RunId | null,
+              createdAt: row.created_at,
+              processedAt: row.processed_at,
+            },
+          ];
+        }),
         dreamRuns: dreamRunRows.map((row) => ({
           id: row.id,
           trigger: row.trigger,
