@@ -58,15 +58,30 @@ const STRIP_UNTERMINATED_BLOCK_TAG_RE =
 const STRIP_FENCED_CODE_RE = /```[\s\S]*?```/g;
 const STRIP_UNTERMINATED_FENCED_CODE_RE = /```[\s\S]*$/g;
 const STRIP_PRIVATE_KEY_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
-const STRIP_UNTERMINATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g;
+  /-----BEGIN [A-Z0-9 ]*KEY[A-Z0-9 ]*-----[\s\S]*?-----END [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/g;
+const STRIP_UNTERMINATED_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*KEY[A-Z0-9 ]*-----[\s\S]*$/g;
+const OPEN_PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
+const CLOSE_PEM_KEY_RE = /-----END [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
+const TRAILING_PARTIAL_PEM_HEADER_RE = /-{3,}(?:B(?:E(?:G(?:I(?:N(?:\s+[A-Z0-9 ]*)?)?)?)?)?)?$/;
 const STRIP_INLINE_CODE_RE = /`([^`]{0,120})`/g;
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((?:https?|wss?|file|mailto):[^)]+\)/gi;
 const RAW_URL_RE = /\b(?:https?|wss?|file|ftp):\/\/[^\s<>()]+/gi;
+const TRAILING_PARTIAL_URL_RE = /\b(?:https?|wss?|file|ftp):\/\/[^\s<>()]*$/i;
+const SECRET_KEY_NAMES =
+  "(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|token|secret|password|passwd|authorization)";
+const SECRET_PAIR_RE = new RegExp(
+  `(?:["']?\\b${SECRET_KEY_NAMES}\\b["']?)\\s*[:=]\\s*(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s,;]+)`,
+  "gi",
+);
+const TRAILING_INCOMPLETE_SECRET_RE = new RegExp(
+  `(?:(?:["']?\\b${SECRET_KEY_NAMES}\\b["']?)(?:\\s*[:=]\\s*(?:"[^"\\n]*|'[^'\\n]*|[^\\s,;]*)?)?|\\b(?:Bearer|Basic)\\s+[A-Za-z0-9._~+/-]*|\\b(?:sk-[A-Za-z0-9_-]*|gh[pousr]_[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]*|(?:xox[baprs]|xapp)-[A-Za-z0-9-]*|AIza[A-Za-z0-9_-]*|AKIA[A-Z0-9]*|eyJ[A-Za-z0-9._-]*))$`,
+  "i",
+);
 const SECRET_TOKEN_RE =
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|Bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:api[_-]?key|token|secret|password|passwd|auth[_-]?token)\s*[:=]\s*[^\s,;]+)/gi;
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{6,})/gi;
 const REDACTED_MARKER_RE = /\b(?:Bearer|Basic)\s+\[REDACTED\]|\[REDACTED\]/gi;
 const MARKDOWN_FORMATTING_RE = /(?:^|\s)[#>*_~]+(?=\s|$)|[*_~]{1,3}/g;
+const MAX_HELD_SECRET_TAIL_CHARS = 4_096;
 
 /** Converts 16 kHz mono Int16LE PCM bytes to Float32LE bytes for `SpeechService` / `CloudSpeech`. */
 function pcm16ToFloat32Bytes(pcm16: Uint8Array): Uint8Array {
@@ -85,24 +100,34 @@ function pcm16ToFloat32Bytes(pcm16: Uint8Array): Uint8Array {
 }
 
 /**
+ * Redacts complete secrets, private keys, and raw URLs on an accumulated buffer while preserving
+ * sentence boundaries for downstream clause splitting.
+ */
+function redactBufferBeforeSplitting(raw: string): string {
+  if (raw.length === 0) return "";
+  let cleaned = raw
+    .replaceAll(STRIP_BLOCK_TAG_RE, "\n")
+    .replaceAll(STRIP_FENCED_CODE_RE, "\n")
+    .replaceAll(STRIP_PRIVATE_KEY_RE, "\n")
+    .replaceAll(MARKDOWN_LINK_RE, "$1")
+    .replaceAll(RAW_URL_RE, " ")
+    .replaceAll(SECRET_PAIR_RE, " ")
+    .replaceAll(SECRET_TOKEN_RE, " ");
+  cleaned = redactSecretsFromErrorText(cleaned).replaceAll(REDACTED_MARKER_RE, " ");
+  return cleaned;
+}
+
+/**
  * Sanitizes text before speech synthesis: removes reasoning/tool tags, fenced code blocks,
  * credentials/secrets, raw URLs, and markdown noise so sensitive or unpronounceable payloads
  * are never spoken aloud.
  */
 export function sanitizeSpokenText(raw: string): string {
   if (raw.length === 0) return "";
-  let cleaned = raw
-    .replaceAll(STRIP_BLOCK_TAG_RE, " ")
+  let cleaned = redactBufferBeforeSplitting(raw)
     .replaceAll(STRIP_UNTERMINATED_BLOCK_TAG_RE, " ")
-    .replaceAll(STRIP_FENCED_CODE_RE, " ")
     .replaceAll(STRIP_UNTERMINATED_FENCED_CODE_RE, " ")
-    .replaceAll(STRIP_PRIVATE_KEY_RE, " ")
     .replaceAll(STRIP_UNTERMINATED_PRIVATE_KEY_RE, " ")
-    .replaceAll(MARKDOWN_LINK_RE, "$1")
-    .replaceAll(RAW_URL_RE, " ");
-  cleaned = redactSecretsFromErrorText(cleaned)
-    .replaceAll(REDACTED_MARKER_RE, " ")
-    .replaceAll(SECRET_TOKEN_RE, " ")
     .replaceAll(STRIP_INLINE_CODE_RE, (_match, code: string) => {
       // Omit multi-token or path/symbol-heavy code spans; keep short plain identifiers.
       const trimmed = code.trim();
@@ -120,17 +145,88 @@ export function sanitizeSpokenText(raw: string): string {
   return cleaned.replaceAll(/\s+/g, " ").trim();
 }
 
+function findStreamingHoldbackIndex(text: string): number {
+  let holdIndex = text.length;
+  const consider = (index: number) => {
+    if (index >= 0 && index < holdIndex) {
+      holdIndex = index;
+    }
+  };
+
+  const openFence = text.indexOf("```");
+  if (openFence !== -1 && text.indexOf("```", openFence + 3) === -1) {
+    consider(openFence);
+  }
+
+  const openTag =
+    /<(thinking|reasoning|analysis|tool_call|tool_result|tool_use|function_calls?)\b[^>]*>/i.exec(
+      text,
+    );
+  if (openTag !== null) {
+    const closeRe = new RegExp(`</${openTag[1]!}\\s*>`, "i");
+    if (!closeRe.test(text.slice(openTag.index + openTag[0].length))) {
+      consider(openTag.index);
+    }
+  }
+
+  const openPem = OPEN_PEM_KEY_RE.exec(text);
+  if (openPem !== null) {
+    if (!CLOSE_PEM_KEY_RE.test(text.slice(openPem.index + openPem[0].length))) {
+      consider(openPem.index);
+    }
+  }
+
+  const partialPem = TRAILING_PARTIAL_PEM_HEADER_RE.exec(text);
+  if (partialPem !== null) {
+    consider(partialPem.index);
+  }
+
+  const trailingSecret = TRAILING_INCOMPLETE_SECRET_RE.exec(text);
+  if (trailingSecret !== null) {
+    consider(trailingSecret.index);
+  }
+
+  const trailingUrl = TRAILING_PARTIAL_URL_RE.exec(text);
+  if (trailingUrl !== null) {
+    consider(trailingUrl.index);
+  }
+
+  return holdIndex;
+}
+
+function compactOversizedHeldTail(tail: string): string {
+  if (tail.length <= MAX_HELD_SECRET_TAIL_CHARS) return tail;
+  const openPem = OPEN_PEM_KEY_RE.exec(tail);
+  if (openPem !== null) {
+    // Keep the opening PEM header and trailing bytes so a future END marker still closes cleanly.
+    const keepSuffix = tail.slice(-128);
+    return `${openPem[0]}\n${keepSuffix}`;
+  }
+  const openFence = tail.indexOf("```");
+  if (openFence !== -1) {
+    return `${tail.slice(openFence, openFence + 3)}\n${tail.slice(-16)}`;
+  }
+  const openTag =
+    /<(thinking|reasoning|analysis|tool_call|tool_result|tool_use|function_calls?)\b[^>]*>/i.exec(
+      tail,
+    );
+  if (openTag !== null) {
+    return `${openTag[0]}${tail.slice(-32)}`;
+  }
+  // Unterminated single-token secret value: keep a tiny marker so trailing non-whitespace bytes are still eaten.
+  return "secret=x";
+}
+
 /**
  * Splits streaming or final-only text into stable spoken clauses.
- * Keeps incomplete trailing fragments buffered until sentence punctuation, a newline,
- * a bounded length split, or `flush = true`.
+ * Redacts the accumulated rolling buffer BEFORE splitting clauses, and holds incomplete
+ * multiline secret/PEM/code/tag blocks and trailing secret label/value pairs until closed or flushed.
  */
 export function extractStableClauses(
   buffer: string,
   flush: boolean,
 ): { readonly clauses: ReadonlyArray<string>; readonly remainder: string } {
   const clauses: Array<string> = [];
-  let rest = buffer;
 
   const pushClause = (raw: string) => {
     const sanitized = sanitizeSpokenText(raw);
@@ -139,55 +235,30 @@ export function extractStableClauses(
     }
   };
 
+  // First collapse any complete multi-line fenced/tag/PEM blocks across the rolling buffer.
+  let working = buffer
+    .replaceAll(STRIP_BLOCK_TAG_RE, "\n")
+    .replaceAll(STRIP_FENCED_CODE_RE, "\n")
+    .replaceAll(STRIP_PRIVATE_KEY_RE, "\n");
+
+  let safePart: string;
+  let heldTail: string;
+  if (flush) {
+    safePart = working
+      .replaceAll(STRIP_UNTERMINATED_BLOCK_TAG_RE, " ")
+      .replaceAll(STRIP_UNTERMINATED_FENCED_CODE_RE, " ")
+      .replaceAll(STRIP_UNTERMINATED_PRIVATE_KEY_RE, " ");
+    heldTail = "";
+  } else {
+    const holdIndex = findStreamingHoldbackIndex(working);
+    safePart = working.slice(0, holdIndex);
+    heldTail = compactOversizedHeldTail(working.slice(holdIndex));
+  }
+
+  // Redact complete secrets/URLs on the accumulated safe prefix BEFORE splitting on punctuation or newlines.
+  let rest = redactBufferBeforeSplitting(safePart);
+
   while (rest.length > 0) {
-    // Wait while inside an unclosed fenced code block or reasoning/tool tag unless flushing.
-    const openFence = rest.indexOf("```");
-    if (openFence !== -1) {
-      const closeFence = rest.indexOf("```", openFence + 3);
-      if (closeFence === -1) {
-        if (!flush) {
-          if (openFence > 0) {
-            pushClause(rest.slice(0, openFence));
-            rest = rest.slice(openFence);
-          }
-          break;
-        }
-        pushClause(rest.slice(0, openFence));
-        rest = "";
-        break;
-      }
-      const before = rest.slice(0, openFence);
-      const after = rest.slice(closeFence + 3);
-      rest = `${before}\n${after}`;
-      continue;
-    }
-
-    const openTagMatch =
-      /<(thinking|reasoning|analysis|tool_call|tool_result|tool_use|function_calls?)\b[^>]*>/i.exec(
-        rest,
-      );
-    if (openTagMatch !== null) {
-      const tagName = openTagMatch[1]!;
-      const closeTagRe = new RegExp(`</${tagName}\\s*>`, "i");
-      const closeMatch = closeTagRe.exec(rest.slice(openTagMatch.index + openTagMatch[0].length));
-      if (closeMatch === null) {
-        if (!flush) {
-          if (openTagMatch.index > 0) {
-            pushClause(rest.slice(0, openTagMatch.index));
-            rest = rest.slice(openTagMatch.index);
-          }
-          break;
-        }
-        pushClause(rest.slice(0, openTagMatch.index));
-        rest = "";
-        break;
-      }
-      const endOffset =
-        openTagMatch.index + openTagMatch[0].length + closeMatch.index + closeMatch[0].length;
-      rest = `${rest.slice(0, openTagMatch.index)}\n${rest.slice(endOffset)}`;
-      continue;
-    }
-
     const boundaryMatch = /([.!?…;:]["'”’)\]]*(?:\s+|$)|\n+)/.exec(rest);
     if (boundaryMatch !== null) {
       const cut = boundaryMatch.index + boundaryMatch[0].length;
@@ -195,6 +266,7 @@ export function extractStableClauses(
       // Only hold back a trailing period after a digit (e.g. "3." -> "3.14"); flush sentence punctuation immediately.
       if (
         !flush &&
+        heldTail.length === 0 &&
         cut === rest.length &&
         !/\s$/.test(boundaryMatch[0]) &&
         /\d\.$/.test(candidate)
@@ -223,7 +295,7 @@ export function extractStableClauses(
     break;
   }
 
-  return { clauses, remainder: rest };
+  return { clauses, remainder: `${rest}${heldTail}` };
 }
 
 function findMp3FrameSplit(bytes: Uint8Array, start: number, maxEnd: number): number {

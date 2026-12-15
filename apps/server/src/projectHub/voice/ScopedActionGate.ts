@@ -31,6 +31,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -42,6 +43,7 @@ import * as Stream from "effect/Stream";
 
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { isProviderSignOutPrompt } from "../../orchestration-v2/CommandPolicy.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
@@ -62,7 +64,7 @@ import {
   nowEpochMs,
 } from "../projectHubUtils.ts";
 import type { VoiceCallActorSession } from "./CallService.ts";
-import { sanitizeSpokenText } from "./ServerSpeechEngine.ts";
+import { extractStableClauses, sanitizeSpokenText } from "./ServerSpeechEngine.ts";
 
 const OWNER_SESSION_SUBJECTS = new Set<string>([
   "desktop-bootstrap",
@@ -91,6 +93,7 @@ export type ScopedActionProposalEvent = {
         readonly type: "action.cleared";
         readonly proposalId: string;
         readonly reason: ProjectHubVoiceProposalClearReason;
+        readonly receipt?: ProjectHubVoiceConfirmOutput;
       };
 };
 
@@ -102,7 +105,7 @@ export interface ConfirmedCoordinatorRunEvent {
   readonly status: "queued" | "started";
   readonly deliveryId: string | null;
   readonly runId: RunId;
-  readonly afterSequence: number;
+  readonly afterSequence: number | null;
 }
 
 export interface ConfirmedRunReplyEvent {
@@ -116,8 +119,13 @@ export type VoiceConfirmedRunFollower = (input: {
   readonly target: ProjectHubVoiceHubRef;
   readonly runId: RunId;
   readonly initialStatus: "queued" | "started";
-  readonly afterSequence: number;
-}) => Stream.Stream<ConfirmedRunReplyEvent, Error>;
+  readonly afterSequence: number | null;
+}) => Stream.Stream<ConfirmedRunReplyEvent, unknown>;
+
+export interface ScopedActionGateStats {
+  readonly totalRecords: number;
+  readonly activeSlots: number;
+}
 
 export interface ScopedActionGateOptions {
   readonly proposalTtlMs?: number | undefined;
@@ -200,6 +208,7 @@ export class ScopedActionGate extends Context.Service<
       never,
       Scope.Scope
     >;
+    readonly getStats: Effect.Effect<ScopedActionGateStats>;
     readonly events: Stream.Stream<ScopedActionProposalEvent>;
     readonly confirmedRuns: Stream.Stream<ConfirmedCoordinatorRunEvent>;
   }
@@ -230,6 +239,7 @@ type GateProposalRecord =
       readonly epoch: number;
       readonly createdAtMs: number;
       readonly expiresAtMs: number;
+      invalidated: boolean;
     } & ProposalSessionBinding)
   | ({
       readonly state: "confirmed";
@@ -277,6 +287,20 @@ function isMaintainerReviewAction(action: ProjectHubVoiceConfirmAction): boolean
       action.optionId === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
       action.optionId === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID)
   );
+}
+
+function assertAllowedVoiceAction(
+  action: ProjectHubVoiceConfirmAction,
+): Effect.Effect<void, ProjectHubValidationError> {
+  if (action.kind === "send" && isProviderSignOutPrompt({ text: action.text, attachments: [] })) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "action.text",
+        reason: "Provider sign-out commands are not permitted in voice calls.",
+      }),
+    );
+  }
+  return Effect.void;
 }
 
 function assertAuthorizedVoiceSession(
@@ -402,13 +426,21 @@ function sessionMatchesBinding(
   return !resolved.proofKeyVerified;
 }
 
+interface SpokenMessageBuffer {
+  rawText: string;
+  buffer: string;
+  spokenText: string;
+  rewritten: boolean;
+}
+
 /**
- * Turns a run's assistant message & lifecycle event stream into incremental speakable text.
- * Handles streaming deltas, mid-stream rewrites, final-only providers (zero deltas),
- * queued starts, empty/code-only replies, and dropped/aborted streams cleanly.
+ * Turns a run's assistant message & lifecycle event stream into incremental redacted spoken text.
+ * Runs redaction on the accumulated rolling buffer before emitting any chunk/clause, handles
+ * mid-stream and settled rewrites cleanly (speaking corrections), final-only providers,
+ * queued starts, empty/code-only replies, and dropped/aborted streams.
  */
 export function buildSpokenTextStreamFromRunEvents(
-  events: Stream.Stream<ConfirmedRunReplyEvent, Error>,
+  events: Stream.Stream<ConfirmedRunReplyEvent, unknown>,
 ): Stream.Stream<string, never> {
   return Stream.unwrap(
     Effect.gen(function* () {
@@ -416,18 +448,34 @@ export function buildSpokenTextStreamFromRunEvents(
       const outQueue = yield* Queue.unbounded<string, Cause.Done>();
 
       yield* Effect.gen(function* () {
-        const emittedByMessageId = new Map<string, string>();
-        const rewrittenMessages = new Set<string>();
+        const stateByMessageId = new Map<string, SpokenMessageBuffer>();
         let spokenAny = false;
         let terminalSeen = false;
         let terminalStatus: string | undefined;
 
-        const pushText = Effect.fnUntraced(function* (raw: string) {
-          if (raw.length === 0) return;
-          if (sanitizeSpokenText(raw).length > 0) {
-            spokenAny = true;
+        const emitSanitizedClause = Effect.fnUntraced(function* (
+          msgState: SpokenMessageBuffer,
+          clause: string,
+        ) {
+          const trimmed = clause.trim();
+          if (trimmed.length === 0) return;
+          const chunk = spokenAny ? ` ${trimmed}` : trimmed;
+          spokenAny = true;
+          msgState.spokenText =
+            msgState.spokenText.length > 0 ? `${msgState.spokenText} ${trimmed}` : trimmed;
+          yield* Queue.offer(outQueue, chunk).pipe(Effect.ignore);
+        });
+
+        const drainBuffer = Effect.fnUntraced(function* (
+          msgState: SpokenMessageBuffer,
+          flush: boolean,
+        ) {
+          if (msgState.buffer.length === 0) return;
+          const extracted = extractStableClauses(msgState.buffer, flush);
+          msgState.buffer = extracted.remainder;
+          for (const clause of extracted.clauses) {
+            yield* emitSanitizedClause(msgState, clause);
           }
-          yield* Queue.offer(outQueue, raw).pipe(Effect.ignore);
         });
 
         const runResult = yield* events.pipe(
@@ -440,43 +488,76 @@ export function buildSpokenTextStreamFromRunEvents(
               }
               const messageId = event.messageId ?? "default";
               const text = event.text ?? "";
-              const prev = emittedByMessageId.get(messageId) ?? "";
+              let msgState = stateByMessageId.get(messageId);
+              if (msgState === undefined) {
+                msgState = { rawText: "", buffer: "", spokenText: "", rewritten: false };
+                stateByMessageId.set(messageId, msgState);
+              }
 
               if (event.kind === "delta") {
-                if (rewrittenMessages.has(messageId)) {
+                if (msgState.rewritten) {
                   // Hold back rewritten streaming output until the settled final message arrives.
                   return;
                 }
-                if (text.startsWith(prev)) {
-                  const suffix = text.slice(prev.length);
-                  emittedByMessageId.set(messageId, text);
-                  yield* pushText(suffix);
+                if (text.startsWith(msgState.rawText)) {
+                  const delta = text.slice(msgState.rawText.length);
+                  msgState.rawText = text;
+                  msgState.buffer += delta;
+                  yield* drainBuffer(msgState, false);
                 } else {
-                  rewrittenMessages.add(messageId);
+                  msgState.rewritten = true;
+                  msgState.buffer = "";
                 }
                 return;
               }
 
-              // Final settled message (handles both streaming completion and final-only providers).
-              if (prev.length === 0) {
-                emittedByMessageId.set(messageId, text);
-                yield* pushText(text);
-              } else if (!rewrittenMessages.has(messageId) && text.startsWith(prev)) {
-                const suffix = text.slice(prev.length);
-                emittedByMessageId.set(messageId, text);
-                yield* pushText(suffix);
-              } else {
-                emittedByMessageId.set(messageId, text);
-                if (!spokenAny) {
-                  yield* pushText(text);
-                } else if (text.length > prev.length && text.startsWith(prev)) {
-                  yield* pushText(text.slice(prev.length));
+              // Final settled message: handles streaming completion, final-only providers, and settled rewrites.
+              if (!msgState.rewritten && text.startsWith(msgState.rawText)) {
+                const delta = text.slice(msgState.rawText.length);
+                msgState.rawText = text;
+                msgState.buffer += delta;
+                yield* drainBuffer(msgState, true);
+                return;
+              }
+
+              // Settled text rewrote earlier streamed output: reconcile against already-spoken text.
+              msgState.rawText = text;
+              msgState.buffer = "";
+              msgState.rewritten = false;
+              const finalSanitized = sanitizeSpokenText(text);
+              if (finalSanitized.length === 0 || finalSanitized === msgState.spokenText) {
+                return;
+              }
+              if (
+                msgState.spokenText.length > 0 &&
+                finalSanitized.startsWith(msgState.spokenText)
+              ) {
+                const suffix = finalSanitized.slice(msgState.spokenText.length).trim();
+                if (suffix.length > 0) {
+                  yield* emitSanitizedClause(msgState, suffix);
                 }
+                return;
+              }
+              // Settled answer contradicted/rewrote previously spoken text; speak the corrected final answer.
+              const prevSpoken = msgState.spokenText;
+              msgState.spokenText = "";
+              yield* emitSanitizedClause(msgState, finalSanitized);
+              if (msgState.spokenText.length === 0) {
+                msgState.spokenText = prevSpoken;
               }
             }),
           ),
           Effect.result,
         );
+
+        // Flush any buffered clauses that ended without an explicit final event before terminal.
+        if (runResult._tag === "Success" && terminalSeen) {
+          for (const msgState of stateByMessageId.values()) {
+            if (!msgState.rewritten && msgState.buffer.length > 0) {
+              yield* drainBuffer(msgState, true);
+            }
+          }
+        }
 
         if (runResult._tag === "Failure" || !terminalSeen) {
           if (!spokenAny) {
@@ -504,39 +585,114 @@ export function buildSpokenTextStreamFromRunEvents(
   );
 }
 
+const FALLBACK_WAIT_FOR_RUN_MS = 120_000;
+
 function makeOrchestrationRunFollower(
   threadManagement: ThreadManagementService.ThreadManagementService["Service"],
 ): VoiceConfirmedRunFollower {
-  return ({ target, runId, afterSequence }) =>
-    threadManagement.streamDomainEventsFrom(afterSequence).pipe(
-      Stream.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause)))),
-      Stream.filter(
-        (event) =>
-          event.threadId === target.coordinatorThreadId &&
-          ((event.type === "message.updated" &&
-            event.payload.role === "assistant" &&
-            event.payload.runId === runId) ||
-            (event.type === "run.updated" && event.payload.id === runId)),
-      ),
-      Stream.map((event): ConfirmedRunReplyEvent | null => {
-        if (event.type === "message.updated") {
-          return {
-            kind: event.payload.streaming ? "delta" : "final",
-            messageId: String(event.payload.id),
-            text: event.payload.text,
-          };
-        }
-        if (event.type === "run.updated" && TERMINAL_RUN_STATUSES.has(event.payload.status)) {
-          return {
-            kind: "terminal",
-            runStatus: event.payload.status,
-          };
-        }
-        return null;
+  return ({ target, runId, afterSequence }) => {
+    // Strictly thread-scoped follower: never open a global environment stream or replay from cursor 0.
+    if (afterSequence !== null && typeof threadManagement.streamStoredEventsFrom === "function") {
+      return threadManagement
+        .streamStoredEventsFrom({
+          threadId: target.coordinatorThreadId,
+          afterSequence,
+        })
+        .pipe(
+          Stream.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "voice.followConfirmedRun.stream",
+                cause,
+              }),
+          ),
+          Stream.map((stored) => stored.event),
+          Stream.filter(
+            (event) =>
+              event.threadId === target.coordinatorThreadId &&
+              ((event.type === "message.updated" &&
+                event.payload.role === "assistant" &&
+                event.payload.runId === runId) ||
+                (event.type === "run.updated" && event.payload.id === runId)),
+          ),
+          Stream.map((event): ConfirmedRunReplyEvent | null => {
+            if (event.type === "message.updated") {
+              return {
+                kind: event.payload.streaming ? "delta" : "final",
+                messageId: String(event.payload.id),
+                text: event.payload.text,
+              };
+            }
+            if (event.type === "run.updated" && TERMINAL_RUN_STATUSES.has(event.payload.status)) {
+              return {
+                kind: "terminal",
+                runStatus: event.payload.status,
+              };
+            }
+            return null;
+          }),
+          Stream.filter((event): event is ConfirmedRunReplyEvent => event !== null),
+          Stream.takeUntil((event) => event.kind === "terminal"),
+        );
+    }
+
+    // Cursor lookup failed or thread-scoped stream unavailable: fall back to a bounded thread-scoped final lookup.
+    if (
+      typeof threadManagement.waitForThread === "function" &&
+      typeof threadManagement.getThreadProjection === "function"
+    ) {
+      return Stream.unwrap(
+        Effect.gen(function* () {
+          const waited = yield* threadManagement.waitForThread({
+            projectId: target.projectId,
+            threadId: target.coordinatorThreadId,
+            runId,
+            timeoutMs: FALLBACK_WAIT_FOR_RUN_MS,
+          });
+          if (waited.timedOut || waited.run === null) {
+            return Stream.fail(
+              new ProjectHubStorageError({
+                operation: "voice.followConfirmedRun.timeout",
+                cause: "Timed out waiting for Coordinator run.",
+              }),
+            );
+          }
+          const projection = yield* threadManagement.getThreadProjection(
+            target.coordinatorThreadId,
+          );
+          const events: Array<ConfirmedRunReplyEvent> = [];
+          if (projection !== null) {
+            for (const msg of projection.messages) {
+              if (msg.role === "assistant" && msg.runId === runId) {
+                events.push({
+                  kind: "final",
+                  messageId: String(msg.id),
+                  text: msg.text,
+                });
+              }
+            }
+          }
+          events.push({ kind: "terminal", runStatus: waited.run.status });
+          return Stream.fromIterable(events);
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "voice.followConfirmedRun.fallback",
+                cause,
+              }),
+          ),
+        ),
+      );
+    }
+
+    return Stream.fail(
+      new ProjectHubStorageError({
+        operation: "voice.followConfirmedRun.cursor",
+        cause: "Thread-scoped event cursor is unavailable.",
       }),
-      Stream.filter((event): event is ConfirmedRunReplyEvent => event !== null),
-      Stream.takeUntil((event) => event.kind === "terminal"),
     );
+  };
 }
 
 const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedActionGateOptions = {}) {
@@ -560,6 +716,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   const proposalsById = new Map<string, GateProposalRecord>();
   const activeProposalByCallEpoch = new Map<string, string>();
   const visibilityByCallEpoch = new Map<string, ProjectHubVoiceVisibilityState>();
+  const activeCallEpochs = new Set<string>();
 
   const eventPubSub = yield* PubSub.unbounded<ScopedActionProposalEvent>();
   const confirmedRunPubSub = yield* PubSub.unbounded<ConfirmedCoordinatorRunEvent>();
@@ -672,6 +829,9 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
     }
   };
 
+  const isTerminalClearReason = (reason: ProjectHubVoiceProposalClearReason): boolean =>
+    reason === "ended" || reason === "expired" || reason === "revoked" || reason === "superseded";
+
   const clearRecordLocked = Effect.fnUntraced(function* (
     record: GateProposalRecord,
     reason: ProjectHubVoiceProposalClearReason,
@@ -696,13 +856,25 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
       removeActiveSlotIfMatches(record.callId, record.epoch, id);
       return true;
     }
-    // Never delete "confirmed" / "confirming" / "consumed_failed" records while the epoch is active,
-    // except on terminal call/epoch teardown where the call itself is gone.
-    if (reason === "ended" || reason === "revoked" || reason === "superseded") {
+    if (reason === "suspended" && record.state === "confirming") {
+      record.invalidated = true;
       removeActiveSlotIfMatches(record.callId, record.epoch, id);
-      if (record.state === "confirmed" || record.state === "consumed_failed") {
-        proposalsById.delete(id);
+      yield* publishEvent({
+        callId: record.callId,
+        epoch: record.epoch,
+        event: { type: "action.cleared", proposalId: id, reason },
+      });
+      return true;
+    }
+    // Terminal call/epoch teardown deletes ALL proposal records (pending, confirming, confirmed, consumed)
+    // so zero transcripts or proposal records linger in memory after the call ends.
+    if (isTerminalClearReason(reason)) {
+      if (record.state === "confirming") {
+        record.invalidated = true;
       }
+      removeActiveSlotIfMatches(record.callId, record.epoch, id);
+      proposalsById.delete(id);
+      return true;
     }
     return false;
   });
@@ -729,6 +901,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   )(function* (callId, reason, expectedEpoch) {
     return yield* gateMutex.withPermits(1)(
       Effect.gen(function* () {
+        const terminal = isTerminalClearReason(reason);
         let cleared = 0;
         for (const record of Array.from(proposalsById.values())) {
           if (record.callId !== callId) continue;
@@ -738,11 +911,28 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
           }
         }
         if (expectedEpoch !== undefined) {
-          visibilityByCallEpoch.delete(callEpochKey(callId, expectedEpoch));
+          const key = callEpochKey(callId, expectedEpoch);
+          visibilityByCallEpoch.delete(key);
+          if (terminal) {
+            activeProposalByCallEpoch.delete(key);
+            activeCallEpochs.delete(key);
+          }
         } else {
           for (const key of Array.from(visibilityByCallEpoch.keys())) {
             if (key.startsWith(`${callId}:`)) {
               visibilityByCallEpoch.delete(key);
+            }
+          }
+          if (terminal) {
+            for (const key of Array.from(activeProposalByCallEpoch.keys())) {
+              if (key.startsWith(`${callId}:`)) {
+                activeProposalByCallEpoch.delete(key);
+              }
+            }
+            for (const key of Array.from(activeCallEpochs)) {
+              if (key.startsWith(`${callId}:`)) {
+                activeCallEpochs.delete(key);
+              }
             }
           }
         }
@@ -837,6 +1027,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
         proposalsById.clear();
         activeProposalByCallEpoch.clear();
         visibilityByCallEpoch.clear();
+        activeCallEpochs.clear();
       }),
     ),
   );
@@ -845,6 +1036,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
     "ScopedActionGate.stageProposal",
   )(function* (input) {
     yield* assertAuthorizedVoiceSession(input.session, input.action);
+    yield* assertAllowedVoiceAction(input.action);
     const targetInRoster = input.roster.some((ref) => hubRefEquals(ref, input.target));
     if (!targetInRoster) {
       return yield* new ProjectHubValidationError({
@@ -908,7 +1100,8 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
           }
         }
 
-        const visibility = visibilityByCallEpoch.get(key) ?? "foreground";
+        activeCallEpochs.add(key);
+        const visibility = visibilityByCallEpoch.get(key);
         const locked = input.locked ?? visibility !== "foreground";
 
         const proposal: ProjectHubVoiceActionProposal = {
@@ -953,6 +1146,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
     function* (input) {
       const { session, request } = input;
       yield* assertAuthorizedVoiceSession(session, request.action);
+      yield* assertAllowedVoiceAction(request.action);
 
       // Active device binding is mandatory for confirmed Coordinator writes.
       if (request.deviceId === undefined || request.deviceId !== input.deviceId) {
@@ -1027,8 +1221,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               reason: "Voice action proposal has expired.",
             });
           }
-          const visibility =
-            visibilityByCallEpoch.get(callEpochKey(input.callId, input.epoch)) ?? "foreground";
+          const visibility = visibilityByCallEpoch.get(callEpochKey(input.callId, input.epoch));
           if (record.locked || visibility !== "foreground") {
             return yield* new ProjectHubConflictError({
               entity: "VoiceProposal",
@@ -1059,18 +1252,24 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
             deviceId: record.deviceId,
             createdAtMs: record.createdAtMs,
             expiresAtMs: record.expiresAtMs,
+            invalidated: false,
           };
           proposalsById.set(request.proposalId, confirming);
           return confirming;
         }),
       );
 
-      let dispatchAttempted = false;
+      const claimedKey = callEpochKey(claimed.callId, claimed.epoch);
+      let dispatchStarted = false;
+      let committedOutcome: {
+        readonly receipt: ProjectHubVoiceConfirmOutput;
+        readonly confirmedRun: ConfirmedCoordinatorRunEvent | null;
+      } | null = null;
 
       const executeUnderProjectLock = configService.withProjectLock(
         claimed.proposal.target.projectId,
         Effect.gen(function* () {
-          // Re-verify live call, expiry, and Coordinator identity under the project lock.
+          // Re-verify live call, foreground visibility, expiry, and Coordinator identity under the project lock.
           if (input.assertCallStillLive !== undefined) {
             const stillLive = yield* input.assertCallStillLive();
             if (!stillLive) {
@@ -1081,6 +1280,30 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               });
             }
           }
+          yield* gateMutex.withPermits(1)(
+            Effect.gen(function* () {
+              const current = proposalsById.get(claimed.proposal.proposalId);
+              if (
+                current === undefined ||
+                current.state !== "confirming" ||
+                current.invalidated ||
+                !activeCallEpochs.has(claimedKey)
+              ) {
+                return yield* new ProjectHubConflictError({
+                  entity: "VoiceProposal",
+                  id: claimed.proposal.proposalId,
+                  reason: "Voice action proposal was invalidated before dispatch.",
+                });
+              }
+              if (visibilityByCallEpoch.get(claimedKey) !== "foreground") {
+                return yield* new ProjectHubConflictError({
+                  entity: "VoiceProposal",
+                  id: claimed.proposal.proposalId,
+                  reason: "Unlock and return to the foreground to confirm this voice action.",
+                });
+              }
+            }),
+          );
           const lockedNowMs = yield* nowEpochMs;
           if (lockedNowMs >= claimed.expiresAtMs) {
             return yield* new ProjectHubConflictError({
@@ -1092,6 +1315,8 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
           yield* verifyTargetHub(claimed.proposal.target);
 
           const action = claimed.proposal.action;
+          yield* assertAllowedVoiceAction(action);
+
           if (action.kind === "send") {
             if (Option.isNone(threadManagementOpt)) {
               return yield* new ProjectHubNotEnabledError({
@@ -1106,10 +1331,10 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
             const messageId = MessageId.make(`voice-msg-${digest.slice(0, 24)}`);
             const afterSequence = yield* threadManagement
               .getThreadEventSequence(claimed.proposal.target.coordinatorThreadId)
-              .pipe(Effect.orElseSucceed(() => 0));
+              .pipe(Effect.orElseSucceed(() => null));
 
-            dispatchAttempted = true;
-            const sent = yield* threadManagement
+            dispatchStarted = true;
+            const sentResult = yield* threadManagement
               .sendToThread({
                 projectId: claimed.proposal.target.projectId,
                 commandId,
@@ -1121,16 +1346,37 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
                 createdBy: "user",
                 creationSource: deriveCreationSource(claimed.deviceId),
               })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProjectHubStorageError({
-                      operation: "voice.confirm.sendToThread",
-                      cause,
-                    }),
-                ),
-              );
+              .pipe(Effect.result);
 
+            if (sentResult._tag === "Failure") {
+              // If the orchestrator already persisted the command receipt (e.g. a post-dispatch
+              // projection lookup failed), treat the work as committed and never emit `superseded`.
+              const alreadyCommitted =
+                typeof threadManagement.hasReceipt === "function"
+                  ? yield* threadManagement
+                      .hasReceipt(commandId)
+                      .pipe(Effect.orElseSucceed(() => false))
+                  : false;
+              if (alreadyCommitted) {
+                const fallbackReceipt: ProjectHubVoiceConfirmOutput = {
+                  callId: claimed.callId,
+                  epoch: claimed.epoch,
+                  proposalId: claimed.proposal.proposalId,
+                  target: claimed.proposal.target,
+                  status: "queued",
+                  deliveryId: String(messageId),
+                  runId: null,
+                };
+                committedOutcome = { receipt: fallbackReceipt, confirmedRun: null };
+                return committedOutcome;
+              }
+              return yield* new ProjectHubStorageError({
+                operation: "voice.confirm.sendToThread",
+                cause: sentResult.failure,
+              });
+            }
+
+            const sent = sentResult.success;
             const status: "queued" | "started" =
               sent.delivery === "queued" || sent.run.status === "queued" ? "queued" : "started";
             const receipt: ProjectHubVoiceConfirmOutput = {
@@ -1142,7 +1388,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               deliveryId: String(sent.message.id),
               runId: sent.run.id,
             };
-            return {
+            committedOutcome = {
               receipt,
               confirmedRun: {
                 callId: claimed.callId,
@@ -1155,6 +1401,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
                 afterSequence,
               } satisfies ConfirmedCoordinatorRunEvent,
             };
+            return committedOutcome;
           }
 
           if (Option.isNone(outboxOpt)) {
@@ -1162,7 +1409,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               projectId: claimed.proposal.target.projectId,
             });
           }
-          dispatchAttempted = true;
+          dispatchStarted = true;
           const answered = yield* outboxOpt.value.answer({
             projectId: claimed.proposal.target.projectId,
             messageId: action.messageId,
@@ -1172,6 +1419,16 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
             actor: deriveVoiceOutboxAnswerActor(session),
             ...(action.customText === undefined ? {} : { customText: action.customText }),
           });
+          const receipt: ProjectHubVoiceConfirmOutput = {
+            callId: claimed.callId,
+            epoch: claimed.epoch,
+            proposalId: claimed.proposal.proposalId,
+            target: claimed.proposal.target,
+            status: "queued",
+            deliveryId: answered.id,
+            runId: null,
+          };
+          committedOutcome = { receipt, confirmedRun: null };
           if (
             Option.isSome(devOpsLoopsOpt) &&
             isProjectHubMaintainerReviewOutboxMessage(answered)
@@ -1187,99 +1444,126 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
                 ),
               );
           }
-          const receipt: ProjectHubVoiceConfirmOutput = {
-            callId: claimed.callId,
-            epoch: claimed.epoch,
-            proposalId: claimed.proposal.proposalId,
-            target: claimed.proposal.target,
-            status: "queued",
-            deliveryId: answered.id,
-            runId: null,
-          };
-          return { receipt, confirmedRun: null };
+          return committedOutcome;
         }),
       );
 
-      const executionResult = yield* executeUnderProjectLock.pipe(Effect.result);
-      if (executionResult._tag === "Failure") {
-        const failure = executionResult.failure;
-        const clearReason: ProjectHubVoiceProposalClearReason =
-          failure._tag === "ProjectHubConflictError" &&
-          failure.reason.toLowerCase().includes("rotated")
-            ? "rotated"
-            : failure._tag === "ProjectHubConflictError" &&
-                failure.reason.toLowerCase().includes("expired")
-              ? "expired"
-              : failure._tag === "ProjectHubNotEnabledError" ||
-                  failure._tag === "ProjectHubNotFoundError"
-                ? "revoked"
-                : "superseded";
-        const failedAtMs = yield* nowEpochMs;
-        yield* gateMutex.withPermits(1)(
+      const finalizeCommitted = Effect.fnUntraced(function* (outcome: {
+        readonly receipt: ProjectHubVoiceConfirmOutput;
+        readonly confirmedRun: ConfirmedCoordinatorRunEvent | null;
+      }) {
+        const confirmedAtMs = yield* nowEpochMs;
+        const callStillActive = yield* gateMutex.withPermits(1)(
           Effect.gen(function* () {
             removeActiveSlotIfMatches(claimed.callId, claimed.epoch, claimed.proposal.proposalId);
-            if (dispatchAttempted && failure._tag === "ProjectHubStorageError") {
-              // Dispatch may have committed before failing; permanently block replay.
-              proposalsById.set(claimed.proposal.proposalId, {
-                state: "consumed_failed",
-                proposal: claimed.proposal,
-                callId: claimed.callId,
-                epoch: claimed.epoch,
-                sessionId: claimed.sessionId,
-                subject: claimed.subject,
-                proofKeyThumbprint: claimed.proofKeyThumbprint,
-                deviceId: claimed.deviceId,
-                failedAtMs,
-              });
-            } else {
+            if (!activeCallEpochs.has(claimedKey)) {
               proposalsById.delete(claimed.proposal.proposalId);
+              return false;
             }
+            proposalsById.set(claimed.proposal.proposalId, {
+              state: "confirmed",
+              proposal: claimed.proposal,
+              callId: claimed.callId,
+              epoch: claimed.epoch,
+              sessionId: claimed.sessionId,
+              subject: claimed.subject,
+              proofKeyThumbprint: claimed.proofKeyThumbprint,
+              deviceId: claimed.deviceId,
+              receipt: outcome.receipt,
+              confirmedAtMs,
+            });
             yield* publishEvent({
               callId: claimed.callId,
               epoch: claimed.epoch,
               event: {
                 type: "action.cleared",
                 proposalId: claimed.proposal.proposalId,
-                reason: clearReason,
+                reason: "confirmed",
+                receipt: outcome.receipt,
               },
             });
+            return true;
           }),
         );
-        return yield* failure;
-      }
+        if (callStillActive && outcome.confirmedRun !== null) {
+          yield* PubSub.publish(confirmedRunPubSub, outcome.confirmedRun).pipe(Effect.asVoid);
+        }
+      });
 
-      const { receipt, confirmedRun } = executionResult.success;
-      const confirmedAtMs = yield* nowEpochMs;
-      yield* gateMutex.withPermits(1)(
-        Effect.gen(function* () {
-          removeActiveSlotIfMatches(claimed.callId, claimed.epoch, claimed.proposal.proposalId);
-          proposalsById.set(claimed.proposal.proposalId, {
-            state: "confirmed",
-            proposal: claimed.proposal,
-            callId: claimed.callId,
-            epoch: claimed.epoch,
-            sessionId: claimed.sessionId,
-            subject: claimed.subject,
-            proofKeyThumbprint: claimed.proofKeyThumbprint,
-            deviceId: claimed.deviceId,
-            receipt,
-            confirmedAtMs,
-          });
-          yield* publishEvent({
-            callId: claimed.callId,
-            epoch: claimed.epoch,
-            event: {
-              type: "action.cleared",
-              proposalId: claimed.proposal.proposalId,
-              reason: "confirmed",
-            },
+      const outcome = yield* executeUnderProjectLock.pipe(
+        Effect.onExit((exit) => {
+          if (Exit.isSuccess(exit)) {
+            return finalizeCommitted(exit.value);
+          }
+          if (committedOutcome !== null) {
+            return finalizeCommitted(committedOutcome);
+          }
+          const failureOpt = Cause.findErrorOption(exit.cause);
+          const failure = Option.getOrUndefined(failureOpt) as
+            | ProjectHubDomainError
+            | EnvironmentAuthorizationError
+            | undefined;
+          const clearReason: ProjectHubVoiceProposalClearReason =
+            failure?._tag === "ProjectHubConflictError" &&
+            failure.reason.toLowerCase().includes("rotated")
+              ? "rotated"
+              : failure?._tag === "ProjectHubConflictError" &&
+                  failure.reason.toLowerCase().includes("expired")
+                ? "expired"
+                : failure?._tag === "ProjectHubNotEnabledError" ||
+                    failure?._tag === "ProjectHubNotFoundError"
+                  ? "revoked"
+                  : !dispatchStarted && Cause.hasInterruptsOnly(exit.cause)
+                    ? "expired"
+                    : "superseded";
+          return Effect.gen(function* () {
+            const failedAtMs = yield* nowEpochMs;
+            yield* gateMutex.withPermits(1)(
+              Effect.gen(function* () {
+                removeActiveSlotIfMatches(
+                  claimed.callId,
+                  claimed.epoch,
+                  claimed.proposal.proposalId,
+                );
+                if (!activeCallEpochs.has(claimedKey)) {
+                  proposalsById.delete(claimed.proposal.proposalId);
+                  return;
+                }
+                if (dispatchStarted) {
+                  // Dispatch was attempted with an ambiguous outcome (failure/interruption);
+                  // release the active slot for future proposals while permanently blocking replay.
+                  proposalsById.set(claimed.proposal.proposalId, {
+                    state: "consumed_failed",
+                    proposal: claimed.proposal,
+                    callId: claimed.callId,
+                    epoch: claimed.epoch,
+                    sessionId: claimed.sessionId,
+                    subject: claimed.subject,
+                    proofKeyThumbprint: claimed.proofKeyThumbprint,
+                    deviceId: claimed.deviceId,
+                    failedAtMs,
+                  });
+                } else {
+                  // Exited before dispatch started (e.g. interrupted while waiting on project lock);
+                  // release the slot cleanly so the call is never wedged.
+                  proposalsById.delete(claimed.proposal.proposalId);
+                }
+                yield* publishEvent({
+                  callId: claimed.callId,
+                  epoch: claimed.epoch,
+                  event: {
+                    type: "action.cleared",
+                    proposalId: claimed.proposal.proposalId,
+                    reason: clearReason,
+                  },
+                });
+              }),
+            );
           });
         }),
       );
-      if (confirmedRun !== null) {
-        yield* PubSub.publish(confirmedRunPubSub, confirmedRun).pipe(Effect.asVoid);
-      }
-      return receipt;
+
+      return outcome.receipt;
     },
   );
 
@@ -1410,7 +1694,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               reason: "Another voice action proposal is already active.",
             });
           }
-          const visibility = visibilityByCallEpoch.get(key) ?? "foreground";
+          const visibility = visibilityByCallEpoch.get(key);
           const locked = visibility !== "foreground";
           const restoredProposal: ProjectHubVoiceActionProposal = {
             ...latest.proposal,
@@ -1452,6 +1736,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
     yield* gateMutex.withPermits(1)(
       Effect.gen(function* () {
         const key = callEpochKey(input.callId, input.epoch);
+        activeCallEpochs.add(key);
         visibilityByCallEpoch.set(key, input.state);
         const locked = input.state !== "foreground";
         const activeId = activeProposalByCallEpoch.get(key);
@@ -1522,6 +1807,13 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
     Stream.fromSubscription,
   );
 
+  const getStats: ScopedActionGate["Service"]["getStats"] = gateMutex.withPermits(1)(
+    Effect.sync(() => ({
+      totalRecords: proposalsById.size,
+      activeSlots: activeProposalByCallEpoch.size,
+    })),
+  );
+
   return ScopedActionGate.of({
     stageProposal,
     confirm,
@@ -1534,6 +1826,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
     followConfirmedRun,
     subscribeEvents,
     subscribeConfirmedRuns,
+    getStats,
     events: Stream.fromPubSub(eventPubSub),
     confirmedRuns: Stream.fromPubSub(confirmedRunPubSub),
   });

@@ -238,13 +238,21 @@ describe("projectHubCallActions", () => {
       proposalId: "prop-1",
       nowMs: beforeExpiry,
     });
-    expect(restored.state.kind).toBe("staged");
+    // P2-10: Undo sends action.restore without optimistically restaging A; waits for server action.proposed.
+    expect(restored.state.kind).toBe("dismissed");
     expect(restored.effects).toEqual([
       { type: "send_restore", callId: "call-1", epoch: 1, proposalId: "prop-1" },
     ]);
 
+    const serverRestored = transitionProjectHubCallActionState(restored.state, {
+      type: "server_event",
+      scope: LIVE_SCOPE,
+      event: makeProposedEvent(makeProposal()),
+    });
+    expect(serverRestored.state.kind).toBe("staged");
+
     // Dismiss again, then try undo after expiry -> transitions to expired, zero restore effect.
-    const dismissed2 = transitionProjectHubCallActionState(restored.state, {
+    const dismissed2 = transitionProjectHubCallActionState(serverRestored.state, {
       type: "dismiss",
       proposalId: "prop-1",
       nowMs: beforeExpiry,
@@ -257,6 +265,100 @@ describe("projectHubCallActions", () => {
     expect(expiredUndo.accepted).toBe(false);
     expect(expiredUndo.state.kind).toBe("expired");
     expect(expiredUndo.effects).toEqual([]);
+  });
+
+  // P1-6: Reconciles server action.cleared(reason: "confirmed") from confirming or uncertain without ever flipping to Failed.
+  it("reconciles server action.cleared(confirmed) from confirming and uncertain states", () => {
+    const nowMs = Date.parse("2026-12-15T00:00:30.000Z");
+    const proposal = makeProposal();
+    const staged = transitionProjectHubCallActionState(INITIAL_PROJECT_HUB_CALL_ACTION_STATE, {
+      type: "server_event",
+      scope: LIVE_SCOPE,
+      event: makeProposedEvent(proposal),
+    }).state;
+    const confirming = transitionProjectHubCallActionState(staged, {
+      type: "confirm_requested",
+      proposalId: "prop-1",
+      deviceId: "web-dev-1",
+      nowMs,
+    }).state;
+    const uncertain = transitionProjectHubCallActionState(confirming, {
+      type: "confirm_failed",
+      proposalId: "prop-1",
+      failure: { kind: "dropped", message: "Transport closed" },
+    }).state;
+    expect(uncertain.kind).toBe("uncertain");
+
+    const receipt = {
+      callId: "call-1",
+      epoch: 1,
+      proposalId: "prop-1",
+      target: HUB_REF,
+      status: "started" as const,
+      deliveryId: "voice-msg-reconciled",
+      runId: RunId.make("run-reconciled"),
+    };
+    const reconciled = transitionProjectHubCallActionState(uncertain, {
+      type: "server_event",
+      scope: LIVE_SCOPE,
+      event: {
+        callId: "call-1",
+        epoch: 1,
+        seq: 8,
+        type: "action.cleared",
+        proposalId: "prop-1",
+        reason: "confirmed",
+        receipt,
+      },
+    });
+    expect(reconciled.accepted).toBe(true);
+    expect(reconciled.state.kind).toBe("confirmed");
+    if (reconciled.state.kind === "confirmed") {
+      expect(reconciled.state.receipt).toEqual(receipt);
+    }
+
+    // Late RPC failure after server confirmed MUST NOT overwrite confirmed with failed.
+    const lateFail = transitionProjectHubCallActionState(reconciled.state, {
+      type: "confirm_failed",
+      proposalId: "prop-1",
+      failure: { kind: "failed", code: "rpc_error", message: "Late error" },
+    });
+    expect(lateFail.accepted).toBe(false);
+    expect(lateFail.state.kind).toBe("confirmed");
+  });
+
+  // P2-10: Undo of A must not reject an in-flight newer proposal B from the server.
+  it("accepts an in-flight newer proposal B after Undo of dismissed proposal A", () => {
+    const beforeExpiry = Date.parse("2026-12-15T00:01:00.000Z");
+    const proposalA = makeProposal({ proposalId: "prop-A", summary: "Action A" });
+    const proposalB = makeProposal({ proposalId: "prop-B", summary: "Action B" });
+
+    const stagedA = transitionProjectHubCallActionState(INITIAL_PROJECT_HUB_CALL_ACTION_STATE, {
+      type: "server_event",
+      scope: LIVE_SCOPE,
+      event: makeProposedEvent(proposalA),
+    }).state;
+    const dismissedA = transitionProjectHubCallActionState(stagedA, {
+      type: "dismiss",
+      proposalId: "prop-A",
+      nowMs: beforeExpiry,
+    }).state;
+    const afterUndoA = transitionProjectHubCallActionState(dismissedA, {
+      type: "undo_dismiss",
+      proposalId: "prop-A",
+      nowMs: beforeExpiry,
+    }).state;
+
+    const arrivedB = transitionProjectHubCallActionState(afterUndoA, {
+      type: "server_event",
+      scope: LIVE_SCOPE,
+      event: makeProposedEvent(proposalB),
+    });
+    expect(arrivedB.accepted).toBe(true);
+    expect(arrivedB.state.kind).toBe("staged");
+    if (arrivedB.state.kind === "staged") {
+      expect(arrivedB.state.proposal.proposalId).toBe("prop-B");
+    }
   });
 
   it("clears proposals immediately on epoch change, suspension, or call end", () => {

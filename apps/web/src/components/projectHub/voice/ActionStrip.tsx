@@ -100,12 +100,24 @@ export function ActionStrip({
         ) : null}
       </div>
 
-      <p
-        className="line-clamp-3 break-words text-foreground"
-        data-testid="coordinator-call-action-summary"
-      >
-        {proposal.summary}
-      </p>
+      <div className="max-h-36 overflow-y-auto">
+        <p
+          className="whitespace-pre-wrap break-words text-foreground"
+          data-testid="coordinator-call-action-summary"
+        >
+          {proposal.action.kind === "send" ? proposal.action.text : proposal.summary}
+        </p>
+        {proposal.action.kind === "outbox_answer" &&
+        proposal.action.customText !== undefined &&
+        !proposal.summary.includes(proposal.action.customText) ? (
+          <p
+            className="mt-1 whitespace-pre-wrap break-words text-muted-foreground"
+            data-testid="coordinator-call-action-payload"
+          >
+            {proposal.action.customText}
+          </p>
+        ) : null}
+      </div>
 
       {action.kind === "staged" && !canConfirm ? (
         <p

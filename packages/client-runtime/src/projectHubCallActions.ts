@@ -319,6 +319,28 @@ export function transitionProjectHubCallActionState(
           // Preserve the confirmed receipt badge in-call; server cleared only the staging slot.
           return { state, accepted: false, effects: NO_EFFECTS };
         }
+        if (event.reason === "confirmed") {
+          // Reconcile confirming/uncertain/staged states to confirmed when server confirms the proposal.
+          return {
+            state: {
+              kind: "confirmed",
+              callId: state.callId,
+              epoch: state.epoch,
+              proposal: state.proposal,
+              receipt: event.receipt ?? {
+                callId: state.callId,
+                epoch: state.epoch,
+                proposalId: state.proposal.proposalId,
+                target: state.proposal.target,
+                status: "queued",
+                deliveryId: null,
+                runId: null,
+              },
+            },
+            accepted: true,
+            effects: NO_EFFECTS,
+          };
+        }
         if (event.reason === "ended" || event.reason === "suspended") {
           return {
             state: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
@@ -413,7 +435,8 @@ export function transitionProjectHubCallActionState(
 
     case "confirm_succeeded": {
       if (
-        state.kind !== "confirming" ||
+        (state.kind !== "confirming" &&
+          !(state.kind === "confirmed" && state.receipt.deliveryId === null)) ||
         state.proposal.proposalId !== input.proposalId ||
         input.receipt.callId !== state.callId ||
         input.receipt.epoch !== state.epoch
@@ -536,13 +559,12 @@ export function transitionProjectHubCallActionState(
           effects: NO_EFFECTS,
         };
       }
+      // Do NOT optimistically restage A: wait for the server's authoritative `action.proposed`
+      // event so an in-flight newer proposal B is never rejected or hidden on the client.
       return {
         state: {
-          kind: "staged",
-          callId: state.callId,
-          epoch: state.epoch,
-          proposal: state.proposal,
-          locked: input.locked === true || state.proposal.locked === true,
+          ...state,
+          canUndo: false,
         },
         accepted: true,
         effects: [

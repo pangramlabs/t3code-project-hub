@@ -922,4 +922,78 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
         expect(withSpeech.descriptor.capabilities.projectHubVoiceV1).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  // P1-2: Chunked password across newline/colon boundary & multiline PEM private key leak zero bytes to captions or TTS.
+  it.effect(
+    "redacts chunked password across newline/clause boundaries and multiline PEM private keys before captions and TTS",
+    () =>
+      Effect.gen(function* () {
+        const ports = makeFakeLocalSpeechPorts();
+        const engine = ServerSpeechEngine.makeServerSpeechEngine({
+          speechService: ports.speechService,
+          localSynthesis: ports.localSynthesis,
+        });
+        const session = yield* engine.open(GRANT);
+
+        const captionTexts: Array<string> = [];
+        const done = yield* Deferred.make<void>();
+        const eventsFiber = yield* session.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              if (event.type === "turn.text") {
+                captionTexts.push(event.text);
+              }
+              if (event.type === "turn.ended") {
+                yield* Deferred.succeed(done, undefined).pipe(Effect.ignore);
+              }
+            }),
+          ),
+          Effect.forkChild,
+        );
+        const audioFiber = yield* session.audio.pipe(
+          Stream.runForEach((chunk) =>
+            chunk.isClauseEnd === true && chunk.clauseSeq !== undefined
+              ? session.playoutDrained(chunk.turnId, chunk.generation, chunk.clauseSeq)
+              : Effect.void,
+          ),
+          Effect.forkChild,
+        );
+
+        yield* session.say({
+          turnId: "turn-secret-chunks",
+          generation: 1,
+          speaker: HUB_A,
+          textStream: Stream.fromIterable([
+            "Status check complete.\npassword:\n",
+            "s3cr3t-value\n",
+            "-----BEGIN PRIVATE KEY-----\n",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n",
+            "-----END PRIVATE KEY-----\n",
+            "secret=",
+            "top-s3cr3t-val\n",
+            "Safe summary ready.",
+          ]),
+        });
+        yield* Deferred.await(done);
+        yield* Fiber.interrupt(eventsFiber);
+        yield* Fiber.interrupt(audioFiber);
+
+        const allCaptions = captionTexts.join(" ");
+        const allTts = ports.synthesizedTexts.join(" ");
+        expect(allCaptions).toContain("Status check complete.");
+        expect(allCaptions).toContain("Safe summary ready.");
+        expect(allTts).toContain("Status check complete.");
+        expect(allTts).toContain("Safe summary ready.");
+        for (const forbidden of [
+          "s3cr3t-value",
+          "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC",
+          "BEGIN PRIVATE KEY",
+          "END PRIVATE KEY",
+          "top-s3cr3t-val",
+        ]) {
+          expect(allCaptions).not.toContain(forbidden);
+          expect(allTts).not.toContain(forbidden);
+        }
+      }).pipe(Effect.scoped),
+  );
 });

@@ -82,6 +82,12 @@ function makeHarness(options?: {
   readonly sendGate?: Deferred.Deferred<void>;
   readonly sendStartedSignal?: Deferred.Deferred<void>;
   readonly sendFailure?: unknown;
+  readonly hasReceiptResult?: boolean;
+  readonly getThreadEventSequence?: () => Effect.Effect<number, Error>;
+  readonly streamStoredEventsFrom?: ThreadManagementService.ThreadManagementService["Service"]["streamStoredEventsFrom"];
+  readonly streamDomainEventsFrom?: ThreadManagementService.ThreadManagementService["Service"]["streamDomainEventsFrom"];
+  readonly waitForThread?: ThreadManagementService.ThreadManagementService["Service"]["waitForThread"];
+  readonly getThreadProjection?: ThreadManagementService.ThreadManagementService["Service"]["getThreadProjection"];
   readonly sessionChanges?: Queue.Queue<SessionStore.SessionCredentialChange>;
   readonly runFollower?: ScopedActionGate.VoiceConfirmedRunFollower;
 }) {
@@ -126,7 +132,18 @@ function makeHarness(options?: {
       } as unknown as SessionStore.SessionStore["Service"]);
 
       const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
-        getThreadEventSequence: () => Effect.succeed(42),
+        getThreadEventSequence: options?.getThreadEventSequence ?? (() => Effect.succeed(42)),
+        hasReceipt: () => Effect.succeed(options?.hasReceiptResult ?? false),
+        ...(options?.streamStoredEventsFrom !== undefined
+          ? { streamStoredEventsFrom: options.streamStoredEventsFrom }
+          : {}),
+        ...(options?.streamDomainEventsFrom !== undefined
+          ? { streamDomainEventsFrom: options.streamDomainEventsFrom }
+          : {}),
+        ...(options?.waitForThread !== undefined ? { waitForThread: options.waitForThread } : {}),
+        ...(options?.getThreadProjection !== undefined
+          ? { getThreadProjection: options.getThreadProjection }
+          : {}),
         sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
           Effect.gen(function* () {
             sendCalls.push({ input });
@@ -190,9 +207,11 @@ const seedHub = Effect.gen(function* () {
 const openLiveCall = (
   session: CallService.VoiceCallActorSession = VALID_SESSION,
   deviceId = "web-dev-1",
+  visibility: "foreground" | "none" = "foreground",
 ) =>
   Effect.gen(function* () {
     const calls = yield* CallService.ProjectHubVoiceCallService;
+    const gate = yield* ScopedActionGate.ScopedActionGate;
     const opened = yield* calls.open(session, { deviceId, roster: [REF_A] });
     const lease = yield* calls.redeemGrant(session, {
       grantToken: opened.grantToken,
@@ -200,6 +219,13 @@ const openLiveCall = (
       epoch: opened.epoch,
       deviceId,
     });
+    if (visibility === "foreground") {
+      yield* gate.setVisibility({
+        callId: opened.callId,
+        epoch: opened.epoch,
+        state: "foreground",
+      });
+    }
     return { opened, lease };
   });
 
@@ -955,6 +981,19 @@ describe("ScopedActionGate", () => {
           const readyFrame = yield* takeControl;
           expect(readyFrame.kind).toBe("ready");
 
+          // Client sends explicit foreground visibility frame on call ready (P1-3).
+          yield* Queue.offer(
+            inbound,
+            JSON.stringify({
+              kind: "visibility",
+              callId: opened.callId,
+              epoch: opened.epoch,
+              state: "foreground",
+              seq: 2,
+            }),
+          );
+          yield* Effect.yieldNow;
+
           // 1. User speaks a Coordinator directive -> must stage proposal, NEVER call sendToThread.
           yield* Queue.offer(engineEvents, {
             type: "heard",
@@ -1032,12 +1071,795 @@ describe("ScopedActionGate", () => {
               kind: "end",
               callId: opened.callId,
               epoch: opened.epoch,
-              seq: 2,
+              seq: 3,
             }),
           );
           yield* Fiber.interrupt(socketFiber);
           yield* Scope.close(socketScope, { _tag: "Success", value: undefined } as never);
         }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // P0-1: Reject native provider sign-out commands at both stageProposal and confirm.
+  it.effect(
+    "rejects native provider sign-out commands (/logout) at both stageProposal and confirm",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const { opened } = yield* openLiveCall();
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          for (const text of ["/logout", "  /LOGOUT  "]) {
+            const staged = yield* gate
+              .stageProposal({
+                session: VALID_SESSION,
+                callId: opened.callId,
+                epoch: opened.epoch,
+                deviceId: "web-dev-1",
+                roster: [REF_A],
+                utteranceId: "u-logout-stage",
+                target: REF_A,
+                action: { kind: "send", text },
+              })
+              .pipe(Effect.result);
+            expect(staged._tag).toBe("Failure");
+            if (staged._tag === "Failure") {
+              expect(staged.failure._tag).toBe("ProjectHubValidationError");
+            }
+
+            const confirmed = yield* calls
+              .confirm(VALID_SESSION, {
+                callId: opened.callId,
+                epoch: opened.epoch,
+                deviceId: "web-dev-1",
+                proposalId: "prop-fake-logout",
+                utteranceId: "u-logout-confirm",
+                target: REF_A,
+                action: { kind: "send", text },
+              })
+              .pipe(Effect.result);
+            expect(confirmed._tag).toBe("Failure");
+            if (confirmed._tag === "Failure") {
+              expect(confirmed.failure._tag).toBe("ProjectHubValidationError");
+            }
+          }
+          expect(harness.sendCalls).toHaveLength(0);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // P1-2 & P2-9: Chunked secrets & multiline PEM redaction + rewritten settled corrections.
+  it.effect(
+    "buildSpokenTextStreamFromRunEvents redacts chunked secrets and multiline PEM blocks and speaks rewritten settled answers",
+    () =>
+      Effect.gen(function* () {
+        // 1. Chunked password across newline boundary + multiline PEM private key
+        const secretChunks = yield* ScopedActionGate.buildSpokenTextStreamFromRunEvents(
+          Stream.fromIterable([
+            {
+              kind: "delta",
+              messageId: "m-sec",
+              text: "Checking credentials.\npassword:\n",
+            },
+            {
+              kind: "delta",
+              messageId: "m-sec",
+              text: "Checking credentials.\npassword:\ns3cr3t-value\n-----BEGIN PRIVATE KEY-----\n",
+            },
+            {
+              kind: "delta",
+              messageId: "m-sec",
+              text: "Checking credentials.\npassword:\ns3cr3t-value\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\n",
+            },
+            {
+              kind: "final",
+              messageId: "m-sec",
+              text: "Checking credentials.\npassword:\ns3cr3t-value\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----\nRotation finished.",
+            },
+            { kind: "terminal", runStatus: "completed" },
+          ]),
+        ).pipe(Stream.runCollect);
+        const secretSpoken = secretChunks.join("");
+        expect(secretSpoken).toContain("Checking credentials.");
+        expect(secretSpoken).toContain("Rotation finished.");
+        expect(secretSpoken).not.toContain("s3cr3t-value");
+        expect(secretSpoken).not.toContain("MIIEvQIBADANBgkqhkiG9w0BAQEF");
+        expect(secretSpoken).not.toContain("BEGIN PRIVATE KEY");
+
+        // 2. P2-9: Rewritten settled final answer speaks correction instead of dropping
+        const rewrittenChunks = yield* ScopedActionGate.buildSpokenTextStreamFromRunEvents(
+          Stream.fromIterable([
+            { kind: "delta", messageId: "m-rewrite", text: "The checks passed." },
+            { kind: "final", messageId: "m-rewrite", text: "The checks failed." },
+            { kind: "terminal", runStatus: "completed" },
+          ]),
+        ).pipe(Stream.runCollect);
+        expect(rewrittenChunks.join("")).toContain("The checks failed.");
+      }),
+  );
+
+  // P1-3: Explicit foreground visibility required by default and rechecked inside project lock.
+  it.effect(
+    "requires explicit foreground visibility by default and rechecks visibility inside withProjectLock",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const { opened } = yield* openLiveCall(VALID_SESSION, "web-dev-1", "none");
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+          // Without explicit visibility frame, proposal starts locked and confirm fails closed.
+          const lockedProposal = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-vis-1",
+            target: REF_A,
+            action: { kind: "send", text: "Deploy to prod" },
+          });
+          expect(lockedProposal.locked).toBe(true);
+
+          const withoutForeground = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              proposalId: lockedProposal.proposalId,
+              utteranceId: lockedProposal.utteranceId,
+              target: REF_A,
+              action: lockedProposal.action,
+            })
+            .pipe(Effect.result);
+          expect(withoutForeground._tag).toBe("Failure");
+          expect(harness.sendCalls).toHaveLength(0);
+
+          // Set foreground, then hold project lock and flip visibility to background before lock releases.
+          yield* gate.setVisibility({
+            callId: opened.callId,
+            epoch: opened.epoch,
+            state: "foreground",
+          });
+          const lockHeld = yield* Deferred.make<void>();
+          const releaseLock = yield* Deferred.make<void>();
+          const lockHolder = yield* configs
+            .withProjectLock(
+              PROJ_A,
+              Deferred.succeed(lockHeld, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseLock)),
+              ),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(lockHeld);
+
+          const confirmFiber = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              proposalId: lockedProposal.proposalId,
+              utteranceId: lockedProposal.utteranceId,
+              target: REF_A,
+              action: lockedProposal.action,
+            })
+            .pipe(Effect.result, Effect.forkChild);
+          yield* Effect.yieldNow;
+
+          // Flip to background while confirm is queued on withProjectLock.
+          yield* gate.setVisibility({
+            callId: opened.callId,
+            epoch: opened.epoch,
+            state: "background",
+          });
+          yield* Deferred.succeed(releaseLock, undefined);
+          yield* Fiber.join(lockHolder);
+
+          const bgResult = yield* Fiber.join(confirmFiber);
+          expect(bgResult._tag).toBe("Failure");
+          expect(harness.sendCalls).toHaveLength(0);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // P1-5: Interrupting confirmation while waiting on withProjectLock releases the confirming slot without wedging the call.
+  it.effect(
+    "releases confirming slot cleanly when interrupted waiting on withProjectLock and prevents replay if interrupted after dispatchStarted",
+    () =>
+      Effect.gen(function* () {
+        // 1. Interruption BEFORE dispatchStarted (while waiting on project lock)
+        const harness1 = makeHarness();
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const { opened } = yield* openLiveCall();
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+          const first = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-int-1",
+            target: REF_A,
+            action: { kind: "send", text: "First action" },
+          });
+
+          const lockHeld = yield* Deferred.make<void>();
+          const releaseLock = yield* Deferred.make<void>();
+          const lockHolder = yield* configs
+            .withProjectLock(
+              PROJ_A,
+              Deferred.succeed(lockHeld, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseLock)),
+              ),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(lockHeld);
+
+          const confirmFiber = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              proposalId: first.proposalId,
+              utteranceId: first.utteranceId,
+              target: REF_A,
+              action: first.action,
+            })
+            .pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+
+          // Interrupt confirm while waiting on withProjectLock.
+          yield* Fiber.interrupt(confirmFiber);
+          yield* Deferred.succeed(releaseLock, undefined);
+          yield* Fiber.join(lockHolder);
+          expect(harness1.sendCalls).toHaveLength(0);
+
+          // Call must NOT be wedged: staging & confirming a fresh proposal succeeds immediately.
+          const second = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-int-2",
+            target: REF_A,
+            action: { kind: "send", text: "Second action after interrupt" },
+          });
+          const receipt = yield* calls.confirm(VALID_SESSION, {
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            proposalId: second.proposalId,
+            utteranceId: second.utteranceId,
+            target: REF_A,
+            action: second.action,
+          });
+          expect(receipt.status).toBe("started");
+          expect(harness1.sendCalls).toHaveLength(1);
+        }).pipe(Effect.provide(harness1.layer));
+
+        // 2. Interruption AFTER dispatchStarted releases call slot for new proposals but blocks replay of interrupted proposalId.
+        const sendStarted = yield* Deferred.make<void>();
+        const sendGate = yield* Deferred.make<void>();
+        const harness2 = makeHarness({ sendStartedSignal: sendStarted, sendGate });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const { opened } = yield* openLiveCall();
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          const first = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-int-post-1",
+            target: REF_A,
+            action: { kind: "send", text: "In-flight dispatch" },
+          });
+          const req = {
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            proposalId: first.proposalId,
+            utteranceId: first.utteranceId,
+            target: REF_A,
+            action: first.action,
+          };
+
+          const confirmFiber = yield* calls.confirm(VALID_SESSION, req).pipe(Effect.forkChild);
+          yield* Deferred.await(sendStarted);
+          yield* Fiber.interrupt(confirmFiber);
+
+          // Replaying the interrupted proposal MUST fail closed.
+          const replay = yield* calls.confirm(VALID_SESSION, req).pipe(Effect.result);
+          expect(replay._tag).toBe("Failure");
+
+          // Staging a brand-new proposal MUST succeed (active slot was freed).
+          const next = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-int-post-2",
+            target: REF_A,
+            action: { kind: "send", text: "Fresh proposal" },
+          });
+          expect(next.proposalId).not.toBe(first.proposalId);
+        }).pipe(Effect.provide(harness2.layer));
+      }),
+  );
+
+  // P1-6: Post-dispatch projection lookup failure after orchestrator commit stays confirmed (never emits superseded).
+  it.effect(
+    "treats committed sendToThread receipt as confirmed with queued fallback instead of emitting superseded",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          sendFailure: new Error("post-dispatch projection read timed out"),
+          hasReceiptResult: true,
+        });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const { opened } = yield* openLiveCall();
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          const eventsScope = yield* Scope.make();
+          const eventsStream = yield* gate.subscribeEvents.pipe(Scope.provide(eventsScope));
+          const collected: Array<ScopedActionGate.ScopedActionProposalEvent> = [];
+          const collectFiber = yield* eventsStream.pipe(
+            Stream.runForEach((ev) =>
+              Effect.sync(() => {
+                collected.push(ev);
+              }),
+            ),
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+
+          const proposal = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-commit",
+            target: REF_A,
+            action: { kind: "send", text: "Check deployment health" },
+          });
+
+          const receipt = yield* calls.confirm(VALID_SESSION, {
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            proposalId: proposal.proposalId,
+            utteranceId: proposal.utteranceId,
+            target: REF_A,
+            action: proposal.action,
+          });
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(collectFiber);
+          yield* Scope.close(eventsScope, { _tag: "Success", value: undefined } as never);
+
+          expect(receipt.status).toBe("queued");
+          expect(receipt.deliveryId).toMatch(/^voice-msg-/);
+          const clearEvents = collected.filter(
+            (ev) =>
+              ev.event.type === "action.cleared" && ev.event.proposalId === proposal.proposalId,
+          );
+          expect(clearEvents).toHaveLength(1);
+          expect(
+            clearEvents[0]!.event.type === "action.cleared" ? clearEvents[0]!.event.reason : null,
+          ).toBe("confirmed");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // P1-7: Conservative, unambiguous Outbox answers end-to-end through the media socket + ScopedActionGate.
+  it.effect(
+    "wires Outbox answers end-to-end through mediaRoute: speaks clear cues for 0 or >1 waiting items and stages/confirms revision-checked answer for exactly 1",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+
+          const opened = yield* calls.open(VALID_SESSION, {
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+          });
+
+          const inbound = yield* Queue.unbounded<string | Uint8Array>();
+          const outbound = yield* Queue.unbounded<string | Uint8Array>();
+          const socketScope = yield* Scope.make();
+          const engineEvents =
+            yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+
+          const fakeEngine: VoiceSessionEngine.VoiceSessionEngine["Service"] = {
+            capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "single" },
+            open: () =>
+              Effect.succeed({
+                capabilities: {
+                  nativeTurnDetection: false,
+                  nativeBargeIn: false,
+                  voices: "single",
+                },
+                events: Stream.fromQueue(engineEvents),
+                audio: Stream.empty,
+                feed: () => Effect.void,
+                abortUtterance: () => Effect.void,
+                say: ({ turnId, generation, speaker, textStream }) =>
+                  Effect.gen(function* () {
+                    yield* Queue.offer(engineEvents, {
+                      type: "turn.started",
+                      turnId,
+                      generation,
+                      speaker,
+                    });
+                    const chunks = yield* Stream.runCollect(textStream);
+                    const full = chunks.join("");
+                    yield* Queue.offer(engineEvents, {
+                      type: "turn.text",
+                      turnId,
+                      generation,
+                      text: full,
+                    });
+                    yield* Queue.offer(engineEvents, {
+                      type: "turn.ended",
+                      turnId,
+                      generation,
+                      reason: "done",
+                    });
+                  }),
+                cancel: () => Effect.void,
+                playoutDrained: () => Effect.void,
+                mute: () => Effect.void,
+              }),
+          };
+
+          const fakeSocket = {
+            writer: Effect.succeed({
+              write: (data: string | Uint8Array) => Queue.offer(outbound, data).pipe(Effect.asVoid),
+            }),
+            reader: Effect.succeed({
+              pull: Queue.take(inbound).pipe(Effect.map((item) => [item])),
+            }),
+          } as unknown as import("effect/socket/Socket").Socket;
+
+          const socketFiber = yield* runVoiceMediaSocket(
+            fakeSocket,
+            VALID_SESSION,
+            calls,
+            fakeEngine,
+            { actionGate: gate, outbox },
+          ).pipe(Scope.provide(socketScope), Effect.forkChild);
+
+          yield* Queue.offer(
+            inbound,
+            JSON.stringify({
+              kind: "auth",
+              grantToken: opened.grantToken,
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              seq: 1,
+            }),
+          );
+          const takeControl = Effect.gen(function* () {
+            while (true) {
+              const raw = yield* Queue.take(outbound);
+              if (typeof raw === "string") {
+                return JSON.parse(raw) as ProjectHubVoiceServerControlFrame;
+              }
+            }
+          });
+          expect((yield* takeControl).kind).toBe("ready");
+          yield* Queue.offer(
+            inbound,
+            JSON.stringify({
+              kind: "visibility",
+              callId: opened.callId,
+              epoch: opened.epoch,
+              state: "foreground",
+              seq: 2,
+            }),
+          );
+          yield* Effect.yieldNow;
+
+          const waitForTurnText = (substring: string) =>
+            Effect.gen(function* () {
+              for (let i = 0; i < 12; i += 1) {
+                const frame = yield* takeControl;
+                if (
+                  frame.kind === "event" &&
+                  frame.event.type === "turn.text" &&
+                  frame.event.text.includes(substring)
+                ) {
+                  return frame.event.text;
+                }
+              }
+              return null;
+            });
+
+          // 1. Zero waiting Outbox questions -> clear spoken cue, nothing staged.
+          yield* Queue.offer(engineEvents, {
+            type: "heard",
+            utteranceId: "u-ob-0",
+            text: "Pick option A",
+            final: true,
+          });
+          expect(yield* waitForTurnText("no waiting questions")).not.toBeNull();
+          expect(yield* gate.getPendingProposal(opened.callId, opened.epoch)).toBeNull();
+
+          // 2. Two waiting Outbox questions -> refuses to guess.
+          const q1 = yield* outbox.publish({
+            projectId: PROJ_A,
+            level: "attention",
+            title: "Choose deployment window",
+            body: "Deploy now or tonight?",
+            options: [
+              { id: "now", label: "Deploy now" },
+              { id: "tonight", label: "Deploy tonight" },
+            ],
+          });
+          const q2 = yield* outbox.publish({
+            projectId: PROJ_A,
+            level: "attention",
+            title: "Choose release channel",
+            body: "Canary or stable?",
+            options: [
+              { id: "canary", label: "Canary" },
+              { id: "stable", label: "Stable" },
+            ],
+          });
+          yield* Queue.offer(engineEvents, {
+            type: "heard",
+            utteranceId: "u-ob-2",
+            text: "Pick option A",
+            final: true,
+          });
+          expect(yield* waitForTurnText("multiple waiting questions")).not.toBeNull();
+          expect(yield* gate.getPendingProposal(opened.callId, opened.epoch)).toBeNull();
+
+          // 3. Dismiss q2 so exactly 1 waiting question remains -> stages outbox_answer bound to q1's id & revision!
+          yield* outbox.dismiss(PROJ_A, q2.id);
+          yield* Queue.offer(engineEvents, {
+            type: "heard",
+            utteranceId: "u-ob-1",
+            text: "Pick option B",
+            final: true,
+          });
+
+          let proposed: Extract<
+            Extract<ProjectHubVoiceServerControlFrame, { readonly kind: "event" }>["event"],
+            { readonly type: "action.proposed" }
+          > | null = null;
+          for (let i = 0; i < 10; i += 1) {
+            const frame = yield* takeControl;
+            if (frame.kind === "event" && frame.event.type === "action.proposed") {
+              proposed = frame.event;
+              break;
+            }
+          }
+          expect(proposed).not.toBeNull();
+          expect(proposed!.proposal.action).toEqual({
+            kind: "outbox_answer",
+            messageId: q1.id,
+            optionId: "tonight",
+            expectedRevision: q1.answerRevision ?? 0,
+          });
+          expect(proposed!.proposal.summary).toContain("Choose deployment window");
+          expect(proposed!.proposal.summary).toContain("Deploy tonight");
+
+          // Confirm executes revision-checked outbox.answer!
+          const receipt = yield* calls.confirm(VALID_SESSION, {
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            proposalId: proposed!.proposal.proposalId,
+            utteranceId: proposed!.proposal.utteranceId,
+            target: REF_A,
+            action: proposed!.proposal.action,
+          });
+          expect(receipt.status).toBe("queued");
+          expect(receipt.deliveryId).toBe(q1.id);
+
+          const updated = yield* outbox.list(PROJ_A, 10);
+          const answeredQ1 = updated.find((m) => m.id === q1.id);
+          expect(answeredQ1?.answer?.optionId).toBe("tonight");
+
+          yield* Queue.offer(
+            inbound,
+            JSON.stringify({
+              kind: "end",
+              callId: opened.callId,
+              epoch: opened.epoch,
+              seq: 3,
+            }),
+          );
+          yield* Fiber.interrupt(socketFiber);
+          yield* Scope.close(socketScope, { _tag: "Success", value: undefined } as never);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // P2-8: Terminal teardown deletes ALL proposal records and late confirm completion never recreates records.
+  it.effect(
+    "deletes all proposal records on terminal teardown and prevents late confirm completion from recreating records",
+    () =>
+      Effect.gen(function* () {
+        const sendStarted = yield* Deferred.make<void>();
+        const sendGate = yield* Deferred.make<void>();
+        const harness = makeHarness({ sendStartedSignal: sendStarted, sendGate });
+        yield* Effect.gen(function* () {
+          yield* seedHub;
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const calls = yield* CallService.ProjectHubVoiceCallService;
+
+          const { opened, lease } = yield* openLiveCall();
+          const proposal = yield* gate.stageProposal({
+            session: VALID_SESSION,
+            callId: opened.callId,
+            epoch: opened.epoch,
+            deviceId: "web-dev-1",
+            roster: [REF_A],
+            utteranceId: "u-teardown",
+            target: REF_A,
+            action: { kind: "send", text: "Sensitive transcript that must not linger" },
+          });
+
+          const confirmFiber = yield* calls
+            .confirm(VALID_SESSION, {
+              callId: opened.callId,
+              epoch: opened.epoch,
+              deviceId: "web-dev-1",
+              proposalId: proposal.proposalId,
+              utteranceId: proposal.utteranceId,
+              target: REF_A,
+              action: proposal.action,
+            })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(sendStarted);
+
+          // Terminal teardown while confirm is in flight must clear all records immediately.
+          yield* lease.end();
+          expect(yield* gate.getStats).toEqual({ totalRecords: 0, activeSlots: 0 });
+
+          // Late confirm completion after teardown MUST NOT recreate any retained record!
+          yield* Deferred.succeed(sendGate, undefined);
+          yield* Fiber.join(confirmFiber);
+          expect(yield* gate.getStats).toEqual({ totalRecords: 0, activeSlots: 0 });
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  // P2-11: Thread-scoped follower uses streamStoredEventsFrom and never replays global stream from cursor 0.
+  it.effect(
+    "follows confirmed runs via thread-scoped streamStoredEventsFrom and fails closed when cursor lookup fails",
+    () =>
+      Effect.gen(function* () {
+        let globalStreamCalled = false;
+        let storedStreamArgs: Array<unknown> = [];
+        const harness1 = makeHarness({
+          getThreadEventSequence: () => Effect.succeed(99),
+          streamDomainEventsFrom: () => {
+            globalStreamCalled = true;
+            return Stream.empty;
+          },
+          streamStoredEventsFrom: (input) => {
+            storedStreamArgs.push(input);
+            return Stream.fromIterable([
+              {
+                sequence: 100,
+                event: {
+                  type: "message.updated",
+                  threadId: THREAD_A,
+                  payload: {
+                    id: MessageId.make("m-scoped"),
+                    role: "assistant",
+                    runId: RunId.make("run-1"),
+                    streaming: false,
+                    text: "Thread-scoped reply.",
+                  },
+                },
+              },
+              {
+                sequence: 101,
+                event: {
+                  type: "run.updated",
+                  threadId: THREAD_A,
+                  payload: {
+                    id: RunId.make("run-1"),
+                    status: "completed",
+                  },
+                },
+              },
+            ] as unknown as Array<import("@t3tools/contracts").OrchestrationV2StoredEvent>);
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const chunks = yield* gate
+            .followConfirmedRun({
+              callId: "c-1",
+              epoch: 1,
+              proposalId: "p-1",
+              target: REF_A,
+              status: "started",
+              deliveryId: "m-1",
+              runId: RunId.make("run-1"),
+              afterSequence: 99,
+            })
+            .pipe(Stream.runCollect);
+          expect(chunks.join("")).toBe("Thread-scoped reply.");
+          expect(globalStreamCalled).toBe(false);
+          expect(storedStreamArgs).toEqual([{ threadId: THREAD_A, afterSequence: 99 }]);
+        }).pipe(Effect.provide(harness1.layer));
+
+        // Cursor lookup failure (afterSequence === null) MUST NOT open stream from cursor 0; uses thread-scoped fallback.
+        let cursor0Called = false;
+        const harness2 = makeHarness({
+          streamStoredEventsFrom: () => {
+            cursor0Called = true;
+            return Stream.empty;
+          },
+          streamDomainEventsFrom: () => {
+            cursor0Called = true;
+            return Stream.empty;
+          },
+          waitForThread: () =>
+            Effect.succeed({
+              threadId: THREAD_A,
+              run: { id: RunId.make("run-1"), status: "completed" },
+              timedOut: false,
+            } as unknown as ThreadManagementService.ThreadManagementWaitResult),
+          getThreadProjection: () =>
+            Effect.succeed({
+              messages: [
+                {
+                  id: MessageId.make("m-fallback"),
+                  role: "assistant",
+                  runId: RunId.make("run-1"),
+                  text: "Fallback projection reply.",
+                },
+              ],
+            } as unknown as import("@t3tools/contracts").OrchestrationV2ThreadProjection),
+        });
+
+        yield* Effect.gen(function* () {
+          const gate = yield* ScopedActionGate.ScopedActionGate;
+          const chunks = yield* gate
+            .followConfirmedRun({
+              callId: "c-2",
+              epoch: 1,
+              proposalId: "p-2",
+              target: REF_A,
+              status: "started",
+              deliveryId: "m-2",
+              runId: RunId.make("run-1"),
+              afterSequence: null,
+            })
+            .pipe(Stream.runCollect);
+          expect(cursor0Called).toBe(false);
+          expect(chunks.join("")).toBe("Fallback projection reply.");
+        }).pipe(Effect.provide(harness2.layer));
       }),
   );
 });

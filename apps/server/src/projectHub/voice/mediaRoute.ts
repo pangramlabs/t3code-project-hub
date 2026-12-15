@@ -11,6 +11,7 @@ import {
   decodeProjectHubVoiceBinaryFrame,
   encodeProjectHubVoiceBinaryFrame,
   type ProjectHubVoiceCallEventBody,
+  type ProjectHubVoiceConfirmAction,
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceMediaErrorCode,
 } from "@t3tools/contracts";
@@ -32,6 +33,7 @@ import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
+import * as ProjectOutboxService from "../ProjectOutboxService.ts";
 import { nowIso } from "../projectHubUtils.ts";
 import * as CallService from "./CallService.ts";
 import * as FloorController from "./FloorController.ts";
@@ -62,6 +64,7 @@ export interface VoiceMediaSocketOptions {
   readonly sessionInvalidated?: Effect.Effect<void>;
   readonly readHubStatus?: VoiceHubStatusReader | undefined;
   readonly actionGate?: ScopedActionGate.ScopedActionGate["Service"] | undefined;
+  readonly outbox?: ProjectOutboxService.ProjectOutboxService["Service"] | undefined;
 }
 
 interface QueuedUplinkFrame {
@@ -366,6 +369,71 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           if (actionGate === undefined) break;
           yield* interruptStatusFiber;
           const fiber = yield* Effect.gen(function* () {
+            const speakCue = Effect.fn("projectHub.voice.speakProposalCue")(function* (
+              cue: string,
+            ) {
+              if (
+                closed ||
+                !lease.isLive() ||
+                floorState.kind !== "answering" ||
+                floorState.generation !== effect.generation ||
+                effect.generation <= cancelledGeneration
+              ) {
+                return;
+              }
+              yield* voiceSession
+                .say({
+                  turnId: effect.turnId,
+                  speaker: effect.speaker,
+                  generation: effect.generation,
+                  textStream: Stream.succeed(cue),
+                })
+                .pipe(Effect.ignore);
+            });
+
+            let actionToStage: ProjectHubVoiceConfirmAction = { kind: "send", text: effect.text };
+            let summaryToStage: string | undefined;
+
+            const outboxDirective = FloorController.parseSpokenOutboxAnswerDirective(effect.text);
+            if (outboxDirective !== null) {
+              if (options.outbox === undefined) {
+                yield* speakCue("There are no waiting questions for this Hub.");
+                return;
+              }
+              const outboxResult = yield* options.outbox
+                .list(effect.speaker.projectId, 50)
+                .pipe(Effect.result);
+              if (outboxResult._tag === "Failure") {
+                yield* speakCue("I could not check waiting questions right now.");
+                return;
+              }
+              const waitingQuestions = outboxResult.success.filter(
+                (msg) =>
+                  (msg.status === "pending" || msg.status === "delivered") &&
+                  msg.options !== undefined &&
+                  msg.options.length > 0 &&
+                  msg.answer === null,
+              );
+              if (waitingQuestions.length === 0) {
+                yield* speakCue("There are no waiting questions for this Hub.");
+                return;
+              }
+              if (waitingQuestions.length > 1) {
+                yield* speakCue("There are multiple waiting questions; pick one in the Hub.");
+                return;
+              }
+              const resolved = FloorController.resolveSpokenOutboxAnswer(
+                outboxDirective,
+                waitingQuestions[0]!,
+              );
+              if (resolved === null) {
+                yield* speakCue("I could not match that option. Pick one in the Hub.");
+                return;
+              }
+              actionToStage = resolved.action;
+              summaryToStage = resolved.summary;
+            }
+
             const staged = yield* actionGate
               .stageProposal({
                 session,
@@ -375,18 +443,10 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 roster: lease.roster,
                 utteranceId: effect.utteranceId,
                 target: effect.speaker,
-                action: { kind: "send", text: effect.text },
+                action: actionToStage,
+                ...(summaryToStage === undefined ? {} : { summary: summaryToStage }),
               })
               .pipe(Effect.result);
-            if (
-              closed ||
-              !lease.isLive() ||
-              floorState.kind !== "answering" ||
-              floorState.generation !== effect.generation ||
-              effect.generation <= cancelledGeneration
-            ) {
-              return;
-            }
             const cue =
               staged._tag === "Success"
                 ? staged.success.locked
@@ -395,14 +455,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 : staged.failure._tag === "ProjectHubConflictError"
                   ? "You already have a pending action. Confirm or dismiss it on screen first."
                   : "I could not stage that action right now.";
-            yield* voiceSession
-              .say({
-                turnId: effect.turnId,
-                speaker: effect.speaker,
-                generation: effect.generation,
-                textStream: Stream.succeed(cue),
-              })
-              .pipe(Effect.ignore);
+            yield* speakCue(cue);
           }).pipe(Effect.ignore, Effect.forkIn(scope));
           activeStatusFiber = fiber;
           break;
@@ -1068,6 +1121,7 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
     const callServiceOpt = yield* Effect.serviceOption(CallService.ProjectHubVoiceCallService);
     const voiceEngineOpt = yield* Effect.serviceOption(VoiceSessionEngine.VoiceSessionEngine);
     const actionGateOpt = yield* Effect.serviceOption(ScopedActionGate.ScopedActionGate);
+    const outboxOpt = yield* Effect.serviceOption(ProjectOutboxService.ProjectOutboxService);
     const hubDbOpt = yield* Effect.serviceOption(ProjectHubDb.ProjectHubDb);
     const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
 
@@ -1117,6 +1171,7 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
           sessionInvalidated,
           readHubStatus,
           actionGate: Option.getOrUndefined(actionGateOpt),
+          outbox: Option.getOrUndefined(outboxOpt),
         }).pipe(Effect.scoped);
         return HttpServerResponse.empty();
       }),

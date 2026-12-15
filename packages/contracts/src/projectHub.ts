@@ -3197,6 +3197,17 @@ export const ProjectHubVoiceConfirmAction = Schema.Union([
 ]);
 export type ProjectHubVoiceConfirmAction = typeof ProjectHubVoiceConfirmAction.Type;
 
+export const ProjectHubVoiceConfirmOutput = Schema.Struct({
+  callId: VoiceBoundedId,
+  epoch: PositiveInt,
+  proposalId: VoiceBoundedId,
+  target: ProjectHubVoiceHubRef,
+  status: Schema.Literals(["queued", "started"]),
+  deliveryId: Schema.NullOr(TrimmedNonEmptyString),
+  runId: Schema.NullOr(RunId),
+});
+export type ProjectHubVoiceConfirmOutput = typeof ProjectHubVoiceConfirmOutput.Type;
+
 export const ProjectHubVoiceActionProposal = Schema.Struct({
   proposalId: VoiceBoundedId,
   utteranceId: VoiceBoundedId,
@@ -3262,6 +3273,7 @@ export const ProjectHubVoiceCallEventBody = Schema.Union([
     type: Schema.Literal("action.cleared"),
     proposalId: VoiceBoundedId,
     reason: ProjectHubVoiceProposalClearReason,
+    receipt: Schema.optionalKey(ProjectHubVoiceConfirmOutput),
   }),
   Schema.Struct({
     type: Schema.Literal("suspended"),
@@ -3326,6 +3338,7 @@ export const ProjectHubVoiceCallEvent = Schema.Union([
     type: Schema.Literal("action.cleared"),
     proposalId: VoiceBoundedId,
     reason: ProjectHubVoiceProposalClearReason,
+    receipt: Schema.optionalKey(ProjectHubVoiceConfirmOutput),
   }),
   Schema.Struct({
     ...ProjectHubVoiceEventEnvelopeFields,
@@ -3435,17 +3448,6 @@ export const ProjectHubVoiceConfirmInput = Schema.Unknown.check(
   ),
 );
 export type ProjectHubVoiceConfirmInput = typeof ProjectHubVoiceConfirmInput.Type;
-
-export const ProjectHubVoiceConfirmOutput = Schema.Struct({
-  callId: VoiceBoundedId,
-  epoch: PositiveInt,
-  proposalId: VoiceBoundedId,
-  target: ProjectHubVoiceHubRef,
-  status: Schema.Literals(["queued", "started"]),
-  deliveryId: Schema.NullOr(TrimmedNonEmptyString),
-  runId: Schema.NullOr(RunId),
-});
-export type ProjectHubVoiceConfirmOutput = typeof ProjectHubVoiceConfirmOutput.Type;
 
 export const ProjectHubVoiceMediaErrorCode = Schema.Literals([
   "unauthorized",

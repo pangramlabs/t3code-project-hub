@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
 import {
+  isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
   getCloudSpeechKeys,
   getEnvironmentSpeechStatus,
   getSpeechSynthesisModels,
@@ -501,11 +506,13 @@ export function CoordinatorCallHost() {
       voiceConfirm: async (envId, input) => {
         const result = await voiceConfirm({ environmentId: envId, input });
         if (result._tag === "Failure") {
+          const isUnknownOutcome =
+            isAtomCommandOutcomeUnknown(result) || isAtomCommandInterrupted(result);
+          const squashed = squashAtomCommandFailure(result);
           const firstError = Cause.prettyErrors(result.cause)[0];
-          const rawCause = result.cause.reasons[0];
           const defect =
-            rawCause && "error" in rawCause
-              ? (rawCause.error as {
+            typeof squashed === "object" && squashed !== null
+              ? (squashed as {
                   readonly _tag?: string;
                   readonly code?: string;
                   readonly message?: string;
@@ -513,9 +520,10 @@ export function CoordinatorCallHost() {
               : undefined;
           const err = new Error(
             defect?.message || firstError?.message || gt`Could not confirm this voice action.`,
-          ) as Error & { _tag?: string; code?: string };
+          ) as Error & { _tag?: string; code?: string; isTransportDropped?: boolean };
           if (typeof defect?._tag === "string") err._tag = defect._tag;
           if (typeof defect?.code === "string") err.code = defect.code;
+          if (isUnknownOutcome) err.isTransportDropped = true;
           throw err;
         }
         return result.value;

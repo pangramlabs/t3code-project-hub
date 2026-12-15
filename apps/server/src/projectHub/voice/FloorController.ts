@@ -1,4 +1,11 @@
-import type { ProjectHubVoiceHubRef, ProjectId } from "@t3tools/contracts";
+import {
+  PROJECT_OUTBOX_OTHER_OPTION_ID,
+  type ProjectHubVoiceConfirmAction,
+  type ProjectHubVoiceHubRef,
+  type ProjectId,
+  type ProjectOutboxMessage,
+  type ProjectOutboxOption,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -118,6 +125,127 @@ const SPOKEN_CONFIRM_RE =
   /^(?:please\s+)?(?:yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|approve|approved|go\s+ahead|do\s+it|send\s+it|proceed|ship\s+it|sounds\s+good)(?:\s+(?:please|now|it|that))?[.?!,\s]*$/i;
 const READ_ONLY_STATUS_RE =
   /^(?:(?:give\s+me\s+(?:a\s+)?|check\s+(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?)?(?:quick\s+|current\s+)?(?:status(?:\s+update)?|standup|summary|catch\s*up|inbox(?:\s+count)?)|catch\s+me\s+up|how(?:'s|\s+is|\s+are)\s+(?:it|things|everything|the\s+hub|the\s+board|work|progress)(?:\s+(?:going|looking|doing))?|(?:what(?:'s|\s+is|\s+are)|any|do\s+i\s+have(?:\s+any)?|how\s+many)\s+(?:(?:the\s+)?(?:current\s+)?status|in\s+progress|running|active|ready|blocking|blockers?|shipped|happening|going\s+on|unread(?:\s+inbox|\s+outbox|\s+items?|\s+messages?)?|in\s+(?:my\s+|the\s+)?(?:inbox|outbox|queue|board)|tasks?(?:\s+(?:are\s+)?(?:ready|in\s+progress|running|claimed|blocked|waiting))?|inbox\s+items?))[.?!,\s]*$/i;
+
+const OUTBOX_EXPLICIT_QUESTION_RE =
+  /^(?:please\s+)?(?:answer|reply\s+to)\s+(?:the\s+)?(?:(?:waiting|open|pending|hub|inbox|outbox)\s+)?(?:question|inbox\s+item|outbox\s+item|inbox|outbox|prompt)(?:\s+(?:with|by\s+saying|saying|as|:))?\s+(.+)$/i;
+const OUTBOX_PICK_OPTION_RE = /^(?:please\s+)?(?:pick|choose|select)\s+(?:option|choice)\s+(.+)$/i;
+const OUTBOX_SHORT_ANSWER_RE = /^(?:please\s+)?answer(?:\s+(?:with|as|:))?\s+(.+)$/i;
+
+const OUTBOX_ORDINAL_TO_INDEX: Readonly<Record<string, number>> = {
+  "1": 0,
+  one: 0,
+  first: 0,
+  "2": 1,
+  two: 1,
+  second: 1,
+  "3": 2,
+  three: 2,
+  third: 2,
+  "4": 3,
+  four: 3,
+  fourth: 3,
+  "5": 4,
+  five: 4,
+  fifth: 4,
+  "6": 5,
+  six: 5,
+  sixth: 5,
+};
+
+export interface ParsedSpokenOutboxAnswer {
+  readonly answerText: string;
+  readonly allowFreeform: boolean;
+}
+
+export function parseSpokenOutboxAnswerDirective(text: string): ParsedSpokenOutboxAnswer | null {
+  const trimmed = text.trim();
+  const explicitMatch = OUTBOX_EXPLICIT_QUESTION_RE.exec(trimmed);
+  if (explicitMatch !== null) {
+    const answerText = explicitMatch[1]!.replace(/[.?!]+$/, "").trim();
+    return answerText.length > 0 ? { answerText, allowFreeform: true } : null;
+  }
+  const pickMatch = OUTBOX_PICK_OPTION_RE.exec(trimmed);
+  if (pickMatch !== null) {
+    const answerText = pickMatch[1]!.replace(/[.?!]+$/, "").trim();
+    return answerText.length > 0 ? { answerText, allowFreeform: false } : null;
+  }
+  const shortMatch = OUTBOX_SHORT_ANSWER_RE.exec(trimmed);
+  if (shortMatch !== null) {
+    const answerText = shortMatch[1]!.replace(/[.?!]+$/, "").trim();
+    if (answerText.length > 0 && !/^me\b/i.test(answerText)) {
+      return { answerText, allowFreeform: true };
+    }
+  }
+  return null;
+}
+
+export function resolveSpokenOutboxAnswer(
+  parsed: ParsedSpokenOutboxAnswer,
+  item: Pick<ProjectOutboxMessage, "id" | "title" | "options" | "answerRevision">,
+): {
+  readonly action: Extract<ProjectHubVoiceConfirmAction, { readonly kind: "outbox_answer" }>;
+  readonly summary: string;
+} | null {
+  const options = item.options ?? [];
+  if (options.length === 0) return null;
+  const cleaned = parsed.answerText
+    .trim()
+    .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
+    .trim();
+  if (cleaned.length === 0) return null;
+
+  const normalized = cleaned
+    .replace(/^(?:option|choice|number)\s+/i, "")
+    .replace(/[.?!,:;]+$/, "")
+    .trim();
+  const lower = normalized.toLowerCase();
+
+  let matched: ProjectOutboxOption | undefined;
+  if (/^[a-z]$/.test(lower)) {
+    const idx = lower.charCodeAt(0) - 97;
+    if (idx >= 0 && idx < options.length) {
+      matched = options[idx];
+    }
+  }
+  if (matched === undefined && Object.hasOwn(OUTBOX_ORDINAL_TO_INDEX, lower)) {
+    const idx = OUTBOX_ORDINAL_TO_INDEX[lower]!;
+    if (idx < options.length) {
+      matched = options[idx];
+    }
+  }
+  if (matched === undefined) {
+    matched = options.find(
+      (opt) => opt.id.trim().toLowerCase() === lower || opt.label.trim().toLowerCase() === lower,
+    );
+  }
+
+  const expectedRevision = item.answerRevision ?? 0;
+  const titlePrefix = item.title.trim();
+  if (matched !== undefined) {
+    return {
+      action: {
+        kind: "outbox_answer",
+        messageId: item.id,
+        optionId: matched.id,
+        expectedRevision,
+      },
+      summary: titlePrefix ? `${titlePrefix}: ${matched.label}` : matched.label,
+    };
+  }
+  if (!parsed.allowFreeform) {
+    return null;
+  }
+  return {
+    action: {
+      kind: "outbox_answer",
+      messageId: item.id,
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      expectedRevision,
+      customText: cleaned,
+    },
+    summary: titlePrefix ? `${titlePrefix}: ${cleaned}` : cleaned,
+  };
+}
 
 function classifyVoiceUtterance(text: string): VoiceUtteranceIntent {
   const trimmed = text.trim();

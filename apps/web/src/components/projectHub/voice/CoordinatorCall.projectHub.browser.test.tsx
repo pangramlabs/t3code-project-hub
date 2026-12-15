@@ -986,8 +986,13 @@ it("keeps call suspended on resume failure, waits for server resumed ack before 
       },
     });
     expect(getCoordinatorCallSnapshot().call.lifecycle.kind).toBe("live");
+    // P1-3: Server resumed immediately re-syncs explicit visibility frame before uplink audio resumes.
+    expect(fakeSocket.sent[sentBeforeServerResumed]).toContain('"kind":"visibility"');
+    const binaryBeforeResume = fakeSocket.sent.filter((item) => item instanceof Uint8Array).length;
     callbacks.onPcm16Frame(3, new Uint8Array(640));
-    expect(fakeSocket.sent.length).toBe(sentBeforeServerResumed + 1);
+    expect(fakeSocket.sent.filter((item) => item instanceof Uint8Array).length).toBe(
+      binaryBeforeResume + 1,
+    );
   } finally {
     await resetCoordinatorCallStoreForTests();
   }
@@ -1378,12 +1383,32 @@ it("ActionStrip renders proposed Coordinator action, confirms with Queued receip
     ).toBe(true);
 
     await userEvent.click(screen.getByTestId("coordinator-call-action-undo"));
-    await expect.element(screen.getByTestId("coordinator-call-action-confirm")).toBeInTheDocument();
     expect(
       fakeSocket.sent.some(
         (raw) => typeof raw === "string" && raw.includes('"kind":"action.restore"'),
       ),
     ).toBe(true);
+    // P2-10: Undo waits for the server's authoritative action.proposed before re-enabling Confirm.
+    expect(screen.getByTestId("coordinator-call-action-confirm").query()).toBeNull();
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-actions",
+        epoch: 1,
+        seq: 3,
+        type: "action.proposed",
+        proposal: {
+          proposalId: "prop-ui-1",
+          utteranceId: "u-1",
+          target: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+          action: { kind: "send", text: "Run the server smoke tests" },
+          summary: "Run the server smoke tests",
+          createdAt: "2026-12-15T00:00:00.000Z",
+          expiresAt: futureExpiry,
+        },
+      },
+    });
+    await expect.element(screen.getByTestId("coordinator-call-action-confirm")).toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId("coordinator-call-action-confirm"));
     await vi.waitFor(() => expect(voiceConfirmMock).toHaveBeenCalledTimes(1));
@@ -1498,6 +1523,159 @@ it("ActionStrip disables Confirm when permissionAtom denies voiceConfirm and sho
       .element(screen.getByTestId("coordinator-call-action-status"))
       .toHaveTextContent("Coordinator rotated");
   } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+// P1-3, P1-4, P1-6: Explicit visibility frames on ready/visibilitychange/resume, full staged text inspection, and dropped-transport reconciliation.
+it("sends explicit visibility frames, renders full untruncated staged payload text, and reconciles uncertain confirm via server action.cleared(confirmed)", async () => {
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    canConfirm: true,
+  });
+  const fakeSocket = makeFakeSocket();
+  const fakeAudio = makeFakeAudioAdapters();
+  let visibilityState: DocumentVisibilityState = "visible";
+  const visibilitySpy = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockImplementation(() => visibilityState);
+  const hiddenSpy = vi
+    .spyOn(document, "hidden", "get")
+    .mockImplementation(() => visibilityState !== "visible");
+
+  const longFullText = `${"Inspect every word of this long Coordinator directive before confirming. ".repeat(6)}TRAILING_EXACT_PAYLOAD_SENTINEL_99`;
+  const truncatedSummary = `${longFullText.slice(0, 319)}…`;
+
+  const voiceConfirmMock = vi.fn(async () => {
+    const err = new Error("socket dropped before confirm reply") as Error & {
+      isTransportDropped?: boolean;
+    };
+    err.isTransportDropped = true;
+    throw err;
+  });
+
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
+    voiceOpen: async () => ({
+      callId: "voice-call-r1",
+      epoch: 1,
+      grantToken: "grant-r1",
+      expiresAt: "2026-12-31T00:00:00.000Z",
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+    }),
+    voiceConfirm: voiceConfirmMock,
+    getMediaUrl: async () => "ws://localhost/ws/project-hub/voice?wsTicket=t",
+    createWebSocket: () => fakeSocket.socket,
+    createCapture: () => fakeAudio.capture,
+    createPlayout: () => fakeAudio.playout,
+  });
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await userEvent.click(page.getByTestId("coordinator-call-consent-start"));
+    await vi.waitFor(() => expect(fakeSocket.socket.onopen).not.toBeNull());
+    fakeSocket.emitOpen();
+    fakeSocket.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-r1",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      heartbeatIntervalMs: 10_000,
+    });
+    await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
+
+    // P1-3: Explicit foreground visibility frame sent on call ready.
+    const parsedVisibilityFrames = () =>
+      fakeSocket.sent
+        .filter((raw): raw is string => typeof raw === "string")
+        .map((raw) => JSON.parse(raw) as { readonly kind: string; readonly state?: string })
+        .filter((frame) => frame.kind === "visibility");
+    expect(parsedVisibilityFrames().map((f) => f.state)).toEqual(["foreground"]);
+
+    // P1-3: Visibility transitions send explicit background/foreground control frames.
+    visibilityState = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibilityState = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(parsedVisibilityFrames().map((f) => f.state)).toEqual([
+      "foreground",
+      "background",
+      "foreground",
+    ]);
+
+    // P1-4: ActionStrip renders 100% of exact staged action.text even when summary is truncated.
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-r1",
+        epoch: 1,
+        seq: 2,
+        type: "action.proposed",
+        proposal: {
+          proposalId: "prop-long-1",
+          utteranceId: "u-long",
+          target: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+          action: { kind: "send", text: longFullText },
+          summary: truncatedSummary,
+          createdAt: "2026-12-15T00:00:00.000Z",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        },
+      },
+    });
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-summary"))
+      .toHaveTextContent(longFullText);
+
+    // P1-6: Dropped confirm -> uncertain ("Check in Hub"), then server action.cleared(confirmed) reconciles to Started.
+    await userEvent.click(screen.getByTestId("coordinator-call-action-confirm"));
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-status"))
+      .toHaveTextContent("Check in Hub");
+
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-r1",
+        epoch: 1,
+        seq: 3,
+        type: "action.cleared",
+        proposalId: "prop-long-1",
+        reason: "confirmed",
+        receipt: {
+          callId: "voice-call-r1",
+          epoch: 1,
+          proposalId: "prop-long-1",
+          target: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+          status: "started",
+          deliveryId: "voice-msg-long-1",
+          runId: RunId.make("run-long-1"),
+        },
+      },
+    });
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-status"))
+      .toHaveTextContent("Started");
+  } finally {
+    hiddenSpy.mockRestore();
+    visibilitySpy.mockRestore();
     await resetCoordinatorCallStoreForTests();
   }
 });

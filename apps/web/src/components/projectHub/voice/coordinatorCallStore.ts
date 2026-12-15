@@ -30,6 +30,7 @@ import {
   type ProjectHubVoiceOpenOutput,
   type ProjectHubVoiceSpeechConfig,
   type ProjectHubVoiceSuspendReason,
+  type ProjectHubVoiceVisibilityState,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -166,10 +167,18 @@ interface ActiveMediaSession {
   readonly playout: HubCallPlayout;
   readonly capture: HubCallCapture;
   readonly segmentedGenerations: Set<number>;
+  readonly cleanupVisibilityListeners: () => void;
   abortedUtteranceId: number | null;
   controlSeq: number;
   audioSeq: number;
   heartbeatTimer: ReturnType<typeof setInterval> | null;
+}
+
+function getCurrentDocumentVisibility(): ProjectHubVoiceVisibilityState {
+  if (typeof document === "undefined") return "background";
+  return document.visibilityState === "visible" && document.hidden !== true
+    ? "foreground"
+    : "background";
 }
 
 const INITIAL_SNAPSHOT: CoordinatorCallSnapshot = {
@@ -355,6 +364,7 @@ function detachActiveSessionSync(sendEnd: boolean): ActiveMediaSession | null {
     clearInterval(session.heartbeatTimer);
     session.heartbeatTimer = null;
   }
+  session.cleanupVisibilityListeners();
   if (
     sendEnd &&
     session.socket.readyState === WS_OPEN &&
@@ -663,6 +673,48 @@ export async function startConsentedCoordinatorCall(input: {
     : (new WebSocket(mediaUrl) as unknown as CoordinatorCallSocketLike);
   socket.binaryType = "arraybuffer";
 
+  const handleVisibilitySignal = (forcedState?: ProjectHubVoiceVisibilityState) => {
+    if (!isCurrentSession() || sessionRef === null) return;
+    const visibility = forcedState ?? getCurrentDocumentVisibility();
+    const nextAction = transitionProjectHubCallActionState(snapshot.action, {
+      type: "visibility_changed",
+      locked: visibility !== "foreground",
+    });
+    if (nextAction.state !== snapshot.action) {
+      updateSnapshot({ action: nextAction.state });
+    }
+    if (snapshot.call.lifecycle.kind === "live") {
+      sendControlFrame(sessionRef, {
+        kind: "visibility",
+        callId: snapshot.call.lifecycle.callId,
+        epoch: snapshot.call.lifecycle.epoch,
+        state: visibility,
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    }
+  };
+
+  const onVisibilityChange = () => handleVisibilitySignal();
+  const onPageHide = () => handleVisibilitySignal("background");
+  const onPageShow = () => handleVisibilitySignal();
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+  }
+
+  const cleanupVisibilityListeners = () => {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+    }
+  };
+
   const session: ActiveMediaSession = {
     attemptId,
     sessionToken,
@@ -671,6 +723,7 @@ export async function startConsentedCoordinatorCall(input: {
     playout,
     capture,
     segmentedGenerations: new Set(),
+    cleanupVisibilityListeners,
     abortedUtteranceId: null,
     controlSeq: 0,
     audioSeq: 0,
@@ -714,6 +767,13 @@ export async function startConsentedCoordinatorCall(input: {
             lifecycle: next.state.lifecycle,
           });
           updateSnapshot({ call: next.state, action: nextAction.state });
+          // Explicitly report foreground/background visibility on call ready (server defaults non-foreground).
+          sendControlFrame(session, {
+            kind: "visibility",
+            callId: frame.callId,
+            epoch: frame.epoch,
+            state: getCurrentDocumentVisibility(),
+          } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
           if (session.heartbeatTimer === null) {
             session.heartbeatTimer = setInterval(() => {
               if (!isCurrentSession()) return;
@@ -794,6 +854,7 @@ export async function startConsentedCoordinatorCall(input: {
               type: "server_event",
               scope: extractLiveActionScope(next.state.lifecycle),
               event: frame.event,
+              locked: getCurrentDocumentVisibility() !== "foreground",
             }).state;
           }
           let nextCaptions = snapshot.captions;
@@ -837,6 +898,14 @@ export async function startConsentedCoordinatorCall(input: {
             captions: nextCaptions,
             ...(frame.event.type === "resumed" ? { error: null } : {}),
           });
+          if (frame.event.type === "resumed" && next.state.lifecycle.kind === "live") {
+            sendControlFrame(session, {
+              kind: "visibility",
+              callId: next.state.lifecycle.callId,
+              epoch: next.state.lifecycle.epoch,
+              state: getCurrentDocumentVisibility(),
+            } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+          }
           return;
         }
       }
