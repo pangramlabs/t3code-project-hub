@@ -25984,7 +25984,6 @@
   "5115186f356f0c97": "Talk to Coordinator",
   "00acbd789407a4ee": ["Local speech on ", ["environment"]],
   "e8e47aa47f3ed89f": "Not configured",
-  "f2f49d58bb5714cb": "Configure local or cloud speech in Settings → Voice before starting a call. Dictation and read-aloud stay available in the composer.",
   "640ae2f4315a39a8": "Could not open Coordinator voice call.",
   "9876ce3a4b360188": "Microphone access blocked",
   "fa69c0a1cf92de33": "Voice call ended",
@@ -26044,5 +26043,39 @@
   "8ab47c47786acdaf": "Could not open the microphone for this voice call.",
   "12fc6fac637f4d47": "Could not initialize call audio capture.",
   "b562c97155f9bba4": "Audio upload fell behind. Please repeat what you just said.",
-  "5119b04721e209ea": "Couldn’t catch that. Please repeat what you just said."
+  "5119b04721e209ea": "Couldn’t catch that. Please repeat what you just said.",
+  "2f5f8a441ef5a541": "Off in Voice Settings",
+  "737bffa9ab1ed504": [
+    "Spoken replies aren’t configured on ",
+    ["environment"],
+    ". Download a local Read Aloud voice (such as Kokoro or Piper) or add a cloud voice key for ",
+    ["environment"],
+    " in Settings → Voice."
+  ],
+  "a8d093ef3bd53634": [
+    "Voice transcription is turned off in Settings → Voice. Choose a speech destination for ",
+    ["environment"],
+    " to start a call."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Microphone speech recognition isn’t configured on ",
+    ["environment"],
+    ". Download a local speech model or configure cloud speech for ",
+    ["environment"],
+    " in Settings → Voice."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Voice transcription is turned off and spoken replies aren’t configured on ",
+    ["environment"],
+    ". Enable speech transcription and configure a local Read Aloud voice or cloud voice key for ",
+    ["environment"],
+    " in Settings → Voice."
+  ],
+  "a98648d2be6c25bd": [
+    "Speech recognition and spoken replies aren’t configured on ",
+    ["environment"],
+    ". Download local models or configure cloud speech for ",
+    ["environment"],
+    " in Settings → Voice."
+  ]
 }

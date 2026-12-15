@@ -28048,7 +28048,6 @@
   "5115186f356f0c97": "Porozmawiaj z Coordinator",
   "00acbd789407a4ee": ["Lokalna mowa na ", ["environment"]],
   "e8e47aa47f3ed89f": "Nie skonfigurowano",
-  "f2f49d58bb5714cb": "Skonfiguruj mowę lokalną lub w chmurze w Ustawienia → Głos przed rozpoczęciem połączenia. Dyktowanie i czytanie na głos pozostają dostępne w edytorze.",
   "640ae2f4315a39a8": "Nie udało się otworzyć połączenia głosowego z Coordinator.",
   "9876ce3a4b360188": "Dostęp do mikrofonu zablokowany",
   "fa69c0a1cf92de33": "Połączenie głosowe zakończone",
@@ -28107,5 +28106,39 @@
   "8ab47c47786acdaf": "Nie udało się otworzyć mikrofonu dla tego połączenia głosowego.",
   "12fc6fac637f4d47": "Nie udało się zainicjować przechwytywania dźwięku połączenia.",
   "b562c97155f9bba4": "Przesyłanie dźwięku ma opóźnienie. Powtórz to, co właśnie powiedziałeś.",
-  "5119b04721e209ea": "Nie udało się tego zrozumieć. Powtórz to, co właśnie powiedziałeś."
+  "5119b04721e209ea": "Nie udało się tego zrozumieć. Powtórz to, co właśnie powiedziałeś.",
+  "2f5f8a441ef5a541": "Wyłączono w Ustawieniach głosu",
+  "737bffa9ab1ed504": [
+    "Odpowiedzi głosowe nie są skonfigurowane na ",
+    ["environment"],
+    ". Pobierz lokalny głos czytania na głos (np. Kokoro lub Piper) lub dodaj klucz głosowy w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ],
+  "a8d093ef3bd53634": [
+    "Transkrypcja głosu jest wyłączona w Ustawienia → Głos. Wybierz miejsce docelowe mowy dla ",
+    ["environment"],
+    ", aby rozpocząć rozmowę."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Rozpoznawanie mowy z mikrofonu nie jest skonfigurowane na ",
+    ["environment"],
+    ". Pobierz lokalny model mowy lub skonfiguruj mowę w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Transkrypcja głosu jest wyłączona, a odpowiedzi głosowe nie są skonfigurowane na ",
+    ["environment"],
+    ". Włącz transkrypcję mowy i skonfiguruj lokalny głos czytania na głos lub klucz głosowy w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ],
+  "a98648d2be6c25bd": [
+    "Rozpoznawanie mowy i odpowiedzi głosowe nie są skonfigurowane na ",
+    ["environment"],
+    ". Pobierz lokalne modele lub skonfiguruj mowę w chmurze dla ",
+    ["environment"],
+    " w Ustawienia → Głos."
+  ]
 }

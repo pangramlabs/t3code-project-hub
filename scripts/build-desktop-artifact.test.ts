@@ -24,11 +24,13 @@ import {
   DESKTOP_FILE_EXCLUSIONS,
   packWindowsServerAsar,
   pruneOnnxBindings,
+  renderMacHardenedRuntimeEntitlements,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
   resolveMergedStageDependencies,
+  stageMacSigningBuildConfig,
   StagePackageMutationOutsideStageError,
   stageWslRuntimeArchive,
   validateLinuxPackagedPayload,
@@ -1000,6 +1002,145 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       /<key>com\.apple\.developer\.web-browser\.public-key-credential<\/key>\s*<true\/>/u,
     );
   });
+
+  it.effect(
+    "stages hardened-runtime audio/camera/apple-events entitlements for non-passkey signed macOS builds",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stageAppDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mac-non-passkey-signing-",
+          });
+          const personalEnv = {
+            T3CODE_DESKTOP_COEXIST: "0",
+            T3CODE_DESKTOP_APP_ID: "com.bglick13.projecthub",
+            T3CODE_DESKTOP_PRODUCT_NAME: "B3 Project Hub (Nightly)",
+            T3CODE_DESKTOP_URL_SCHEME: "projecthub",
+            T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "1",
+          };
+
+          const staged = yield* stageMacSigningBuildConfig({
+            stageAppDir,
+            repoRoot: stageAppDir,
+            env: personalEnv,
+          });
+          assert.isUndefined(staged.macWebAuthn);
+          assert.isUndefined(staged.macSigning.provisioningProfilePath);
+
+          const buildConfig = yield* createBuildConfig(
+            "mac",
+            "dmg",
+            "0.1.15-nightly.20261214.43",
+            true,
+            false,
+            undefined,
+            staged.macSigning,
+          );
+          const macConfig = buildConfig.mac as Record<string, unknown>;
+          assert.equal(macConfig.entitlements, staged.macSigning.entitlementsPath);
+          assert.equal(macConfig.entitlementsInherit, staged.macSigning.entitlementsInheritPath);
+          assert.notProperty(macConfig, "provisioningProfile");
+
+          for (const plistPath of [
+            staged.macSigning.entitlementsPath,
+            staged.macSigning.entitlementsInheritPath!,
+          ]) {
+            const plist = yield* fs.readFileString(plistPath);
+            assert.equal(plist, renderMacHardenedRuntimeEntitlements());
+            assert.match(plist, /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/u);
+            assert.match(
+              plist,
+              /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/u,
+            );
+            assert.match(
+              plist,
+              /<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\/>/u,
+            );
+            assert.match(
+              plist,
+              /<key>com\.apple\.security\.automation\.apple-events<\/key>\s*<true\/>/u,
+            );
+            assert.match(plist, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/u);
+            assert.match(
+              plist,
+              /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u,
+            );
+            assert.notInclude(plist, "com.apple.application-identifier");
+            assert.notInclude(plist, "com.apple.developer.team-identifier");
+            assert.notInclude(plist, "com.apple.developer.associated-domains");
+            assert.notInclude(plist, "keychain-access-groups");
+            assert.notInclude(plist, "com.apple.developer.web-browser.public-key-credential");
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "stages passkey entitlements on the main app and base hardened-runtime entitlements on entitlementsInherit",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const stageAppDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mac-passkey-signing-",
+          });
+          const profilePath = path.join(stageAppDir, "t3code.provisionprofile");
+          yield* fs.writeFileString(
+            profilePath,
+            `<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>keychain-access-groups</key><array><string>ABC1234567.*</string></array><key>com.apple.developer.web-browser.public-key-credential</key><true/></dict></dict></plist>`,
+          );
+
+          const staged = yield* stageMacSigningBuildConfig({
+            stageAppDir,
+            repoRoot: stageAppDir,
+            env: {
+              T3CODE_APPLE_TEAM_ID: "ABC1234567",
+              T3CODE_MACOS_PROVISIONING_PROFILE: profilePath,
+              T3CODE_CLERK_PASSKEY_RP_DOMAINS: "clerk.example.com",
+            },
+          });
+          assert.deepStrictEqual(staged.macWebAuthn, {
+            touchIdKeychainAccessGroup: "ABC1234567.com.t3tools.t3code.webauthn",
+            browserPasskeys: true,
+          });
+
+          const buildConfig = yield* createBuildConfig(
+            "mac",
+            "dmg",
+            "0.1.15",
+            true,
+            false,
+            undefined,
+            staged.macSigning,
+          );
+          const macConfig = buildConfig.mac as Record<string, unknown>;
+          assert.equal(macConfig.entitlements, staged.macSigning.entitlementsPath);
+          assert.equal(macConfig.entitlementsInherit, staged.macSigning.entitlementsInheritPath);
+          assert.equal(macConfig.provisioningProfile, profilePath);
+
+          const mainPlist = yield* fs.readFileString(staged.macSigning.entitlementsPath);
+          assert.include(mainPlist, "<string>ABC1234567.com.t3tools.t3code</string>");
+          assert.include(mainPlist, "<string>webcredentials:clerk.example.com</string>");
+          assert.include(mainPlist, "com.apple.developer.web-browser.public-key-credential");
+          assert.match(
+            mainPlist,
+            /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u,
+          );
+
+          const inheritPlist = yield* fs.readFileString(staged.macSigning.entitlementsInheritPath!);
+          assert.equal(inheritPlist, renderMacHardenedRuntimeEntitlements());
+          assert.match(
+            inheritPlist,
+            /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u,
+          );
+          assert.notInclude(inheritPlist, "com.apple.application-identifier");
+          assert.notInclude(inheritPlist, "com.apple.developer.associated-domains");
+          assert.notInclude(inheritPlist, "keychain-access-groups");
+        }),
+      ),
+  );
 
   it.effect("signs Windows builds with signtool on Windows and the jsign hook elsewhere", () =>
     Effect.gen(function* () {

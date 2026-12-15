@@ -98,6 +98,72 @@ function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
 }
 
 const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
+
+type MacMediaDevice = "camera" | "microphone";
+type SessionPermissionRequestDetails =
+  | Electron.PermissionRequest
+  | Electron.FilesystemPermissionRequest
+  | Electron.MediaAccessPermissionRequest
+  | Electron.OpenExternalPermissionRequest;
+
+function macMediaDevicesFor(
+  details: SessionPermissionRequestDetails,
+): ReadonlyArray<MacMediaDevice> {
+  if (!("mediaTypes" in details) || !Array.isArray(details.mediaTypes)) {
+    return [];
+  }
+  const devices = new Set<MacMediaDevice>();
+  for (const mediaType of details.mediaTypes) {
+    if (mediaType === "audio") devices.add("microphone");
+    else if (mediaType === "video") devices.add("camera");
+  }
+  return [...devices];
+}
+
+// Chromium asks this before handing a navigation to an OS protocol handler, and grants it
+// when nothing answers. External links are opened through ElectronShell only.
+// On macOS, proactively checking/requesting TCC media access triggers the OS prompt and
+// surfaces denied permissions instead of handing Chromium a silent stream.
+function handleMainSessionPermissionRequest(
+  platform: NodeJS.Platform,
+  permission: string,
+  callback: (permissionGranted: boolean) => void,
+  details: SessionPermissionRequestDetails,
+): void {
+  if (permission === "openExternal") {
+    callback(false);
+    return;
+  }
+  if (permission !== "media" || platform !== "darwin") {
+    callback(true);
+    return;
+  }
+  const devices = macMediaDevicesFor(details);
+  if (devices.length === 0) {
+    callback(true);
+    return;
+  }
+  const pending: MacMediaDevice[] = [];
+  for (const device of devices) {
+    const status = Electron.systemPreferences.getMediaAccessStatus(device);
+    if (status === "granted") continue;
+    if (status === "not-determined") {
+      pending.push(device);
+      continue;
+    }
+    callback(false);
+    return;
+  }
+  if (pending.length === 0) {
+    callback(true);
+    return;
+  }
+  void Promise.all(
+    pending.map((device) =>
+      Electron.systemPreferences.askForMediaAccess(device).catch(() => false),
+    ),
+  ).then((results) => callback(results.every(Boolean)));
+}
 const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
 const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
@@ -840,10 +906,9 @@ export const make = Effect.gen(function* () {
         },
       };
     });
-    // Chromium asks this before handing a navigation to an OS protocol handler, and grants it
-    // when nothing answers. External links are opened through ElectronShell only.
-    window.webContents.session.setPermissionRequestHandler((_contents, permission, callback) =>
-      callback(permission !== "openExternal"),
+    window.webContents.session.setPermissionRequestHandler(
+      (_contents, permission, callback, details) =>
+        handleMainSessionPermissionRequest(environment.platform, permission, callback, details),
     );
     // macOS's native checker follows the system languages; elsewhere Chromium keeps en-US.
     if (environment.platform !== "darwin") {

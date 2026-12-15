@@ -26366,7 +26366,6 @@
   "5115186f356f0c97": "Mit Coordinator sprechen",
   "00acbd789407a4ee": ["Lokale Sprache auf ", ["environment"]],
   "e8e47aa47f3ed89f": "Nicht konfiguriert",
-  "f2f49d58bb5714cb": "Konfiguriere lokale oder Cloud-Sprache unter Einstellungen → Sprache, bevor du einen Anruf startest. Diktat und Vorlesen bleiben im Composer verfügbar.",
   "640ae2f4315a39a8": "Coordinator-Sprachanruf konnte nicht gestartet werden.",
   "9876ce3a4b360188": "Mikrofonzugriff blockiert",
   "fa69c0a1cf92de33": "Sprachanruf beendet",
@@ -26426,5 +26425,39 @@
   "8ab47c47786acdaf": "Das Mikrofon konnte für diesen Sprachanruf nicht geöffnet werden.",
   "12fc6fac637f4d47": "Die Audioaufnahme für den Anruf konnte nicht initialisiert werden.",
   "b562c97155f9bba4": "Der Audio-Upload ist zurückgefallen. Bitte wiederhole, was du gerade gesagt hast.",
-  "5119b04721e209ea": "Das konnte nicht verstanden werden. Bitte wiederhole, was du gerade gesagt hast."
+  "5119b04721e209ea": "Das konnte nicht verstanden werden. Bitte wiederhole, was du gerade gesagt hast.",
+  "2f5f8a441ef5a541": "In den Spracheinstellungen deaktiviert",
+  "737bffa9ab1ed504": [
+    "Gesprochene Antworten sind auf ",
+    ["environment"],
+    " nicht konfiguriert. Lade eine lokale Vorlese-Stimme (z. B. Kokoro oder Piper) herunter oder füge in Einstellungen → Sprache einen Cloud-Sprachschlüssel für ",
+    ["environment"],
+    " hinzu."
+  ],
+  "a8d093ef3bd53634": [
+    "Die Sprachtranskription ist in Einstellungen → Sprache deaktiviert. Wähle ein Sprachziel für ",
+    ["environment"],
+    ", um einen Anruf zu starten."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Die Mikrofon-Spracherkennung ist auf ",
+    ["environment"],
+    " nicht konfiguriert. Lade ein lokales Sprachmodell herunter oder konfiguriere Cloud-Sprache für ",
+    ["environment"],
+    " in Einstellungen → Sprache."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Die Sprachtranskription ist deaktiviert und gesprochene Antworten sind auf ",
+    ["environment"],
+    " nicht konfiguriert. Aktiviere die Sprachtranskription und konfiguriere eine lokale Vorlese-Stimme oder einen Cloud-Sprachschlüssel für ",
+    ["environment"],
+    " in Einstellungen → Sprache."
+  ],
+  "a98648d2be6c25bd": [
+    "Spracherkennung und gesprochene Antworten sind auf ",
+    ["environment"],
+    " nicht konfiguriert. Lade lokale Modelle herunter oder konfiguriere Cloud-Sprache für ",
+    ["environment"],
+    " in Einstellungen → Sprache."
+  ]
 }

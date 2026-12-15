@@ -29,6 +29,10 @@ vi.mock("electron", async (importOriginal) => ({
     ]),
     getDisplayMatching: vi.fn(() => ({ workAreaSize: { width: 1024, height: 1040 } })),
   },
+  systemPreferences: {
+    getMediaAccessStatus: vi.fn(() => "granted"),
+    askForMediaAccess: vi.fn(() => Promise.resolve(true)),
+  },
 }));
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
@@ -971,6 +975,142 @@ describe("DesktopWindow", () => {
           return callback.mock.lastCall?.[0];
         });
         assert.deepEqual(answers, [false, true]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect(
+    "checks macOS TCC media access and prompts via systemPreferences when status is not-determined",
+    () =>
+      Effect.gen(function* () {
+        const getMediaAccessStatus = vi.mocked(Electron.systemPreferences.getMediaAccessStatus);
+        const askForMediaAccess = vi.mocked(Electron.systemPreferences.askForMediaAccess);
+        const fakeWindow = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform: "darwin",
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          const answerPermission = vi.mocked(
+            fakeWindow.window.webContents.session.setPermissionRequestHandler,
+          ).mock.lastCall?.[0];
+          if (!answerPermission) {
+            return yield* Effect.die("permission request handler was not registered");
+          }
+
+          // Granted: allows synchronously without prompting.
+          getMediaAccessStatus.mockReset();
+          askForMediaAccess.mockReset();
+          getMediaAccessStatus.mockReturnValue("granted");
+          const grantedCallback = vi.fn();
+          answerPermission(fakeWindow.window.webContents, "media", grantedCallback, {
+            isMainFrame: true,
+            requestingUrl: "t3code://app/",
+            mediaTypes: ["audio"],
+          });
+          assert.deepEqual(grantedCallback.mock.calls, [[true]]);
+          assert.equal(askForMediaAccess.mock.calls.length, 0);
+
+          // Denied: rejects synchronously so Chromium gets NotAllowedError instead of silent audio.
+          getMediaAccessStatus.mockReset();
+          askForMediaAccess.mockReset();
+          getMediaAccessStatus.mockReturnValue("denied");
+          const deniedCallback = vi.fn();
+          answerPermission(fakeWindow.window.webContents, "media", deniedCallback, {
+            isMainFrame: true,
+            requestingUrl: "t3code://app/",
+            mediaTypes: ["audio"],
+          });
+          assert.deepEqual(deniedCallback.mock.calls, [[false]]);
+          assert.equal(askForMediaAccess.mock.calls.length, 0);
+
+          // Not determined: prompts macOS TCC and forwards the user's answer.
+          getMediaAccessStatus.mockReset();
+          askForMediaAccess.mockReset();
+          getMediaAccessStatus.mockReturnValue("not-determined");
+          askForMediaAccess.mockResolvedValue(true);
+          const promptGranted = Promise.withResolvers<boolean>();
+          answerPermission(
+            fakeWindow.window.webContents,
+            "media",
+            (allowed) => promptGranted.resolve(allowed),
+            {
+              isMainFrame: true,
+              requestingUrl: "t3code://app/",
+              mediaTypes: ["audio", "video"],
+            },
+          );
+          assert.isTrue(yield* Effect.promise(() => promptGranted.promise));
+          assert.deepEqual(askForMediaAccess.mock.calls, [["microphone"], ["camera"]]);
+
+          askForMediaAccess.mockReset();
+          askForMediaAccess.mockResolvedValue(false);
+          const promptDenied = Promise.withResolvers<boolean>();
+          answerPermission(
+            fakeWindow.window.webContents,
+            "media",
+            (allowed) => promptDenied.resolve(allowed),
+            {
+              isMainFrame: true,
+              requestingUrl: "t3code://app/",
+              mediaTypes: ["audio"],
+            },
+          );
+          assert.isFalse(yield* Effect.promise(() => promptDenied.promise));
+          assert.deepEqual(askForMediaAccess.mock.calls, [["microphone"]]);
+        }).pipe(
+          Effect.provide(layer),
+          Effect.ensuring(
+            Effect.sync(() => {
+              getMediaAccessStatus.mockReset();
+              getMediaAccessStatus.mockReturnValue("granted");
+              askForMediaAccess.mockReset();
+              askForMediaAccess.mockResolvedValue(true);
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect("grants media requests directly without touching macOS TCC on non-darwin", () =>
+    Effect.gen(function* () {
+      const getMediaAccessStatus = vi.mocked(Electron.systemPreferences.getMediaAccessStatus);
+      const askForMediaAccess = vi.mocked(Electron.systemPreferences.askForMediaAccess);
+      getMediaAccessStatus.mockReset();
+      askForMediaAccess.mockReset();
+      const fakeWindow = makeFakeBrowserWindow();
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        platform: "linux",
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+        const answerPermission = vi.mocked(
+          fakeWindow.window.webContents.session.setPermissionRequestHandler,
+        ).mock.lastCall?.[0];
+        if (!answerPermission) {
+          return yield* Effect.die("permission request handler was not registered");
+        }
+        const callback = vi.fn();
+        answerPermission(fakeWindow.window.webContents, "media", callback, {
+          isMainFrame: true,
+          requestingUrl: "t3code://app/",
+          mediaTypes: ["audio"],
+        });
+        assert.deepEqual(callback.mock.calls, [[true]]);
+        assert.equal(getMediaAccessStatus.mock.calls.length, 0);
+        assert.equal(askForMediaAccess.mock.calls.length, 0);
       }).pipe(Effect.provide(layer));
     }),
   );

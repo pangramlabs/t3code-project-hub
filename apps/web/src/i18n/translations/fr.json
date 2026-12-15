@@ -26404,7 +26404,6 @@
   "5115186f356f0c97": "Parler au Coordinator",
   "00acbd789407a4ee": ["Voix locale sur ", ["environment"]],
   "e8e47aa47f3ed89f": "Non configuré",
-  "f2f49d58bb5714cb": "Configurez la voix locale ou cloud dans Paramètres → Voix avant de démarrer un appel. La dictée et la lecture vocale restent disponibles dans l’éditeur.",
   "640ae2f4315a39a8": "Impossible d’ouvrir l’appel vocal du Coordinator.",
   "9876ce3a4b360188": "Accès au microphone bloqué",
   "fa69c0a1cf92de33": "Appel vocal terminé",
@@ -26463,5 +26462,39 @@
   "8ab47c47786acdaf": "Impossible d’ouvrir le microphone pour cet appel vocal.",
   "12fc6fac637f4d47": "Impossible d’initialiser la capture audio de l’appel.",
   "b562c97155f9bba4": "L’envoi audio a pris du retard. Veuillez répéter ce que vous venez de dire.",
-  "5119b04721e209ea": "Je n’ai pas pu comprendre. Veuillez répéter ce que vous venez de dire."
+  "5119b04721e209ea": "Je n’ai pas pu comprendre. Veuillez répéter ce que vous venez de dire.",
+  "2f5f8a441ef5a541": "Désactivé dans Paramètres vocaux",
+  "737bffa9ab1ed504": [
+    "Les réponses vocales ne sont pas configurées sur ",
+    ["environment"],
+    ". Téléchargez une voix locale de lecture à voix haute (comme Kokoro ou Piper) ou ajoutez une clé vocale cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ],
+  "a8d093ef3bd53634": [
+    "La transcription vocale est désactivée dans Paramètres → Voix. Choisissez une destination vocale pour ",
+    ["environment"],
+    " afin de démarrer un appel."
+  ],
+  "e38bb16d7d3df4fe": [
+    "La reconnaissance vocale du microphone n’est pas configurée sur ",
+    ["environment"],
+    ". Téléchargez un modèle vocal local ou configurez la voix cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "La transcription vocale est désactivée et les réponses vocales ne sont pas configurées sur ",
+    ["environment"],
+    ". Activez la transcription vocale et configurez une voix locale de lecture à voix haute ou une clé vocale cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ],
+  "a98648d2be6c25bd": [
+    "La reconnaissance vocale et les réponses vocales ne sont pas configurées sur ",
+    ["environment"],
+    ". Téléchargez des modèles locaux ou configurez la voix cloud pour ",
+    ["environment"],
+    " dans Paramètres → Voix."
+  ]
 }

@@ -12,6 +12,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { getClientSettings, updateClientSettings } from "../../../hooks/useSettings";
+import { chooseAudioDestination } from "../../../speech/voiceConsent";
 import { render } from "../../../../test/render";
 import {
   createHubCallCapture,
@@ -276,8 +277,176 @@ it("shows setup guidance with real production capabilities when no models or key
     expect(page.getByTestId("coordinator-call-consent-start").query()).toBeNull();
 
     await userEvent.click(page.getByTestId("coordinator-call-open-settings"));
-    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/voice"));
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/settings/voice");
+      expect(screen.router?.state.location.search).toMatchObject({ machine: ENV_ID });
+    });
   } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("resolves Hub local STT when global dictation targets Apple Speech or another environment, and respects explicit Off", async () => {
+  await resetCoordinatorCallStoreForTests();
+  const clearAudioGrant = () => {
+    window.localStorage.removeItem("t3code:voice-audio-grant:v1");
+  };
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    cloudVoiceTranscription: true,
+  });
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
+  });
+  try {
+    chooseAudioDestination({ kind: "device" });
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    // 1. Apple Speech ("device") global dictation still uses the Hub's ready local STT.
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect.element(page.getByTestId("coordinator-call-consent-start")).toBeInTheDocument();
+    await expect.element(page.getByText("Local speech on Devbox").first()).toBeInTheDocument();
+
+    // 2. Global dictation targeting a different environment still uses the Hub's ready local STT.
+    chooseAudioDestination({
+      kind: "environment",
+      environmentId: EnvironmentId.make("env-other"),
+    });
+    await expect.element(page.getByTestId("coordinator-call-consent-start")).toBeInTheDocument();
+    await expect.element(page.getByText("Local speech on Devbox").first()).toBeInTheDocument();
+
+    // 3. Explicit "off" in Voice Settings keeps STT disabled with clear copy.
+    chooseAudioDestination(null);
+    await expect.element(page.getByText("Off in Voice Settings")).toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("coordinator-call-setup-guidance"))
+      .toHaveTextContent(
+        "Voice transcription is turned off in Settings → Voice. Choose a speech destination for Devbox to start a call.",
+      );
+    expect(page.getByTestId("coordinator-call-consent-start").query()).toBeNull();
+  } finally {
+    clearAudioGrant();
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("shows environment-scoped guidance for missing TTS and scopes Voice Settings to the Hub environment", async () => {
+  await resetCoordinatorCallStoreForTests();
+  const clearAudioGrant = () => {
+    window.localStorage.removeItem("t3code:voice-audio-grant:v1");
+  };
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    cloudVoiceTranscription: true,
+  });
+  try {
+    chooseAudioDestination({ kind: "device" });
+    setCoordinatorCallTestAdapters({
+      probeSpeechReadiness: async () => ({
+        localSttReady: true,
+        localTtsInstalledModels: [],
+        localTtsDefaultModel: "kokoro-82m",
+        cloudKeys: { openai: false, xai: false, openrouter: false, elevenlabs: false },
+      }),
+    });
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect.element(page.getByText("Local speech on Devbox")).toBeInTheDocument();
+    await expect.element(page.getByText("Not configured")).toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("coordinator-call-setup-guidance"))
+      .toHaveTextContent(
+        "Spoken replies aren’t configured on Devbox. Download a local Read Aloud voice (such as Kokoro or Piper) or add a cloud voice key for Devbox in Settings → Voice.",
+      );
+
+    await userEvent.click(page.getByTestId("coordinator-call-open-settings"));
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/settings/voice");
+      expect(screen.router?.state.location.search).toMatchObject({ machine: ENV_ID });
+      expect(screen.router?.state.location.hash).toBe("read-aloud");
+    });
+  } finally {
+    clearAudioGrant();
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("shows environment-scoped guidance for missing STT and scopes Voice Settings to the Hub environment", async () => {
+  await resetCoordinatorCallStoreForTests();
+  const clearAudioGrant = () => {
+    window.localStorage.removeItem("t3code:voice-audio-grant:v1");
+  };
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    cloudVoiceTranscription: true,
+  });
+  try {
+    clearAudioGrant();
+    setCoordinatorCallTestAdapters({
+      probeSpeechReadiness: async () => ({
+        localSttReady: false,
+        localTtsInstalledModels: ["kokoro-82m"],
+        localTtsDefaultModel: "kokoro-82m",
+        cloudKeys: { openai: false, xai: false, openrouter: false, elevenlabs: false },
+      }),
+    });
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect
+      .element(page.getByTestId("coordinator-call-setup-guidance"))
+      .toHaveTextContent(
+        "Microphone speech recognition isn’t configured on Devbox. Download a local speech model or configure cloud speech for Devbox in Settings → Voice.",
+      );
+
+    await userEvent.click(page.getByTestId("coordinator-call-open-settings"));
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/settings/voice");
+      expect(screen.router?.state.location.search).toMatchObject({ machine: ENV_ID });
+      expect(screen.router?.state.location.hash).toBe("");
+    });
+  } finally {
+    clearAudioGrant();
     await resetCoordinatorCallStoreForTests();
   }
 });

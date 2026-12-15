@@ -26124,7 +26124,6 @@
   "5115186f356f0c97": "Prata med Coordinator",
   "00acbd789407a4ee": ["Lokalt tal på ", ["environment"]],
   "e8e47aa47f3ed89f": "Inte konfigurerat",
-  "f2f49d58bb5714cb": "Konfigurera lokalt tal eller molntal i Inställningar → Röst innan du startar ett samtal. Diktering och uppläsning finns kvar i kompositören.",
   "640ae2f4315a39a8": "Kunde inte starta röstsamtal med Coordinator.",
   "9876ce3a4b360188": "Mikrofonåtkomst blockerad",
   "fa69c0a1cf92de33": "Röstsamtal avslutat",
@@ -26183,5 +26182,39 @@
   "8ab47c47786acdaf": "Det gick inte att öppna mikrofonen för det här röstsamtalet.",
   "12fc6fac637f4d47": "Det gick inte att initiera ljudinspelningen för samtalet.",
   "b562c97155f9bba4": "Ljuduppladdningen hamnade efter. Upprepa det du nyss sa.",
-  "5119b04721e209ea": "Det gick inte att uppfatta det. Upprepa det du nyss sa."
+  "5119b04721e209ea": "Det gick inte att uppfatta det. Upprepa det du nyss sa.",
+  "2f5f8a441ef5a541": "Av i Röstinställningar",
+  "737bffa9ab1ed504": [
+    "Talade svar är inte konfigurerade på ",
+    ["environment"],
+    ". Ladda ned en lokal uppläsningsröst (t.ex. Kokoro eller Piper) eller lägg till en molnröstnyckel för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ],
+  "a8d093ef3bd53634": [
+    "Rösttranskribering är avstängd i Inställningar → Röst. Välj en taldestination för ",
+    ["environment"],
+    " för att starta ett samtal."
+  ],
+  "e38bb16d7d3df4fe": [
+    "Mikrofontaligenkänning är inte konfigurerad på ",
+    ["environment"],
+    ". Ladda ned en lokal talmodell eller konfigurera molntal för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "Rösttranskribering är avstängd och talade svar är inte konfigurerade på ",
+    ["environment"],
+    ". Aktivera taltranskribering och konfigurera en lokal uppläsningsröst eller en molnröstnyckel för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ],
+  "a98648d2be6c25bd": [
+    "Taligenkänning och talade svar är inte konfigurerade på ",
+    ["environment"],
+    ". Ladda ned lokala modeller eller konfigurera molntal för ",
+    ["environment"],
+    " i Inställningar → Röst."
+  ]
 }

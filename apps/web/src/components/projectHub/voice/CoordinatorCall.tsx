@@ -74,6 +74,7 @@ interface ResolvedSpeechDestinations {
   readonly micDestination: string;
   readonly ttsDestination: string;
   readonly setupMessage: string | null;
+  readonly missing: "none" | "stt" | "tts" | "both";
 }
 
 const EMPTY_SPEECH_READINESS: CoordinatorCallSpeechReadiness = {
@@ -207,6 +208,7 @@ function useResolvedCallDestinations(
       micDestination: "",
       ttsDestination: "",
       setupMessage: null,
+      missing: "none",
     };
   }
 
@@ -218,21 +220,25 @@ function useResolvedCallDestinations(
       micDestination: gt`Checking…`,
       ttsDestination: gt`Checking…`,
       setupMessage: null,
+      missing: "none",
     };
   }
 
   const envId = target.hubRef.environmentId;
   const envLabel = target.environmentLabel;
 
-  // Determine explicitly consented & actually ready STT destination (never silently switch providers).
+  // Determine explicitly consented & actually ready STT destination on the target Hub's environment.
   const activeGrant = audioChoice && audioChoice !== "off" ? audioChoice : null;
+  const grantTargetsThisEnv =
+    activeGrant !== null &&
+    activeGrant.destination.kind !== "device" &&
+    activeGrant.destination.environmentId === envId;
   let stt: ProjectHubVoiceSpeechConfig["stt"] | undefined;
   let micDestination = "";
 
-  if (
-    activeGrant?.destination.kind === "cloud" &&
-    activeGrant.destination.environmentId === envId
-  ) {
+  if (audioChoice === "off") {
+    micDestination = gt`Off in Voice Settings`;
+  } else if (grantTargetsThisEnv && activeGrant.destination.kind === "cloud") {
     const provider = activeGrant.destination.provider;
     if (cloudSupported && readiness.cloudKeys?.[provider] === true) {
       stt =
@@ -241,15 +247,10 @@ function useResolvedCallDestinations(
           : { kind: "cloud", provider };
       micDestination = gt`${{ provider: CLOUD_SPEECH_LABELS[provider] }} via ${{ environment: envLabel }}`;
     }
-  } else if (
-    activeGrant?.destination.kind === "environment" &&
-    activeGrant.destination.environmentId === envId
-  ) {
-    if (localSupported && readiness.localSttReady) {
-      stt = { kind: "local" };
-      micDestination = gt`Local speech on ${{ environment: envLabel }}`;
-    }
-  } else if (audioChoice === null && localSupported && readiness.localSttReady) {
+  } else if (localSupported && readiness.localSttReady) {
+    // Covers an explicit environment grant on envId, an unset dictation choice, or a global
+    // dictation grant pointing at Apple Speech ("device") or another environment. Starting the
+    // call still requires explicitly clicking "Start call" in this consent dialog.
     stt = { kind: "local" };
     micDestination = gt`Local speech on ${{ environment: envLabel }}`;
   }
@@ -315,13 +316,26 @@ function useResolvedCallDestinations(
   }
 
   if (!stt || !tts) {
+    const missing = !stt && !tts ? "both" : !stt ? "stt" : "tts";
+    const setupMessage =
+      missing === "tts"
+        ? gt`Spoken replies aren’t configured on ${{ environment: envLabel }}. Download a local Read Aloud voice (such as Kokoro or Piper) or add a cloud voice key for ${{ environment: envLabel }} in Settings → Voice.`
+        : missing === "stt"
+          ? audioChoice === "off"
+            ? gt`Voice transcription is turned off in Settings → Voice. Choose a speech destination for ${{ environment: envLabel }} to start a call.`
+            : gt`Microphone speech recognition isn’t configured on ${{ environment: envLabel }}. Download a local speech model or configure cloud speech for ${{ environment: envLabel }} in Settings → Voice.`
+          : audioChoice === "off"
+            ? gt`Voice transcription is turned off and spoken replies aren’t configured on ${{ environment: envLabel }}. Enable speech transcription and configure a local Read Aloud voice or cloud voice key for ${{ environment: envLabel }} in Settings → Voice.`
+            : gt`Speech recognition and spoken replies aren’t configured on ${{ environment: envLabel }}. Download local models or configure cloud speech for ${{ environment: envLabel }} in Settings → Voice.`;
+
     return {
       loading: false,
       ready: false,
       speech: null,
       micDestination: micDestination || gt`Not configured`,
       ttsDestination: ttsDestination || gt`Not configured`,
-      setupMessage: gt`Configure local or cloud speech in Settings → Voice before starting a call. Dictation and read-aloud stay available in the composer.`,
+      setupMessage,
+      missing,
     };
   }
 
@@ -332,6 +346,7 @@ function useResolvedCallDestinations(
     micDestination,
     ttsDestination,
     setupMessage: null,
+    missing: "none",
   };
 }
 
@@ -451,8 +466,14 @@ export function CoordinatorCallHost() {
   };
 
   const handleOpenVoiceSettings = () => {
+    const targetEnvId = consentTarget?.hubRef.environmentId;
+    const settingsHash = destinations.missing === "tts" ? "read-aloud" : undefined;
     dismissCoordinatorCallConsent();
-    void navigate({ to: "/settings/voice" });
+    void navigate({
+      to: "/settings/voice",
+      ...(targetEnvId ? { search: { machine: targetEnvId } } : {}),
+      ...(settingsHash ? { hash: settingsHash } : {}),
+    });
   };
 
   const handleReturnToHub = () => {

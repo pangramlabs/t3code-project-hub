@@ -1394,6 +1394,34 @@ export function resolveMacWebAuthnEntitlements(
   };
 }
 
+const MAC_HARDENED_RUNTIME_ENTITLEMENTS_ENTRIES = `    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+    <!-- The hardened runtime denies camera and microphone to the app and every
+         child process, with no prompt, unless the app claims these. Terminals
+         and coding agents inherit the app's TCC identity, so without these a
+         command like ffmpeg or imagesnap gets silent access-denied. -->
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>`;
+
+export function renderMacHardenedRuntimeEntitlements(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+${MAC_HARDENED_RUNTIME_ENTITLEMENTS_ENTRIES}
+  </dict>
+</plist>
+`;
+}
+
 export function renderMacPasskeyEntitlements(
   configuration: MacPasskeySigningConfiguration,
   webAuthn: MacWebAuthnEntitlements,
@@ -1426,26 +1454,81 @@ export function renderMacPasskeyEntitlements(
     <array>
 ${associatedDomains}
     </array>${keychainAccessGroups}${browserPasskeys}
-    <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-    <key>com.apple.security.automation.apple-events</key>
-    <true/>
-    <!-- The hardened runtime denies camera and microphone to the app and every
-         child process, with no prompt, unless the app claims these. Terminals
-         and coding agents inherit the app's TCC identity, so without these a
-         command like ffmpeg or imagesnap gets silent access-denied. -->
-    <key>com.apple.security.device.camera</key>
-    <true/>
-    <key>com.apple.security.device.audio-input</key>
-    <true/>
+${MAC_HARDENED_RUNTIME_ENTITLEMENTS_ENTRIES}
   </dict>
 </plist>
 `;
 }
+
+export interface MacSigningBuildConfig {
+  readonly entitlementsPath: string;
+  readonly entitlementsInheritPath?: string;
+  readonly provisioningProfilePath?: string;
+}
+
+export const stageMacSigningBuildConfig = Effect.fn("stageMacSigningBuildConfig")(
+  function* (input: {
+    readonly stageAppDir: string;
+    readonly repoRoot: string;
+    readonly env: Readonly<Record<string, string | undefined>>;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const entitlementsPath = path.join(input.stageAppDir, "entitlements.mac.plist");
+    const entitlementsInheritPath = path.join(input.stageAppDir, "entitlements.mac.inherit.plist");
+    const baseEntitlements = renderMacHardenedRuntimeEntitlements();
+    // Helpers and child binaries cannot carry restricted provisioning-profile entitlements,
+    // but still need the base hardened-runtime permissions (notably audio-input for Audio Service / speech helpers).
+    yield* fs.writeFileString(entitlementsInheritPath, baseEntitlements);
+
+    if (!wantsMacPasskeySigning(input.env)) {
+      yield* fs.writeFileString(entitlementsPath, baseEntitlements);
+      return {
+        macSigning: {
+          entitlementsPath,
+          entitlementsInheritPath,
+        } satisfies MacSigningBuildConfig,
+        macWebAuthn: undefined as MacWebAuthnEntitlements | undefined,
+      };
+    }
+
+    const configuredMacPasskeySigning = yield* Effect.try({
+      try: () => resolveMacPasskeySigningConfiguration(input.env),
+      catch: MacPasskeySigningConfigurationResolutionError.fromCause,
+    });
+    const macPasskeySigning = {
+      ...configuredMacPasskeySigning,
+      provisioningProfilePath: path.resolve(
+        input.repoRoot,
+        configuredMacPasskeySigning.provisioningProfilePath,
+      ),
+    };
+    if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
+      return yield* new MacProvisioningProfileNotFoundError({
+        provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+      });
+    }
+    const macWebAuthn = resolveMacWebAuthnEntitlements(
+      yield* fs.readFileString(macPasskeySigning.provisioningProfilePath),
+      macPasskeySigning,
+    );
+    yield* Effect.log(
+      `[desktop-artifact] In-app browser passkeys: Touch ID ${macWebAuthn.touchIdKeychainAccessGroup ? "enabled" : "disabled"}, browser passkeys ${macWebAuthn.browserPasskeys ? "enabled" : "disabled"}.`,
+    );
+    yield* fs.writeFileString(
+      entitlementsPath,
+      renderMacPasskeyEntitlements(macPasskeySigning, macWebAuthn),
+    );
+    return {
+      macSigning: {
+        entitlementsPath,
+        entitlementsInheritPath,
+        provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+      } satisfies MacSigningBuildConfig,
+      macWebAuthn,
+    };
+  },
+);
 
 export function resolveFffNativeDependencies(
   platform: typeof BuildPlatform.Type,
@@ -2911,12 +2994,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   signed: boolean,
   mockUpdates: boolean,
   mockUpdateServerPort: number | undefined,
-  macPasskeySigning:
-    | {
-        readonly entitlementsPath: string;
-        readonly provisioningProfilePath: string;
-      }
-    | undefined,
+  macSigning: MacSigningBuildConfig | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   personalOverlay?: PersonalDesktopBuildOverlay,
@@ -3040,10 +3118,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         },
       ],
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
-      ...(macPasskeySigning
+      ...(macSigning
         ? {
-            entitlements: macPasskeySigning.entitlementsPath,
-            provisioningProfile: macPasskeySigning.provisioningProfilePath,
+            entitlements: macSigning.entitlementsPath,
+            ...(macSigning.entitlementsInheritPath
+              ? { entitlementsInherit: macSigning.entitlementsInheritPath }
+              : {}),
+            ...(macSigning.provisioningProfilePath
+              ? { provisioningProfile: macSigning.provisioningProfilePath }
+              : {}),
           }
         : {}),
     };
@@ -4139,46 +4222,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
-  const signingRepoEnv =
-    options.platform === "mac" && options.signed ? loadRepoEnv({ repoRoot }) : undefined;
-  const configuredMacPasskeySigning =
-    signingRepoEnv && wantsMacPasskeySigning(signingRepoEnv)
-      ? yield* Effect.try({
-          try: () => resolveMacPasskeySigningConfiguration(signingRepoEnv),
-          catch: MacPasskeySigningConfigurationResolutionError.fromCause,
+  const stagedMacSigning =
+    options.platform === "mac" && options.signed
+      ? yield* stageMacSigningBuildConfig({
+          stageAppDir,
+          repoRoot,
+          env: loadRepoEnv({ repoRoot }),
         })
       : undefined;
-  const macPasskeySigning = configuredMacPasskeySigning
-    ? {
-        ...configuredMacPasskeySigning,
-        provisioningProfilePath: path.resolve(
-          repoRoot,
-          configuredMacPasskeySigning.provisioningProfilePath,
-        ),
-      }
-    : undefined;
-  const macEntitlementsPath = macPasskeySigning
-    ? path.join(stageAppDir, "entitlements.mac.plist")
-    : undefined;
-  let macWebAuthn: MacWebAuthnEntitlements | undefined;
-  if (macPasskeySigning && macEntitlementsPath) {
-    if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
-      return yield* new MacProvisioningProfileNotFoundError({
-        provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
-      });
-    }
-    macWebAuthn = resolveMacWebAuthnEntitlements(
-      yield* fs.readFileString(macPasskeySigning.provisioningProfilePath),
-      macPasskeySigning,
-    );
-    yield* Effect.log(
-      `[desktop-artifact] In-app browser passkeys: Touch ID ${macWebAuthn.touchIdKeychainAccessGroup ? "enabled" : "disabled"}, browser passkeys ${macWebAuthn.browserPasskeys ? "enabled" : "disabled"}.`,
-    );
-    yield* fs.writeFileString(
-      macEntitlementsPath,
-      renderMacPasskeyEntitlements(macPasskeySigning, macWebAuthn),
-    );
-  }
+  const macWebAuthn = stagedMacSigning?.macWebAuthn;
 
   const stageDependencies =
     options.platform === "win"
@@ -4224,12 +4276,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       options.signed,
       options.mockUpdates,
       options.mockUpdateServerPort,
-      macPasskeySigning && macEntitlementsPath
-        ? {
-            entitlementsPath: macEntitlementsPath,
-            provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
-          }
-        : undefined,
+      stagedMacSigning?.macSigning,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       personalOverlay,

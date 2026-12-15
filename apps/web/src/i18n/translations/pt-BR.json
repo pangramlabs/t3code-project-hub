@@ -26301,7 +26301,6 @@
   "5115186f356f0c97": "Falar com o Coordinator",
   "00acbd789407a4ee": ["Fala local em ", ["environment"]],
   "e8e47aa47f3ed89f": "Não configurado",
-  "f2f49d58bb5714cb": "Configure a fala local ou na nuvem em Configurações → Voz antes de iniciar uma chamada. O ditado e a leitura em voz alta continuam disponíveis no compositor.",
   "640ae2f4315a39a8": "Não foi possível abrir a chamada de voz com o Coordinator.",
   "9876ce3a4b360188": "Acesso ao microfone bloqueado",
   "fa69c0a1cf92de33": "Chamada de voz encerrada",
@@ -26360,5 +26359,39 @@
   "8ab47c47786acdaf": "Não foi possível abrir o microfone para esta chamada de voz.",
   "12fc6fac637f4d47": "Não foi possível inicializar a captura de áudio da chamada.",
   "b562c97155f9bba4": "O envio de áudio ficou atrasado. Repita o que você acabou de dizer.",
-  "5119b04721e209ea": "Não foi possível entender. Repita o que você acabou de dizer."
+  "5119b04721e209ea": "Não foi possível entender. Repita o que você acabou de dizer.",
+  "2f5f8a441ef5a541": "Desativado nas Configurações de Voz",
+  "737bffa9ab1ed504": [
+    "As respostas faladas não estão configuradas em ",
+    ["environment"],
+    ". Baixe uma voz local de Leitura em Voz Alta (como Kokoro ou Piper) ou adicione uma chave de voz na nuvem para ",
+    ["environment"],
+    " em Configurações → Voz."
+  ],
+  "a8d093ef3bd53634": [
+    "A transcrição de voz está desativada em Configurações → Voz. Escolha um destino de fala para ",
+    ["environment"],
+    " para iniciar uma chamada."
+  ],
+  "e38bb16d7d3df4fe": [
+    "O reconhecimento de voz do microfone não está configurado em ",
+    ["environment"],
+    ". Baixe um modelo local de fala ou configure fala na nuvem para ",
+    ["environment"],
+    " em Configurações → Voz."
+  ],
+  "7ca63d44aa8ebbb0": [
+    "A transcrição de voz está desativada e as respostas faladas não estão configuradas em ",
+    ["environment"],
+    ". Ative a transcrição de fala e configure uma voz local de Leitura em Voz Alta ou uma chave de voz na nuvem para ",
+    ["environment"],
+    " em Configurações → Voz."
+  ],
+  "a98648d2be6c25bd": [
+    "O reconhecimento de voz e as respostas faladas não estão configurados em ",
+    ["environment"],
+    ". Baixe modelos locais ou configure fala na nuvem para ",
+    ["environment"],
+    " em Configurações → Voz."
+  ]
 }
