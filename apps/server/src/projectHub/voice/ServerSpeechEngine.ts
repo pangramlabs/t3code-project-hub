@@ -64,11 +64,25 @@ const OPEN_PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
 const CLOSE_PEM_KEY_RE = /-----END [A-Z0-9 ]*KEY[A-Z0-9 ]*-----/;
 const TRAILING_PARTIAL_PEM_HEADER_RE = /-{3,}(?:B(?:E(?:G(?:I(?:N(?:\s+[A-Z0-9 ]*)?)?)?)?)?)?$/;
 const STRIP_INLINE_CODE_RE = /`([^`]{0,120})`/g;
-const MARKDOWN_LINK_RE =
-  /\[([^\]]+)\]\((?:https?|wss?|file|mailto):(?:\([^\s<>()]*\)|[^\s<>()"])+\)/gi;
-const RAW_URL_RE = /\b(?:https?|wss?|file|ftp):\/\/(?:\([^\s<>()]*\)|[^\s<>()"])+/gi;
-const TRAILING_PARTIAL_URL_RE =
-  /\b(?:https?|wss?|file|ftp):(?:\/(?:\/(?:\([^\s<>()]*\)|[^\s<>()"])*(?:\([^\s<>()]*)?)?)?$/i;
+const MARKDOWN_LINK_LABEL = "(?:\\[(?:\\\\.|[^\\[\\]\\\\\\r\\n])*\\]|\\\\.|[^\\[\\]\\\\\\r\\n])";
+const MARKDOWN_LINK_TARGET =
+  '(?:<[^<>\\r\\n]+>|(?:\\([^\\s<>()]*\\)|[^\\s<>()"])+)(?:\\s+(?:"[^"\\r\\n]*"|\'[^\'\\r\\n]*\'))?';
+const MARKDOWN_IMAGE_RE = new RegExp(
+  `!\\[(${MARKDOWN_LINK_LABEL}*)\\]\\(${MARKDOWN_LINK_TARGET}\\)`,
+  "g",
+);
+const MARKDOWN_LINK_RE = new RegExp(
+  `\\[(${MARKDOWN_LINK_LABEL}*)\\]\\(${MARKDOWN_LINK_TARGET}\\)`,
+  "g",
+);
+const ORPHANED_MARKDOWN_LINK_TARGET_RE = new RegExp(`\\]\\(${MARKDOWN_LINK_TARGET}\\)`, "g");
+const RAW_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/(?:\([^\s<>()]*\)|[^\s<>()"])+/gi;
+const KNOWN_URI_SCHEMES =
+  "(?:https?|wss?|file|ftp|t3-thread|t3-context|t3code|projecthub|conversation)";
+const TRAILING_PARTIAL_URL_RE = new RegExp(
+  `\\b(?:${KNOWN_URI_SCHEMES}:|[a-z][a-z0-9+.-]*:\\/(?:\\/(?:\\([^\\s<>()]*\\)|[^\\s<>()"])*(?:\\([^\\s<>()]*)?)?)$`,
+  "i",
+);
 const POSIX_ABSOLUTE_PATH_RE =
   /(?<=^|[\s"'`([{<:,=])\/(?:(?:(?:\([^\s<>()/]*\)|[A-Za-z0-9._~@+'-])+\/)+(?:\([^\s<>()]*\)|[^\s<>()"])+|(?:[A-Za-z0-9_~@+'-]*\.+[A-Za-z0-9]+|[A-Za-z0-9._~@+'-]+(?:\([^\s<>()]*\)|\?[^\s<>")]+))(?:\([^\s<>()]*\)|[^\s<>()"])*)/g;
 const WINDOWS_ABSOLUTE_PATH_RE = /\b[A-Za-z]:\\(?:\([^\s<>()]*\)|[^\s<>()"])+/g;
@@ -91,8 +105,180 @@ const TRAILING_INCOMPLETE_SECRET_RE = new RegExp(
 const SECRET_TOKEN_RE =
   /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|(?:Bearer|Basic)(?:[ \t]+|[ \t]*(?:\r\n|\r|\n)[ \t]*)[A-Za-z0-9._~+/=-]{6,})/gi;
 const REDACTED_MARKER_RE = /\b(?:Bearer|Basic)\s+\[REDACTED\]|\[REDACTED\]/gi;
+const MARKDOWN_HORIZONTAL_RULE_RE = /(?:^|\r?\n)[ \t]*(?:[-*_][ \t]*){3,}(?=\r?\n|$)/g;
+const MARKDOWN_LIST_BULLET_RE = /(^|\r?\n)[ \t]*(?:>[ \t]+)*(?:[-*+•][ \t]+)+(?:\[[ xX]\][ \t]+)?/g;
 const MARKDOWN_FORMATTING_RE = /(?:^|\s)[#>*_~]+(?=\s|$)|[*_~]{1,3}/g;
 const MAX_HELD_SECRET_TAIL_CHARS = 4_096;
+const MAX_HELD_MARKDOWN_LINK_CHARS = 512;
+const SHORT_COLON_HEADING_MAX_CHARS = 60;
+
+function unescapeMarkdownLabel(label: string): string {
+  return label.replaceAll(/\\([[\]()*_~`])/g, "$1");
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let k = index - 1; k >= 0 && text[k] === "\\"; k -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function scanMarkdownLinkTarget(text: string, start: number): number | "incomplete" | "invalid" {
+  let pos = start;
+  if (pos >= text.length) return "incomplete";
+
+  if (text[pos] === "<") {
+    pos += 1;
+    let sawAngleChar = false;
+    while (pos < text.length) {
+      const ch = text[pos]!;
+      if (ch === "\r" || ch === "\n" || ch === "<") return "invalid";
+      if (ch === ">") {
+        if (!sawAngleChar) return "invalid";
+        pos += 1;
+        break;
+      }
+      sawAngleChar = true;
+      pos += 1;
+    }
+    if (pos > text.length || text[pos - 1] !== ">") return "incomplete";
+  } else {
+    let parenDepth = 1;
+    let sawTargetChar = false;
+    while (pos < text.length) {
+      const ch = text[pos]!;
+      if (ch === "\r" || ch === "\n" || ch === "<" || ch === ">" || ch === '"') {
+        return "invalid";
+      }
+      if (ch === " " || ch === "\t") {
+        if (!sawTargetChar || parenDepth > 1) return "invalid";
+        break;
+      }
+      if (ch === "(") {
+        parenDepth += 1;
+        sawTargetChar = true;
+      } else if (ch === ")") {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          return sawTargetChar ? pos + 1 : "invalid";
+        }
+        sawTargetChar = true;
+      } else {
+        sawTargetChar = true;
+      }
+      pos += 1;
+    }
+    if (pos >= text.length) return "incomplete";
+    if (parenDepth > 1) return "invalid";
+  }
+
+  while (pos < text.length && (text[pos] === " " || text[pos] === "\t")) {
+    pos += 1;
+  }
+  if (pos >= text.length) return "incomplete";
+  if (text[pos] === ")") return pos + 1;
+  if (text[pos] === '"' || text[pos] === "'") {
+    const quote = text[pos]!;
+    pos += 1;
+    while (pos < text.length) {
+      const ch = text[pos]!;
+      if (ch === "\r" || ch === "\n") return "invalid";
+      if (ch === quote) {
+        pos += 1;
+        break;
+      }
+      pos += 1;
+    }
+    if (pos >= text.length) return "incomplete";
+    if (text[pos] === ")") return pos + 1;
+    return "invalid";
+  }
+  return "invalid";
+}
+
+function findOpenMarkdownLinkHoldbackIndex(text: string): number {
+  const scanStart = Math.max(0, text.length - MAX_HELD_MARKDOWN_LINK_CHARS);
+  let i = scanStart;
+  while (i < text.length) {
+    const ch = text[i]!;
+
+    if (ch === "]") {
+      if (i + 1 >= text.length) {
+        return i;
+      }
+      if (text[i + 1] === "(") {
+        const targetResult = scanMarkdownLinkTarget(text, i + 2);
+        if (targetResult === "incomplete") {
+          return i;
+        }
+        if (typeof targetResult === "number") {
+          i = targetResult;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "[" && !isEscapedAt(text, i)) {
+      const linkStart = i > 0 && text[i - 1] === "!" && !isEscapedAt(text, i - 1) ? i - 1 : i;
+      let pos = i + 1;
+      let bracketDepth = 1;
+      let abandoned = false;
+      while (pos < text.length && bracketDepth > 0) {
+        const c = text[pos]!;
+        if (c === "\r" || c === "\n") {
+          abandoned = true;
+          break;
+        }
+        if (c === "\\") {
+          pos += 2;
+          continue;
+        }
+        if (c === "[") {
+          if (bracketDepth === 1) {
+            bracketDepth = 2;
+          } else {
+            abandoned = true;
+            break;
+          }
+        } else if (c === "]") {
+          bracketDepth -= 1;
+          // Links cannot nest inside link labels; an inner `](` means the outer `[` was stray prose.
+          if (bracketDepth === 1 && text[pos + 1] === "(") {
+            abandoned = true;
+            break;
+          }
+        }
+        pos += 1;
+      }
+
+      if (abandoned) {
+        i += 1;
+        continue;
+      }
+      if (bracketDepth > 0 || pos >= text.length) {
+        return linkStart;
+      }
+      if (text[pos] === "(") {
+        const targetResult = scanMarkdownLinkTarget(text, pos + 1);
+        if (targetResult === "incomplete") {
+          return linkStart;
+        }
+        if (typeof targetResult === "number") {
+          i = targetResult;
+          continue;
+        }
+      }
+      i = pos;
+      continue;
+    }
+
+    i += 1;
+  }
+  return text.length;
+}
 
 /** Converts 16 kHz mono Int16LE PCM bytes to Float32LE bytes for `SpeechService` / `CloudSpeech`. */
 function pcm16ToFloat32Bytes(pcm16: Uint8Array): Uint8Array {
@@ -120,13 +306,23 @@ function redactBufferBeforeSplitting(raw: string): string {
     .replaceAll(STRIP_BLOCK_TAG_RE, "\n")
     .replaceAll(STRIP_FENCED_CODE_RE, "\n")
     .replaceAll(STRIP_PRIVATE_KEY_RE, "\n")
-    .replaceAll(MARKDOWN_LINK_RE, "$1")
+    .replaceAll(MARKDOWN_IMAGE_RE, (_match, alt: string) => {
+      const label = unescapeMarkdownLabel(alt).trim();
+      return label.length > 0 ? label : " ";
+    })
+    .replaceAll(MARKDOWN_LINK_RE, (_match, label: string) => {
+      const cleanedLabel = unescapeMarkdownLabel(label).trim();
+      return cleanedLabel.length > 0 ? cleanedLabel : " ";
+    })
+    .replaceAll(ORPHANED_MARKDOWN_LINK_TARGET_RE, " ")
     .replaceAll(RAW_URL_RE, " ")
     .replaceAll(AUTH_SCHEME_HEADER_RE, " ")
     .replaceAll(SECRET_PAIR_RE, " ")
     .replaceAll(SECRET_TOKEN_RE, " ")
     .replaceAll(POSIX_ABSOLUTE_PATH_RE, " ")
-    .replaceAll(WINDOWS_ABSOLUTE_PATH_RE, " ");
+    .replaceAll(WINDOWS_ABSOLUTE_PATH_RE, " ")
+    .replaceAll(MARKDOWN_HORIZONTAL_RULE_RE, "\n")
+    .replaceAll(MARKDOWN_LIST_BULLET_RE, "$1");
   cleaned = redactSecretsFromErrorText(cleaned).replaceAll(REDACTED_MARKER_RE, " ");
   return cleaned;
 }
@@ -215,6 +411,8 @@ function findStreamingHoldbackIndex(text: string): number {
     consider(trailingWindowsPath.index);
   }
 
+  consider(findOpenMarkdownLinkHoldbackIndex(text));
+
   return holdIndex;
 }
 
@@ -283,7 +481,7 @@ export function extractStableClauses(
   let rest = redactBufferBeforeSplitting(safePart);
 
   while (rest.length > 0) {
-    const boundaryMatch = /([.!?…;:]["'”’)\]]*(?:\s+|$)|\n+)/.exec(rest);
+    const boundaryMatch = /([.!?…;]["'”’)\]]*(?:\s+|$)|\n+)/.exec(rest);
     if (boundaryMatch !== null) {
       const cut = boundaryMatch.index + boundaryMatch[0].length;
       const candidate = rest.slice(0, cut);
@@ -296,6 +494,19 @@ export function extractStableClauses(
         /\d\.$/.test(candidate)
       ) {
         break;
+      }
+      if (/\n/.test(boundaryMatch[0])) {
+        const heading = sanitizeSpokenText(candidate);
+        if (heading.endsWith(":") && heading.length <= SHORT_COLON_HEADING_MAX_CHARS) {
+          const following = rest.slice(cut);
+          if (following.trim().length > 0) {
+            rest = `${heading} ${following.trimStart()}`;
+            continue;
+          }
+          if (!flush) {
+            break;
+          }
+        }
       }
       pushClause(candidate);
       rest = rest.slice(cut);

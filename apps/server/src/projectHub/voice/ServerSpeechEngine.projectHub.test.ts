@@ -1360,4 +1360,190 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
       expect(spoken).not.toContain(forbidden);
     }
   });
+
+  it("strips t3-thread:// Markdown links cleanly in both sanitizeSpokenText and streaming extractStableClauses split across ':' and ']('", () => {
+    const threadLink =
+      "[Implement #292: Fix Coordinator voice DPoP session rotation binding (...](t3-thread://v2/a994418a-1016-4daa-b4b4-ff1596b4371e/thread:delegated-task:command%3Amcp%3A3ec8d803-687a-4d55-87f9-7005bb70275c%3Adelegate-task%3At292-voice-dpop-session-rotation-impl)";
+    const expectedLabel =
+      "Implement #292: Fix Coordinator voice DPoP session rotation binding (...";
+    const forbidden = [
+      "t3-thread://",
+      "a994418a-1016-4daa-b4b4-ff1596b4371e",
+      "3ec8d803-687a-4d55-87f9-7005bb70275c",
+      "%3A",
+      "delegated-task",
+      "](",
+    ];
+
+    const single = ServerSpeechEngine.sanitizeSpokenText(
+      `${threadLink} has finished.\n- Next step: run tests.`,
+    );
+    expect(single).toContain(expectedLabel);
+    expect(single).toContain("has finished.");
+    expect(single).toContain("Next step: run tests.");
+    expect(single).not.toContain("- Next step");
+    for (const bad of forbidden) {
+      expect(single).not.toContain(bad);
+    }
+
+    // Stream split right across `:`, `]`, `](t3-thread://`, and `- Next step:` heading.
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of [
+      "[Implement #292: ",
+      "Fix Coordinator voice DPoP session rotation binding (...]",
+      "(t3-thread://v2/",
+      "a994418a-1016-4daa-b4b4-ff1596b4371e/thread:delegated-task:",
+      "command%3Amcp%3A3ec8d803-687a-4d55-87f9-7005bb70275c%3Adelegate-task%3At292-voice-dpop-session-rotation-impl) has finished.\n",
+      "- Next step:\n",
+      "- Run tests.",
+    ]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    emitted.push(...ServerSpeechEngine.extractStableClauses(buffer, true).clauses);
+
+    const spoken = emitted.join(" ");
+    expect(spoken).toContain(expectedLabel);
+    expect(spoken).toContain("has finished.");
+    expect(spoken).toContain("Next step: Run tests.");
+    // Bare bullet heading must merge with its body rather than emitting a standalone `- Next step:` clause.
+    expect(emitted).not.toContain("- Next step:");
+    expect(emitted).not.toContain("Next step:");
+    for (const bad of forbidden) {
+      expect(spoken).not.toContain(bad);
+    }
+  });
+
+  it("strips Markdown file links, relative links, images, and oversized orphaned link tails while keeping labels", () => {
+    const sanitized = ServerSpeechEngine.sanitizeSpokenText(
+      [
+        "Inspect [CallService.ts:266](/home/ben/t3code/apps/server/src/projectHub/voice/CallService.ts:266)",
+        "and [MEMORY.md](MEMORY.md) plus [guide](topics/foo.md#bar).",
+        "Also [[P1] Fix \\[voice\\]](t3code://thread/123), ![Architecture chart](t3-context://img/99),",
+        "![](t3-context://img/empty), and ![/home/ben/secret.png](/home/ben/secret.png).",
+      ].join(" "),
+    );
+    expect(sanitized).toContain("CallService.ts:266");
+    expect(sanitized).toContain("MEMORY.md");
+    expect(sanitized).toContain("guide");
+    expect(sanitized).toContain("[P1] Fix [voice]");
+    expect(sanitized).toContain("Architecture chart");
+    for (const forbidden of [
+      "/home/ben/t3code",
+      "topics/foo.md",
+      "#bar",
+      "t3code://",
+      "t3-context://",
+      "secret.png",
+      "](",
+      "![",
+    ]) {
+      expect(sanitized).not.toContain(forbidden);
+    }
+
+    // Streaming split across `](` on an absolute file link and relative link.
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of [
+      "Open [CallService.ts:266]",
+      "(/home/ben/t3code/apps/server/src/projectHub/voice/CallService.ts:266) and [MEMORY.md](MEM",
+      "ORY.md) next.",
+    ]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    emitted.push(...ServerSpeechEngine.extractStableClauses(buffer, true).clauses);
+
+    const spoken = emitted.join(" ");
+    expect(spoken).toBe("Open CallService.ts:266 and MEMORY.md next.");
+
+    // Oversized (>512 chars) open `[` does not stall forever and still strips the orphaned `](...)` target when it arrives.
+    const longLabel = `Start ${"word ".repeat(110)}end`;
+    let longBuf = `[${longLabel}`;
+    const longEmitted: Array<string> = [];
+    const mid = ServerSpeechEngine.extractStableClauses(longBuf, false);
+    expect(mid.clauses.length).toBeGreaterThan(0);
+    longEmitted.push(...mid.clauses);
+    longBuf = `${mid.remainder}](t3-thread://v2/oversized-uuid-12345) done.`;
+    const after = ServerSpeechEngine.extractStableClauses(longBuf, true);
+    longEmitted.push(...after.clauses);
+    const longSpoken = longEmitted.join(" ");
+    expect(longSpoken).toContain("done.");
+    expect(longSpoken).not.toContain("t3-thread://");
+    expect(longSpoken).not.toContain("oversized-uuid-12345");
+    expect(longSpoken).not.toContain("](");
+  });
+
+  it("redacts raw custom-scheme URIs across streaming splits while preserving normal colon prose and stripping list bullets", () => {
+    const single = ServerSpeechEngine.sanitizeSpokenText(
+      [
+        "- Status: green.",
+        "* See t3-thread://v2/abc/thread:123 and t3-context://artifact/456.",
+        "• Open projecthub://task/293 and t3code://open/panel?id=7 and custom+app-1.0://host/path.",
+        "- Next step: run tests.",
+      ].join("\n"),
+    );
+    expect(single).toContain("Status: green.");
+    expect(single).toContain("Next step: run tests.");
+    expect(single).not.toMatch(/(?:^|\s)[-*•]\s/);
+    for (const forbidden of [
+      "t3-thread://",
+      "thread:123",
+      "t3-context://",
+      "artifact/456",
+      "projecthub://",
+      "task/293",
+      "t3code://",
+      "open/panel",
+      "custom+app-1.0://",
+      "host/path",
+    ]) {
+      expect(single).not.toContain(forbidden);
+    }
+
+    // Streaming split across `:` and `:/` for known and custom schemes, plus prose with `:` and bullets.
+    let buffer = "";
+    const emitted: Array<string> = [];
+    for (const chunk of [
+      "- Summary: check t3-thread:",
+      "//v2/secret-uuid/thread:abc and t3-context:/",
+      "/artifact/999 plus projecthub:",
+      "//task/293 and custom-app:/",
+      "/private/route.\n- Next step: ",
+      "run tests.",
+    ]) {
+      buffer += chunk;
+      const res = ServerSpeechEngine.extractStableClauses(buffer, false);
+      emitted.push(...res.clauses);
+      buffer = res.remainder;
+    }
+    emitted.push(...ServerSpeechEngine.extractStableClauses(buffer, true).clauses);
+
+    const spoken = emitted.join(" ");
+    expect(spoken).toContain("Summary: check");
+    expect(spoken).toContain("Next step: run tests.");
+    expect(spoken).not.toContain("- Summary");
+    expect(spoken).not.toContain("- Next step");
+    for (const forbidden of [
+      "t3-thread",
+      "secret-uuid",
+      "t3-context",
+      "artifact/999",
+      "projecthub",
+      "task/293",
+      "custom-app",
+      "private/route",
+    ]) {
+      expect(spoken).not.toContain(forbidden);
+    }
+
+    // Normal prose ending in `:` is NOT held back by TRAILING_PARTIAL_URL_RE.
+    const proseColon = ServerSpeechEngine.extractStableClauses("Next step: run tests.", false);
+    expect(proseColon).toEqual({ clauses: ["Next step: run tests."], remainder: "" });
+  });
 });
