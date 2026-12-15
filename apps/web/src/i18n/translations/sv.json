@@ -26216,5 +26216,24 @@
     ". Ladda ned lokala modeller eller konfigurera molntal för ",
     ["environment"],
     " i Inställningar → Röst."
-  ]
+  ],
+  "d39f0af5fbf2c9dc": "Föreslagen koordinatoråtgärd",
+  "ba786f6304acf9e6": "Svar i inkorgen",
+  "d9e457eb2d3fe863": "Koordinatoråtgärd",
+  "be4eed09395543de": "Lås upp för att bekräfta",
+  "f9482c54ea95f0f1": "Bekräftar…",
+  "8f34226efbd18a89": "Startad",
+  "3c6c746fd9d96b14": "I kö",
+  "9d10bfaa52294403": "Koordinator roterad",
+  "36723092fbdc6dc5": "Åtkomst återkallad",
+  "3e68fa73a03842e8": "Inaktuell",
+  "cc56385c4822c684": "Utgången",
+  "8389cad483bacb9a": "Kontrollera i Hub",
+  "1168d0b54232a485": "Misslyckades",
+  "d6d14aa9ae4f2c12": "Du har inte behörighet att bekräfta Hub-åtgärder i den här miljön.",
+  "7872d02895122eb5": "Anslutningen bröts innan en bekräftelse kom fram. Kontrollera Hub innan du försöker igen.",
+  "ce5cbf298c7864bd": "Granska i Hub",
+  "f510356291976f4f": "Ångra",
+  "71ab5024c125feef": "Det gick inte att bekräfta röståtgärden.",
+  "b0dfe4257158076d": "Granska åtgärd"
 }

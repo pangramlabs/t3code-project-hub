@@ -36,6 +36,7 @@ import * as ProjectHubSlackService from "./slack/ProjectHubSlackService.ts";
 import * as SlackClient from "./slack/SlackClient.ts";
 import * as SlackOutboundMirror from "./slack/SlackOutboundMirror.ts";
 import * as VoiceCallService from "./voice/CallService.ts";
+import * as ScopedActionGate from "./voice/ScopedActionGate.ts";
 import * as ServerSpeechEngine from "./voice/ServerSpeechEngine.ts";
 
 const makeFeedersLayer = <E, R>(dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, E, R>) => {
@@ -199,6 +200,7 @@ const layerServicesWithSlackMirror = makeServicesLayer(
 // otherwise CallService stays disabled and ServerEnvironment does not advertise projectHubVoiceV1.
 const layerVoice = VoiceCallService.layer.pipe(
   Layer.provideMerge(ServerSpeechEngine.layerIfAvailable),
+  Layer.provideMerge(ScopedActionGate.layer),
 );
 
 export const layer = Layer.mergeAll(ProjectHubSlackService.layer, layerVoice).pipe(

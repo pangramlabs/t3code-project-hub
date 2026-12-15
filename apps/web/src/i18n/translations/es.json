@@ -26393,5 +26393,24 @@
     ". Descarga modelos locales o configura voz en la nube para ",
     ["environment"],
     " en Ajustes → Voz."
-  ]
+  ],
+  "d39f0af5fbf2c9dc": "Acción propuesta para el coordinador",
+  "ba786f6304acf9e6": "Respuesta de bandeja",
+  "d9e457eb2d3fe863": "Acción del coordinador",
+  "be4eed09395543de": "Desbloquear para confirmar",
+  "f9482c54ea95f0f1": "Confirmando…",
+  "8f34226efbd18a89": "Iniciada",
+  "3c6c746fd9d96b14": "En cola",
+  "9d10bfaa52294403": "Coordinador rotado",
+  "36723092fbdc6dc5": "Acceso revocado",
+  "3e68fa73a03842e8": "Desactualizada",
+  "cc56385c4822c684": "Caducada",
+  "8389cad483bacb9a": "Comprobar en el Hub",
+  "1168d0b54232a485": "Error",
+  "d6d14aa9ae4f2c12": "No tienes permiso para confirmar acciones del Hub en este entorno.",
+  "7872d02895122eb5": "Se perdió la conexión antes de recibir confirmación. Comprueba el Hub antes de volver a intentarlo.",
+  "ce5cbf298c7864bd": "Revisar en el Hub",
+  "f510356291976f4f": "Deshacer",
+  "71ab5024c125feef": "No se pudo confirmar esta acción de voz.",
+  "b0dfe4257158076d": "Revisar acción"
 }

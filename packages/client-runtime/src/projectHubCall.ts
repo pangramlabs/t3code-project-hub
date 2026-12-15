@@ -497,7 +497,9 @@ export function transitionProjectHubCallState(
         }
 
         case "turn.text":
-        case "turn.audio_end": {
+        case "turn.audio_end":
+        case "action.proposed":
+        case "action.cleared": {
           return {
             state: { ...state, lastServerSeq: event.seq },
             effects: NO_EFFECTS,

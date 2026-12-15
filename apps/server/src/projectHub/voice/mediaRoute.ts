@@ -35,6 +35,7 @@ import * as ProjectHubDb from "../ProjectHubDb.ts";
 import { nowIso } from "../projectHubUtils.ts";
 import * as CallService from "./CallService.ts";
 import * as FloorController from "./FloorController.ts";
+import * as ScopedActionGate from "./ScopedActionGate.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
@@ -60,6 +61,7 @@ export interface VoiceMediaSocketOptions {
   readonly maxUnsentInputFrames?: number;
   readonly sessionInvalidated?: Effect.Effect<void>;
   readonly readHubStatus?: VoiceHubStatusReader | undefined;
+  readonly actionGate?: ScopedActionGate.ScopedActionGate["Service"] | undefined;
 }
 
 interface QueuedUplinkFrame {
@@ -283,6 +285,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   const inputQueue = yield* Queue.unbounded<QueuedUplinkFrame>();
   let floorState: FloorController.FloorState = FloorController.INITIAL_FLOOR_STATE;
   let activeStatusFiber: Fiber.Fiber<void, never> | null = null;
+  let activeConfirmedRun: ScopedActionGate.ConfirmedCoordinatorRunEvent | null = null;
   let activeTurnGeneration = 0;
   let nextImplicitClauseSeq = 0;
   let highestDeliveredClauseSeq = 0;
@@ -358,6 +361,115 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           activeStatusFiber = fiber;
           break;
         }
+        case "propose_action": {
+          const actionGate = options.actionGate;
+          if (actionGate === undefined) break;
+          yield* interruptStatusFiber;
+          const fiber = yield* Effect.gen(function* () {
+            const staged = yield* actionGate
+              .stageProposal({
+                session,
+                callId: lease.callId,
+                epoch: lease.epoch,
+                deviceId: lease.deviceId,
+                roster: lease.roster,
+                utteranceId: effect.utteranceId,
+                target: effect.speaker,
+                action: { kind: "send", text: effect.text },
+              })
+              .pipe(Effect.result);
+            if (
+              closed ||
+              !lease.isLive() ||
+              floorState.kind !== "answering" ||
+              floorState.generation !== effect.generation ||
+              effect.generation <= cancelledGeneration
+            ) {
+              return;
+            }
+            const cue =
+              staged._tag === "Success"
+                ? staged.success.locked
+                  ? "I drafted that action. Unlock to review and confirm it on screen."
+                  : "I drafted that action. Confirm or dismiss it on screen."
+                : staged.failure._tag === "ProjectHubConflictError"
+                  ? "You already have a pending action. Confirm or dismiss it on screen first."
+                  : "I could not stage that action right now.";
+            yield* voiceSession
+              .say({
+                turnId: effect.turnId,
+                speaker: effect.speaker,
+                generation: effect.generation,
+                textStream: Stream.succeed(cue),
+              })
+              .pipe(Effect.ignore);
+          }).pipe(Effect.ignore, Effect.forkIn(scope));
+          activeStatusFiber = fiber;
+          break;
+        }
+        case "reject_spoken_confirm": {
+          const actionGate = options.actionGate;
+          if (actionGate === undefined) break;
+          yield* interruptStatusFiber;
+          const fiber = yield* Effect.gen(function* () {
+            const pending = yield* actionGate
+              .getPendingProposal(lease.callId, lease.epoch)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (
+              closed ||
+              !lease.isLive() ||
+              floorState.kind !== "answering" ||
+              floorState.generation !== effect.generation ||
+              effect.generation <= cancelledGeneration
+            ) {
+              return;
+            }
+            const cue =
+              pending === null
+                ? "There is no pending action to confirm."
+                : "Please confirm or dismiss that action on screen.";
+            yield* voiceSession
+              .say({
+                turnId: effect.turnId,
+                speaker: effect.speaker,
+                generation: effect.generation,
+                textStream: Stream.succeed(cue),
+              })
+              .pipe(Effect.ignore);
+          }).pipe(Effect.ignore, Effect.forkIn(scope));
+          activeStatusFiber = fiber;
+          break;
+        }
+        case "follow_confirmed_run": {
+          const actionGate = options.actionGate;
+          const runEvent = activeConfirmedRun;
+          if (actionGate === undefined || runEvent === null || runEvent.runId !== effect.runId) {
+            break;
+          }
+          yield* interruptStatusFiber;
+          const fiber = yield* Effect.gen(function* () {
+            if (
+              closed ||
+              !lease.isLive() ||
+              floorState.kind !== "answering" ||
+              floorState.generation !== effect.generation ||
+              effect.generation <= cancelledGeneration
+            ) {
+              return;
+            }
+            const textStream = actionGate.followConfirmedRun(runEvent);
+            yield* voiceSession
+              .say({
+                turnId: effect.turnId,
+                speaker: effect.speaker,
+                generation: effect.generation,
+                textStream,
+              })
+              .pipe(Effect.ignore);
+          }).pipe(Effect.ignore, Effect.forkIn(scope));
+          activeStatusFiber = fiber;
+          break;
+        }
       }
     }
   });
@@ -389,6 +501,16 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     scope,
     interruptStatusFiber.pipe(Effect.andThen(Queue.shutdown(inputQueue).pipe(Effect.ignore))),
   );
+
+  // Subscribe to ScopedActionGate streams BEFORE sending `ready` so no proposal or confirmed-run event can race startup.
+  const actionGateEventsStream =
+    options.actionGate === undefined
+      ? null
+      : yield* options.actionGate.subscribeEvents.pipe(Scope.provide(scope));
+  const actionGateConfirmedRunsStream =
+    options.actionGate === undefined
+      ? null
+      : yield* options.actionGate.subscribeConfirmedRuns.pipe(Scope.provide(scope));
 
   yield* sendSequencedControl((seq) => ({
     kind: "ready",
@@ -502,7 +624,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         } else if (
           eventBody.type === "heard" &&
           eventBody.final &&
-          options.readHubStatus !== undefined &&
+          (options.readHubStatus !== undefined || options.actionGate !== undefined) &&
           !closed &&
           lease.isLive()
         ) {
@@ -511,6 +633,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
             utteranceId: eventBody.utteranceId,
             text: eventBody.text,
             roster: lease.roster,
+            actionsEnabled: options.actionGate !== undefined,
           });
         }
       }),
@@ -559,6 +682,32 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     Effect.catch(() => failAndClose("engine_error", "Voice audio stream failed.")),
     Effect.forkIn(scope),
   );
+
+  // Forward ScopedActionGate proposal lifecycle events and confirmed Coordinator run replies for this epoch.
+  if (actionGateEventsStream !== null && actionGateConfirmedRunsStream !== null) {
+    yield* actionGateEventsStream.pipe(
+      Stream.filter((item) => item.callId === lease.callId && item.epoch === lease.epoch),
+      Stream.runForEach((item) => sendEvent(item.event)),
+      Effect.ignore,
+      Effect.forkIn(scope),
+    );
+    yield* actionGateConfirmedRunsStream.pipe(
+      Stream.filter((run) => run.callId === lease.callId && run.epoch === lease.epoch),
+      Stream.runForEach((run) =>
+        Effect.gen(function* () {
+          if (closed || !lease.isLive()) return;
+          activeConfirmedRun = run;
+          yield* dispatchFloor({
+            type: "confirmed_run_reply",
+            speaker: run.target,
+            runId: run.runId,
+          });
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkIn(scope),
+    );
+  }
 
   // Heartbeat watchdog: every 10s check misses -> suspend on 3 misses, expire after 60s suspended.
   const heartbeatLoop = Effect.forever(
@@ -761,6 +910,44 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         yield* sendEvent({ type: "resumed" });
         return;
       }
+      case "action.dismiss": {
+        if (options.actionGate !== undefined) {
+          yield* options.actionGate
+            .dismiss({
+              session,
+              callId: lease.callId,
+              epoch: lease.epoch,
+              proposalId: frame.proposalId,
+            })
+            .pipe(Effect.ignore);
+        }
+        return;
+      }
+      case "action.restore": {
+        if (options.actionGate !== undefined) {
+          yield* options.actionGate
+            .restore({
+              session,
+              callId: lease.callId,
+              epoch: lease.epoch,
+              proposalId: frame.proposalId,
+            })
+            .pipe(Effect.ignore);
+        }
+        return;
+      }
+      case "visibility": {
+        if (options.actionGate !== undefined) {
+          yield* options.actionGate
+            .setVisibility({
+              callId: lease.callId,
+              epoch: lease.epoch,
+              state: frame.state,
+            })
+            .pipe(Effect.ignore);
+        }
+        return;
+      }
       case "end": {
         closed = true;
         exitDisposition = "ended";
@@ -880,6 +1067,7 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
     const sessions = yield* SessionStore.SessionStore;
     const callServiceOpt = yield* Effect.serviceOption(CallService.ProjectHubVoiceCallService);
     const voiceEngineOpt = yield* Effect.serviceOption(VoiceSessionEngine.VoiceSessionEngine);
+    const actionGateOpt = yield* Effect.serviceOption(ScopedActionGate.ScopedActionGate);
     const hubDbOpt = yield* Effect.serviceOption(ProjectHubDb.ProjectHubDb);
     const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
 
@@ -928,6 +1116,7 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
         yield* runVoiceMediaSocket(socket, session, callServiceOpt.value, voiceEngineOpt.value, {
           sessionInvalidated,
           readHubStatus,
+          actionGate: Option.getOrUndefined(actionGateOpt),
         }).pipe(Effect.scoped);
         return HttpServerResponse.empty();
       }),

@@ -3128,6 +3128,8 @@ export const PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES = 32_000;
 export const PROJECT_HUB_VOICE_HEARTBEAT_INTERVAL_MS = 10_000;
 export const PROJECT_HUB_VOICE_HEARTBEAT_MAX_MISSES = 3;
 export const PROJECT_HUB_VOICE_SUSPENDED_EXPIRY_MS = 60_000;
+export const PROJECT_HUB_VOICE_PROPOSAL_TTL_MS = 120_000;
+export const PROJECT_HUB_VOICE_MAX_PROPOSAL_SUMMARY_CHARS = 320;
 const PROJECT_HUB_VOICE_BINARY_VERSION = 1;
 const PROJECT_HUB_VOICE_BINARY_HEADER_BYTES = 16;
 
@@ -3158,6 +3160,56 @@ export type ProjectHubVoiceCaptureState = typeof ProjectHubVoiceCaptureState.Typ
 
 export const ProjectHubVoiceTurnEndReason = Schema.Literals(["done", "interrupted", "failed"]);
 export type ProjectHubVoiceTurnEndReason = typeof ProjectHubVoiceTurnEndReason.Type;
+
+export const ProjectHubVoiceProposalClearReason = Schema.Literals([
+  "confirmed",
+  "dismissed",
+  "expired",
+  "superseded",
+  "revoked",
+  "rotated",
+  "suspended",
+  "ended",
+]);
+export type ProjectHubVoiceProposalClearReason = typeof ProjectHubVoiceProposalClearReason.Type;
+
+export const ProjectHubVoiceVisibilityState = Schema.Literals([
+  "foreground",
+  "locked",
+  "background",
+]);
+export type ProjectHubVoiceVisibilityState = typeof ProjectHubVoiceVisibilityState.Type;
+
+export const ProjectHubVoiceConfirmAction = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("send"),
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("outbox_answer"),
+    messageId: VoiceBoundedId,
+    optionId: VoiceBoundedId,
+    expectedRevision: NonNegativeInt,
+    customText: Schema.optionalKey(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS)),
+    ),
+  }),
+]);
+export type ProjectHubVoiceConfirmAction = typeof ProjectHubVoiceConfirmAction.Type;
+
+export const ProjectHubVoiceActionProposal = Schema.Struct({
+  proposalId: VoiceBoundedId,
+  utteranceId: VoiceBoundedId,
+  target: ProjectHubVoiceHubRef,
+  action: ProjectHubVoiceConfirmAction,
+  summary: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PROJECT_HUB_VOICE_MAX_PROPOSAL_SUMMARY_CHARS),
+  ),
+  createdAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  locked: Schema.optionalKey(Schema.Boolean),
+});
+export type ProjectHubVoiceActionProposal = typeof ProjectHubVoiceActionProposal.Type;
 
 const ProjectHubVoiceEventEnvelopeFields = {
   callId: VoiceBoundedId,
@@ -3201,6 +3253,15 @@ export const ProjectHubVoiceCallEventBody = Schema.Union([
     turnId: VoiceBoundedId,
     generation: PositiveInt,
     reason: ProjectHubVoiceTurnEndReason,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("action.proposed"),
+    proposal: ProjectHubVoiceActionProposal,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("action.cleared"),
+    proposalId: VoiceBoundedId,
+    reason: ProjectHubVoiceProposalClearReason,
   }),
   Schema.Struct({
     type: Schema.Literal("suspended"),
@@ -3254,6 +3315,17 @@ export const ProjectHubVoiceCallEvent = Schema.Union([
     turnId: VoiceBoundedId,
     generation: PositiveInt,
     reason: ProjectHubVoiceTurnEndReason,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("action.proposed"),
+    proposal: ProjectHubVoiceActionProposal,
+  }),
+  Schema.Struct({
+    ...ProjectHubVoiceEventEnvelopeFields,
+    type: Schema.Literal("action.cleared"),
+    proposalId: VoiceBoundedId,
+    reason: ProjectHubVoiceProposalClearReason,
   }),
   Schema.Struct({
     ...ProjectHubVoiceEventEnvelopeFields,
@@ -3347,23 +3419,6 @@ export const ProjectHubVoiceOpenOutput = Schema.Struct({
 });
 export type ProjectHubVoiceOpenOutput = typeof ProjectHubVoiceOpenOutput.Type;
 
-export const ProjectHubVoiceConfirmAction = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("send"),
-    text: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("outbox_answer"),
-    messageId: VoiceBoundedId,
-    optionId: VoiceBoundedId,
-    expectedRevision: NonNegativeInt,
-    customText: Schema.optionalKey(
-      TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS)),
-    ),
-  }),
-]);
-export type ProjectHubVoiceConfirmAction = typeof ProjectHubVoiceConfirmAction.Type;
-
 export const ProjectHubVoiceConfirmInput = Schema.Unknown.check(
   homeBytes(PROJECT_HUB_VOICE_MAX_CONTROL_BYTES),
 ).pipe(
@@ -3371,6 +3426,7 @@ export const ProjectHubVoiceConfirmInput = Schema.Unknown.check(
     Schema.Struct({
       callId: VoiceBoundedId,
       epoch: PositiveInt,
+      deviceId: Schema.optionalKey(VoiceBoundedId),
       proposalId: VoiceBoundedId,
       utteranceId: VoiceBoundedId,
       target: ProjectHubVoiceHubRef,
@@ -3476,6 +3532,27 @@ export const ProjectHubVoiceClientControlFrame = Schema.Union([
     callId: VoiceBoundedId,
     epoch: PositiveInt,
     seq: PositiveInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("action.dismiss"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    proposalId: VoiceBoundedId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("action.restore"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    proposalId: VoiceBoundedId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("visibility"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    state: ProjectHubVoiceVisibilityState,
   }),
   Schema.Struct({
     kind: Schema.Literal("end"),

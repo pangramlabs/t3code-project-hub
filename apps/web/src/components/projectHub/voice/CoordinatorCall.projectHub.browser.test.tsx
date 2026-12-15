@@ -4,6 +4,7 @@ import {
   DEFAULT_READ_ALOUD_SETTINGS,
   EnvironmentId,
   ProjectId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { AtomRegistry } from "effect/reactivity";
@@ -65,6 +66,7 @@ function makeFakeVoiceEnv(capabilities: {
   readonly projectHubVoiceV1?: boolean;
   readonly voiceTranscription?: boolean;
   readonly cloudVoiceTranscription?: boolean;
+  readonly canConfirm?: boolean;
 }) {
   const stack = new DisposableStack();
   const registry = AtomRegistry.make();
@@ -91,6 +93,12 @@ function makeFakeVoiceEnv(capabilities: {
     }),
   );
   stack.use(seed(serverEnvironment.projectHubVoiceOpen.permissionAtom(ENV_ID), true));
+  stack.use(
+    seed(
+      serverEnvironment.projectHubVoiceConfirm.permissionAtom(ENV_ID),
+      capabilities.canConfirm ?? true,
+    ),
+  );
   return {
     registry,
     [Symbol.dispose]: () => {
@@ -698,8 +706,12 @@ it("handles denied microphone permission cleanly with an actionable banner", asy
     );
 
     await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect.element(page.getByTestId("coordinator-call-consent-dialog")).toBeInTheDocument();
     await userEvent.click(page.getByTestId("coordinator-call-consent-start"));
     await vi.waitFor(() => expect(fakeSocket.socket.onopen).not.toBeNull());
+    await expect
+      .element(page.getByTestId("coordinator-call-consent-dialog"))
+      .not.toBeInTheDocument();
     fakeSocket.emitOpen();
     fakeSocket.emitServerJson({
       kind: "ready",
@@ -1253,6 +1265,239 @@ it("stops reacquired mic track and omits { kind: 'resume' } if document hides wh
       configurable: true,
       writable: true,
     });
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("ActionStrip renders proposed Coordinator action, confirms with Queued receipt, and supports Dismiss/Undo", async () => {
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    canConfirm: true,
+  });
+  const fakeSocket = makeFakeSocket();
+  const fakeAudio = makeFakeAudioAdapters();
+  const voiceConfirmMock = vi.fn(async (_envId, input) => ({
+    callId: input.callId,
+    epoch: input.epoch,
+    proposalId: input.proposalId,
+    target: input.target,
+    status: "queued" as const,
+    deliveryId: "voice-msg-confirm-1",
+    runId: RunId.make("run-queued-1"),
+  }));
+
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
+    voiceOpen: async () => ({
+      callId: "voice-call-actions",
+      epoch: 1,
+      grantToken: "grant-actions",
+      expiresAt: "2026-12-31T00:00:00.000Z",
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+    }),
+    voiceConfirm: voiceConfirmMock,
+    getMediaUrl: async () => "ws://localhost/ws/project-hub/voice?wsTicket=t",
+    createWebSocket: () => fakeSocket.socket,
+    createCapture: () => fakeAudio.capture,
+    createPlayout: () => fakeAudio.playout,
+  });
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect.element(page.getByTestId("coordinator-call-consent-dialog")).toBeInTheDocument();
+    await userEvent.click(page.getByTestId("coordinator-call-consent-start"));
+    await vi.waitFor(() => expect(fakeSocket.socket.onopen).not.toBeNull());
+    await expect
+      .element(page.getByTestId("coordinator-call-consent-dialog"))
+      .not.toBeInTheDocument();
+
+    fakeSocket.emitOpen();
+    fakeSocket.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-actions",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      heartbeatIntervalMs: 10_000,
+    });
+    await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
+
+    const futureExpiry = "2099-01-01T00:00:00.000Z";
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-actions",
+        epoch: 1,
+        seq: 2,
+        type: "action.proposed",
+        proposal: {
+          proposalId: "prop-ui-1",
+          utteranceId: "u-1",
+          target: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+          action: { kind: "send", text: "Run the server smoke tests" },
+          summary: "Run the server smoke tests",
+          createdAt: "2026-12-15T00:00:00.000Z",
+          expiresAt: futureExpiry,
+        },
+      },
+    });
+
+    await expect.element(screen.getByTestId("coordinator-call-action-strip")).toBeInTheDocument();
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-hub-badge"))
+      .toHaveTextContent("Alpha Hub");
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-summary"))
+      .toHaveTextContent("Run the server smoke tests");
+
+    await userEvent.click(screen.getByTestId("coordinator-call-action-dismiss"));
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-status"))
+      .toHaveTextContent("Dismissed");
+    expect(
+      fakeSocket.sent.some(
+        (raw) => typeof raw === "string" && raw.includes('"kind":"action.dismiss"'),
+      ),
+    ).toBe(true);
+
+    await userEvent.click(screen.getByTestId("coordinator-call-action-undo"));
+    await expect.element(screen.getByTestId("coordinator-call-action-confirm")).toBeInTheDocument();
+    expect(
+      fakeSocket.sent.some(
+        (raw) => typeof raw === "string" && raw.includes('"kind":"action.restore"'),
+      ),
+    ).toBe(true);
+
+    await userEvent.click(screen.getByTestId("coordinator-call-action-confirm"));
+    await vi.waitFor(() => expect(voiceConfirmMock).toHaveBeenCalledTimes(1));
+    expect(voiceConfirmMock.mock.calls[0]?.[1]?.deviceId).toMatch(/^web-/);
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-status"))
+      .toHaveTextContent("Queued");
+  } finally {
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("ActionStrip disables Confirm when permissionAtom denies voiceConfirm and shows rotated state cleanly", async () => {
+  using deniedEnv = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    canConfirm: false,
+  });
+  const fakeSocket = makeFakeSocket();
+  const fakeAudio = makeFakeAudioAdapters();
+  const voiceConfirmMock = vi.fn();
+
+  setCoordinatorCallTestAdapters({
+    probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
+    voiceOpen: async () => ({
+      callId: "voice-call-perm",
+      epoch: 1,
+      grantToken: "grant-perm",
+      expiresAt: "2026-12-31T00:00:00.000Z",
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+    }),
+    voiceConfirm: voiceConfirmMock,
+    getMediaUrl: async () => "ws://localhost/ws/project-hub/voice?wsTicket=t",
+    createWebSocket: () => fakeSocket.socket,
+    createCapture: () => fakeAudio.capture,
+    createPlayout: () => fakeAudio.playout,
+  });
+
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={deniedEnv.registry}>
+        <CoordinatorTalkButton
+          environmentId={ENV_ID}
+          projectId={PROJ_ID}
+          coordinatorThreadId={THREAD_ID}
+          projectName="Alpha Hub"
+        />
+        <CoordinatorCallHost />
+      </RegistryContext.Provider>,
+      { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+    );
+
+    await userEvent.click(screen.getByTestId("project-hub-talk-button"));
+    await expect.element(page.getByTestId("coordinator-call-consent-dialog")).toBeInTheDocument();
+    await userEvent.click(page.getByTestId("coordinator-call-consent-start"));
+    await vi.waitFor(() => expect(fakeSocket.socket.onopen).not.toBeNull());
+    await expect
+      .element(page.getByTestId("coordinator-call-consent-dialog"))
+      .not.toBeInTheDocument();
+
+    fakeSocket.emitOpen();
+    fakeSocket.emitServerJson({
+      kind: "ready",
+      callId: "voice-call-perm",
+      epoch: 1,
+      seq: 1,
+      capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "per-speaker" },
+      roster: [{ environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID }],
+      heartbeatIntervalMs: 10_000,
+    });
+    await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
+
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-perm",
+        epoch: 1,
+        seq: 2,
+        type: "action.proposed",
+        proposal: {
+          proposalId: "prop-perm-1",
+          utteranceId: "u-perm",
+          target: { environmentId: ENV_ID, projectId: PROJ_ID, coordinatorThreadId: THREAD_ID },
+          action: { kind: "send", text: "Deploy release" },
+          summary: "Deploy release",
+          createdAt: "2026-12-15T00:00:00.000Z",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        },
+      },
+    });
+
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-permission-notice"))
+      .toBeInTheDocument();
+    await expect.element(screen.getByTestId("coordinator-call-action-confirm")).toBeDisabled();
+    expect(voiceConfirmMock).not.toHaveBeenCalled();
+
+    fakeSocket.emitServerJson({
+      kind: "event",
+      event: {
+        callId: "voice-call-perm",
+        epoch: 1,
+        seq: 3,
+        type: "action.cleared",
+        proposalId: "prop-perm-1",
+        reason: "rotated",
+      },
+    });
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-status"))
+      .toHaveTextContent("Coordinator rotated");
+  } finally {
     await resetCoordinatorCallStoreForTests();
   }
 });

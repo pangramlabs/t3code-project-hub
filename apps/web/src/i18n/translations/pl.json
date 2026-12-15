@@ -28140,5 +28140,24 @@
     ". Pobierz lokalne modele lub skonfiguruj mowę w chmurze dla ",
     ["environment"],
     " w Ustawienia → Głos."
-  ]
+  ],
+  "d39f0af5fbf2c9dc": "Proponowana akcja koordynatora",
+  "ba786f6304acf9e6": "Odpowiedź ze skrzynki",
+  "d9e457eb2d3fe863": "Akcja koordynatora",
+  "be4eed09395543de": "Odblokuj, aby potwierdzić",
+  "f9482c54ea95f0f1": "Potwierdzanie…",
+  "8f34226efbd18a89": "Rozpoczęto",
+  "3c6c746fd9d96b14": "W kolejce",
+  "9d10bfaa52294403": "Koordynator zmieniony",
+  "36723092fbdc6dc5": "Dostęp cofnięty",
+  "3e68fa73a03842e8": "Nieaktualne",
+  "cc56385c4822c684": "Wygasło",
+  "8389cad483bacb9a": "Sprawdź w Hubie",
+  "1168d0b54232a485": "Niepowodzenie",
+  "d6d14aa9ae4f2c12": "Nie masz uprawnień do potwierdzania akcji Huba w tym środowisku.",
+  "7872d02895122eb5": "Połączenie zostało przerwane przed odebraniem potwierdzenia. Sprawdź Hub przed ponowną próbą.",
+  "ce5cbf298c7864bd": "Przejrzyj w Hubie",
+  "f510356291976f4f": "Cofnij",
+  "71ab5024c125feef": "Nie udało się potwierdzić tej akcji głosowej.",
+  "b0dfe4257158076d": "Przejrzyj akcję"
 }

@@ -47,8 +47,11 @@ import { serverEnvironment } from "~/state/server";
 import { readPreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 
+import { ActionStrip } from "./ActionStrip";
 import {
   clearCoordinatorCallError,
+  confirmCoordinatorCallAction,
+  dismissCoordinatorCallAction,
   dismissCoordinatorCallConsent,
   endCoordinatorCall,
   getCoordinatorCallSnapshot,
@@ -62,6 +65,7 @@ import {
   startConsentedCoordinatorCall,
   subscribeCoordinatorCall,
   toggleCoordinatorCallMute,
+  undoDismissCoordinatorCallAction,
   type CoordinatorCallError,
   type CoordinatorCallSpeechReadiness,
   type CoordinatorCallTarget,
@@ -427,6 +431,9 @@ export function CoordinatorCallHost() {
   const voiceOpen = useAtomCommand(serverEnvironment.projectHubVoiceOpen, {
     reportFailure: false,
   });
+  const voiceConfirm = useAtomCommand(serverEnvironment.projectHubVoiceConfirm, {
+    reportFailure: false,
+  });
 
   const snapshot = useSyncExternalStore(
     subscribeCoordinatorCall,
@@ -484,6 +491,34 @@ export function CoordinatorCallHost() {
       params: {
         environmentId: activeTarget.hubRef.environmentId,
         projectId: activeTarget.hubRef.projectId,
+      },
+    });
+  };
+
+  const handleConfirmAction = (proposalId: string) => {
+    void confirmCoordinatorCallAction({
+      proposalId,
+      voiceConfirm: async (envId, input) => {
+        const result = await voiceConfirm({ environmentId: envId, input });
+        if (result._tag === "Failure") {
+          const firstError = Cause.prettyErrors(result.cause)[0];
+          const rawCause = result.cause.reasons[0];
+          const defect =
+            rawCause && "error" in rawCause
+              ? (rawCause.error as {
+                  readonly _tag?: string;
+                  readonly code?: string;
+                  readonly message?: string;
+                })
+              : undefined;
+          const err = new Error(
+            defect?.message || firstError?.message || gt`Could not confirm this voice action.`,
+          ) as Error & { _tag?: string; code?: string };
+          if (typeof defect?._tag === "string") err._tag = defect._tag;
+          if (typeof defect?.code === "string") err.code = defect.code;
+          throw err;
+        }
+        return result.value;
       },
     });
   };
@@ -627,6 +662,15 @@ export function CoordinatorCallHost() {
             <Badge variant="warning" size="sm">
               <T>Paused</T>
             </Badge>
+          ) : snapshot.action.kind === "staged" ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() => setCoordinatorCallExpanded(true)}
+              data-testid="coordinator-call-dock-action-chip"
+            >
+              <T>Review action</T>
+            </Button>
           ) : isMuted ? (
             <Badge variant="outline" size="sm">
               <T>Muted</T>
@@ -721,6 +765,18 @@ export function CoordinatorCallHost() {
                 <T>Dismiss</T>
               </Button>
             </div>
+          ) : null}
+
+          {snapshot.action.kind !== "empty" ? (
+            <ActionStrip
+              environmentId={activeTarget.hubRef.environmentId}
+              hubName={activeTarget.hubName}
+              action={snapshot.action}
+              onConfirm={handleConfirmAction}
+              onDismiss={dismissCoordinatorCallAction}
+              onUndoDismiss={undoDismissCoordinatorCallAction}
+              onReviewInHub={handleReturnToHub}
+            />
           ) : null}
 
           <div

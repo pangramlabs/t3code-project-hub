@@ -26496,5 +26496,24 @@
     ". Téléchargez des modèles locaux ou configurez la voix cloud pour ",
     ["environment"],
     " dans Paramètres → Voix."
-  ]
+  ],
+  "d39f0af5fbf2c9dc": "Action proposée au coordinateur",
+  "ba786f6304acf9e6": "Réponse de boîte de réception",
+  "d9e457eb2d3fe863": "Action du coordinateur",
+  "be4eed09395543de": "Déverrouiller pour confirmer",
+  "f9482c54ea95f0f1": "Confirmation…",
+  "8f34226efbd18a89": "Démarrée",
+  "3c6c746fd9d96b14": "En file d’attente",
+  "9d10bfaa52294403": "Coordinateur renouvelé",
+  "36723092fbdc6dc5": "Accès révoqué",
+  "3e68fa73a03842e8": "Obsolète",
+  "cc56385c4822c684": "Expirée",
+  "8389cad483bacb9a": "Vérifier dans le Hub",
+  "1168d0b54232a485": "Échec",
+  "d6d14aa9ae4f2c12": "Vous n’avez pas l’autorisation de confirmer les actions du Hub sur cet environnement.",
+  "7872d02895122eb5": "Connexion interrompue avant la réception de l’accusé. Vérifiez dans le Hub avant de réessayer.",
+  "ce5cbf298c7864bd": "Examiner dans le Hub",
+  "f510356291976f4f": "Annuler",
+  "71ab5024c125feef": "Impossible de confirmer cette action vocale.",
+  "b0dfe4257158076d": "Examiner l’action"
 }

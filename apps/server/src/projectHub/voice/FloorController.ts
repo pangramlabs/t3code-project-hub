@@ -33,16 +33,24 @@ export const INITIAL_FLOOR_STATE: FloorState = {
   lastSpoken: null,
 };
 
+export type VoiceUtteranceIntent = "repeat" | "status" | "confirm_attempt" | "action";
+
 export type FloorInput =
   | {
       readonly type: "user_utterance";
       readonly utteranceId: string;
       readonly text: string;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+      readonly actionsEnabled?: boolean | undefined;
     }
   | {
       readonly type: "repeat";
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+    }
+  | {
+      readonly type: "confirmed_run_reply";
+      readonly speaker: ProjectHubVoiceHubRef;
+      readonly runId: string;
     }
   | {
       readonly type: "clause_spoken";
@@ -70,6 +78,27 @@ export type FloorEffect =
       readonly generation: number;
     }
   | {
+      readonly type: "propose_action";
+      readonly speaker: ProjectHubVoiceHubRef;
+      readonly utteranceId: string;
+      readonly text: string;
+      readonly turnId: string;
+      readonly generation: number;
+    }
+  | {
+      readonly type: "reject_spoken_confirm";
+      readonly speaker: ProjectHubVoiceHubRef;
+      readonly turnId: string;
+      readonly generation: number;
+    }
+  | {
+      readonly type: "follow_confirmed_run";
+      readonly speaker: ProjectHubVoiceHubRef;
+      readonly runId: string;
+      readonly turnId: string;
+      readonly generation: number;
+    }
+  | {
       readonly type: "speak_text";
       readonly speaker: ProjectHubVoiceHubRef;
       readonly turnId: string;
@@ -85,9 +114,17 @@ export interface FloorTransition {
 const NO_EFFECTS: ReadonlyArray<FloorEffect> = [];
 const REPEAT_COMMAND_RE =
   /^(?:please\s+)?(?:repeat(?:\s+(?:that|the\s+last|last|please))?|say\s+that\s+again|could\s+you\s+repeat\s+that|what\s+did\s+you\s+say)[.?!,\s]*$/i;
+const SPOKEN_CONFIRM_RE =
+  /^(?:please\s+)?(?:yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|approve|approved|go\s+ahead|do\s+it|send\s+it|proceed|ship\s+it|sounds\s+good)(?:\s+(?:please|now|it|that))?[.?!,\s]*$/i;
+const READ_ONLY_STATUS_RE =
+  /^(?:(?:give\s+me\s+(?:a\s+)?|check\s+(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?)?(?:quick\s+|current\s+)?(?:status(?:\s+update)?|standup|summary|catch\s*up|inbox(?:\s+count)?)|catch\s+me\s+up|how(?:'s|\s+is|\s+are)\s+(?:it|things|everything|the\s+hub|the\s+board|work|progress)(?:\s+(?:going|looking|doing))?|(?:what(?:'s|\s+is|\s+are)|any|do\s+i\s+have(?:\s+any)?|how\s+many)\s+(?:(?:the\s+)?(?:current\s+)?status|in\s+progress|running|active|ready|blocking|blockers?|shipped|happening|going\s+on|unread(?:\s+inbox|\s+outbox|\s+items?|\s+messages?)?|in\s+(?:my\s+|the\s+)?(?:inbox|outbox|queue|board)|tasks?(?:\s+(?:are\s+)?(?:ready|in\s+progress|running|claimed|blocked|waiting))?|inbox\s+items?))[.?!,\s]*$/i;
 
-function isRepeatUtterance(text: string): boolean {
-  return REPEAT_COMMAND_RE.test(text.trim());
+function classifyVoiceUtterance(text: string): VoiceUtteranceIntent {
+  const trimmed = text.trim();
+  if (REPEAT_COMMAND_RE.test(trimmed)) return "repeat";
+  if (SPOKEN_CONFIRM_RE.test(trimmed)) return "confirm_attempt";
+  if (READ_ONLY_STATUS_RE.test(trimmed)) return "status";
+  return "action";
 }
 
 function startAnswering(
@@ -150,16 +187,47 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
       if (trimmed.length === 0) {
         return { state, effects: NO_EFFECTS };
       }
-      if (isRepeatUtterance(trimmed)) {
+      const intent = classifyVoiceUtterance(trimmed);
+      if (intent === "repeat") {
         return reduceFloorState(state, { type: "repeat", roster: input.roster });
       }
       const target = input.roster[0];
       if (target === undefined) {
         return { state, effects: NO_EFFECTS };
       }
+      if (input.actionsEnabled === true) {
+        if (intent === "confirm_attempt") {
+          return startAnswering(state, target, (turnId, generation) => ({
+            type: "reject_spoken_confirm",
+            speaker: target,
+            turnId,
+            generation,
+          }));
+        }
+        if (intent === "action") {
+          return startAnswering(state, target, (turnId, generation) => ({
+            type: "propose_action",
+            speaker: target,
+            utteranceId: input.utteranceId,
+            text: trimmed,
+            turnId,
+            generation,
+          }));
+        }
+      }
       return startAnswering(state, target, (turnId, generation) => ({
         type: "fetch_hub_status",
         speaker: target,
+        turnId,
+        generation,
+      }));
+    }
+
+    case "confirmed_run_reply": {
+      return startAnswering(state, input.speaker, (turnId, generation) => ({
+        type: "follow_confirmed_run",
+        speaker: input.speaker,
+        runId: input.runId,
         turnId,
         generation,
       }));

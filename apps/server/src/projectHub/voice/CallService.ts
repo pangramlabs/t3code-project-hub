@@ -19,6 +19,7 @@ import {
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceOpenInput,
   type ProjectHubVoiceOpenOutput,
+  type ProjectHubVoiceProposalClearReason,
   type ProjectHubVoiceSpeechConfig,
   type ProjectHubVoiceSuspendReason,
   type ProjectId,
@@ -56,6 +57,7 @@ import {
   makeUuidGenerator,
   nowEpochMs,
 } from "../projectHubUtils.ts";
+import * as ScopedActionGate from "./ScopedActionGate.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 export type VoiceCallRevocationReason =
@@ -288,6 +290,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const voiceEngineOpt = yield* Effect.serviceOption(VoiceSessionEngine.VoiceSessionEngine);
+  const actionGateOpt = yield* Effect.serviceOption(ScopedActionGate.ScopedActionGate);
   const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   const sessionStoreOpt = yield* Effect.serviceOption(SessionStore.SessionStore);
   const orchestrationEventsOpt = yield* Effect.serviceOption(
@@ -433,6 +436,31 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
   const cancelExpiryFiber = (fiber: Fiber.Fiber<void, never>) =>
     Fiber.interrupt(fiber).pipe(Effect.forkIn(scope), Effect.asVoid);
 
+  const clearActionProposals = (
+    callId: string,
+    reason: ProjectHubVoiceProposalClearReason,
+    expectedEpoch?: number,
+  ) =>
+    Option.isSome(actionGateOpt)
+      ? actionGateOpt.value.clearForCall(callId, reason, expectedEpoch).pipe(Effect.ignore)
+      : Effect.void;
+
+  const mapRevocationToClearReason = (
+    reason: VoiceCallRevocationReason,
+  ): ProjectHubVoiceProposalClearReason => {
+    switch (reason) {
+      case "epoch_superseded":
+        return "superseded";
+      case "suspended_expired":
+        return "expired";
+      case "access_revoked":
+      case "revoked":
+        return "revoked";
+      case "shutdown":
+        return "ended";
+    }
+  };
+
   const revokeCallLocked = Effect.fnUntraced(function* (
     callId: string,
     reason: VoiceCallRevocationReason,
@@ -454,6 +482,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       }
       yield* Deferred.succeed(current.revocation, reason).pipe(Effect.ignore);
     }
+    yield* clearActionProposals(callId, mapRevocationToClearReason(reason), current.epoch);
     return true;
   });
 
@@ -526,6 +555,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       revocation: current.revocation,
       expiryFiber,
     });
+    yield* clearActionProposals(current.callId, "suspended", current.epoch);
   });
 
   const revoke: ProjectHubVoiceCallService["Service"]["revoke"] = Effect.fn(
@@ -721,6 +751,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             }
             yield* Deferred.succeed(existing.revocation, "epoch_superseded").pipe(Effect.ignore);
           }
+          yield* clearActionProposals(existing.callId, "superseded", existing.epoch);
         }
 
         const verifiedRoster = [...input.roster];
@@ -1062,6 +1093,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             if (current.kind === "suspended") {
               yield* cancelExpiryFiber(current.expiryFiber);
             }
+            yield* clearActionProposals(activated.callId, "ended", activated.epoch);
           }),
         ),
     };
@@ -1080,6 +1112,12 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     if (!sessionMatchesBinding(resolvedSession, record)) {
       return yield* new EnvironmentAuthorizationError({
         message: "Voice call belongs to a different authenticated session.",
+        ...authScopeRequiredResponse(AuthOrchestrationOperateScope),
+      });
+    }
+    if (input.deviceId !== undefined && input.deviceId !== record.deviceId) {
+      return yield* new EnvironmentAuthorizationError({
+        message: "Voice call is bound to a different active device.",
         ...authScopeRequiredResponse(AuthOrchestrationOperateScope),
       });
     }
@@ -1151,7 +1189,30 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       });
     }
 
-    // Fail closed until B4 wires ScopedActionGate.
+    if (Option.isSome(actionGateOpt)) {
+      return yield* actionGateOpt.value.confirm({
+        session,
+        callId: verifiedLive.callId,
+        epoch: verifiedLive.epoch,
+        deviceId: verifiedLive.deviceId,
+        roster: verifiedLive.roster,
+        request: input,
+        assertCallStillLive: () =>
+          mutex.withPermits(1)(
+            Effect.sync(() => {
+              const current = calls.get(verifiedLive.callId);
+              return (
+                current?.kind === "live" &&
+                current.epoch === verifiedLive.epoch &&
+                current.deviceId === verifiedLive.deviceId &&
+                sessionMatchesBinding(resolvedSession, current)
+              );
+            }),
+          ),
+      });
+    }
+
+    // Fail closed when neither confirmExecutor nor ScopedActionGate is wired.
     return yield* new ProjectHubNotEnabledError({ projectId: input.target.projectId });
   });
 

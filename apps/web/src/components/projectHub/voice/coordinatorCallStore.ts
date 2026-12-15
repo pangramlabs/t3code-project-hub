@@ -10,11 +10,21 @@ import {
   type ProjectHubCallState,
 } from "@t3tools/client-runtime/project-hub-call";
 import {
+  classifyVoiceConfirmError,
+  extractLiveActionScope,
+  INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
+  transitionProjectHubCallActionState,
+  type ProjectHubCallActionEffect,
+  type ProjectHubCallActionState,
+} from "@t3tools/client-runtime/project-hub-call-actions";
+import {
   PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES,
   ProjectHubVoiceServerControlFrame,
   type CloudSpeechKeys,
   type EnvironmentId,
   type ProjectHubVoiceClientControlFrame,
+  type ProjectHubVoiceConfirmInput,
+  type ProjectHubVoiceConfirmOutput,
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceOpenInput,
   type ProjectHubVoiceOpenOutput,
@@ -72,6 +82,7 @@ export interface CoordinatorCallSnapshot {
   readonly consentRequest: CoordinatorCallTarget | null;
   readonly target: CoordinatorCallTarget | null;
   readonly call: ProjectHubCallState;
+  readonly action: ProjectHubCallActionState;
   readonly captions: ReadonlyArray<CoordinatorCallCaption>;
   readonly error: CoordinatorCallError | null;
   readonly hasRepeatableClause: boolean;
@@ -95,6 +106,12 @@ export interface CoordinatorCallRuntimeDeps {
     environmentId: EnvironmentId,
     input: ProjectHubVoiceOpenInput,
   ) => Promise<ProjectHubVoiceOpenOutput>;
+  readonly voiceConfirm?:
+    | ((
+        environmentId: EnvironmentId,
+        input: ProjectHubVoiceConfirmInput,
+      ) => Promise<ProjectHubVoiceConfirmOutput>)
+    | undefined;
   readonly probeSpeechReadiness?:
     | ((environmentId: EnvironmentId) => Promise<CoordinatorCallSpeechReadiness>)
     | undefined;
@@ -159,6 +176,7 @@ const INITIAL_SNAPSHOT: CoordinatorCallSnapshot = {
   consentRequest: null,
   target: null,
   call: INITIAL_PROJECT_HUB_CALL_STATE,
+  action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
   captions: [],
   error: null,
   hasRepeatableClause: false,
@@ -167,6 +185,7 @@ const INITIAL_SNAPSHOT: CoordinatorCallSnapshot = {
 
 let snapshot: CoordinatorCallSnapshot = INITIAL_SNAPSHOT;
 let activeSession: ActiveMediaSession | null = null;
+let actionExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let nextAttemptId = 0;
 let currentAttemptId = 0;
 let testAdapters: Partial<CoordinatorCallRuntimeDeps> | null = null;
@@ -176,8 +195,62 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
+function clearActionExpiryTimer() {
+  if (actionExpiryTimer !== null) {
+    clearTimeout(actionExpiryTimer);
+    actionExpiryTimer = null;
+  }
+}
+
+function syncActionExpiryTimer(nextAction: ProjectHubCallActionState) {
+  clearActionExpiryTimer();
+  const shouldSchedule =
+    nextAction.kind === "staged" || (nextAction.kind === "dismissed" && nextAction.canUndo);
+  if (!shouldSchedule) return;
+  const expiresAtMs = Date.parse(nextAction.proposal.expiresAt);
+  if (!Number.isFinite(expiresAtMs)) return;
+  const delayMs = Math.max(0, expiresAtMs - Date.now());
+  actionExpiryTimer = setTimeout(() => {
+    actionExpiryTimer = null;
+    const ticked = transitionProjectHubCallActionState(snapshot.action, {
+      type: "tick_expiry",
+      nowMs: Date.now(),
+    });
+    if (ticked.state !== snapshot.action) {
+      updateSnapshot({ action: ticked.state });
+    }
+  }, delayMs);
+}
+
+function dispatchActionEffects(
+  session: ActiveMediaSession | null,
+  effects: ReadonlyArray<ProjectHubCallActionEffect>,
+) {
+  if (session === null || effects.length === 0) return;
+  for (const effect of effects) {
+    if (effect.type === "send_dismiss") {
+      sendControlFrame(session, {
+        kind: "action.dismiss",
+        callId: effect.callId,
+        epoch: effect.epoch,
+        proposalId: effect.proposalId,
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    } else if (effect.type === "send_restore") {
+      sendControlFrame(session, {
+        kind: "action.restore",
+        callId: effect.callId,
+        epoch: effect.epoch,
+        proposalId: effect.proposalId,
+      } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+    }
+  }
+}
+
 function updateSnapshot(patch: Partial<CoordinatorCallSnapshot>) {
   snapshot = { ...snapshot, ...patch };
+  if (patch.action !== undefined) {
+    syncActionExpiryTimer(snapshot.action);
+  }
   notify();
 }
 
@@ -330,11 +403,13 @@ export async function endCoordinatorCall(
   await teardownActiveSession(reason === "user_ended");
   if (currentAttemptId !== endAttemptId) return;
   const transition = transitionProjectHubCallState(snapshot.call, { type: "end", reason });
-  // Captions are strictly in-memory and cleared immediately when a call ends.
+  clearActionExpiryTimer();
+  // Captions and pending action proposals are strictly in-memory and cleared when a call ends.
   snapshot = {
     consentRequest: null,
     target: error ? snapshot.target : null,
     call: error ? transition.state : INITIAL_PROJECT_HUB_CALL_STATE,
+    action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
     captions: [],
     error,
     hasRepeatableClause: false,
@@ -384,6 +459,7 @@ export async function startConsentedCoordinatorCall(input: {
     consentRequest: null,
     target,
     call: pendingConnect.state,
+    action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
     captions: [],
     error: null,
     hasRepeatableClause: false,
@@ -561,7 +637,11 @@ export async function startConsentedCoordinatorCall(input: {
       onSuspend: (reason: ProjectHubVoiceSuspendReason) => {
         if (!isCurrentSession() || sessionRef === null) return;
         const next = transitionProjectHubCallState(snapshot.call, { type: "suspend", reason });
-        updateSnapshot({ call: next.state });
+        const nextAction = transitionProjectHubCallActionState(snapshot.action, {
+          type: "scope_sync",
+          lifecycle: next.state.lifecycle,
+        });
+        updateSnapshot({ call: next.state, action: nextAction.state });
         if (next.state.lifecycle.kind === "suspended") {
           sendControlFrame(sessionRef, {
             kind: "suspend",
@@ -629,7 +709,11 @@ export async function startConsentedCoordinatorCall(input: {
             roster: frame.roster,
             seq: frame.seq,
           });
-          updateSnapshot({ call: next.state });
+          const nextAction = transitionProjectHubCallActionState(snapshot.action, {
+            type: "scope_sync",
+            lifecycle: next.state.lifecycle,
+          });
+          updateSnapshot({ call: next.state, action: nextAction.state });
           if (session.heartbeatTimer === null) {
             session.heartbeatTimer = setInterval(() => {
               if (!isCurrentSession()) return;
@@ -701,6 +785,17 @@ export async function startConsentedCoordinatorCall(input: {
             type: "server_event",
             event: frame.event,
           });
+          let nextAction = transitionProjectHubCallActionState(snapshot.action, {
+            type: "scope_sync",
+            lifecycle: next.state.lifecycle,
+          }).state;
+          if (frame.event.type === "action.proposed" || frame.event.type === "action.cleared") {
+            nextAction = transitionProjectHubCallActionState(nextAction, {
+              type: "server_event",
+              scope: extractLiveActionScope(next.state.lifecycle),
+              event: frame.event,
+            }).state;
+          }
           let nextCaptions = snapshot.captions;
           if (frame.event.type === "heard") {
             nextCaptions = appendBoundedCaption(nextCaptions, {
@@ -738,6 +833,7 @@ export async function startConsentedCoordinatorCall(input: {
           }
           updateSnapshot({
             call: next.state,
+            action: nextAction,
             captions: nextCaptions,
             ...(frame.event.type === "resumed" ? { error: null } : {}),
           });
@@ -884,8 +980,100 @@ export async function resumeCoordinatorCall(): Promise<void> {
   } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
 }
 
+export async function confirmCoordinatorCallAction(input: {
+  readonly proposalId: string;
+  readonly voiceConfirm: (
+    environmentId: EnvironmentId,
+    payload: ProjectHubVoiceConfirmInput,
+  ) => Promise<ProjectHubVoiceConfirmOutput>;
+}): Promise<void> {
+  const session = activeSession;
+  if (session === null || snapshot.call.lifecycle.kind !== "live") return;
+  const token = session.sessionToken;
+  const confirmAttemptId = currentAttemptId;
+  const transition = transitionProjectHubCallActionState(snapshot.action, {
+    type: "confirm_requested",
+    proposalId: input.proposalId,
+    deviceId: session.deviceId,
+    nowMs: Date.now(),
+  });
+  if (transition.state !== snapshot.action) {
+    updateSnapshot({ action: transition.state });
+  }
+  if (!transition.accepted || transition.confirmInput === undefined) return;
+
+  const confirmFn = testAdapters?.voiceConfirm ?? input.voiceConfirm;
+  try {
+    const receipt = await confirmFn(
+      transition.confirmInput.target.environmentId,
+      transition.confirmInput,
+    );
+    if (currentAttemptId !== confirmAttemptId || activeSession?.sessionToken !== token) return;
+    const settled = transitionProjectHubCallActionState(snapshot.action, {
+      type: "confirm_succeeded",
+      proposalId: input.proposalId,
+      receipt,
+    });
+    if (settled.state !== snapshot.action) {
+      updateSnapshot({ action: settled.state });
+    }
+  } catch (err) {
+    if (currentAttemptId !== confirmAttemptId || activeSession?.sessionToken !== token) return;
+    const errRecord = err as {
+      readonly _tag?: string;
+      readonly code?: string;
+      readonly message?: string;
+      readonly isTransportDropped?: boolean;
+    } | null;
+    const failure = classifyVoiceConfirmError({
+      tag: typeof errRecord?._tag === "string" ? errRecord._tag : undefined,
+      code: typeof errRecord?.code === "string" ? errRecord.code : undefined,
+      message:
+        err instanceof Error
+          ? err.message
+          : typeof errRecord?.message === "string"
+            ? errRecord.message
+            : undefined,
+      isTransportDropped: errRecord?.isTransportDropped === true,
+    });
+    const settled = transitionProjectHubCallActionState(snapshot.action, {
+      type: "confirm_failed",
+      proposalId: input.proposalId,
+      failure,
+    });
+    if (settled.state !== snapshot.action) {
+      updateSnapshot({ action: settled.state });
+    }
+  }
+}
+
+export function dismissCoordinatorCallAction(proposalId: string): void {
+  const transition = transitionProjectHubCallActionState(snapshot.action, {
+    type: "dismiss",
+    proposalId,
+    nowMs: Date.now(),
+  });
+  if (transition.state !== snapshot.action) {
+    updateSnapshot({ action: transition.state });
+  }
+  dispatchActionEffects(activeSession, transition.effects);
+}
+
+export function undoDismissCoordinatorCallAction(proposalId: string): void {
+  const transition = transitionProjectHubCallActionState(snapshot.action, {
+    type: "undo_dismiss",
+    proposalId,
+    nowMs: Date.now(),
+  });
+  if (transition.state !== snapshot.action) {
+    updateSnapshot({ action: transition.state });
+  }
+  dispatchActionEffects(activeSession, transition.effects);
+}
+
 export async function resetCoordinatorCallStoreForTests(): Promise<void> {
   testAdapters = null;
+  clearActionExpiryTimer();
   nextAttemptId += 1;
   currentAttemptId = nextAttemptId;
   await teardownActiveSession(false);

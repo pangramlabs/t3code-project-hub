@@ -26077,5 +26077,24 @@
     ". Download local models or configure cloud speech for ",
     ["environment"],
     " in Settings → Voice."
-  ]
+  ],
+  "d39f0af5fbf2c9dc": "Proposed Coordinator action",
+  "ba786f6304acf9e6": "Inbox reply",
+  "d9e457eb2d3fe863": "Coordinator action",
+  "be4eed09395543de": "Unlock to confirm",
+  "f9482c54ea95f0f1": "Confirming…",
+  "8f34226efbd18a89": "Started",
+  "3c6c746fd9d96b14": "Queued",
+  "9d10bfaa52294403": "Coordinator rotated",
+  "36723092fbdc6dc5": "Access revoked",
+  "3e68fa73a03842e8": "Out of date",
+  "cc56385c4822c684": "Expired",
+  "8389cad483bacb9a": "Check in Hub",
+  "1168d0b54232a485": "Failed",
+  "d6d14aa9ae4f2c12": "You don’t have permission to confirm Hub actions on this environment.",
+  "7872d02895122eb5": "Connection dropped before a receipt arrived. Check the Hub before trying again.",
+  "ce5cbf298c7864bd": "Review in Hub",
+  "f510356291976f4f": "Undo",
+  "71ab5024c125feef": "Could not confirm this voice action.",
+  "b0dfe4257158076d": "Review action"
 }

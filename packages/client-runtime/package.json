@@ -151,6 +151,10 @@
       "types": "./src/projectHubCall.ts",
       "default": "./src/projectHubCall.ts"
     },
+    "./project-hub-call-actions": {
+      "types": "./src/projectHubCallActions.ts",
+      "default": "./src/projectHubCallActions.ts"
+    },
     "./project-hub-outbox-questions": {
       "types": "./src/projectHubOutboxQuestions.ts",
       "default": "./src/projectHubOutboxQuestions.ts"

@@ -26459,5 +26459,24 @@
     " nicht konfiguriert. Lade lokale Modelle herunter oder konfiguriere Cloud-Sprache für ",
     ["environment"],
     " in Einstellungen → Sprache."
-  ]
+  ],
+  "d39f0af5fbf2c9dc": "Vorgeschlagene Koordinator-Aktion",
+  "ba786f6304acf9e6": "Posteingangsantwort",
+  "d9e457eb2d3fe863": "Koordinator-Aktion",
+  "be4eed09395543de": "Zum Bestätigen entsperren",
+  "f9482c54ea95f0f1": "Wird bestätigt…",
+  "8f34226efbd18a89": "Gestartet",
+  "3c6c746fd9d96b14": "In Warteschlange",
+  "9d10bfaa52294403": "Koordinator rotiert",
+  "36723092fbdc6dc5": "Zugriff widerrufen",
+  "3e68fa73a03842e8": "Veraltet",
+  "cc56385c4822c684": "Abgelaufen",
+  "8389cad483bacb9a": "Im Hub prüfen",
+  "1168d0b54232a485": "Fehlgeschlagen",
+  "d6d14aa9ae4f2c12": "Sie haben keine Berechtigung, Hub-Aktionen in dieser Umgebung zu bestätigen.",
+  "7872d02895122eb5": "Verbindung unterbrochen, bevor eine Bestätigung einging. Prüfen Sie den Hub, bevor Sie es erneut versuchen.",
+  "ce5cbf298c7864bd": "Im Hub prüfen",
+  "f510356291976f4f": "Rückgängig",
+  "71ab5024c125feef": "Diese Sprachaktion konnte nicht bestätigt werden.",
+  "b0dfe4257158076d": "Aktion prüfen"
 }

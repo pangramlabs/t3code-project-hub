@@ -26393,5 +26393,24 @@
     ". Baixe modelos locais ou configure fala na nuvem para ",
     ["environment"],
     " em Configurações → Voz."
-  ]
+  ],
+  "d39f0af5fbf2c9dc": "Ação proposta ao coordenador",
+  "ba786f6304acf9e6": "Resposta da caixa de entrada",
+  "d9e457eb2d3fe863": "Ação do coordenador",
+  "be4eed09395543de": "Desbloqueie para confirmar",
+  "f9482c54ea95f0f1": "Confirmando…",
+  "8f34226efbd18a89": "Iniciada",
+  "3c6c746fd9d96b14": "Na fila",
+  "9d10bfaa52294403": "Coordenador rotacionado",
+  "36723092fbdc6dc5": "Acesso revogado",
+  "3e68fa73a03842e8": "Desatualizada",
+  "cc56385c4822c684": "Expirada",
+  "8389cad483bacb9a": "Verificar no Hub",
+  "1168d0b54232a485": "Falhou",
+  "d6d14aa9ae4f2c12": "Você não tem permissão para confirmar ações do Hub neste ambiente.",
+  "7872d02895122eb5": "A conexão caiu antes de receber a confirmação. Verifique o Hub antes de tentar novamente.",
+  "ce5cbf298c7864bd": "Revisar no Hub",
+  "f510356291976f4f": "Desfazer",
+  "71ab5024c125feef": "Não foi possível confirmar esta ação de voz.",
+  "b0dfe4257158076d": "Revisar ação"
 }
