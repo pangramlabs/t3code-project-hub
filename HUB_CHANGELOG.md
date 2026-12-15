@@ -12,6 +12,24 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.16-nightly.20261215.44 — 2026-12-15
+
+Confirmed Coordinator actions during voice calls (Program B4), direct inline replies on any Inbox card across Web, Desktop, and Mobile, instant cached PR Stacks loading on All Hubs, fixed macOS microphone capture on signed desktop builds, and upstream T3 Code v0.1.16 sync.
+
+### New
+
+- **Confirmed Coordinator work during Voice Calls (Program B4)**: Coordinators can now propose bounded follow-up messages and Outbox question answers during a live voice call via an on-screen **ActionStrip** with explicit foreground confirmation, full payload/option inspection, single-use replay protection, streaming credential/path redaction, and backwards compatibility with older hosts.
+- **Direct inline replies on optionless Inbox cards (Web, Desktop, Mobile & Server)**: Reply directly inline to any Inbox update or handoff card even when it has no preset option buttons, with recorded reply display, revision-safe **Edit reply**, and capability gating for older hosts.
+
+### Improved
+
+- **Instant cached PR Stacks with background refresh on All Hubs**: Switching back to **All Hubs** or toggling **Mine / All** now hydrates cached PR stacks on frame 0 and refreshes stale stacks in the background with single-flight server caching and automatic invalidation on PR activity.
+- **Upstream T3 Code v0.1.16 sync**: Merged upstream `pingdotgg/t3code` through `v0.1.16` / `v0.1.17-nightly` (upstream DB v144) cleanly onto `main`.
+
+### Fixed
+
+- **macOS microphone detection & Hub voice setup UX**: Included `com.apple.security.device.audio-input` (and hardened-runtime entitlements) on signed macOS desktop builds so microphone capture detects speech reliably, and scoped **Open Voice Settings** links in the Coordinator call modal directly to the Hub's environment.
+
 ## v0.1.15-nightly.20261214.43 — 2026-12-14
 
 Semantic PR Stacks across All Hubs on Web, Desktop, Mobile, and iPhone Duo; hands-free Coordinator Voice calls on Web and Desktop (Program B1-B3); HTML element click-to-comment in shared artifact links; and TestFlight release-notes sanitization.
