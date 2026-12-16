@@ -192,7 +192,9 @@ it.effect.each([
   Effect.gen(function* () {
     const s = yield* setup(options);
     yield* s.session.feed(frame);
-    yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === reason);
+    expect(
+      yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === reason),
+    ).toMatchObject({ interruptedUtteranceId: frame.utteranceId });
     yield* s.session.say(say);
     expect((yield* s.waitForAudio()).audio).toEqual(new Uint8Array([1]));
   }).pipe(Effect.scoped),

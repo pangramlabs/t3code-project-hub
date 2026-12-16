@@ -1312,8 +1312,11 @@ const make = Effect.gen(function* () {
       (input.voiceAutoRun !== undefined ||
         input.voiceCallMinutes !== undefined ||
         input.voiceCallUsd !== undefined) &&
-      (!session?.deviceType ||
-        session.deviceType === "bot" ||
+      // Pairing is the trust boundary. Operators who can mint and consume links
+      // can also pair as an interactive client.
+      ((session?.deviceType !== "desktop" &&
+        session?.deviceType !== "mobile" &&
+        session?.deviceType !== "tablet") ||
         !session.subject ||
         session.subject === "mcp-client" ||
         session.subject.startsWith("agent") ||

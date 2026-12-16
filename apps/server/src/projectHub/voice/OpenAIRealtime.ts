@@ -96,14 +96,16 @@ type Connection =
       born: number;
       ready: PromiseWithResolvers<boolean>;
     };
-type Capture = {
-  id: number;
-  bytes: number;
-  item?: string;
-  settle: (cost?: number) => void;
-  result: PromiseWithResolvers<string>;
-  phase: "collecting" | "committed";
-};
+type Capture =
+  | { phase: "reserving"; id: number; item?: never }
+  | {
+      id: number;
+      bytes: number;
+      item?: string;
+      settle: (cost?: number) => void;
+      result: PromiseWithResolvers<string>;
+      phase: "collecting" | "committed";
+    };
 type Reply = {
   request: string;
   id?: string;
@@ -194,8 +196,8 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       old.ready.resolve(false);
       old.socket.close();
     }
-    capture?.result.resolve("");
-    capture = undefined;
+    if (capture && capture.phase !== "reserving") capture.result.resolve("");
+    if (kind === "closed" || capture?.phase !== "reserving") capture = undefined;
     pending?.result.resolve(undefined);
     pending = undefined;
     retained.clear();
@@ -400,7 +402,12 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       return false;
     }
     const now = yield* nowEpochMs;
-    if ("born" in connection && now - connection.born >= 55 * 60000 && !capture && !pending)
+    if (
+      "born" in connection &&
+      now - connection.born >= 55 * 60000 &&
+      (!capture || capture.phase === "reserving") &&
+      !pending
+    )
       close("idle");
     if (connection.kind === "idle") {
       startSocket(secret, now);
@@ -440,6 +447,10 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       fallback("metering");
       return;
     }
+    if (capture.phase === "reserving") {
+      capture = undefined;
+      return;
+    }
     capture.settle(0);
     capture = undefined;
     send({ type: "input_audio_buffer.clear" });
@@ -448,9 +459,11 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
     if (capture && capture.id !== frame.utteranceId) abort();
     if (!capture) {
       if (!frame.pcm16.length) return;
+      capture = { phase: "reserving", id: frame.utteranceId };
       const settle = yield* reserve(0.03, 25000);
       if (!settle) return;
       if (stale()) {
+        capture = undefined;
         settle(0);
         return;
       }
@@ -479,7 +492,7 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       });
     }
     const active = capture;
-    if (!active || stale()) return;
+    if (!active || active.phase === "reserving" || stale()) return;
     active.bytes += frame.pcm16.length;
     if (active.bytes > 32000 * 15 || frame.pcm16.length % 2) {
       fallback("capture-limit");

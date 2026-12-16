@@ -226,7 +226,9 @@ interface ReconnectBinding {
   readonly speech: ProjectHubVoiceSpeechConfig | undefined;
 }
 
-type VoiceCallRecord = { readonly budget?: RealtimeBudget | undefined } & (
+type VoiceCallRecord = {
+  readonly billing: { kind: "cascade" | "realtime"; budget: RealtimeBudget };
+} & (
   | ({
       readonly kind: "grant_pending";
       readonly callId: string;
@@ -333,8 +335,8 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     for (const other of calls.values()) {
       if (
         other.callId === callId ||
-        !other.budget ||
-        other.budget.reason ||
+        other.billing.kind === "cascade" ||
+        other.billing.budget.reason ||
         (other.kind === "suspended" && other.reason === "network")
       )
         continue;
@@ -578,7 +580,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     );
     calls.set(current.callId, {
       kind: "suspended",
-      budget: current.budget,
+      billing: current.billing,
       reconnect: current.reconnect,
       callId: current.callId,
       epoch: current.epoch,
@@ -817,7 +819,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         }
 
         const verifiedRoster = [...input.roster];
-        const budget = calls.get(callId)?.budget ?? new RealtimeBudget(nowMs);
+        const budget = calls.get(callId)?.billing.budget ?? new RealtimeBudget(nowMs);
         if (epoch > 1) budget.reconnect();
         if (available === false) budget.stop("missing-key");
         if (available && overlapsPaidCall(callId, verifiedRoster)) budget.stop("paid-call-active");
@@ -854,7 +856,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         pendingGrants.set(grantTokenHash, grant);
         calls.set(callId, {
           kind: "grant_pending",
-          budget: realtime?.budget,
+          billing: { kind: realtime ? "realtime" : "cascade", budget },
           callId,
           epoch,
           sessionId: resolvedSession.sessionId,
@@ -1056,7 +1058,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         yield* cancelExpiryFiber(record.expiryFiber);
         calls.set(claimed.callId, {
           kind: "live",
-          budget: record.budget,
+          billing: record.billing,
           reconnect,
           callId: claimed.callId,
           epoch: claimed.epoch,
@@ -1233,12 +1235,15 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
                 reason: "Voice call state changed during resume.",
               });
             }
-            if (latest.budget && overlapsPaidCall(latest.callId, latest.roster))
-              latest.budget.stop("paid-call-active");
+            if (
+              latest.billing.kind === "realtime" &&
+              overlapsPaidCall(latest.callId, latest.roster)
+            )
+              latest.billing.budget.stop("paid-call-active");
             yield* cancelExpiryFiber(latest.expiryFiber);
             calls.set(activated.callId, {
               kind: "live",
-              budget: latest.budget,
+              billing: latest.billing,
               reconnect: latest.reconnect,
               callId: latest.callId,
               epoch: latest.epoch,

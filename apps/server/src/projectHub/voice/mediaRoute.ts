@@ -391,7 +391,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           cancelledGeneration = Math.max(cancelledGeneration, effect.generation);
           yield* interruptStatusFiber;
           yield* voiceSession
-            .cancel(effect.generation, effect.playedMs ?? 0, effect.clauseSeq)
+            .cancel(effect.generation, effect.playedMs, effect.clauseSeq)
             .pipe(Effect.ignore);
           break;
         }
@@ -826,7 +826,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     Stream.runForEach((eventBody) =>
       Effect.gen(function* () {
         if (eventBody.type === "capture" && eventBody.fallbackReason) {
-          yield* flushInputBuffer(eventBody.interruptedUtteranceId);
+          // The engine retires the interrupted ID before emitting fallback. Later speech may already be queued.
           const speaker = roster()[0];
           if (speaker && eventBody.interruptedUtteranceId !== undefined)
             yield* dispatchFloor({ type: "request_repeat", speaker });

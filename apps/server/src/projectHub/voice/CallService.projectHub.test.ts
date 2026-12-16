@@ -1498,6 +1498,41 @@ it.effect("selects before grant and keeps paid spend across epochs", () =>
     ).toBeUndefined();
   }).pipe(Effect.provide(makeHarness({ realtimeAvailable: true }))),
 );
+it.effect.each(["spend", "elapsed"])(
+  "retains %s through a cascade epoch without occupying the slot",
+  (limit) =>
+    Effect.gen(function* () {
+      yield* seedHubs;
+      const calls = yield* CallService.ProjectHubVoiceCallService;
+      const open = Effect.fnUntraced(function* (deviceId: string, callId?: string, paid = true) {
+        const grant = yield* calls.open(VALID_SESSION, {
+          deviceId,
+          roster: [REF_A],
+          ...(callId ? { callId } : {}),
+          ...(paid ? { speech: { consentOpenAIRealtimeAndCascade: true } } : {}),
+        });
+        return yield* calls.redeemGrant(VALID_SESSION, { ...grant, deviceId });
+      });
+      const first = yield* open("dev");
+      const plan = first.realtime!;
+      plan.budget.reserve(yield* plan.limits, 0.6, 1000, 0)!(0.55);
+      expect((yield* open("dev", first.callId, false)).realtime).toBeUndefined();
+      const other = yield* open("other");
+      expect(other.realtime!.budget.reason).toBeUndefined();
+      yield* other.end();
+      yield* TestClock.adjust("2 seconds");
+      const next = (yield* open("dev", first.callId)).realtime!;
+      expect(
+        next.budget.reserve(
+          yield* next.limits,
+          limit === "spend" ? 0.5 : 0.1,
+          1000,
+          limit === "elapsed" ? 600000 : 2000,
+        ),
+      ).toBeUndefined();
+      expect(next.budget.reason).toBe("budget");
+    }).pipe(Effect.provide(makeHarness({ realtimeAvailable: true }))),
+);
 it.effect("keeps older clients on cascade even with a key", () =>
   Effect.gen(function* () {
     yield* seedHubs;

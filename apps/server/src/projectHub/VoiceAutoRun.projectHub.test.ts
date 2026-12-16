@@ -17,6 +17,23 @@ const layer = Layer.unwrap(
   }),
 ).pipe(Layer.provideMerge(NodeServices.layer));
 
+it.effect("rejects a paired bearer with an unknown device type", () =>
+  Effect.gen(function* () {
+    const hub = yield* ProjectHubService;
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const paired = {
+      subject: "one-time-token",
+      method: "bearer-access-token",
+      deviceType: "unknown",
+    } as const;
+    for (const change of [{ voiceAutoRun: true }, { voiceCallUsd: 9 }]) {
+      expect((yield* Effect.flip(hub.updateConfig({ projectId, ...change }, paired)))._tag).toBe(
+        "ProjectHubValidationError",
+      );
+    }
+  }).pipe(Effect.provide(layer)),
+);
+
 const browser = { subject: "browser", deviceType: "desktop" } as const;
 const projectId = ProjectId.make("voice-policy");
 it.effect.each([undefined, "cli-issued-session", "mcp-client", "guest:viewer"])(

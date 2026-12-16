@@ -88,7 +88,7 @@ export interface VoiceSession {
   readonly say: (request: VoiceSayRequest) => Effect.Effect<void, VoiceSessionEngineError>;
   readonly cancel: (
     generation: number,
-    playedMs: number,
+    playedMs?: number,
     clauseSeq?: number | undefined,
   ) => Effect.Effect<void, VoiceSessionEngineError>;
   readonly playoutDrained: (
@@ -496,7 +496,7 @@ export function makeLoopbackVoiceSessionEngine(
 
     const cancel = Effect.fn("VoiceSessionEngine.loopback.cancel")(function* (
       generation: number,
-      _playedMs: number,
+      _playedMs?: number,
     ) {
       if (disposed) return;
       highestCancelledGeneration = Math.max(highestCancelledGeneration, generation);

@@ -657,6 +657,137 @@ describe("mediaRoute", () => {
       }),
   );
 
+  it.effect("keeps the next utterance intact when the previous transcription fails", () =>
+    Effect.gen(function* () {
+      const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const calls = yield* CallService.ProjectHubVoiceCallService;
+      const engine = yield* VoiceSessionEngine.VoiceSessionEngine;
+      const fail = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const cue = yield* Deferred.make<void>();
+      const received = yield* Queue.unbounded<number>();
+      yield* configs.upsert({ projectId: PROJ_A, enabled: true, coordinatorThreadId: THREAD_A });
+      const grant = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+      const mem = yield* makeMemorySocket();
+      yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, {
+        ...engine,
+        open: (input) =>
+          engine.open(input).pipe(
+            Effect.map((session) => ({
+              ...session,
+              events: Stream.fromEffect(
+                Deferred.await(fail).pipe(
+                  Effect.as({
+                    type: "capture",
+                    state: "listening",
+                    fallbackReason: "metering",
+                    interruptedUtteranceId: 1,
+                  } as const),
+                ),
+              ),
+              feed: (frame) =>
+                frame.utteranceId === 1
+                  ? Deferred.await(release)
+                  : Queue.offer(received, frame.seq).pipe(Effect.asVoid),
+              say: () => Deferred.succeed(cue, undefined).pipe(Effect.asVoid),
+            })),
+          ),
+      }).pipe(Effect.scoped, Effect.forkChild);
+      const envelope = { callId: grant.callId, epoch: 1 };
+      yield* mem.sendText({
+        ...envelope,
+        kind: "auth",
+        grantToken: grant.grantToken,
+        deviceId: "d1",
+        seq: 1,
+      });
+      expect((yield* mem.nextControl()).kind).toBe("ready");
+      const send = (seq: number) =>
+        mem.sendBinary(
+          encodeProjectHubVoiceBinaryFrame({
+            direction: "uplink_pcm16",
+            epoch: 1,
+            streamId: seq === 1 ? 1 : 2,
+            seq,
+            payload: new Uint8Array(640),
+          }),
+        );
+      yield* send(1);
+      yield* send(2);
+      yield* mem.sendText({ ...envelope, kind: "heartbeat", seq: 2 });
+      expect((yield* mem.nextControl()).kind).toBe("heartbeat.ack");
+      yield* Deferred.succeed(fail, undefined);
+      yield* Deferred.await(cue);
+      yield* Deferred.succeed(release, undefined);
+      yield* send(3);
+      expect(yield* Queue.take(received)).toBe(2);
+      expect(yield* Queue.take(received)).toBe(3);
+    }).pipe(Effect.provide(makeCallDeps())),
+  );
+
+  it.effect("leaves Standup barge-in unpositioned until client feedback", () =>
+    Effect.gen(function* () {
+      const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const calls = yield* CallService.ProjectHubVoiceCallService;
+      const engine = yield* VoiceSessionEngine.VoiceSessionEngine;
+      const positions = yield* Queue.unbounded<number | undefined>();
+      const roster = [
+        REF_A,
+        {
+          ...REF_A,
+          projectId: ProjectId.make("proj-b"),
+          coordinatorThreadId: ThreadId.make("thread-b"),
+        },
+      ];
+      for (const ref of roster)
+        yield* configs.upsert({
+          projectId: ref.projectId,
+          enabled: true,
+          coordinatorThreadId: ref.coordinatorThreadId,
+        });
+      const grant = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster });
+      const mem = yield* makeMemorySocket();
+      yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, {
+        ...engine,
+        open: (input) =>
+          engine.open(input).pipe(
+            Effect.map((session) => ({
+              ...session,
+              say: ({ turnId, generation, speaker }) =>
+                session.say({ turnId, generation, speaker, textStream: Stream.never }),
+              feed: () => Effect.void,
+              cancel: (_, playedMs) => Queue.offer(positions, playedMs).pipe(Effect.asVoid),
+            })),
+          ),
+      }).pipe(Effect.scoped, Effect.forkChild);
+      const envelope = { callId: grant.callId, epoch: 1 };
+      yield* mem.sendText({
+        ...envelope,
+        kind: "auth",
+        grantToken: grant.grantToken,
+        deviceId: "d1",
+        seq: 1,
+      });
+      expect((yield* mem.nextControl()).kind).toBe("ready");
+      yield* mem.sendText({ ...envelope, kind: "repeat", seq: 2 });
+      expect(yield* mem.nextControl()).toMatchObject({
+        event: { type: "turn.started", generation: 1 },
+      });
+      yield* mem.sendBinary(
+        encodeProjectHubVoiceBinaryFrame({
+          direction: "uplink_pcm16",
+          epoch: 1,
+          streamId: 1,
+          seq: 1,
+          payload: new Uint8Array(640),
+        }),
+      );
+      expect(yield* Queue.take(positions)).toBeUndefined();
+      yield* mem.sendText({ ...envelope, kind: "cancel", seq: 3, generation: 1, playedMs: 87 });
+      expect(yield* Queue.take(positions)).toBe(87);
+    }).pipe(Effect.provide(makeCallDeps())),
+  );
+
   it.effect("asks for a repeat in the trusted voice after interrupted capture", () =>
     Effect.gen(function* () {
       const configs = yield* ProjectHubConfigService.ProjectHubConfigService;

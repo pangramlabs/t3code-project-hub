@@ -1693,7 +1693,7 @@ export function makeServerSpeechEngine(
 
     const cancel = Effect.fn("ServerSpeechEngine.cancel")(function* (
       generation: number,
-      playedMs: number,
+      playedMs?: number,
       seq?: number,
     ) {
       if (disposed) return;
