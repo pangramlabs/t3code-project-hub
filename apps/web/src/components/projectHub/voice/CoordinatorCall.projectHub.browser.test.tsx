@@ -1,3 +1,4 @@
+import { StandupRoom } from "./StandupRoom";
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import {
@@ -1881,6 +1882,104 @@ it("legacy .43 voice servers (ready without actionsSupported) receive zero B4 vi
   } finally {
     hiddenSpy.mockRestore();
     visibilitySpy.mockRestore();
+    await resetCoordinatorCallStoreForTests();
+  }
+});
+
+it("keeps a staged Standup proposal visible after navigating away", async () => {
+  using env = makeFakeVoiceEnv({
+    projectHub: true,
+    projectHubVoiceV1: true,
+    voiceTranscription: true,
+    canConfirm: true,
+    voiceAutoRun: true,
+  });
+  const socket = makeFakeSocket();
+  const audio = makeFakeAudioAdapters();
+  const members = ["Alpha", "Beta"].map((hubName) => ({
+    goal: hubName + " focus",
+    hubName,
+    environmentLabel: "Devbox",
+    hubRef: {
+      environmentId: ENV_ID,
+      projectId: hubName === "Beta" ? PROJ_ID : ProjectId.make(hubName),
+      coordinatorThreadId: ThreadId.make(hubName),
+    },
+  }));
+  const call = { callId: "standup", epoch: 1 };
+  const session = {
+    ...call,
+    roster: members.map((m) => m.hubRef),
+    capabilities: {
+      nativeTurnDetection: false,
+      nativeBargeIn: false,
+      voices: "per-speaker" as const,
+    },
+  };
+  const expiresAt = "2099-01-01T00:00:00.000Z";
+  const voiceOpen = vi.fn(async () => ({ ...session, grantToken: "grant", expiresAt }));
+  try {
+    await startConsentedCoordinatorCall({
+      target: { ...members[0]!, members },
+      speech: {},
+      deps: {
+        voiceOpen,
+        getMediaUrl: async () => "ws://localhost/ws/project-hub/voice?wsTicket=t",
+        createWebSocket: () => socket.socket,
+        createCapture: () => audio.capture,
+        createPlayout: () => audio.playout,
+      },
+    });
+    await using screen = await render(
+      <RegistryContext.Provider value={env.registry}>
+        <CoordinatorCallHost />
+        <StandupRoom />
+      </RegistryContext.Provider>,
+      { router: "/standup" },
+    );
+    expect(voiceOpen).toHaveBeenCalledWith(
+      ENV_ID,
+      expect.objectContaining({ roster: session.roster, supportsVoiceAutoRun: true }),
+    );
+    const off = { name: /Beta.*Auto-run on.*Turn off/ };
+    await expect.element(screen.getByRole("main").getByRole("button", off)).toBeVisible();
+    socket.emitOpen();
+    socket.emitServerJson({
+      ...session,
+      kind: "ready",
+      seq: 1,
+      heartbeatIntervalMs: 10000,
+      actionsSupported: true,
+    });
+    socket.emitServerJson({
+      kind: "event",
+      event: {
+        ...call,
+        seq: 2,
+        type: "action.proposed",
+        proposal: {
+          proposalId: "proposal",
+          utteranceId: "utterance",
+          target: members[1]!.hubRef,
+          action: { kind: "send", text: "Run tests" },
+          summary: "Run tests",
+          createdAt: "2026-12-15T00:00:00.000Z",
+          expiresAt,
+        },
+      },
+    });
+    const confirm = screen.getByTestId("coordinator-call-action-confirm");
+    await expect.element(confirm).toBeVisible();
+    await screen.router!.navigate({ to: "/all-hubs" });
+    await expect
+      .element(screen.getByRole("complementary", { name: "Active voice call dock" }))
+      .toBeVisible();
+    await expect.element(screen.getByRole("complementary").getByRole("button", off)).toBeVisible();
+    await expect.element(confirm).toBeVisible();
+    await expect
+      .element(screen.getByTestId("coordinator-call-action-hub-badge"))
+      .toHaveTextContent("Beta");
+  } finally {
     await resetCoordinatorCallStoreForTests();
   }
 });

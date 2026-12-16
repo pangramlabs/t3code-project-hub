@@ -441,9 +441,13 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
         .flatMap((h) => {
           const name = input.names?.get(h.projectId)?.trim().toLowerCase();
           if (!name) return [];
-          const alias = [name, name.split(/\s+/)[0]].find(
-            (a) =>
-              a && normalized.startsWith(a) && /^[\s,:.!?]|^$/.test(normalized.slice(a.length)),
+          const first = name.split(/\s+/)[0]!;
+          const aliases =
+            /^(a|an|the|my|your|our|their|this|that|and|or|in|on|to|for|of|with)$/.test(first)
+              ? [name]
+              : [name, first];
+          const alias = aliases.find(
+            (a) => normalized.startsWith(a) && /^[\s,:.!?]|^$/.test(normalized.slice(a.length)),
           );
           return alias ? [{ h, alias }] : [];
         })
@@ -460,7 +464,7 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
         return { state, effects: NO_EFFECTS };
       }
       if (
-        (input.roster.length > 1 || (input.names?.size ?? 0) > 1) &&
+        input.roster.length > 1 &&
         ((!match && !input.addressed) || (match && matches[1]?.alias === match.alias))
       )
         return startAnswering(state, target, (turnId, generation) => ({

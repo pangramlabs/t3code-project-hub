@@ -453,7 +453,7 @@ export function CoordinatorCallHost() {
   );
   const consentTarget = snapshot.consentRequest;
   const consentName =
-    consentTarget?.members?.map((m) => m.hubName).join(", ") ?? consentTarget?.hubName ?? "";
+    consentTarget?.members?.map((m) => m.hubName).join(", ") ?? consentTarget?.hubName;
   const destinations = useResolvedCallDestinations(consentTarget);
 
   const activeTarget = snapshot.target;
@@ -583,7 +583,7 @@ export function CoordinatorCallHost() {
           <DialogHeader>
             <DialogTitle>
               <T>
-                Talk to <Var>{consentName}</Var>
+                Talk to <Var>{consentName ?? ""}</Var>
               </T>
             </DialogTitle>
             <DialogDescription>
@@ -622,12 +622,13 @@ export function CoordinatorCallHost() {
                 <dd className="text-right font-medium text-foreground">
                   {legacyCall ? (
                     <T>
-                      Read-only status from <Var>{consentName}</Var> on{" "}
+                      Read-only status from <Var>{consentName ?? ""}</Var> on{" "}
                       <Var>{consentTarget?.environmentLabel ?? ""}</Var>
                     </T>
                   ) : (
                     <T>
-                      <Var>{consentName}</Var> · <Var>{consentTarget?.environmentLabel ?? ""}</Var>
+                      <Var>{consentName ?? ""}</Var> ·{" "}
+                      <Var>{consentTarget?.environmentLabel ?? ""}</Var>
                     </T>
                   )}
                 </dd>
@@ -733,7 +734,7 @@ export function CoordinatorCallHost() {
       ) : null}
 
       {standup && pathname !== "/standup" ? <CallDock snapshot={snapshot} /> : null}
-      {standup && pathname === "/standup" && snapshot.action.kind !== "empty" ? (
+      {standup && snapshot.action.kind !== "empty" ? (
         <div className="fixed bottom-16 right-4 z-40 max-w-sm bg-background">
           <ActionStrip
             environmentId={activeTarget.hubRef.environmentId}

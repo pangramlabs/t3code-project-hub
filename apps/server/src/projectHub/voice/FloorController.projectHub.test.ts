@@ -91,3 +91,23 @@ it.effect("bounds concurrent reads by one deadline and discards a late result", 
     expect(lines.get(b.projectId)).toBe("Sea, 2026-12-16: 2 in progress, 1 ready.");
   }),
 );
+
+it("routes bare status to the only unmuted Hub", () => {
+  expect(step(INITIAL_FLOOR_STATE, { ...speech("status"), roster: [b] }).effects).toMatchObject([
+    { type: "fetch_hub_status", speaker: b },
+  ]);
+});
+
+it("requires the full name when a Hub starts with a function word", () => {
+  const names = new Map([
+    [a.projectId, "The Board"],
+    [b.projectId, "My App"],
+  ]);
+  const ask = (text: string) => step(INITIAL_FLOOR_STATE, { ...speech(text), names }).effects;
+  for (const text of ["the latest status", "my work"]) {
+    expect(ask(text)).toMatchObject([
+      { type: "speak_text", text: expect.stringContaining("Which Hub?") },
+    ]);
+  }
+  expect(ask("My App, status")).toMatchObject([{ type: "fetch_hub_status", speaker: b }]);
+});
