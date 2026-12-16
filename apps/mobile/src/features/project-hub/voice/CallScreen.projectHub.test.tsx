@@ -13,6 +13,8 @@ const ENV_ID = EnvironmentId.make("env-call-screen");
 const PROJECT_ID = ProjectId.make("proj-call-screen");
 const COORD_THREAD_ID = ThreadId.make("thread-call-coord");
 
+let realtime = false;
+const stored = new Map<string, string>();
 let mockAutoRun = false;
 const updateConfig = vi.fn();
 let mockNativeAvailable = true;
@@ -47,7 +49,8 @@ let mockReadiness = {
 };
 
 const openSettingsSpy = vi.fn();
-const startCallSpy = vi.fn(async (_input?: unknown) => {});
+type CallStart = Parameters<typeof import("./hubCallRuntime").startConsentedHubCall>[0];
+const startCallSpy = vi.fn(async (_input: CallStart) => {});
 const endCallSpy = vi.fn(async (_reason?: unknown) => {});
 const resumeCallSpy = vi.fn(async () => {});
 const toggleMuteSpy = vi.fn();
@@ -65,6 +68,21 @@ const mockNavigation = {
 };
 
 /* oxlint-disable t3code/no-mock-soup-in-tests -- React Native jsdom tests stub Flow-typed RN/Expo native modules unavailable in Node. */
+vi.mock("expo-file-system", () => ({
+  Paths: { document: "test" },
+  File: class {
+    constructor(
+      _root: string,
+      readonly key: string,
+    ) {}
+    textSync() {
+      return stored.get(this.key) ?? "";
+    }
+    writeSync(value: string) {
+      stored.set(this.key, value);
+    }
+  },
+}));
 vi.mock("react-native", () => ({
   AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   Linking: { openSettings: vi.fn() },
@@ -159,7 +177,10 @@ vi.mock("../../../state/environments", () => ({
 }));
 
 vi.mock("../../../state/entities", () => ({
-  useEnvironmentServerConfig: () => ({ environment: { capabilities: mockCapabilities } }),
+  useEnvironmentServerConfig: () => ({
+    settings: { voiceCallEngine: realtime ? "openai-realtime" : "cascade" },
+    environment: { capabilities: mockCapabilities },
+  }),
   useProject: () => mockProject,
 }));
 
@@ -238,7 +259,7 @@ vi.mock("./hubCallStore", async () => ({
     state.lifecycle.kind === "live" ||
     state.lifecycle.kind === "suspended",
   probeMobileEnvironmentSpeechReadiness: async () => mockReadiness,
-  startConsentedHubCall: (input: unknown) => startCallSpy(input),
+  startConsentedHubCall: (input: CallStart) => startCallSpy(input),
   endHubCall: (reason?: unknown) => endCallSpy(reason),
   resumeHubCall: () => resumeCallSpy(),
   toggleHubCallMute: () => toggleMuteSpy(),
@@ -293,6 +314,8 @@ async function renderCallScreen(routeParams?: Record<string, unknown>) {
 
 describe("Mobile CallScreen & CallHost", () => {
   afterEach(() => {
+    stored.clear();
+    realtime = false;
     mockNativeAvailable = true;
     mockCanOpenVoice = true;
     mockHasScope = true;
@@ -356,6 +379,53 @@ describe("Mobile CallScreen & CallHost", () => {
     }
   });
 
+  it.each(["OpenAI Realtime", "Cascade"])(
+    "remembers the %s choice before opening the microphone",
+    async (choice) => {
+      realtime = true;
+      mockReadiness.cloudKeys = { openai: true };
+      const view = await renderCallScreen();
+      try {
+        const button = (label: string) =>
+          Array.from(view.container.querySelectorAll("button")).find(
+            (b) => b.textContent === label,
+          )!;
+        expect(button("Start call").disabled).toBe(true);
+        act(() => button(choice).click());
+        expect(startCallSpy).not.toHaveBeenCalled();
+        act(() => button("Start call").click());
+        const start = startCallSpy.mock.calls[0]![0];
+        const open = () =>
+          start.deps.voiceOpen(ENV_ID, {
+            deviceId: "test",
+            roster: [start.target.hubRef],
+            speech: start.speech,
+          });
+        updateConfig.mockResolvedValue({ _tag: "Success", value: {} });
+        await open();
+        const speech = expect.objectContaining({ consentOpenAIRealtimeAndCascade: true });
+        expect(updateConfig).toHaveBeenCalledWith(
+          expect.objectContaining({
+            input: expect.objectContaining({
+              speech:
+                choice === "Cascade"
+                  ? expect.not.objectContaining({
+                      consentOpenAIRealtimeAndCascade: expect.anything(),
+                    })
+                  : speech,
+            }),
+          }),
+        );
+        stored.clear();
+        await open();
+        expect(updateConfig.mock.lastCall?.[0].input.speech).not.toHaveProperty(
+          "consentOpenAIRealtimeAndCascade",
+        );
+      } finally {
+        view.unmount();
+      }
+    },
+  );
   it("never auto-starts the mic on mount and requires an explicit Start call tap after disclosure", async () => {
     const view = await renderCallScreen();
     try {

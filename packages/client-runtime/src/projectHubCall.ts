@@ -1,4 +1,6 @@
+import { msg, type M } from "gt-i18n";
 import {
+  type ProjectHubVoiceFallbackReason,
   PROJECT_HUB_VOICE_MEDIA_PATH,
   decodeProjectHubVoiceBinaryFrame,
   encodeProjectHubVoiceBinaryFrame,
@@ -77,6 +79,7 @@ export type ProjectHubCallPlaybackState =
     };
 
 export interface ProjectHubCallState {
+  readonly fallbackReason?: ProjectHubVoiceFallbackReason;
   readonly lifecycle: ProjectHubCallLifecycleState;
   readonly localMuted: boolean;
   readonly capture: ProjectHubCallCaptureState;
@@ -456,10 +459,13 @@ export function transitionProjectHubCallState(
         }
 
         case "capture": {
+          const current = event.fallbackReason
+            ? { ...state, fallbackReason: event.fallbackReason }
+            : state;
           // Local mute intent is authoritative: delayed server capture events never override it.
           if (state.localMuted) {
             return {
-              state: { ...state, lastServerSeq: event.seq },
+              state: { ...current, lastServerSeq: event.seq },
               effects: NO_EFFECTS,
             };
           }
@@ -475,7 +481,7 @@ export function transitionProjectHubCallState(
                   : { kind: "listening" };
           return {
             state: {
-              ...state,
+              ...current,
               capture: nextCapture,
               lastServerSeq: event.seq,
             },
@@ -587,3 +593,106 @@ export const getProjectHubVoiceMediaUrl = Effect.fn("clientRuntime.projectHubCal
     return buildProjectHubVoiceMediaUrl(endpoint, Redacted.value(ticket));
   },
 );
+
+export const voiceCallCopy = {
+  realtime: "OpenAI Realtime",
+  engine: msg("Call engine"),
+  cascade: msg("Cascade"),
+  cost: msg("OpenAI bills your API key for Realtime calls up to the Hub limit."),
+  consent: msg(
+    "Send call audio to OpenAI and allow the listed destinations for Cascade fallback? Remember this choice on this device.",
+  ),
+  revoke: msg("Reset call consent"),
+  minutes: msg("Realtime minutes per call"),
+  usd: msg("Realtime USD per call"),
+  invalid: msg("Enter two numbers greater than zero."),
+  denied: msg("Could not save limits. Use a signed-in web, desktop or mobile app."),
+  storage: msg("Could not save call consent."),
+};
+
+export const voiceFallbackCopy = {
+  budget: msg("Call budget reached"),
+  capture: msg("Audio capture failed"),
+  "capture-limit": msg("Audio capture limit reached"),
+  configuration: msg("Realtime setup failed"),
+  fidelity: msg("Audio quality too low"),
+  metering: msg("Usage tracking unavailable"),
+  "missing-key": msg("OpenAI key missing"),
+  "output-limit": msg("Reply limit reached"),
+  "paid-call-active": msg("Another paid call is active"),
+  protocol: msg("Invalid Realtime response"),
+  quota: msg("OpenAI quota reached"),
+  rollover: msg("Session limit reached"),
+  timeout: msg("Realtime timed out"),
+  transport: msg("Connection lost"),
+  unsolicited: msg("Unexpected reply"),
+  vendor: msg("OpenAI unavailable"),
+} satisfies Record<ProjectHubVoiceFallbackReason, string>;
+
+export function callEngineDetail(call: ProjectHubCallState, resolve: M) {
+  const { lifecycle, fallbackReason } = call;
+  if (lifecycle.kind !== "live" && lifecycle.kind !== "suspended") return null;
+  if (fallbackReason)
+    return resolve(voiceCallCopy.cascade) + " · " + resolve(voiceFallbackCopy[fallbackReason]);
+  return lifecycle.capabilities.engine === "openai-realtime"
+    ? voiceCallCopy.realtime
+    : resolve(voiceCallCopy.cascade);
+}
+
+export function realtimeConsentCapability(enabled: boolean, choice: boolean | null) {
+  return enabled && choice === true ? { consentOpenAIRealtimeAndCascade: true } : {};
+}
+
+export function createCallConsentStore(
+  read: (key: string) => string | null,
+  write: (key: string, value: string) => void,
+) {
+  const listeners = new Set<() => void>();
+  const keyFor = (id: string) => "t3.call.v1." + encodeURIComponent(id);
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    get(id: string) {
+      try {
+        const value = read(keyFor(id));
+        return value === "allow" ? true : value === "deny" ? false : null;
+      } catch {
+        return null;
+      }
+    },
+    set(id: string, choice: boolean | null) {
+      try {
+        write(keyFor(id), choice === null ? "" : choice ? "allow" : "deny");
+      } catch {
+        return false;
+      }
+      for (const listener of listeners) listener();
+      return true;
+    },
+  };
+}
+
+export function parseCallLimits(minutes: string, usd: string) {
+  const voiceCallMinutes = Number(minutes.replace(",", "."));
+  const voiceCallUsd = Number(usd.replace(",", "."));
+  return [voiceCallMinutes, voiceCallUsd].every((n) => Number.isFinite(n) && n > 0)
+    ? { voiceCallMinutes, voiceCallUsd }
+    : null;
+}
+
+export async function saveCallLimits(
+  minutes: string,
+  usd: string,
+  save: (
+    limits: NonNullable<ReturnType<typeof parseCallLimits>>,
+  ) => Promise<{ readonly _tag: string }>,
+) {
+  const limits = parseCallLimits(minutes, usd);
+  if (!limits) return voiceCallCopy.invalid;
+  const result = await save(limits);
+  return result._tag === "Failure" ? voiceCallCopy.denied : null;
+}

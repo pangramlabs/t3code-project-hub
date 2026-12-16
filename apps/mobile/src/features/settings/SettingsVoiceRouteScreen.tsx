@@ -1,3 +1,10 @@
+import { serverEnvironment } from "../../state/server";
+import {
+  voiceCallCopy,
+  supportsProjectHubVoice,
+  voiceFallbackCopy,
+} from "@t3tools/client-runtime/project-hub-call";
+import { callConsent, useCallConsent } from "../../callConsent";
 import { ReadAloudSection } from "./ReadAloudSection";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -30,6 +37,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import {
   chooseVoiceDestination,
+  cloudVoiceKeysAtom,
   cloudVoiceConnectionAtom,
   voiceConnectionAtom,
   voiceGrantAtom,
@@ -493,6 +501,16 @@ export function SettingsVoiceAdvancedRouteScreen() {
             );
           })}
         </SettingsSection>
+        {environments
+          .filter((env) => supportsProjectHubVoice(env.serverConfig?.environment.capabilities))
+          .map((env) => (
+            <CallEngine
+              key={env.environmentId}
+              environmentId={env.environmentId}
+              label={env.label}
+              realtime={env.serverConfig?.settings?.voiceCallEngine === "openai-realtime"}
+            />
+          ))}
         <ReadAloudSection />
       </ScrollView>
     </SettingsScreen>
@@ -596,5 +614,50 @@ function MicrophoneRow(props: {
         row
       )}
     </Reanimated.View>
+  );
+}
+
+function CallEngine({
+  environmentId,
+  label,
+  realtime,
+}: {
+  environmentId: EnvironmentId;
+  label: string;
+  realtime: boolean;
+}) {
+  const resolve = useMessages();
+  const choice = useCallConsent(environmentId);
+  const [error, setError] = useState(false);
+  const reset = () => setError(!callConsent.set(environmentId, null));
+  const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const update = useAtomCommand(serverEnvironment.updateSettings);
+  const select = (voiceCallEngine: "cascade" | "openai-realtime") =>
+    void update({ environmentId, input: { patch: { voiceCallEngine } } });
+  const keys = useAtomValue(cloudVoiceKeysAtom(environmentId));
+  const missing = AsyncResult.isSuccess(keys) && keys.value?.openai === false;
+  const description = missing
+    ? resolve(voiceFallbackCopy["missing-key"]) + " · " + resolve(voiceCallCopy.cost)
+    : resolve(voiceCallCopy.cost);
+  return (
+    <SettingsSection title={resolve(voiceCallCopy.engine) + " · " + label}>
+      <ListChoiceRow
+        label={resolve(voiceCallCopy.cascade)}
+        selected={!realtime}
+        disabled={!canUpdate}
+        onPress={() => select("cascade")}
+      />
+      <ListChoiceRow
+        label={voiceCallCopy.realtime}
+        description={description}
+        selected={realtime}
+        disabled={!canUpdate || missing}
+        onPress={() => select("openai-realtime")}
+      />
+      {choice !== null ? (
+        <SettingsActionRow label={resolve(voiceCallCopy.revoke)} onPress={reset} />
+      ) : null}
+      {error ? <Text>{resolve(voiceCallCopy.storage)}</Text> : null}
+    </SettingsSection>
   );
 }

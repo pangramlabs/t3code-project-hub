@@ -1,4 +1,8 @@
+import { Atom } from "effect/reactivity";
+import { serverEnvironment } from "../../state/server";
 import {
+  DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   AuthOrchestrationOperateScope,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_SERVER_SETTINGS,
@@ -15,6 +19,7 @@ import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 const environmentId = EnvironmentId.make("remote");
 const projectId = ProjectId.make("hub");
 const tracked = { path: "/work/api", name: "api" };
+const saveLimits = vi.fn();
 const update = vi.fn();
 const canOperate = vi.fn();
 
@@ -83,11 +88,15 @@ vi.mock("../../state/use-atom-command", async () => {
   const { projectEnvironment } = await import("../../state/projects");
   return {
     useAtomCommand: (command: unknown) =>
-      command === projectEnvironment.update ? update : vi.fn(),
+      command === projectEnvironment.update
+        ? update
+        : command === serverEnvironment.projectHubUpdateConfig
+          ? saveLimits
+          : vi.fn(),
   };
 });
 
-function setup(operate: boolean) {
+function setup(operate: boolean, limits = false) {
   canOperate.mockReturnValue(operate);
   update.mockReset().mockResolvedValue({ _tag: "Success" });
   return (
@@ -98,7 +107,33 @@ function setup(operate: boolean) {
       projectId={projectId}
       snapshot={{
         projectId,
-        config: null,
+        config: limits
+          ? {
+              projectId,
+              enabled: true,
+              goal: "",
+              coordinatorThreadId: null,
+              coordinatorModelSelection: null,
+              workerModelPreferences: { implementation: null, review: null },
+              attentionPolicy: { mode: "balanced", digestIntervalMinutes: 30 },
+              dreamConfig: {
+                enabled: false,
+                modelSelection: null,
+                idleMinutes: 30,
+                minEvents: 5,
+                lastDreamAt: null,
+              },
+              rotationConfig: DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+              reviewPolicy: DEFAULT_PROJECT_HUB_REVIEW_POLICY,
+              allowCrossProjectMessages: true,
+              maxWakesPerHour: 50,
+              inboxCoalesceMs: 1000,
+              createdAt: "2026-12-01T00:00:00Z",
+              updatedAt: "2026-12-01T00:00:00Z",
+              voiceCallMinutes: 10,
+              voiceCallUsd: 1,
+            }
+          : null,
         revision: 1,
         channels: [],
         tasks: [],
@@ -147,4 +182,23 @@ it("keeps the folder list visible and disables every edit without operate access
   for (const name of ["Add folder", "Add lib to the project", "Remove api from the project"]) {
     await expect.element(page.getByRole("button", { name })).toBeDisabled();
   }
+});
+
+it("keeps the draft and explains when the server denies a paid call limit change", async () => {
+  using _permission = vi
+    .spyOn(serverEnvironment.projectHubUpdateConfig, "permissionAtom")
+    .mockReturnValue(Atom.make(true));
+  saveLimits.mockResolvedValueOnce({ _tag: "Failure" });
+  await using _screen = await render(setup(true, true));
+  const usd = page.getByRole("textbox", { name: "Realtime USD per call" });
+  await usd.fill("0.5");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  expect(saveLimits).toHaveBeenCalledWith({
+    environmentId,
+    input: { projectId, voiceCallMinutes: 10, voiceCallUsd: 0.5 },
+  });
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Could not save limits. Use a signed-in web, desktop or mobile app.");
+  await expect.element(usd).toHaveValue("0.5");
 });

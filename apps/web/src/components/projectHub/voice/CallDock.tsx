@@ -1,10 +1,11 @@
+import { callEngineDetail } from "@t3tools/client-runtime/project-hub-call";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { Button } from "~/components/ui/button";
 import {
   type CoordinatorCallSnapshot,
@@ -17,6 +18,7 @@ export function CallControls({ snapshot }: { snapshot: CoordinatorCallSnapshot }
   const gt = useGT();
   return (
     <>
+      <span className="text-xs">{callEngineDetail(snapshot.call, useMessages())}</span>
       {snapshot.target?.members ? (
         <StandupAutoRunControls members={snapshot.target.members} />
       ) : null}

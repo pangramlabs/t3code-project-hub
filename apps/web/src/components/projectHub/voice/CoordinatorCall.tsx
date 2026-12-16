@@ -1,5 +1,11 @@
+import {
+  supportsProjectHubVoice,
+  voiceCallCopy,
+  callEngineDetail,
+  realtimeConsentCapability,
+} from "@t3tools/client-runtime/project-hub-call";
+import { callConsent, useCallConsent } from "../../../callConsent";
 import { useAtomValue } from "@effect/atom-react";
-import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
 import {
   isAtomCommandInterrupted,
   isAtomCommandOutcomeUnknown,
@@ -20,7 +26,7 @@ import {
 } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpRightIcon,
   MicIcon,
@@ -82,6 +88,7 @@ interface ResolvedSpeechDestinations {
   readonly voices?: readonly string[] | undefined;
   readonly loading: boolean;
   readonly ready: boolean;
+  readonly realtime?: boolean;
   readonly speech: ProjectHubVoiceSpeechConfig | null;
   readonly micDestination: string;
   readonly ttsDestination: string;
@@ -357,6 +364,9 @@ function useResolvedCallDestinations(
     ready: true,
     voices: tts.kind === "local" ? readiness.voices?.get(tts.model ?? "") : undefined,
     speech: { stt, tts },
+    realtime:
+      environment?.serverConfig?.settings?.voiceCallEngine === "openai-realtime" &&
+      readiness.cloudKeys?.openai !== false,
     micDestination,
     ttsDestination,
     setupMessage: null,
@@ -478,6 +488,15 @@ export function CoordinatorCallHost() {
   const showExpanded = !standup && isActive && (onActiveHubRoute || snapshot.expandedOverride);
   const showCompactDock = !standup && isActive && !showExpanded;
 
+  const resolve = useMessages();
+  const consentId = destinations.realtime ? (consentTarget?.hubRef.environmentId ?? null) : null;
+  const decision = useCallConsent(consentId);
+  const [failedConsent, setFailedConsent] = useState<string | null>(null);
+  const storageError = consentId !== null && failedConsent === consentId && decision === null;
+  const chooseRealtime = (allow: boolean) => {
+    if (consentId) setFailedConsent(callConsent.set(consentId, allow) ? null : consentId);
+  };
+  const needsChoice = consentId !== null && decision === null && !storageError;
   const voiceForm = useRef<HTMLFormElement>(null);
   const handleStartConsented = () => {
     if (consentTarget === null || !destinations.ready || destinations.speech === null) return;
@@ -486,7 +505,11 @@ export function CoordinatorCallHost() {
       const voice = data?.get(m.hubRef.projectId);
       return typeof voice === "string" && voice ? [{ projectId: m.hubRef.projectId, voice }] : [];
     });
-    const speech = { ...destinations.speech, ...(speakerVoices?.length ? { speakerVoices } : {}) };
+    if (needsChoice) return;
+    const speech = {
+      ...destinations.speech,
+      ...(speakerVoices?.length ? { speakerVoices } : {}),
+    };
     const target = consentTarget;
     if (pathname === "/standup" && !target.members)
       void navigate({
@@ -498,7 +521,14 @@ export function CoordinatorCallHost() {
       speech,
       deps: {
         voiceOpen: async (envId, input) => {
-          const result = await voiceOpen({ environmentId: envId, input });
+          const grant = realtimeConsentCapability(
+            consentId === envId && decision === true,
+            consentId === envId ? callConsent.get(envId) : null,
+          );
+          const result = await voiceOpen({
+            environmentId: envId,
+            input: { ...input, speech: { ...input.speech, ...grant } },
+          });
           if (result._tag === "Failure") {
             const reason = Cause.prettyErrors(result.cause)[0]?.message;
             throw new Error(reason || gt`Could not open Coordinator voice call.`);
@@ -652,6 +682,24 @@ export function CoordinatorCallHost() {
             ) : (
               autoRunControl
             )}
+            {needsChoice ? (
+              <div className="space-y-2 py-2 text-sm">
+                <p>
+                  {resolve(voiceCallCopy.cost)} {resolve(voiceCallCopy.consent)}
+                </p>
+                <div className="flex gap-2">
+                  <Button onClick={() => chooseRealtime(true)}>{voiceCallCopy.realtime}</Button>
+                  <Button variant="outline" onClick={() => chooseRealtime(false)}>
+                    {resolve(voiceCallCopy.cascade)}
+                  </Button>
+                </div>
+              </div>
+            ) : consentId ? (
+              <p className="py-2 text-sm">
+                {storageError ? resolve(voiceCallCopy.storage) + " · " : null}
+                {decision ? voiceCallCopy.realtime : resolve(voiceCallCopy.cascade)}
+              </p>
+            ) : null}
             {destinations.setupMessage !== null ? (
               <p
                 className="text-warning-foreground text-xs"
@@ -693,6 +741,7 @@ export function CoordinatorCallHost() {
               <Button
                 data-slot="dialog-action"
                 data-testid="coordinator-call-consent-start"
+                disabled={needsChoice}
                 onClick={handleStartConsented}
               >
                 <PhoneIcon className="size-3.5" aria-hidden="true" />
@@ -758,7 +807,7 @@ export function CoordinatorCallHost() {
         >
           <PhoneIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate font-medium text-xs text-foreground">
-            {activeTarget.hubName}
+            {activeTarget.hubName} · {callEngineDetail(snapshot.call, resolve)}
           </span>
           {autoRunControl}
           {isSuspended ? (
@@ -839,6 +888,7 @@ export function CoordinatorCallHost() {
               </Button>
             ) : null}
           </header>
+          <p className="px-3 py-1 text-xs">{callEngineDetail(snapshot.call, resolve)}</p>
 
           {isSuspended ? (
             <div

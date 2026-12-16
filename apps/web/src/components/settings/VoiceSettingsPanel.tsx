@@ -1,3 +1,14 @@
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { useAtomCommand } from "../../state/use-atom-command";
+
+import { serverEnvironment } from "../../state/server";
+import {
+  voiceCallCopy,
+  supportsProjectHubVoice,
+  voiceFallbackCopy,
+} from "@t3tools/client-runtime/project-hub-call";
+import { callConsent, useCallConsent } from "../../callConsent";
 import { ReadAloudSettingsSection } from "./ReadAloudSettingsSection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -5,6 +16,7 @@ import {
   cancelEnvironmentSpeechModelDownload,
   downloadEnvironmentSpeechModel,
   installEnvironmentSpeechModel,
+  getCloudSpeechKeys,
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   linkEnvironmentSpeechModels,
@@ -16,6 +28,7 @@ import {
 } from "@t3tools/client-runtime/voice-input";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
+  AuthOrchestrationOperateScope,
   AuthFilesystemReadScope,
   AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
@@ -121,7 +134,11 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { MicrophoneOrderList } from "./MicrophoneOrderList";
 import { MicrophoneTest } from "./MicrophoneTest";
-import { CloudVoiceConfiguration, OpenRouterDictationModel } from "./CloudVoiceConfiguration";
+import {
+  useCloudRead,
+  CloudVoiceConfiguration,
+  OpenRouterDictationModel,
+} from "./CloudVoiceConfiguration";
 import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
@@ -2053,7 +2070,83 @@ export function VoiceSettingsPanel() {
           ) : null}
         </AdvancedSettings>
       </SettingsSection>
+      {environments
+        .filter((env) => supportsProjectHubVoice(env.serverConfig?.environment.capabilities))
+        .map((env) => (
+          <CallEngine
+            key={JSON.stringify([
+              env.environmentId,
+              pendingCloud?.environmentId === env.environmentId,
+            ])}
+            environmentId={env.environmentId}
+            label={env.label}
+            realtime={env.serverConfig?.settings?.voiceCallEngine === "openai-realtime"}
+          />
+        ))}
       <ReadAloudSettingsSection />
     </SettingsPageContainer>
+  );
+}
+
+function CallEngine({
+  environmentId,
+  label,
+  realtime,
+}: {
+  environmentId: EnvironmentId;
+  label: string;
+  realtime: boolean;
+}) {
+  const resolve = useMessages();
+  const choice = useCallConsent(environmentId);
+  const [error, setError] = useState(false);
+  const reset = () => setError(!callConsent.set(environmentId, null));
+  const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const update = useAtomCommand(serverEnvironment.updateSettings);
+  const select = (voiceCallEngine: "cascade" | "openai-realtime") =>
+    void update({ environmentId, input: { patch: { voiceCallEngine } } });
+  const canProbe = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const connection = Option.getOrNull(usePreparedConnection(environmentId));
+  const [keys] = useCloudRead(canProbe ? connection : null, getCloudSpeechKeys);
+  const missing = AsyncResult.isSuccess(keys) && keys.value?.openai === false;
+  const description = missing
+    ? resolve(voiceFallbackCopy["missing-key"]) + " · " + resolve(voiceCallCopy.cost)
+    : resolve(voiceCallCopy.cost);
+  return (
+    <SettingsSection title={resolve(voiceCallCopy.engine)}>
+      <SettingsRow
+        title={label}
+        description={description}
+        control={
+          <div className="flex flex-wrap gap-2">
+            <Select
+              value={realtime ? "openai-realtime" : "cascade"}
+              disabled={!canUpdate}
+              onValueChange={(value) => {
+                if (value === "cascade" || value === "openai-realtime") select(value);
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={resolve(voiceCallCopy.engine) + " · " + label}>
+                <SelectValue>
+                  {realtime ? voiceCallCopy.realtime : resolve(voiceCallCopy.cascade)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="cascade">{resolve(voiceCallCopy.cascade)}</SelectItem>
+                <SelectItem disabled={missing} value="openai-realtime">
+                  {voiceCallCopy.realtime}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+            {choice !== null ? (
+              <Button variant="outline" size="sm" onClick={reset}>
+                {resolve(voiceCallCopy.revoke)}
+              </Button>
+            ) : null}
+            {error ? <span role="alert">{resolve(voiceCallCopy.storage)}</span> : null}
+          </div>
+        }
+      />
+    </SettingsSection>
   );
 }

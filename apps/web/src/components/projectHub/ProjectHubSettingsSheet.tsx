@@ -1,3 +1,8 @@
+import {
+  voiceCallCopy,
+  saveCallLimits,
+  parseCallLimits,
+} from "@t3tools/client-runtime/project-hub-call";
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
@@ -219,6 +224,14 @@ export function ProjectHubSettingsSheet({
         }
       : null);
 
+  const [minutesDraft, setMinutes] = useState<string | null>(null);
+  const [usdDraft, setUsd] = useState<string | null>(null);
+  const [limitError, setLimitError] = useState<string | null>(null);
+  const [savingLimits, setSavingLimits] = useState(false);
+  const minutes = minutesDraft ?? String(config?.voiceCallMinutes ?? 10);
+  const usd = usdDraft ?? String(config?.voiceCallUsd ?? 1);
+  const validLimits = parseCallLimits(minutes, usd);
+  const limitMessage = validLimits ? limitError : voiceCallCopy.invalid;
   const [syncedGoal, setSyncedGoal] = useState(serverGoal);
   const [goalDraft, setGoalDraft] = useState(serverGoal);
   if (syncedGoal !== serverGoal) {
@@ -281,6 +294,18 @@ export function ProjectHubSettingsSheet({
   const [disablingHub, setDisablingHub] = useState(false);
 
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
+  const saveLimits = async () => {
+    setSavingLimits(true);
+    const error = await saveCallLimits(minutes, usd, (limits) =>
+      updateConfig({ environmentId, input: { projectId, ...limits } }),
+    );
+    setSavingLimits(false);
+    setLimitError(error);
+    if (!error) {
+      setMinutes(null);
+      setUsd(null);
+    }
+  };
   const disableHub = useAtomCommand(serverEnvironment.projectHubDisable, {
     reportFailure: false,
   });
@@ -1427,6 +1452,47 @@ export function ProjectHubSettingsSheet({
                 ) : null}
               </section>
 
+              {config?.voiceCallMinutes !== undefined && config.voiceCallUsd !== undefined ? (
+                <section className="space-y-2 py-3 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1">
+                      {resolveMessage(voiceCallCopy.minutes)}
+                      <Input
+                        inputMode="decimal"
+                        disabled={!canUpdateConfig || savingLimits}
+                        value={minutes}
+                        onChange={(event) => {
+                          setLimitError(null);
+                          setMinutes(event.target.value);
+                        }}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      {resolveMessage(voiceCallCopy.usd)}
+                      <Input
+                        inputMode="decimal"
+                        disabled={!canUpdateConfig || savingLimits}
+                        value={usd}
+                        onChange={(event) => {
+                          setLimitError(null);
+                          setUsd(event.target.value);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {limitMessage ? <p role="alert">{resolveMessage(limitMessage)}</p> : null}
+                  <Button
+                    size="sm"
+                    disabled={
+                      !validLimits ||
+                      !canUpdateConfig ||
+                      savingLimits ||
+                      (minutesDraft === null && usdDraft === null)
+                    }
+                    onClick={() => void saveLimits()}
+                  >{gt`Save`}</Button>
+                </section>
+              ) : null}
               {config?.voiceAutoRun !== undefined ? (
                 <section className="flex items-center justify-between gap-3 py-4">
                   <div className="flex min-w-0 flex-col gap-0.5">

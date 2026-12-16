@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import {
+  ProjectHubVoiceFallbackReason,
   EnvironmentId,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
   PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES,
@@ -14,6 +15,11 @@ import { describe, expect, vi } from "vite-plus/test";
 
 import { PrimaryConnectionTarget, type PreparedConnection } from "./connection/model.ts";
 import {
+  createCallConsentStore,
+  realtimeConsentCapability,
+  voiceFallbackCopy,
+  saveCallLimits,
+  voiceCallCopy,
   INITIAL_PROJECT_HUB_CALL_STATE,
   acceptProjectHubCallDownlinkChunk,
   buildProjectHubVoiceMediaUrl,
@@ -301,7 +307,14 @@ describe("projectHubCall", () => {
     // Delayed server listening/speaking events must NEVER flip local mute back to transmitting.
     const afterListening = transitionProjectHubCallState(muted.state, {
       type: "server_event",
-      event: { callId: "call-mute", epoch: 1, seq: 2, type: "capture", state: "listening" },
+      event: {
+        callId: "call-mute",
+        epoch: 1,
+        seq: 2,
+        type: "capture",
+        state: "listening",
+        fallbackReason: "quota",
+      },
     });
     expect(afterListening.state.capture).toEqual({ kind: "muted" });
     expect(canProjectHubCallTransmitAudio(afterListening.state)).toBe(false);
@@ -310,6 +323,7 @@ describe("projectHubCall", () => {
       type: "server_event",
       event: { callId: "call-mute", epoch: 1, seq: 3, type: "capture", state: "speaking" },
     });
+    expect(afterSpeaking.state.fallbackReason).toBe("quota");
     expect(afterSpeaking.state.capture).toEqual({ kind: "muted" });
     expect(canProjectHubCallTransmitAudio(afterSpeaking.state)).toBe(false);
 
@@ -529,4 +543,34 @@ describe("projectHubCall", () => {
         expect(requests[0]?.redirect).toBe("error");
       }),
   );
+});
+
+it("only grants realtime after local consent for this environment", () => {
+  const memory = new Map<string, string>();
+  const store = createCallConsentStore(
+    (key) => memory.get(key) ?? null,
+    (key, value) => memory.set(key, value),
+  );
+  const capability = (id: string) => realtimeConsentCapability(true, store.get(id));
+  expect(capability("a")).toEqual({});
+  store.set("a", false);
+  expect(capability("a")).toEqual({});
+  store.set("a", true);
+  expect(capability("a")).toEqual({ consentOpenAIRealtimeAndCascade: true });
+  expect(capability("b")).toEqual({});
+  expect(realtimeConsentCapability(false, true)).toEqual({});
+  store.set("a", null);
+  expect(capability("a")).toEqual({});
+});
+it("has a message for every fallback", () => {
+  for (const reason of ProjectHubVoiceFallbackReason.literals)
+    expect(voiceFallbackCopy[reason]).toBeTruthy();
+});
+it("validates call limits before saving and surfaces policy denial", async () => {
+  const save = vi.fn(async () => ({ _tag: "Failure" }));
+  for (const bad of ["0", "-1", "Infinity", ""])
+    expect(await saveCallLimits("1", bad, save)).toBe(voiceCallCopy.invalid);
+  expect(save).not.toHaveBeenCalled();
+  expect(await saveCallLimits("10", "0.25", save)).toBe(voiceCallCopy.denied);
+  expect(save).toHaveBeenCalledWith({ voiceCallMinutes: 10, voiceCallUsd: 0.25 });
 });

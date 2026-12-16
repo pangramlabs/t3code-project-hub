@@ -1,3 +1,10 @@
+import {
+  supportsProjectHubVoice,
+  voiceCallCopy,
+  callEngineDetail,
+  realtimeConsentCapability,
+} from "@t3tools/client-runtime/project-hub-call";
+import { callConsent, useCallConsent } from "../../../callConsent";
 import { useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
@@ -5,7 +12,6 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
 import {
   isAtomCommandInterrupted,
   isAtomCommandOutcomeUnknown,
@@ -23,7 +29,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, Var } from "gt-react-native";
+import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Linking, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -81,6 +87,7 @@ export type ProjectHubVoiceCallRouteProps = StaticScreenProps<{
 interface ResolvedMobileSpeechDestinations {
   readonly loading: boolean;
   readonly ready: boolean;
+  readonly realtime?: boolean;
   readonly speech: ProjectHubVoiceSpeechConfig | null;
   readonly micDestination: string;
   readonly ttsDestination: string;
@@ -277,6 +284,9 @@ function useResolvedMobileCallDestinations(
     loading: false,
     ready: true,
     speech: { stt, tts },
+    realtime:
+      serverConfig?.settings?.voiceCallEngine === "openai-realtime" &&
+      readiness.cloudKeys?.openai !== false,
     micDestination,
     ttsDestination,
     setupMessage: null,
@@ -464,6 +474,15 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
     !isThisHubActive && !isAnotherHubActive,
   );
 
+  const resolve = useMessages();
+  const consentId = destinations.realtime ? environmentId : null;
+  const decision = useCallConsent(consentId);
+  const [failedConsent, setFailedConsent] = useState<string | null>(null);
+  const storageError = consentId !== null && failedConsent === consentId && decision === null;
+  const chooseRealtime = (allow: boolean) => {
+    if (consentId) setFailedConsent(callConsent.set(consentId, allow) ? null : consentId);
+  };
+  const needsChoice = consentId !== null && decision === null && !storageError;
   const canStartCall =
     target !== null &&
     nativeVoiceAvailable &&
@@ -476,13 +495,21 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
 
   const handleStartCall = () => {
     if (!canStartCall || target === null || destinations.speech === null) return;
+    if (needsChoice) return;
     const speech = destinations.speech;
     void startConsentedHubCall({
       target,
       speech,
       deps: {
         voiceOpen: async (envId, input) => {
-          const result = await voiceOpen({ environmentId: envId, input });
+          const grant = realtimeConsentCapability(
+            consentId === envId && decision === true,
+            consentId === envId ? callConsent.get(envId) : null,
+          );
+          const result = await voiceOpen({
+            environmentId: envId,
+            input: { ...input, speech: { ...input.speech, ...grant } },
+          });
           if (result._tag === "Failure") {
             const reason = Cause.prettyErrors(result.cause)[0]?.message;
             throw new Error(reason || gt`Could not open Coordinator voice call.`);
@@ -728,6 +755,24 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
                 )}
               </Text>
 
+              {needsChoice ? (
+                <View className="gap-2">
+                  <Text textRole="footnote">
+                    {resolve(voiceCallCopy.cost)} {resolve(voiceCallCopy.consent)}
+                  </Text>
+                  <Button label={voiceCallCopy.realtime} onPress={() => chooseRealtime(true)} />
+                  <Button
+                    tone="secondary"
+                    label={resolve(voiceCallCopy.cascade)}
+                    onPress={() => chooseRealtime(false)}
+                  />
+                </View>
+              ) : consentId ? (
+                <Text textRole="footnote">
+                  {storageError ? resolve(voiceCallCopy.storage) + " · " : null}
+                  {decision ? voiceCallCopy.realtime : resolve(voiceCallCopy.cascade)}
+                </Text>
+              ) : null}
               {autoRunControl}
               {!nativeVoiceAvailable ? (
                 <View
@@ -817,7 +862,7 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
                     icon="phone"
                     tone="primary"
                     fullWidth
-                    disabled={!canStartCall}
+                    disabled={!canStartCall || needsChoice}
                     onPress={handleStartCall}
                   />
                 ) : (
@@ -834,7 +879,9 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
           </ScrollView>
         ) : (
           <View className="flex-1" testID="mobile-call-active-view">
-            {/* Status & Audio Route Strip */}
+            <Text textRole="footnote" className="px-4 pt-2">
+              {callEngineDetail(snapshot.call, resolve)}
+            </Text>
             <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
               <View className="flex-row items-center gap-2">
                 <View
