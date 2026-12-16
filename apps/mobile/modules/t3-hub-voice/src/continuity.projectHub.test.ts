@@ -25,21 +25,16 @@ it("dispatches notification dismissal to the bound call's suspend command", () =
   expect(media).toContain('"suspend" -> finish("interruption")');
 });
 
-it("suspends on screen off when lock-screen control visibility is unknown", () => {
+it("always releases the Android mic on screen off", () => {
   const service = nativeSource(android + "HubCallService.kt");
   expect(service).toContain("IntentFilter(Intent.ACTION_SCREEN_OFF)");
-  expect(service).toContain('if (!lockedControlsVisible(context)) bound?.command("suspend")');
-  const check = service.slice(
-    service.indexOf("private fun lockedControlsVisible"),
-    service.indexOf("private fun unlocked"),
+  const receiver = service.slice(
+    service.indexOf("private val screenOff"),
+    service.indexOf("override fun onCreate"),
   );
-  expect(check).toContain('getInt(resolver, "lock_screen_show_notifications") == 1');
-  expect(check).toContain('getInt(resolver, "lock_screen_allow_private_notifications") == 1');
-  expect(check).toContain("Notification.VISIBILITY_PUBLIC");
-  expect(check).toContain("NotificationManager.VISIBILITY_NO_OVERRIDE");
-  expect(check).not.toContain("VISIBILITY_PRIVATE");
-  expect(check).not.toContain("VISIBILITY_SECRET");
-  expect(check).toContain(".getOrDefault(false)");
+  expect(receiver).toContain('bound?.command("suspend")');
+  expect(receiver).not.toContain("if (");
+  expect(service).not.toContain("lockedControlsVisible");
 });
 
 it("defers Android visibility during recovery until ready samples the foreground", () => {

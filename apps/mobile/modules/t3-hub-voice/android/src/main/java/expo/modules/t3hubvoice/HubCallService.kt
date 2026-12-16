@@ -12,7 +12,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.PowerManager
-import android.provider.Settings
 
 // Only an existing, foreground-started call can own this service. A stale
 // PendingIntent or a process restart cannot construct an audio session.
@@ -22,23 +21,6 @@ class HubCallService : Service() {
     private const val NOTIFICATION = 0x543343
 
     @Volatile internal var owner: HubMedia? = null
-
-    private fun lockedControlsVisible(context: Context): Boolean = runCatching {
-      val resolver = context.contentResolver
-      val manager = context.getSystemService(NotificationManager::class.java)
-      if (Build.VERSION.SDK_INT < 26 || manager == null) return false
-      val channel = manager.getNotificationChannel(CHANNEL) ?: return false
-      manager.areNotificationsEnabled() &&
-        channel.importance >= NotificationManager.IMPORTANCE_LOW &&
-        Settings.Secure.getInt(resolver, "lock_screen_show_notifications") == 1 &&
-        Settings.Secure.getInt(resolver, "lock_screen_allow_private_notifications") == 1 &&
-        // The channel stores VISIBILITY_NO_OVERRIDE unless the user changed it; our
-        // notification itself is VISIBILITY_PUBLIC, so both show Mute/End when locked.
-        channel.lockscreenVisibility in setOf(
-          Notification.VISIBILITY_PUBLIC,
-          NotificationManager.VISIBILITY_NO_OVERRIDE,
-        )
-    }.getOrDefault(false)
 
     private fun unlocked(context: Context): Boolean = runCatching {
       context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
@@ -52,7 +34,7 @@ class HubCallService : Service() {
       val intent = Intent(context, HubCallService::class.java)
       enabled && manager.areNotificationsEnabled() &&
         context.packageManager.resolveService(intent, 0) != null &&
-        (unlocked(context) || lockedControlsVisible(context))
+        unlocked(context)
     }.getOrDefault(false)
   }
 
@@ -60,7 +42,9 @@ class HubCallService : Service() {
 
   private val screenOff = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-      if (!lockedControlsVisible(context)) bound?.command("suspend")
+      // Android cannot reliably prove Mute/End stay visible on the lock screen
+      // (per-channel, silent and private settings), so capture never outlives a lock.
+      bound?.command("suspend")
     }
   }
 
