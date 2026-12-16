@@ -91,6 +91,7 @@ function makeHarness(options?: {
   readonly sessionChanges?: Queue.Queue<SessionStore.SessionCredentialChange>;
   readonly proofKeysBySession?: ReadonlyMap<AuthSessionId, string | undefined>;
   readonly installVoiceEngine?: boolean;
+  readonly realtimeAvailable?: boolean;
   readonly onProjectLookup?: (id: ProjectId) => Effect.Effect<void>;
 }) {
   return Layer.unwrap(
@@ -166,7 +167,14 @@ function makeHarness(options?: {
                   }),
             });
       const engineLayer =
-        options?.installVoiceEngine === false ? Layer.empty : VoiceSessionEngine.layerLoopback();
+        options?.installVoiceEngine === false
+          ? Layer.empty
+          : options?.realtimeAvailable === undefined
+            ? VoiceSessionEngine.layerLoopback()
+            : Layer.succeed(VoiceSessionEngine.VoiceSessionEngine, {
+                ...VoiceSessionEngine.makeLoopbackVoiceSessionEngine(),
+                realtimeAvailable: Effect.succeed(options.realtimeAvailable),
+              });
       const callLayer = (
         options?.callOptions === undefined
           ? CallService.layer
@@ -1467,3 +1475,34 @@ describe("CallService", () => {
       }),
   );
 });
+
+it.effect("selects before grant and keeps paid spend across epochs", () =>
+  Effect.gen(function* () {
+    yield* seedHubs;
+    const calls = yield* CallService.ProjectHubVoiceCallService;
+    const input = {
+      deviceId: "dev",
+      roster: [REF_A],
+      speech: { consentOpenAIRealtimeAndCascade: true },
+    };
+    const grant = yield* calls.open(VALID_SESSION, input);
+    expect(grant.capabilities.engine).toBe("openai-realtime");
+    const first = yield* calls.redeemGrant(VALID_SESSION, { ...grant, deviceId: "dev" });
+    const plan = first.realtime!;
+    expect(yield* plan.limits).toEqual({ minutes: 10, usd: 1 });
+    plan.budget.reserve(yield* plan.limits, 0.6, 1000, 0)!(0.55);
+    const next = yield* calls.open(VALID_SESSION, { ...input, callId: grant.callId });
+    const second = yield* calls.redeemGrant(VALID_SESSION, { ...next, deviceId: "dev" });
+    expect(
+      second.realtime!.budget.reserve(yield* second.realtime!.limits, 0.5, 1000, 1000),
+    ).toBeUndefined();
+  }).pipe(Effect.provide(makeHarness({ realtimeAvailable: true }))),
+);
+it.effect("keeps older clients on cascade even with a key", () =>
+  Effect.gen(function* () {
+    yield* seedHubs;
+    const calls = yield* CallService.ProjectHubVoiceCallService;
+    const grant = yield* calls.open(VALID_SESSION, { deviceId: "dev", roster: [REF_A] });
+    expect(grant.capabilities.voices).toBe("per-speaker");
+  }).pipe(Effect.provide(makeHarness({ realtimeAvailable: true }))),
+);

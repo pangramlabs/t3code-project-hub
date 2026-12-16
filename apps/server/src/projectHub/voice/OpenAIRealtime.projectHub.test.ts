@@ -1,0 +1,264 @@
+import { it, expect } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import {
+  makeServerSpeechEngine,
+  type ServerSpeechEngineDeps,
+  type ServerSpeechEngineOptions,
+} from "./ServerSpeechEngine.ts";
+import { readRealtimeStatus } from "./mediaRoute.ts";
+import { RealtimeBudget } from "./RealtimeBudget.ts";
+import type { Connect } from "./OpenAIRealtime.ts";
+import {
+  CONTRACT_GRANT,
+  CONTRACT_HUB_A,
+  CONTRACT_PCM_FRAME,
+  runVoiceSessionEngineContractSuite,
+  collectVoiceSessionEvents,
+} from "./voiceSessionEngineContractSuite.ts";
+
+const frame = { epoch: 1, utteranceId: 1, seq: 1, pcm16: CONTRACT_PCM_FRAME, endOfUtterance: true };
+const usage = { input_tokens: 12, output_tokens: 20 };
+function script(
+  options: {
+    hold?: boolean;
+    transcript?: string;
+    forged?: boolean;
+    key?: string | null;
+    usd?: number;
+    badEcho?: boolean;
+    missingUsage?: boolean;
+  } = {},
+  hooks?: ServerSpeechEngineOptions,
+) {
+  const sent: Array<{ type: string; audio_end_ms?: number; audio?: string }> = [];
+  let receive = (event: object) => {
+    void event;
+  };
+  const started = Promise.withResolvers<void>();
+  const connectRealtime: Connect = (_key, open, message) => {
+    queueMicrotask(open);
+    receive = (event) => message(JSON.stringify(event));
+    return {
+      close: () => {},
+      send(json) {
+        const msg = JSON.parse(json);
+        sent.push(msg);
+        if (msg.type === "session.update") {
+          if (options.badEcho) msg.session.audio.input.turn_detection.create_response = true;
+          receive({ type: "session.updated", session: msg.session });
+        }
+        if (msg.type === "input_audio_buffer.commit") {
+          receive({ type: "input_audio_buffer.committed", item_id: "mic" });
+          receive({
+            type: "conversation.item.input_audio_transcription.completed",
+            item_id: "mic",
+            transcript: "send a note",
+            usage: options.missingUsage ? undefined : usage,
+          });
+        }
+        if (msg.type !== "response.create") return;
+        const { metadata, input, tools } = msg.response;
+        const text = input[0].content[0].text;
+        const id = metadata.request;
+        receive({ type: "response.created", response: { id, metadata } });
+        const item = tools.length
+          ? { type: "function_call", name: "propose", arguments: options.forged ? "{}" : text, id }
+          : {
+              id,
+              type: "message",
+              content: [{ type: "audio", transcript: options.transcript ?? text }],
+            };
+        receive({ type: "response.output_item.added", item, response_id: id });
+        if (!tools.length)
+          receive({
+            type: "response.output_audio.delta",
+            response_id: id,
+            item_id: id,
+            delta: Buffer.alloc(9600).toString("base64"),
+          });
+        started.resolve();
+        if (!options.hold)
+          receive({
+            type: "response.done",
+            response: { id, status: "completed", output: [item], usage },
+          });
+      },
+    };
+  };
+  const engine = makeServerSpeechEngine(
+    {
+      speechService: {},
+      localSynthesis: { stream: () => Stream.succeed(new Uint8Array([1])) },
+      cloudSpeech: { realtimeKey: Effect.succeed(options.key === null ? null : "script") },
+    } as unknown as ServerSpeechEngineDeps,
+    { ...hooks, connectRealtime },
+  );
+  const budget = new RealtimeBudget(0);
+  const open = (grant: typeof CONTRACT_GRANT) =>
+    engine.open({
+      ...grant,
+      realtime: { budget, limits: Effect.succeed({ minutes: 120, usd: options.usd ?? 1 }) },
+    });
+  return {
+    engine: { ...engine, open },
+    sent,
+    started: started.promise,
+    receive: (event: object) => receive(event),
+  };
+}
+runVoiceSessionEngineContractSuite("OpenAI Realtime", (hooks) => script({}, hooks).engine);
+const setup = Effect.fnUntraced(function* (options?: Parameters<typeof script>[0]) {
+  const socket = script(options);
+  const session = yield* socket.engine.open(CONTRACT_GRANT);
+  const collector = yield* collectVoiceSessionEvents(session, yield* Scope.Scope);
+  return { ...socket, session, ...collector };
+});
+it.effect("verifies manual response control before sending audio", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ badEcho: true });
+    yield* s.session.feed(frame);
+    expect(s.sent.map((m) => m.type)).toEqual(["session.update"]);
+  }).pipe(Effect.scoped),
+);
+it.effect("resamples 16 to 24 kHz without inviting an unsolicited answer", () =>
+  Effect.gen(function* () {
+    const s = yield* setup();
+    yield* s.session.feed(frame);
+    expect(Buffer.from(s.sent[1]!.audio!, "base64")).toHaveLength(960);
+    expect(s.sent.some((m) => m.type === "response.create")).toBe(false);
+    s.receive({ type: "response.created", response: { id: "alien" } });
+    yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === "unsolicited");
+    expect(s.audio).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+const say = {
+  turnId: "one",
+  speaker: CONTRACT_HUB_A,
+  generation: 1,
+  textStream: Stream.succeed("One task ready."),
+};
+it.effect("cancels before truncation and clamps to generated audio", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ hold: true });
+    yield* s.session.say(say);
+    yield* Effect.promise(() => s.started);
+    yield* s.session.cancel(1, 999, 1);
+    expect(s.sent.slice(-2).map((m) => m.type)).toEqual([
+      "response.cancel",
+      "conversation.item.truncate",
+    ]);
+    expect(s.sent.at(-1)?.audio_end_ms).toBe(200);
+  }).pipe(Effect.scoped),
+);
+it.effect("discards output arriving after cancellation", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ hold: true });
+    yield* s.session.say(say);
+    yield* Effect.promise(() => s.started);
+    yield* s.session.cancel(1, 0);
+    s.receive({
+      type: "response.output_audio.delta",
+      response_id: "1",
+      item_id: "1",
+      delta: "AAAA",
+    });
+    yield* s.waitForEvent((e) => e.type === "turn.ended");
+    expect(s.audio).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+it.effect.each([true, false])("only accepts one exact proposal for a final (forged %s)", (forged) =>
+  Effect.gen(function* () {
+    const s = yield* setup({ forged });
+    yield* s.session.feed(frame);
+    expect(yield* s.session.approveProposal!("1")).toBe(!forged);
+    expect(yield* s.session.approveProposal!("1")).toBe(false);
+  }).pipe(Effect.scoped),
+);
+it.effect.each([
+  [{ usd: 0.01 }, "budget"],
+  [{ key: null }, "missing-key"],
+  [{ missingUsage: true }, "metering"],
+] as const)("falls back with a reason for %o", ([options, reason]) =>
+  Effect.gen(function* () {
+    const s = yield* setup(options);
+    yield* s.session.feed(frame);
+    yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === reason);
+    yield* s.session.say(say);
+    expect((yield* s.waitForAudio()).audio).toEqual(new Uint8Array([1]));
+  }).pipe(Effect.scoped),
+);
+it.effect("rotates the socket before sixty minutes", () =>
+  Effect.gen(function* () {
+    const s = yield* setup();
+    yield* s.session.feed(frame);
+    yield* TestClock.adjust("56 minutes");
+    yield* s.session.feed({ ...frame, utteranceId: 2 });
+    expect(s.sent.filter((m) => m.type === "session.update")).toHaveLength(2);
+  }).pipe(Effect.scoped),
+);
+const projection = {
+  asOfIso: "1970-01-01T00:00:00Z",
+  hubName: "Alpha",
+  inProgressCount: 1,
+  readyCount: 2,
+  unreadOutboxCount: 3,
+  inProgressTitles: ["private"],
+  readyTitles: [],
+};
+it.effect("uses a fresh roster snapshot without disclosing task titles", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const status = yield* readRealtimeStatus([CONTRACT_HUB_A], CONTRACT_HUB_A, () =>
+      Effect.sync(() =>
+        ++reads === 1 ? { ...projection, asOfIso: "1969-12-31T23:00:00Z" } : projection,
+      ),
+    );
+    expect(reads).toBe(2);
+    const s = yield* setup({ transcript: status!.text });
+    yield* s.session.say({
+      ...say,
+      textStream: Stream.succeed(status!.text),
+      snapshot: status!.data,
+      question: "status",
+    });
+    yield* s.waitForAudio();
+    const request = s.sent.find((m) => m.type === "response.create");
+    expect(request).toMatchObject({
+      response: { tools: [], input: [{ content: [{ text: expect.stringContaining("Alpha") }] }] },
+    });
+    expect(JSON.stringify(request)).not.toContain("private");
+  }).pipe(Effect.scoped),
+);
+it.effect("refuses out-of-roster reads before accessing the projection", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* readRealtimeStatus([CONTRACT_HUB_A], CONTRACT_GRANT.roster[1]!, () =>
+        Effect.die("unauthorized read"),
+      ),
+    ).toBeNull();
+  }),
+);
+it.effect("vendor speech start interrupts the speaking generation once", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ hold: true });
+    yield* s.session.say(say);
+    yield* Effect.promise(() => s.started);
+    yield* s.session.feed({ ...frame, endOfUtterance: false });
+    s.receive({ type: "input_audio_buffer.speech_started" });
+    expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({
+      reason: "interrupted",
+      generation: 1,
+    });
+  }).pipe(Effect.scoped),
+);
+it.effect("reconciles spend before the next reservation with a reduced limit", () =>
+  Effect.sync(() => {
+    const budget = new RealtimeBudget(0);
+    budget.reserve({ minutes: 10, usd: 1 }, 0.06, 20000, 0)!(0.01);
+    expect(budget.reserve({ minutes: 10, usd: 0.065 }, 0.06, 20000, 1000)).toBeUndefined();
+    expect(budget.reason).toBe("budget");
+  }),
+);

@@ -61,6 +61,7 @@ import {
   nowEpochMs,
 } from "../projectHubUtils.ts";
 import * as ScopedActionGate from "./ScopedActionGate.ts";
+import { RealtimeBudget, realtimeCapabilities, type RealtimePlan } from "./RealtimeBudget.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 export type VoiceCallRevocationReason =
@@ -130,6 +131,7 @@ export interface ActiveVoiceCallLease {
   readonly deviceId: string;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
   readonly supportsVoiceAutoRun?: boolean | undefined;
+  readonly realtime?: RealtimePlan | undefined;
   readonly speech?: ProjectHubVoiceSpeechConfig | undefined;
   readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
   readonly isLive: () => boolean;
@@ -213,6 +215,7 @@ interface PendingVoiceGrant extends ScopedActionGate.VoiceSessionBinding {
   readonly deviceId: string;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
   readonly supportsVoiceAutoRun?: boolean | undefined;
+  readonly realtime?: RealtimePlan | undefined;
   readonly speech?: ProjectHubVoiceSpeechConfig | undefined;
   readonly expiresAtMs: number;
 }
@@ -223,7 +226,7 @@ interface ReconnectBinding {
   readonly speech: ProjectHubVoiceSpeechConfig | undefined;
 }
 
-type VoiceCallRecord =
+type VoiceCallRecord = { readonly budget?: RealtimeBudget | undefined } & (
   | ({
       readonly kind: "grant_pending";
       readonly callId: string;
@@ -257,7 +260,8 @@ type VoiceCallRecord =
       readonly expiresAtMs: number;
       readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
       readonly expiryFiber: Fiber.Fiber<void, never>;
-    } & ScopedActionGate.VoiceSessionBinding);
+    } & ScopedActionGate.VoiceSessionBinding)
+);
 
 function isForbiddenVoiceSubject(subject: string): boolean {
   const normalized = subject.trim().toLowerCase();
@@ -560,6 +564,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     );
     calls.set(current.callId, {
       kind: "suspended",
+      budget: current.budget,
       reconnect: current.reconnect,
       callId: current.callId,
       epoch: current.epoch,
@@ -739,6 +744,8 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     }
     const resolvedSession = yield* resolveSessionBinding(session);
 
+    const consent = input.speech?.consentOpenAIRealtimeAndCascade === true;
+    const available = consent && (yield* voiceEngine.realtimeAvailable ?? Effect.succeed(false));
     const grantToken = yield* mintGrantToken();
     const grantTokenHash = yield* sha256Hex(grantToken);
     const nowMs = yield* nowEpochMs;
@@ -795,7 +802,25 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         }
 
         const verifiedRoster = [...input.roster];
+        const budget = calls.get(callId)?.budget ?? new RealtimeBudget(nowMs);
+        if (epoch > 1) budget.reconnect();
+        if (consent && !available) budget.stop("missing-key");
+        const realtime = consent
+          ? {
+              budget,
+              limits: Effect.forEach(verifiedRoster, (ref) =>
+                configService.get(ref.projectId),
+              ).pipe(
+                Effect.map((configs) => ({
+                  minutes: Math.min(...configs.map((c) => c?.voiceCallMinutes ?? 10)),
+                  usd: Math.min(...configs.map((c) => c?.voiceCallUsd ?? 1)),
+                })),
+                Effect.orElseSucceed(() => ({ minutes: 0, usd: 0 })),
+              ),
+            }
+          : undefined;
         const grant: PendingVoiceGrant = {
+          realtime,
           grantTokenHash,
           callId,
           epoch,
@@ -812,6 +837,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         pendingGrants.set(grantTokenHash, grant);
         calls.set(callId, {
           kind: "grant_pending",
+          budget,
           callId,
           epoch,
           sessionId: resolvedSession.sessionId,
@@ -830,7 +856,8 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           grantToken,
           expiresAt: isoFromEpochMs(expiresAtMs),
           roster: verifiedRoster,
-          capabilities: voiceEngine.capabilities,
+          capabilities:
+            realtime && !budget.reason ? realtimeCapabilities : voiceEngine.capabilities,
         } satisfies ProjectHubVoiceOpenOutput;
       }),
     );
@@ -1012,6 +1039,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         yield* cancelExpiryFiber(record.expiryFiber);
         calls.set(claimed.callId, {
           kind: "live",
+          budget: record.budget,
           reconnect,
           callId: claimed.callId,
           epoch: claimed.epoch,
@@ -1034,6 +1062,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     const lease: ActiveVoiceCallLease = {
       ...(reconnectGrant ? { reconnectGrant } : {}),
       callId: activated.callId,
+      realtime: activated.realtime,
       epoch: activated.epoch,
       environmentId,
       sessionId: activated.sessionId,
@@ -1190,6 +1219,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             yield* cancelExpiryFiber(latest.expiryFiber);
             calls.set(activated.callId, {
               kind: "live",
+              budget: latest.budget,
               reconnect: latest.reconnect,
               callId: latest.callId,
               epoch: latest.epoch,

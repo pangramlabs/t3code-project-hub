@@ -295,6 +295,8 @@ export class ProjectHubService extends Context.Service<
         readonly nightlyDreamTime?: string | undefined;
         readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
         readonly voiceAutoRun?: boolean | undefined;
+        readonly voiceCallMinutes?: number | undefined;
+        readonly voiceCallUsd?: number | undefined;
         readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
         readonly allowCrossProjectMessages?: boolean | undefined;
         readonly maxWakesPerHour?: number | undefined;
@@ -1304,15 +1306,23 @@ const make = Effect.gen(function* () {
     "ProjectHubService.updateConfig",
   )(function* (input, interactiveSubject) {
     if (
-      input.voiceAutoRun !== undefined &&
+      (input.voiceAutoRun !== undefined ||
+        input.voiceCallMinutes !== undefined ||
+        input.voiceCallUsd !== undefined) &&
       (!interactiveSubject ||
         interactiveSubject === "mcp-client" ||
+        interactiveSubject.startsWith("agent") ||
         interactiveSubject.startsWith("guest") ||
         input.analyticsSource === "mcp")
     ) {
       return yield* new ProjectHubValidationError({
-        field: "voiceAutoRun",
-        reason: "Only an interactive client can change voice auto-run.",
+        field:
+          input.voiceCallMinutes !== undefined
+            ? "voiceCallMinutes"
+            : input.voiceCallUsd !== undefined
+              ? "voiceCallUsd"
+              : "voiceAutoRun",
+        reason: "Only an interactive client can change voice policy.",
       });
     }
     if (input.nightlyDreamTime !== undefined) {
@@ -1327,6 +1337,8 @@ const make = Effect.gen(function* () {
       input.coordinatorThreadId !== undefined ||
       input.enabled !== undefined ||
       input.voiceAutoRun !== undefined ||
+      input.voiceCallMinutes !== undefined ||
+      input.voiceCallUsd !== undefined ||
       input.coordinatorModelSelection !== undefined
         ? yield* rotation.withProjectLock(
             input.projectId,

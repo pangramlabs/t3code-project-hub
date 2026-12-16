@@ -285,6 +285,7 @@ export class CloudSpeech extends Context.Service<
       provider: CloudSpeechSynthesisProvider,
       request: SpeechSynthesisRequest,
     ) => Stream.Stream<SpeechSynthesisPart, SpeechSynthesisError | ServerSettingsError>;
+    readonly realtimeKey?: Effect.Effect<string | null>;
     readonly configured: Effect.Effect<CloudSpeechKeys, ServerSettingsError>;
     /** OpenRouter's public transcription catalog, cached briefly on this server. */
     readonly models: Effect.Effect<ReadonlyArray<CloudSpeechModel>, CloudSpeechError>;
@@ -852,6 +853,22 @@ export const layer = Layer.effect(
           }),
         ),
     );
-    return CloudSpeech.of({ configured, models, setKey, transcribe, synthesisModels, stream });
+    const realtimeKey = settings.getSettings.pipe(
+      Effect.flatMap((value) =>
+        value.voiceCallEngine === "openai-realtime"
+          ? resolveKey(value.cloudSpeechCredentials.openai, (reason) => reason)
+          : Effect.succeed(null),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    return CloudSpeech.of({
+      realtimeKey,
+      configured,
+      models,
+      setKey,
+      transcribe,
+      synthesisModels,
+      stream,
+    });
   }),
 );

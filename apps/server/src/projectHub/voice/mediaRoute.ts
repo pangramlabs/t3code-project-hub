@@ -36,10 +36,11 @@ import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as ProjectOutboxService from "../ProjectOutboxService.ts";
-import { nowIso } from "../projectHubUtils.ts";
+import { nowIso, nowEpochMs } from "../projectHubUtils.ts";
 import * as CallService from "./CallService.ts";
 import * as FloorController from "./FloorController.ts";
 import * as ScopedActionGate from "./ScopedActionGate.ts";
+import { sanitizeSpokenText } from "./ServerSpeechEngine.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
@@ -58,6 +59,46 @@ export type VoiceHubStatusReader = (input: {
   readonly speaker: ProjectHubVoiceHubRef;
 }) => Effect.Effect<FloorController.VoiceHubReadOnlyStatus | null>;
 
+export const readRealtimeStatus = Effect.fn("voice.readRealtimeStatus")(function* (
+  roster: readonly ProjectHubVoiceHubRef[],
+  speaker: ProjectHubVoiceHubRef,
+  read: VoiceHubStatusReader,
+) {
+  if (
+    !roster.some(
+      (h) =>
+        h.projectId === speaker.projectId &&
+        h.environmentId === speaker.environmentId &&
+        h.coordinatorThreadId === speaker.coordinatorThreadId,
+    )
+  )
+    return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const status = yield* read({ speaker }).pipe(
+      Effect.timeout("2 seconds"),
+      Effect.orElseSucceed(() => null),
+    );
+    if (!status) return null;
+    const age = (yield* nowEpochMs) - Date.parse(status.asOfIso);
+    if (!(age >= 0 && age < 15000)) continue;
+    const data = {
+      hub:
+        sanitizeSpokenText(status.hubName)
+          .replace(/[.!?;…]/gu, " ")
+          .trim()
+          .slice(0, 80) || "Hub",
+      ageSeconds: Math.floor(age / 1000),
+      inProgress: status.inProgressCount,
+      ready: status.readyCount,
+      unread: status.unreadOutboxCount,
+    };
+    return {
+      data,
+      text: `${data.hub}, ${data.ageSeconds} seconds ago, ${data.inProgress} in progress, ${data.ready} ready, ${data.unread} unread.`,
+    };
+  }
+  return null;
+});
 export interface VoiceMediaSocketOptions {
   readonly continuation?: string | undefined;
   readonly handshakeTimeoutMs?: number;
@@ -285,6 +326,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       epoch: lease.epoch,
       environmentId: lease.environmentId,
       roster: lease.roster,
+      realtime: lease.realtime,
       ...(lease.speech === undefined ? {} : { speech: lease.speech }),
     })
     .pipe(Scope.provide(scope), Effect.result);
@@ -334,7 +376,8 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     return Fiber.interrupt(fiber).pipe(Effect.ignore);
   });
 
-  const dispatchFloor = Effect.fnUntraced(function* (input: FloorController.FloorInput) {
+  type Dispatch = (input: FloorController.FloorInput) => Effect.Effect<void>;
+  const dispatchFloor: Dispatch = Effect.fnUntraced(function* (input: FloorController.FloorInput) {
     const transition = FloorController.reduceFloorState(floorState, input);
     floorState = transition.state;
     for (const effect of transition.effects) {
@@ -347,7 +390,9 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         case "cancel": {
           cancelledGeneration = Math.max(cancelledGeneration, effect.generation);
           yield* interruptStatusFiber;
-          yield* voiceSession.cancel(effect.generation, 0).pipe(Effect.ignore);
+          yield* voiceSession
+            .cancel(effect.generation, effect.playedMs ?? 0, effect.clauseSeq)
+            .pipe(Effect.ignore);
           break;
         }
         case "speak_text": {
@@ -355,6 +400,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           if (!closed && lease.isLive()) {
             yield* voiceSession
               .say({
+                trusted: true,
                 turnId: effect.turnId,
                 speaker: effect.speaker,
                 generation: effect.generation,
@@ -386,6 +432,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
               return;
             yield* voiceSession
               .say({
+                trusted: false,
                 turnId: effect.turnId,
                 speaker: effect.speaker,
                 generation: effect.generation,
@@ -400,9 +447,11 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           const readHubStatus = options.readHubStatus;
           yield* interruptStatusFiber;
           const fiber = yield* Effect.gen(function* () {
-            const status = yield* readHubStatus({
-              speaker: effect.speaker,
-            }).pipe(Effect.orElseSucceed(() => null));
+            const realtime = voiceSession.capabilities.engine === "openai-realtime";
+            const snapshot = realtime
+              ? yield* readRealtimeStatus(roster(), effect.speaker, readHubStatus)
+              : null;
+            const status = realtime ? null : yield* readHubStatus({ speaker: effect.speaker });
             if (
               closed ||
               !lease.isLive() ||
@@ -412,12 +461,34 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
             ) {
               return;
             }
+            if (
+              realtime &&
+              !snapshot &&
+              effect.question &&
+              effect.utteranceId &&
+              options.actionGate
+            ) {
+              activeStatusFiber = null;
+              yield* dispatchFloor({
+                type: "user_utterance",
+                text: effect.question,
+                utteranceId: effect.utteranceId,
+                roster: roster(),
+                addressed: effect.speaker.projectId,
+                actionsEnabled: true,
+                statusUnavailable: true,
+              });
+              return;
+            }
             const replyText =
-              status === null
-                ? "This Hub is currently unavailable."
-                : FloorController.formatReadOnlyHubStatusReply(status);
+              snapshot?.text ??
+              (status
+                ? FloorController.formatReadOnlyHubStatusReply(status)
+                : "This Hub is currently unavailable.");
             yield* voiceSession
               .say({
+                trusted: !snapshot,
+                ...(snapshot ? { snapshot: snapshot.data, question: effect.question } : {}),
                 turnId: effect.turnId,
                 speaker: effect.speaker,
                 generation: effect.generation,
@@ -447,6 +518,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
               }
               yield* voiceSession
                 .say({
+                  trusted: true,
                   turnId: effect.turnId,
                   speaker: effect.speaker,
                   generation: effect.generation,
@@ -517,6 +589,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
               answerLabelToStage = resolved.answerLabel;
             }
 
+            if (
+              voiceSession.approveProposal &&
+              !(yield* voiceSession.approveProposal(effect.utteranceId))
+            ) {
+              yield* speakCue("Please repeat that request.");
+              return;
+            }
+            if (closed || !lease.isLive() || effect.generation <= cancelledGeneration) return;
             const staged = yield* actionGate
               .stageProposal({
                 supportsVoiceAutoRun: lease.supportsVoiceAutoRun,
@@ -581,6 +661,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 : "Please confirm or dismiss that action on screen.";
             yield* voiceSession
               .say({
+                trusted: true,
                 turnId: effect.turnId,
                 speaker: effect.speaker,
                 generation: effect.generation,
@@ -611,6 +692,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
             const textStream = actionGate.followConfirmedRun(runEvent);
             yield* voiceSession
               .say({
+                trusted: true,
                 turnId: effect.turnId,
                 speaker: effect.speaker,
                 generation: effect.generation,
@@ -743,6 +825,9 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   yield* voiceSession.events.pipe(
     Stream.runForEach((eventBody) =>
       Effect.gen(function* () {
+        if (eventBody.type === "capture" && eventBody.fallbackReason) {
+          yield* flushInputBuffer();
+        }
         if (eventBody.type === "turn.started") {
           activeSpeakingGeneration = Math.max(activeSpeakingGeneration, eventBody.generation);
           activeTurnGeneration = eventBody.generation;
@@ -806,6 +891,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
             roster: roster(),
             names,
             addressed,
+            realtime: voiceSession.capabilities.engine === "openai-realtime",
             actionsEnabled: options.actionGate !== undefined,
           });
         }
@@ -990,8 +1076,18 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           }
         }
         cancelledGeneration = Math.max(cancelledGeneration, frame.generation);
-        yield* dispatchFloor({ type: "interrupt", generation: frame.generation });
-        yield* voiceSession.cancel(frame.generation, frame.playedMs).pipe(Effect.ignore);
+        yield* dispatchFloor({
+          type: "interrupt",
+          generation: frame.generation,
+          playedMs:
+            frame.generation === activeTurnGeneration &&
+            (frame.clauseSeq === undefined ||
+              (frame.clauseSeq <= highestDeliveredClauseSeq &&
+                !failedClauseSeqs.has(frame.clauseSeq)))
+              ? frame.playedMs
+              : 0,
+          clauseSeq: frame.clauseSeq,
+        });
         return;
       }
       case "standup": {

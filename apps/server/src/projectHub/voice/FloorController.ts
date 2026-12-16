@@ -63,6 +63,8 @@ export type FloorInput =
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
       readonly names?: ReadonlyMap<ProjectId, string>;
       readonly addressed?: ProjectId | undefined;
+      readonly realtime?: boolean;
+      readonly statusUnavailable?: boolean;
       readonly actionsEnabled?: boolean | undefined;
     }
   | {
@@ -88,6 +90,8 @@ export type FloorInput =
     }
   | {
       readonly type: "interrupt";
+      readonly playedMs?: number;
+      readonly clauseSeq?: number | undefined;
       readonly generation?: number | undefined;
     };
 
@@ -100,9 +104,16 @@ export type FloorEffect =
       readonly speaker: ProjectHubVoiceHubRef;
       readonly roster: readonly ProjectHubVoiceHubRef[];
     }
-  | { readonly type: "cancel"; readonly generation: number }
+  | {
+      readonly type: "cancel";
+      readonly generation: number;
+      readonly playedMs?: number;
+      readonly clauseSeq?: number | undefined;
+    }
   | {
       readonly type: "fetch_hub_status";
+      readonly question?: string;
+      readonly utteranceId?: string;
       readonly speaker: ProjectHubVoiceHubRef;
       readonly turnId: string;
       readonly generation: number;
@@ -474,6 +485,22 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
           generation,
           text: "Which Hub? Say the full name or select a Hub.",
         }));
+      const needsCoordinator =
+        intent === "action" ||
+        input.statusUnavailable ||
+        (input.realtime && /block|shipped|waiting|queue/i.test(trimmed));
+      if (
+        input.realtime &&
+        !input.actionsEnabled &&
+        (needsCoordinator || intent === "confirm_attempt")
+      )
+        return startAnswering(state, target, (turnId, generation) => ({
+          type: "speak_text",
+          turnId,
+          generation,
+          speaker: target,
+          text: "Please open this Hub to ask the Coordinator.",
+        }));
       if (input.actionsEnabled === true) {
         if (intent === "confirm_attempt") {
           return startAnswering(state, target, (turnId, generation) => ({
@@ -483,7 +510,7 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
             generation,
           }));
         }
-        if (intent === "action") {
+        if (needsCoordinator) {
           return startAnswering(state, target, (turnId, generation) => ({
             type: "propose_action",
             speaker: target,
@@ -496,6 +523,7 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
       }
       return startAnswering(state, target, (turnId, generation) => ({
         type: "fetch_hub_status",
+        ...(input.realtime ? { question: trimmed, utteranceId: input.utteranceId } : {}),
         speaker: target,
         turnId,
         generation,
@@ -551,6 +579,18 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
 
     case "interrupt": {
       if (state.kind === "open") {
+        if (input.generation !== undefined && input.playedMs !== undefined)
+          return {
+            state,
+            effects: [
+              {
+                type: "cancel",
+                generation: input.generation,
+                playedMs: input.playedMs,
+                clauseSeq: input.clauseSeq,
+              },
+            ],
+          };
         return { state, effects: NO_EFFECTS };
       }
       if (input.generation !== undefined && input.generation < state.generation) {
@@ -562,7 +602,15 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
           nextGeneration: state.nextGeneration,
           lastSpoken: state.lastSpoken,
         },
-        effects: [{ type: "cancel", generation: state.generation }],
+        effects: [
+          {
+            type: "cancel",
+            generation: state.generation,
+            ...(input.playedMs === undefined
+              ? {}
+              : { playedMs: input.playedMs, clauseSeq: input.clauseSeq }),
+          },
+        ],
       };
     }
   }

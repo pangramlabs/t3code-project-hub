@@ -606,6 +606,8 @@ export const ProjectHubConfig = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_ROTATION_CONFIG)),
   ),
   voiceAutoRun: Schema.optionalKey(Schema.Boolean),
+  voiceCallMinutes: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
+  voiceCallUsd: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   // Servers predating T-301 omit reviewPolicy in snapshots; decode with defaults.
   reviewPolicy: ProjectHubReviewPolicy.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_REVIEW_POLICY)),
@@ -1804,6 +1806,8 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   nightlyDreamTime: Schema.optional(TrimmedNonEmptyString),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
   voiceAutoRun: Schema.optionalKey(Schema.Boolean),
+  voiceCallMinutes: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
+  voiceCallUsd: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
@@ -3181,6 +3185,7 @@ export const ProjectHubVoiceHubRef = Schema.Struct({
 export type ProjectHubVoiceHubRef = typeof ProjectHubVoiceHubRef.Type;
 
 export const ProjectHubVoiceCapabilities = Schema.Struct({
+  engine: Schema.optionalKey(Schema.Literals(["cascade", "openai-realtime"])),
   nativeTurnDetection: Schema.Boolean,
   nativeBargeIn: Schema.Boolean,
   voices: Schema.Literals(["per-speaker", "single"]),
@@ -3272,6 +3277,7 @@ export const ProjectHubVoiceCallEventBody = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("capture"),
     state: ProjectHubVoiceCaptureState,
+    fallbackReason: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("heard"),
@@ -3331,6 +3337,7 @@ export const ProjectHubVoiceCallEvent = Schema.Union([
     ...ProjectHubVoiceEventEnvelopeFields,
     type: Schema.Literal("capture"),
     state: ProjectHubVoiceCaptureState,
+    fallbackReason: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     ...ProjectHubVoiceEventEnvelopeFields,
@@ -3445,6 +3452,7 @@ const ProjectHubVoiceTtsConfig = Schema.Union([
 export type ProjectHubVoiceTtsConfig = typeof ProjectHubVoiceTtsConfig.Type;
 
 const ProjectHubVoiceSpeechConfig = Schema.Struct({
+  consentOpenAIRealtimeAndCascade: Schema.optionalKey(Schema.Boolean),
   speakerVoices: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({ projectId: ProjectId, voice: Schema.String.check(Schema.isMaxLength(160)) }),

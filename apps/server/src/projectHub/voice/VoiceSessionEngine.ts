@@ -1,3 +1,4 @@
+import type { RealtimePlan } from "./RealtimeBudget.ts";
 import type {
   EnvironmentId,
   ProjectHubVoiceCallEventBody,
@@ -41,6 +42,7 @@ export class VoiceSessionEngineError extends Schema.TaggedError<VoiceSessionEngi
 }
 
 export interface VoiceSessionGrant {
+  readonly realtime?: RealtimePlan | undefined;
   readonly callId: string;
   readonly epoch: number;
   readonly environmentId: EnvironmentId;
@@ -67,6 +69,9 @@ export interface VoiceDownlinkAudioChunk {
 }
 
 export interface VoiceSayRequest {
+  readonly trusted?: boolean;
+  readonly snapshot?: object;
+  readonly question?: string | undefined;
   readonly turnId: string;
   readonly speaker: ProjectHubVoiceHubRef;
   readonly generation: number;
@@ -74,6 +79,7 @@ export interface VoiceSayRequest {
 }
 
 export interface VoiceSession {
+  readonly approveProposal?: (utteranceId: string) => Effect.Effect<boolean>;
   readonly capabilities: ProjectHubVoiceCapabilities;
   readonly events: Stream.Stream<ProjectHubVoiceCallEventBody, VoiceSessionEngineError>;
   readonly audio: Stream.Stream<VoiceDownlinkAudioChunk, VoiceSessionEngineError>;
@@ -83,6 +89,7 @@ export interface VoiceSession {
   readonly cancel: (
     generation: number,
     playedMs: number,
+    clauseSeq?: number | undefined,
   ) => Effect.Effect<void, VoiceSessionEngineError>;
   readonly playoutDrained: (
     turnId: string,
@@ -96,6 +103,7 @@ export class VoiceSessionEngine extends Context.Service<
   VoiceSessionEngine,
   {
     readonly capabilities: ProjectHubVoiceCapabilities;
+    readonly realtimeAvailable?: Effect.Effect<boolean> | undefined;
     readonly validateSpeechConfig?: (
       speech?: ProjectHubVoiceSpeechConfig | undefined,
     ) => Effect.Effect<void, VoiceSessionEngineError>;

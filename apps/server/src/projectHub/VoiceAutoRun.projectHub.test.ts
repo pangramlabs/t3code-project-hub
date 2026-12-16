@@ -62,3 +62,27 @@ it.effect("turn-off waits for dispatch to release the project lock", () =>
     expect((yield* Fiber.join(update)).voiceAutoRun).toBe(false);
   }).pipe(Effect.provide(layer)),
 );
+
+it.effect.each([undefined, "mcp-client", "agent:worker"])(
+  "rejects a paid limit from %s",
+  (subject) =>
+    Effect.gen(function* () {
+      const hub = yield* ProjectHubService;
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      const error = yield* Effect.flip(
+        hub.updateConfig({ projectId, voiceCallUsd: 9, voiceCallMinutes: 20 }, subject),
+      );
+      expect(error._tag).toBe("ProjectHubValidationError");
+    }).pipe(Effect.provide(layer)),
+);
+it.effect("preserves human limits across review policy edits", () =>
+  Effect.gen(function* () {
+    const hub = yield* ProjectHubService;
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* hub.updateConfig({ projectId, voiceCallUsd: 2, voiceCallMinutes: 30 }, "browser");
+    expect(yield* hub.updateConfig({ projectId, reviewPolicy: { maxRounds: 3 } })).toMatchObject({
+      voiceCallUsd: 2,
+      voiceCallMinutes: 30,
+    });
+  }).pipe(Effect.provide(layer)),
+);

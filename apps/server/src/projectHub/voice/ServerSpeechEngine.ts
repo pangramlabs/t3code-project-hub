@@ -26,6 +26,9 @@ import * as CloudSpeech from "../../speech/CloudSpeech.ts";
 import * as LocalSpeechSynthesis from "../../speech/LocalSpeechSynthesis.ts";
 import * as SpeechService from "../../speech/SpeechService.ts";
 import { redactSecretsFromErrorText } from "../ProjectDreamService.ts";
+import { openRealtime, type Connect } from "./OpenAIRealtime.ts";
+import { realtimeCapabilities } from "./RealtimeBudget.ts";
+import { encodeMp3 } from "../../speech/synthesisAudio.ts";
 import * as VoiceSessionEngine from "./VoiceSessionEngine.ts";
 
 const SAMPLE_RATE = 16_000;
@@ -760,6 +763,7 @@ export interface ServerSpeechEngineDeps {
 }
 
 export interface ServerSpeechEngineOptions {
+  readonly connectRealtime?: Connect | undefined;
   readonly capabilities?: ProjectHubVoiceCapabilities | undefined;
   readonly defaultSpeech?: ProjectHubVoiceSpeechConfig | undefined;
   readonly transcriptionOptions?: Partial<SpeechTranscriptionOptions> | undefined;
@@ -1054,17 +1058,36 @@ export function makeServerSpeechEngine(
       });
     });
 
-    const interruptActiveTurn = Effect.fnUntraced(function* (generationCeiling: number) {
+    const interruptActiveTurn = Effect.fnUntraced(function* (
+      generationCeiling: number,
+      playedMs = 0,
+      seq?: number,
+    ) {
       if (speaking.kind !== "speaking" || speaking.generation > generationCeiling) {
         return;
       }
       const active = speaking;
+      realtime?.cancel(active.generation, playedMs, seq);
       speaking = { kind: "idle" };
       yield* Queue.clear(audioQueue).pipe(Effect.ignore);
       yield* finishSpeakingTurn(active, "interrupted");
       yield* Fiber.interrupt(active.fiber);
     });
 
+    const realtime = grant.realtime
+      ? yield* openRealtime(
+          grant.realtime,
+          deps.cloudSpeech?.realtimeKey ?? Effect.succeed(null),
+          emitEvent,
+          () => {
+            const generation = speaking.kind === "speaking" ? speaking.generation : 0;
+            return Effect.suspend(() =>
+              generation ? interruptActiveTurn(generation) : Effect.void,
+            );
+          },
+          options.connectRealtime,
+        )
+      : undefined;
     yield* Scope.addFinalizer(
       scope,
       Effect.gen(function* () {
@@ -1160,6 +1183,12 @@ export function makeServerSpeechEngine(
         Effect.gen(function* () {
           if (isFeedStale()) return;
 
+          if (realtime?.active) {
+            yield* realtime.feed(frame, isFeedStale);
+            if (frame.endOfUtterance || !realtime.active)
+              finalizedUtterances.add(frame.utteranceId);
+            return;
+          }
           if (frame.pcm16.byteLength > 0) {
             if (capabilities.nativeBargeIn && speaking.kind === "speaking") {
               highestCancelledGeneration = Math.max(
@@ -1387,6 +1416,7 @@ export function makeServerSpeechEngine(
     ) {
       if (disposed) return;
       captureEpoch += 1;
+      realtime?.abort(utteranceId);
       if (utteranceId !== undefined) {
         finalizedUtterances.add(utteranceId);
       }
@@ -1536,11 +1566,33 @@ export function makeServerSpeechEngine(
           });
         });
 
-        const synthResult = yield* synthesizeClauseStream(
-          trimmed,
-          grant.speech?.speakerVoices?.find((v) => v.projectId === request.speaker.projectId)
-            ?.voice,
-        ).pipe(
+        const synthesis =
+          realtime?.active && !request.trusted
+            ? Stream.unwrap(
+                realtime
+                  .speak(trimmed, request.generation, clauseSeq, request.snapshot, request.question)
+                  .pipe(
+                    Effect.map((pcm) =>
+                      pcm
+                        ? encodeMp3(pcm, 24000).pipe(
+                            Stream.mapError(
+                              () =>
+                                new VoiceSessionEngine.VoiceSessionEngineError({
+                                  operation: "say",
+                                  reason: "Audio encoding failed.",
+                                }),
+                            ),
+                          )
+                        : Stream.empty,
+                    ),
+                  ),
+              )
+            : synthesizeClauseStream(
+                trimmed,
+                grant.speech?.speakerVoices?.find((v) => v.projectId === request.speaker.projectId)
+                  ?.voice,
+              );
+        const synthResult = yield* synthesis.pipe(
           Stream.runForEach((part) =>
             Effect.gen(function* () {
               if (!isGenerationCurrent()) return;
@@ -1634,7 +1686,8 @@ export function makeServerSpeechEngine(
 
     const cancel = Effect.fn("ServerSpeechEngine.cancel")(function* (
       generation: number,
-      _playedMs: number,
+      playedMs: number,
+      seq?: number,
     ) {
       if (disposed) return;
       highestCancelledGeneration = Math.max(highestCancelledGeneration, generation);
@@ -1642,7 +1695,7 @@ export function makeServerSpeechEngine(
         captureEpoch += 1;
         yield* closeActiveLocalStream();
       }
-      yield* interruptActiveTurn(generation);
+      yield* interruptActiveTurn(generation, playedMs, seq);
     });
 
     const playoutDrained = Effect.fn("ServerSpeechEngine.playoutDrained")(function* (
@@ -1662,6 +1715,7 @@ export function makeServerSpeechEngine(
             ? Math.min(clauseSeq, speaking.emittedClauseSeq)
             : speaking.consumedClauseSeq;
         if (targetAcked > speaking.ackedClauseSeq) {
+          for (let i = speaking.ackedClauseSeq + 1; i <= targetAcked; i++) realtime?.drain(i);
           const delta = targetAcked - speaking.ackedClauseSeq;
           speaking.ackedClauseSeq = targetAcked;
           yield* speaking.clientPlayoutGate.release(delta).pipe(Effect.asVoid);
@@ -1675,6 +1729,7 @@ export function makeServerSpeechEngine(
     const mute = Effect.fn("ServerSpeechEngine.mute")(function* (on: boolean) {
       if (disposed) return;
       if (on) {
+        realtime?.abort();
         captureEpoch += 1;
         yield* closeActiveLocalStream();
         capture = { kind: "muted" };
@@ -1709,7 +1764,10 @@ export function makeServerSpeechEngine(
     );
 
     return {
-      capabilities,
+      get capabilities() {
+        return realtime?.active ? realtimeCapabilities : capabilities;
+      },
+      ...(realtime ? { approveProposal: realtime.approveProposal } : {}),
       events: Stream.fromQueue(eventQueue),
       audio: audioStream,
       feed,
@@ -1723,6 +1781,7 @@ export function makeServerSpeechEngine(
 
   return VoiceSessionEngine.VoiceSessionEngine.of({
     capabilities,
+    realtimeAvailable: deps.cloudSpeech?.realtimeKey?.pipe(Effect.map(Boolean)),
     validateSpeechConfig,
     open,
   });
