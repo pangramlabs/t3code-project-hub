@@ -12,9 +12,12 @@ import {
   SourceControlProviderKind,
   TextGenerationError,
   WS_METHODS,
+  type OrchestrationProjectShell,
   type PullRequestListEntry,
+  type PullRequestListInput,
   type PullRequestListResult,
 } from "@t3tools/contracts";
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -24,6 +27,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as StateOwnership from "../environment/StateOwnership.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -98,6 +102,7 @@ function makeHarness(options: {
   readonly copiedFrom?: EnvironmentId | null;
   readonly listPullRequests?: PullRequestService.PullRequestService["Service"]["list"];
   readonly subscribeRefreshes?: Stream.Stream<number>;
+  readonly projectShells?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
 }) {
   return Layer.unwrap(
     Effect.gen(function* () {
@@ -122,6 +127,13 @@ function makeHarness(options: {
             },
           } as never),
         }),
+        ...(options.projectShells
+          ? [
+              Layer.mock(ProjectService.ProjectService)({
+                listShells: () => Effect.succeed(options.projectShells as never),
+              }),
+            ]
+          : []),
         ...(options.runStructured
           ? [
               Layer.mock(TextGeneration.TextGeneration)({
@@ -385,8 +397,8 @@ it.effect(
         expect(forced.topologyState).toBe("ready");
         expect(listCalls).toBe(3);
 
-        // Expired cache (>= 30m) blocks synchronously to fetch fresh topology.
-        yield* TestClock.adjust("31 minutes");
+        // Expired cache (>= 24h) blocks synchronously to fetch fresh topology.
+        yield* TestClock.adjust("25 hours");
         const expired = yield* service.list({ scope: "mine", projectIds: [projectId] });
         expect(expired.topologyState).toBe("ready");
         expect(listCalls).toBe(4);
@@ -394,69 +406,85 @@ it.effect(
     }),
 );
 
-it.effect("invalidates topologyCache on PullRequestService refresh events within 60s", () =>
-  Effect.gen(function* () {
-    const refreshPubSub = yield* PubSub.unbounded<number>();
-    const refreshObserved = yield* Deferred.make<void>();
-    let listCalls = 0;
-    let currentEntries: PullRequestListEntry[] = sampleEntries;
+it.effect(
+  "marks topologyCache stale on PullRequestService refresh events without wiping cached stacks",
+  () =>
+    Effect.gen(function* () {
+      const refreshPubSub = yield* PubSub.unbounded<number>();
+      const refreshObserved = yield* Deferred.make<void>();
+      const bgRefreshGate = yield* Deferred.make<void>();
+      let listCalls = 0;
+      let currentEntries: PullRequestListEntry[] = sampleEntries;
 
-    const mergedAfterEvent: PullRequestListEntry = {
-      ...sampleEntries[0]!,
-      number: 421,
-      title: "feat(pr): landed right after refresh event",
-      url: "https://github.com/pangramlabs/t3code-project-hub/pull/421",
-      headBranch: "feat/post-refresh-event",
-      baseBranch: "main",
-      updatedAt: "2026-12-13T14:00:00.000Z",
-    };
+      const mergedAfterEvent: PullRequestListEntry = {
+        ...sampleEntries[0]!,
+        number: 421,
+        title: "feat(pr): landed right after refresh event",
+        url: "https://github.com/pangramlabs/t3code-project-hub/pull/421",
+        headBranch: "feat/post-refresh-event",
+        baseBranch: "main",
+        updatedAt: "2026-12-13T14:00:00.000Z",
+      };
 
-    const subscribeRefreshes = Stream.unwrap(
-      PubSub.subscribe(refreshPubSub).pipe(
-        Effect.map((sub) =>
-          Stream.fromSubscription(sub).pipe(
-            Stream.tap(() => Deferred.succeed(refreshObserved, undefined)),
+      const subscribeRefreshes = Stream.unwrap(
+        PubSub.subscribe(refreshPubSub).pipe(
+          Effect.map((sub) =>
+            Stream.fromSubscription(sub).pipe(
+              Stream.tap(() => Deferred.succeed(refreshObserved, undefined)),
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    const layer = makeHarness({
-      subscribeRefreshes,
-      listPullRequests: () =>
-        Effect.sync(() => {
-          listCalls++;
-          return { ...listResult, entries: currentEntries };
-        }),
-    });
+      const layer = makeHarness({
+        subscribeRefreshes,
+        listPullRequests: () =>
+          Effect.gen(function* () {
+            listCalls++;
+            if (listCalls === 2) {
+              yield* Deferred.await(bgRefreshGate);
+            }
+            return { ...listResult, entries: currentEntries };
+          }),
+      });
 
-    yield* Effect.gen(function* () {
-      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
-      const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
-      yield* config.upsert({ projectId, enabled: true });
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+        yield* config.upsert({ projectId, enabled: true });
 
-      const initial = yield* service.list({ scope: "mine", projectIds: [projectId] });
-      expect(initial.stacks).toHaveLength(1);
-      expect(listCalls).toBe(1);
+        const initial = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(initial.stacks).toHaveLength(1);
+        expect(listCalls).toBe(1);
 
-      // Within 60s, a normal read hits the fresh cache.
-      yield* TestClock.adjust("10 seconds");
-      const cached = yield* service.list({ scope: "mine", projectIds: [projectId] });
-      expect(cached.stacks).toHaveLength(1);
-      expect(listCalls).toBe(1);
+        // Within 60s, a normal read hits the fresh cache.
+        yield* TestClock.adjust("10 seconds");
+        const cached = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(cached.topologyState).toBe("ready");
+        expect(cached.stacks).toHaveLength(1);
+        expect(listCalls).toBe(1);
 
-      // A PR refresh event invalidates topologyCache immediately so the next read fetches live.
-      currentEntries = [...sampleEntries, mergedAfterEvent];
-      yield* PubSub.publish(refreshPubSub, 1);
-      yield* Deferred.await(refreshObserved);
-      yield* Effect.yieldNow;
+        // A PR refresh event marks the cache stale instead of clearing it, so the next read
+        // returns cached stacks immediately with topologyState: "refreshing" and refreshes in background.
+        currentEntries = [...sampleEntries, mergedAfterEvent];
+        yield* PubSub.publish(refreshPubSub, 1);
+        yield* Deferred.await(refreshObserved);
+        yield* Effect.yieldNow;
 
-      const afterRefreshEvent = yield* service.list({ scope: "mine", projectIds: [projectId] });
-      expect(afterRefreshEvent.topologyState).toBe("ready");
-      expect(afterRefreshEvent.stacks).toHaveLength(2);
-      expect(listCalls).toBe(2);
-    }).pipe(Effect.provide(layer));
-  }),
+        const afterRefreshEvent = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(afterRefreshEvent.topologyState).toBe("refreshing");
+        expect(afterRefreshEvent.stacks).toHaveLength(1);
+
+        yield* Deferred.succeed(bgRefreshGate, undefined);
+        yield* service.drain;
+        expect(listCalls).toBe(2);
+
+        const refreshed = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(refreshed.topologyState).toBe("ready");
+        expect(refreshed.stacks).toHaveLength(2);
+        expect(listCalls).toBe(2);
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect(
@@ -620,6 +648,353 @@ it.effect(
         yield* service.drain;
         expect(classifiedPrompts).toHaveLength(2);
         expect(classifiedPrompts[1]).toContain("feat(fresh): only classify after refresh");
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it("generates an OpenAI/Codex strict-mode-compliant JSON Schema for PrStackClassificationOutput", () => {
+  const schema = toJsonSchemaObject(ProjectHubPrStacksService.PrStackClassificationOutput);
+
+  function assertStrictNode(node: unknown, path: string): void {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach((item, index) => assertStrictNode(item, `${path}[${index}]`));
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if (record.type === "object" || record.properties !== undefined) {
+      expect(record.additionalProperties, `${path}.additionalProperties`).toBe(false);
+      const props =
+        record.properties && typeof record.properties === "object"
+          ? Object.keys(record.properties as Record<string, unknown>).toSorted()
+          : [];
+      const required = Array.isArray(record.required)
+        ? (record.required as ReadonlyArray<string>).toSorted()
+        : [];
+      expect(required, `${path}.required must include every property`).toEqual(props);
+      for (const [propKey, propSchema] of Object.entries(
+        (record.properties ?? {}) as Record<string, unknown>,
+      )) {
+        assertStrictNode(propSchema, `${path}.properties.${propKey}`);
+      }
+    }
+    if (record.items !== undefined) {
+      assertStrictNode(record.items, `${path}.items`);
+    }
+    if (record.anyOf !== undefined) {
+      assertStrictNode(record.anyOf, `${path}.anyOf`);
+    }
+    if (record.$defs !== undefined && typeof record.$defs === "object") {
+      for (const [defKey, defSchema] of Object.entries(record.$defs as Record<string, unknown>)) {
+        assertStrictNode(defSchema, `${path}.$defs.${defKey}`);
+      }
+    }
+  }
+
+  assertStrictNode(schema, "$");
+
+  const root = schema as {
+    properties: {
+      groups: {
+        items: {
+          properties: { summary: { anyOf?: ReadonlyArray<{ type?: string }> } };
+          required: ReadonlyArray<string>;
+        };
+      };
+    };
+  };
+  expect(root.properties.groups.items.required).toContain("summary");
+  expect(root.properties.groups.items.properties.summary.anyOf).toEqual([
+    { type: "string" },
+    { type: "null" },
+  ]);
+});
+
+it.effect(
+  "passes involvement: authored for Mine and follows bounded nextCursors pagination up to 3 pages",
+  () =>
+    Effect.gen(function* () {
+      const receivedInputs: PullRequestListInput[] = [];
+
+      const page2Entry: PullRequestListEntry = {
+        ...sampleEntries[0]!,
+        number: 501,
+        title: "feat(page2): second page PR",
+        url: "https://github.com/pangramlabs/t3code-project-hub/pull/501",
+        headBranch: "feat/page-2",
+        baseBranch: "main",
+        updatedAt: "2026-12-13T09:00:00.000Z",
+      };
+      const page3Entry: PullRequestListEntry = {
+        ...sampleEntries[0]!,
+        number: 502,
+        title: "feat(page3): third page PR",
+        url: "https://github.com/pangramlabs/t3code-project-hub/pull/502",
+        headBranch: "feat/page-3",
+        baseBranch: "main",
+        updatedAt: "2026-12-13T08:00:00.000Z",
+      };
+      const page4Entry: PullRequestListEntry = {
+        ...sampleEntries[0]!,
+        number: 503,
+        title: "feat(page4): beyond 3-page bound",
+        url: "https://github.com/pangramlabs/t3code-project-hub/pull/503",
+        headBranch: "feat/page-4",
+        baseBranch: "main",
+        updatedAt: "2026-12-13T07:00:00.000Z",
+      };
+
+      const layer = makeHarness({
+        listPullRequests: (input) =>
+          Effect.sync(() => {
+            receivedInputs.push(input);
+            if (!input.cursors) {
+              return {
+                ...listResult,
+                entries: sampleEntries,
+                truncated: true,
+                nextCursors: { "github.com pangramlabs/t3code-project-hub": "cursor-p2" },
+              };
+            }
+            if (input.cursors["github.com pangramlabs/t3code-project-hub"] === "cursor-p2") {
+              return {
+                ...listResult,
+                entries: [page2Entry],
+                truncated: true,
+                nextCursors: { "github.com pangramlabs/t3code-project-hub": "cursor-p3" },
+              };
+            }
+            if (input.cursors["github.com pangramlabs/t3code-project-hub"] === "cursor-p3") {
+              return {
+                ...listResult,
+                entries: [page3Entry],
+                truncated: true,
+                nextCursors: { "github.com pangramlabs/t3code-project-hub": "cursor-p4" },
+              };
+            }
+            return {
+              ...listResult,
+              entries: [page4Entry],
+              truncated: false,
+              nextCursors: {},
+            };
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+        yield* config.upsert({ projectId, enabled: true });
+
+        const mine = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(receivedInputs).toHaveLength(3);
+        expect(receivedInputs[0]!.involvement).toBe("authored");
+        expect(receivedInputs[0]!.cursors).toBeUndefined();
+        expect(receivedInputs[1]!.involvement).toBe("authored");
+        expect(receivedInputs[1]!.cursors).toEqual({
+          "github.com pangramlabs/t3code-project-hub": "cursor-p2",
+        });
+        expect(receivedInputs[2]!.involvement).toBe("authored");
+        expect(receivedInputs[2]!.cursors).toEqual({
+          "github.com pangramlabs/t3code-project-hub": "cursor-p3",
+        });
+        const numbers = mine.stacks.flatMap((stack) => stack.prs.map((pr) => pr.number)).toSorted();
+        expect(numbers).toEqual([415, 416, 501, 502]);
+
+        const all = yield* service.list({ scope: "all", projectIds: [projectId] });
+        expect(receivedInputs[3]!.involvement).toBeUndefined();
+        expect(all.stacks).toHaveLength(3);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "hydrates persisted SQLite topology and semantic groups immediately across a service restart and refreshes in background",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = yield* fs.makeTempDirectoryScoped();
+      const dbLayer = ProjectHubDb.layerMemory(rootDir);
+      const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+
+      let listCalls = 0;
+      let currentEntries: PullRequestListEntry[] = sampleEntries;
+      const restartRefreshGate = yield* Deferred.make<void>();
+      const afterRestartEntry: PullRequestListEntry = {
+        ...sampleEntries[0]!,
+        number: 499,
+        title: "feat(restart): arrived after server restart",
+        url: "https://github.com/pangramlabs/t3code-project-hub/pull/499",
+        headBranch: "feat/after-restart",
+        baseBranch: "main",
+        updatedAt: "2026-12-13T16:00:00.000Z",
+      };
+
+      const sharedDeps = Layer.mergeAll(
+        configLayer,
+        StateOwnership.layerCopiedFrom(null),
+        Layer.mock(PullRequestService.PullRequestService)({
+          list: () =>
+            Effect.gen(function* () {
+              listCalls++;
+              if (listCalls === 2) {
+                yield* Deferred.await(restartRefreshGate);
+              }
+              return { ...listResult, entries: currentEntries };
+            }),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            textGenerationModelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-haiku-4-5",
+            },
+          } as never),
+        }),
+        Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: () =>
+            Effect.succeed({
+              groups: [
+                {
+                  label: "Voice Engine",
+                  summary: "Duplex voice workstream",
+                  stackIds: ["s1"],
+                },
+              ],
+            } as never),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        yield* config.upsert({ projectId, enabled: true });
+
+        // First service instance warms persisted SQLite topology and v2:mine model categories.
+        yield* Effect.gen(function* () {
+          const service1 = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+          const cold = yield* service1.list({ scope: "mine", projectIds: [projectId] });
+          expect(cold.stacks).toHaveLength(1);
+          yield* service1.drain;
+        }).pipe(Effect.provide(ProjectHubPrStacksService.layer));
+        expect(listCalls).toBe(1);
+
+        const rows = yield* db.sql<{
+          readonly scope_key: string;
+          readonly classifier_kind: string;
+        }>`
+          SELECT scope_key, classifier_kind FROM hub_pr_stack_categories ORDER BY scope_key
+        `;
+        expect(
+          rows.some((row) => row.scope_key === "v2:mine" && row.classifier_kind === "model"),
+        ).toBe(true);
+        expect(
+          rows.some(
+            (row) => row.scope_key.startsWith("topology:v1:") && row.classifier_kind === "topology",
+          ),
+        ).toBe(true);
+
+        // Simulate server restart: brand-new service instance has empty in-memory topologyCache.
+        currentEntries = [...sampleEntries, afterRestartEntry];
+        yield* TestClock.adjust("5 minutes");
+
+        yield* Effect.gen(function* () {
+          const service2 = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+          const hydrated = yield* service2.list({ scope: "mine", projectIds: [projectId] });
+          expect(hydrated.topologyState).toBe("refreshing");
+          expect(hydrated.classificationState).toBe("ready");
+          expect(hydrated.classifierKind).toBe("model");
+          expect(hydrated.groups[0]?.label).toBe("Voice Engine");
+          expect(hydrated.stacks).toHaveLength(1);
+
+          yield* Deferred.succeed(restartRefreshGate, undefined);
+          yield* service2.drain;
+          expect(listCalls).toBe(2);
+
+          const fresh = yield* service2.list({ scope: "mine", projectIds: [projectId] });
+          expect(fresh.topologyState).toBe("ready");
+          expect(fresh.stacks).toHaveLength(2);
+        }).pipe(Effect.provide(ProjectHubPrStacksService.layer));
+      }).pipe(Effect.provide(sharedDeps));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "includes sanitized Hub context and rich stack metadata in classification prompt and uses v2 cache namespace",
+  () =>
+    Effect.gen(function* () {
+      const capturedPrompts: string[] = [];
+      const secondHubId = ProjectId.make("hub-verify");
+
+      const layer = makeHarness({
+        projectShells: [
+          { id: projectId, title: "Pangram Next" },
+          { id: secondHubId, title: "Pangram Verify" },
+        ],
+        runStructured: (input) =>
+          Effect.sync(() => {
+            capturedPrompts.push(input.prompt);
+            return {
+              groups: [
+                {
+                  label: "Voice Engine",
+                  summary: null,
+                  stackIds: ["s1"],
+                },
+              ],
+            } as never;
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+
+        yield* config.upsert({
+          projectId,
+          enabled: true,
+          goal: "Ship Pangram 4.2\nmodel rollout\tand selector_models",
+        });
+        yield* config.upsert({
+          projectId: secondHubId,
+          enabled: true,
+          goal: "Build Pangram Verify leap-d pipeline",
+        });
+
+        // Legacy unversioned "mine" row must be ignored in favor of v2:mine.
+        yield* db.sql`
+          INSERT INTO hub_pr_stack_categories (
+            scope_key, fingerprint, categories_json, classifier_kind, model_id, created_at, expires_at
+          )
+          VALUES (
+            'mine', 'legacy-fp', '[{"id":"old","label":"Legacy Repo Bucket","summary":null,"stackKeys":[]}]',
+            'model', 'legacy-model', '2026-12-13T00:00:00.000Z', '2099-01-01T00:00:00.000Z'
+          )
+        `;
+
+        yield* service.list({ scope: "mine", projectIds: [projectId] });
+        yield* service.drain;
+
+        expect(capturedPrompts).toHaveLength(1);
+        const prompt = capturedPrompts[0]!;
+        expect(prompt).toContain("Pangram Next");
+        expect(prompt).toContain("Ship Pangram 4.2 model rollout and selector_models");
+        expect(prompt).toContain("Pangram Verify");
+        expect(prompt).toContain('"baseBranch":"main"');
+        expect(prompt).toContain('"number":416');
+        expect(prompt).toContain('"updatedAt":"2026-12-13T12:00:00.000Z"');
+        expect(prompt).toContain("NEVER default to repository names");
+        expect(prompt).toContain("Misc / Cleanup");
+
+        const v2Rows = yield* db.sql<{ readonly scope_key: string }>`
+          SELECT scope_key FROM hub_pr_stack_categories WHERE scope_key = 'v2:mine'
+        `;
+        expect(v2Rows).toHaveLength(1);
+
+        const warm = yield* service.list({ scope: "mine", projectIds: [projectId] });
+        expect(warm.groups[0]?.label).toBe("Voice Engine");
+        expect(warm.groups[0]?.summary).toBeNull();
       }).pipe(Effect.provide(layer));
     }),
 );

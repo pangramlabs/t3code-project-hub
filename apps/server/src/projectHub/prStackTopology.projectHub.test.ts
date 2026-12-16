@@ -261,7 +261,7 @@ describe("prStackTopology", () => {
     expect(computeStacksFingerprint(base)).not.toBe(computeStacksFingerprint(afterRetitle));
   });
 
-  it("enforces closed-world stack placement and sanitizes untrusted model output", () => {
+  it("enforces closed-world stack placement, null summaries, max-group cap, and sanitizes untrusted model output", () => {
     const stacks = buildPrStacks({
       entries: [
         makeEntry({ number: 1, title: "feat(voice): a", headBranch: "feat/a" }),
@@ -281,7 +281,13 @@ describe("prStackTopology", () => {
           stackIds: ["s1", "s1", "s999"],
         },
         {
+          label: "Null summary group",
+          summary: null,
+          stackIds: ["s2"],
+        },
+        {
           label: "Duplicate only",
+          summary: null,
           stackIds: ["s1"],
         },
       ],
@@ -289,16 +295,70 @@ describe("prStackTopology", () => {
       stacks,
     );
 
-    expect(normalized).toHaveLength(2);
+    expect(normalized).toHaveLength(3);
     expect(normalized[0]!.label).toBe("bVoice/b Mode");
     expect(normalized[0]!.summary).not.toContain("<");
     expect(normalized[0]!.stackKeys).toEqual([stacks[0]!.stackKey]);
-    expect(normalized[1]!.label).toBe("Other");
-    expect(normalized[1]!.stackKeys).toEqual([stacks[1]!.stackKey, stacks[2]!.stackKey]);
+    expect(normalized[1]!.label).toBe("Null summary group");
+    expect(normalized[1]!.summary).toBeNull();
+    expect(normalized[1]!.stackKeys).toEqual([stacks[1]!.stackKey]);
+    expect(normalized[2]!.label).toBe("Other");
+    expect(normalized[2]!.stackKeys).toEqual([stacks[2]!.stackKey]);
+
+    // Caps accepted model groups at 8 and rolls overflow stacks into Other.
+    const tenStacks = buildPrStacks({
+      entries: Array.from({ length: 10 }, (_, idx) =>
+        makeEntry({
+          number: 500 + idx,
+          title: `feat: stack ${idx + 1}`,
+          headBranch: `feat/stack-${idx + 1}`,
+        }),
+      ),
+      viewers: {},
+      scope: "all",
+    });
+    const tenIdMap = new Map(tenStacks.map((s, idx) => [`s${idx + 1}`, s.stackKey]));
+    const capped = validateAndNormalizeModelGroups(
+      Array.from({ length: 10 }, (_, idx) => ({
+        label: `Theme ${idx + 1}`,
+        summary: null,
+        stackIds: [`s${idx + 1}`],
+      })),
+      tenIdMap,
+      tenStacks,
+    );
+    expect(capped.filter((g) => g.label !== "Other")).toHaveLength(8);
+    expect(capped.find((g) => g.label === "Other")?.stackKeys).toHaveLength(2);
 
     const deterministic = buildDeterministicGroups(stacks);
     expect(deterministic.flatMap((g) => g.stackKeys).sort()).toEqual(
       stacks.map((s) => s.stackKey).sort(),
     );
+  });
+
+  it("stacks authored dynamic-config base #3883 and serving-profile tip #3885 under Mine", () => {
+    const entries = [
+      makeEntry({
+        number: 3883,
+        repository: "pangramlabs/pangram-internal",
+        title: "feat: add selector_models dynamic config",
+        headBranch: "t3/editlens-model-access-dynamic-config",
+        baseBranch: "main",
+        updatedAt: "2026-12-16T11:20:00.000Z",
+      }),
+      makeEntry({
+        number: 3885,
+        repository: "pangramlabs/pangram-internal",
+        title: "feat: add pangram-4.2 serving profile",
+        headBranch: "t3/pangram-4-2-serving-profile",
+        baseBranch: "t3/editlens-model-access-dynamic-config",
+        updatedAt: "2026-12-16T11:30:00.000Z",
+      }),
+    ];
+    const stacks = buildPrStacks({ entries, viewers: { "github.com": "bglick13" }, scope: "mine" });
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]!.size).toBe(2);
+    expect(stacks[0]!.containsMine).toBe(true);
+    expect(stacks[0]!.prs.map((p) => p.number)).toEqual([3885, 3883]);
   });
 });

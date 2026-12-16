@@ -19,9 +19,11 @@ interface DedupedPr {
 
 export interface RawModelStackGroup {
   readonly label: string;
-  readonly summary?: string | undefined;
+  readonly summary?: string | null | undefined;
   readonly stackIds: ReadonlyArray<string>;
 }
+
+const MAX_MODEL_GROUPS = 8;
 
 const COMMON_TRUNK_BRANCHES = new Set(["main", "master", "develop", "trunk"]);
 
@@ -572,10 +574,13 @@ export function validateAndNormalizeModelGroups(
   }> = [];
 
   for (const raw of rawGroups) {
+    if (groups.length >= MAX_MODEL_GROUPS) break;
     const label = stripMarkupAndControl(raw.label, 40);
     if (!label) continue;
     const summary =
-      raw.summary !== undefined ? stripMarkupAndControl(raw.summary, 90) || null : null;
+      raw.summary !== undefined && raw.summary !== null
+        ? stripMarkupAndControl(raw.summary, 90) || null
+        : null;
     const stackKeys: string[] = [];
     for (const stackId of raw.stackIds) {
       const stackKey = idToStackKey.get(stackId);
