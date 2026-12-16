@@ -300,6 +300,36 @@ describe("mediaRoute", () => {
       ),
   );
 
+  it.effect("returns replacement media credentials only to opted-in native transports", () =>
+    Effect.gen(function* () {
+      const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const calls = yield* CallService.ProjectHubVoiceCallService;
+      const engine = yield* VoiceSessionEngine.VoiceSessionEngine;
+      yield* configs.upsert({ projectId: PROJ_A, enabled: true, coordinatorThreadId: THREAD_A });
+      for (const nativeReconnect of [false, true]) {
+        const opened = yield* calls.open(VALID_SESSION, { deviceId: "phone", roster: [REF_A] });
+        const mem = yield* makeMemorySocket();
+        const scope = { callId: opened.callId, epoch: opened.epoch };
+        yield* mem.sendText({
+          ...scope,
+          kind: "auth",
+          nativeReconnect,
+          deviceId: "phone",
+          grantToken: opened.grantToken,
+          seq: 1,
+        });
+        yield* mem.sendText({ ...scope, kind: "end", seq: 2 });
+        yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, engine, {
+          issueMediaTicket: Effect.succeed("fresh"),
+        }).pipe(Effect.scoped);
+        const ready = yield* mem.nextControl();
+        if (ready.kind !== "ready") throw new Error("Expected ready");
+        expect(ready.mediaTicket).toBe(nativeReconnect ? "fresh" : undefined);
+        expect(Boolean(ready.reconnectGrant)).toBe(nativeReconnect);
+      }
+    }).pipe(Effect.provide(makeCallDeps())),
+  );
+
   it.effect("rejects >8 KiB control frames, unknown kinds, seq replay, and epoch mismatch", () =>
     Effect.gen(function* () {
       const configs = yield* ProjectHubConfigService.ProjectHubConfigService;

@@ -311,6 +311,46 @@ describe("CallService", () => {
       }).pipe(Effect.provide(makeHarness())),
   );
 
+  it.effect(
+    "a native continuation advances exactly one epoch and cannot reclaim another device's call",
+    () =>
+      Effect.gen(function* () {
+        yield* seedHubs;
+        const calls = yield* CallService.ProjectHubVoiceCallService;
+        const device = { deviceId: "phone", nativeReconnect: true };
+        const opened = yield* calls.open(VALID_SESSION, {
+          deviceId: device.deviceId,
+          roster: [REF_A],
+        });
+        const first = yield* calls.redeemGrant(VALID_SESSION, { ...opened, ...device });
+        yield* first.disconnect();
+        const next = {
+          ...device,
+          callId: opened.callId,
+          epoch: 2,
+          grantToken: first.reconnectGrant!,
+        };
+        const wrongDevice = yield* calls
+          .redeemGrant(VALID_SESSION, { ...next, deviceId: "other" })
+          .pipe(Effect.result);
+        expect(wrongDevice._tag).toBe("Failure");
+        const second = yield* calls.redeemGrant(VALID_SESSION, next);
+        expect(second.isLive()).toBe(true);
+        expect((yield* calls.redeemGrant(VALID_SESSION, next).pipe(Effect.result))._tag).toBe(
+          "Failure",
+        );
+        yield* calls.open(VALID_SESSION, {
+          callId: opened.callId,
+          deviceId: "other",
+          roster: [REF_A],
+        });
+        const stale = yield* calls
+          .redeemGrant(VALID_SESSION, { ...next, epoch: 3, grantToken: second.reconnectGrant! })
+          .pipe(Effect.result);
+        expect(stale._tag).toBe("Failure");
+      }).pipe(Effect.provide(makeHarness())),
+  );
+
   it.effect("mints a single-use 30s grant and rejects replay or expiry", () =>
     Effect.gen(function* () {
       yield* seedHubs;

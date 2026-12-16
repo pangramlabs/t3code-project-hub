@@ -71,6 +71,7 @@ export class ProjectHubVoiceGrantError extends Schema.TaggedError<ProjectHubVoic
   "ProjectHubVoiceGrantError",
   {
     code: Schema.Literals(["unauthorized", "invalid_grant", "epoch_mismatch"]),
+    cause: Schema.optionalKey(Schema.Defect()),
     reason: Schema.String,
   },
 ) {
@@ -95,6 +96,7 @@ export interface VoiceCallRegistryStats {
 }
 
 export interface ActiveVoiceCallLease {
+  readonly reconnectGrant?: string;
   readonly callId: string;
   readonly epoch: number;
   readonly environmentId: EnvironmentId;
@@ -146,6 +148,7 @@ export class ProjectHubVoiceCallService extends Context.Service<
     readonly redeemGrant: (
       session: VoiceCallActorSession,
       input: {
+        readonly nativeReconnect?: boolean;
         readonly grantToken: string;
         readonly callId: string;
         readonly epoch: number;
@@ -183,6 +186,11 @@ interface PendingVoiceGrant extends ScopedActionGate.VoiceSessionBinding {
   readonly expiresAtMs: number;
 }
 
+interface ReconnectBinding {
+  readonly hash: string;
+  readonly speech: ProjectHubVoiceSpeechConfig | undefined;
+}
+
 type VoiceCallRecord =
   | ({
       readonly kind: "grant_pending";
@@ -196,6 +204,7 @@ type VoiceCallRecord =
     } & ScopedActionGate.VoiceSessionBinding)
   | ({
       readonly kind: "live";
+      readonly reconnect: ReconnectBinding | undefined;
       readonly callId: string;
       readonly epoch: number;
       readonly deviceId: string;
@@ -206,6 +215,7 @@ type VoiceCallRecord =
     } & ScopedActionGate.VoiceSessionBinding)
   | ({
       readonly kind: "suspended";
+      readonly reconnect: ReconnectBinding | undefined;
       readonly callId: string;
       readonly epoch: number;
       readonly deviceId: string;
@@ -518,6 +528,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     );
     calls.set(current.callId, {
       kind: "suspended",
+      reconnect: current.reconnect,
       callId: current.callId,
       epoch: current.epoch,
       sessionId: current.sessionId,
@@ -655,9 +666,11 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     ),
   );
 
-  const open: ProjectHubVoiceCallService["Service"]["open"] = Effect.fn(
-    "ProjectHubVoiceCallService.open",
-  )(function* (session, input) {
+  const open = Effect.fn("ProjectHubVoiceCallService.open")(function* (
+    session: VoiceCallActorSession,
+    input: ProjectHubVoiceOpenInput,
+    expectedEpoch?: number,
+  ) {
     yield* assertAuthorizedVoiceSession(session);
     if (Option.isNone(voiceEngineOpt)) {
       return yield* new ProjectHubNotEnabledError({
@@ -696,6 +709,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           const existing = calls.get(input.callId);
           if (
             existing === undefined ||
+            (expectedEpoch !== undefined && existing.epoch !== expectedEpoch) ||
             !ScopedActionGate.sessionMatchesBinding(resolvedSession, existing)
           ) {
             return yield* new ProjectHubNotFoundError({
@@ -793,7 +807,40 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     }
 
     const resolvedSession = yield* resolveSessionBinding(session);
-    const grantTokenHash = yield* sha256Hex(input.grantToken);
+    let grantTokenHash = yield* sha256Hex(input.grantToken);
+    const previous = calls.get(input.callId);
+    // Only the current device can exchange its continuation for a fresh single-use grant.
+    // open checks the epoch again under the mutex after authorization and roster verification.
+    if (
+      input.nativeReconnect &&
+      previous &&
+      previous.kind !== "grant_pending" &&
+      previous.reconnect?.hash === grantTokenHash &&
+      previous.deviceId === input.deviceId &&
+      previous.epoch + 1 === input.epoch &&
+      ScopedActionGate.sessionMatchesBinding(resolvedSession, previous)
+    ) {
+      const next = yield* open(
+        session,
+        {
+          callId: previous.callId,
+          deviceId: previous.deviceId,
+          roster: previous.roster,
+          ...(previous.reconnect.speech ? { speech: previous.reconnect.speech } : {}),
+        },
+        previous.epoch,
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubVoiceGrantError({
+              code: "invalid_grant",
+              reason: "Voice continuation expired.",
+              cause,
+            }),
+        ),
+      );
+      grantTokenHash = yield* sha256Hex(next.grantToken);
+    }
     const nowMs = yield* nowEpochMs;
 
     const claimed = yield* mutex.withPermits(1)(
@@ -862,6 +909,10 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       });
     }
 
+    const reconnectGrant = input.nativeReconnect ? yield* mintGrantToken() : undefined;
+    const reconnect = reconnectGrant
+      ? { hash: yield* sha256Hex(reconnectGrant), speech: claimed.speech }
+      : undefined;
     const revocation = yield* Deferred.make<VoiceCallRevocationReason>();
     const activated = yield* mutex.withPermits(1)(
       Effect.gen(function* () {
@@ -879,6 +930,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         yield* cancelExpiryFiber(record.expiryFiber);
         calls.set(claimed.callId, {
           kind: "live",
+          reconnect,
           callId: claimed.callId,
           epoch: claimed.epoch,
           sessionId: resolvedSession.sessionId,
@@ -898,6 +950,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     );
 
     const lease: ActiveVoiceCallLease = {
+      ...(reconnectGrant ? { reconnectGrant } : {}),
       callId: activated.callId,
       epoch: activated.epoch,
       environmentId,
@@ -1055,6 +1108,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
             yield* cancelExpiryFiber(latest.expiryFiber);
             calls.set(activated.callId, {
               kind: "live",
+              reconnect: latest.reconnect,
               callId: latest.callId,
               epoch: latest.epoch,
               sessionId: resolvedResume.sessionId,

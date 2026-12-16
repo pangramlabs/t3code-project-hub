@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -58,6 +59,7 @@ export type VoiceHubStatusReader = (input: {
 }) => Effect.Effect<FloorController.VoiceHubReadOnlyStatus | null>;
 
 export interface VoiceMediaSocketOptions {
+  readonly issueMediaTicket?: Effect.Effect<string | undefined>;
   readonly handshakeTimeoutMs?: number;
   readonly heartbeatIntervalMs?: number;
   readonly maxUnsentInputBytes?: number;
@@ -249,6 +251,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
   const leaseResult = yield* callService
     .redeemGrant(session, {
       grantToken: authFrame.grantToken,
+      nativeReconnect: authFrame.nativeReconnect === true && options.issueMediaTicket !== undefined,
       callId: authFrame.callId,
       epoch: authFrame.epoch,
       deviceId: authFrame.deviceId,
@@ -658,8 +661,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
   const actionsSupported = options.actionGate !== undefined;
 
+  const refreshTicket = lease.reconnectGrant ? options.issueMediaTicket : undefined;
+  const mediaTicket = refreshTicket ? yield* refreshTicket : undefined;
+  let heartbeatsUntilRefresh = 12;
   yield* sendSequencedControl((seq) => ({
     kind: "ready",
+    ...(mediaTicket && lease.reconnectGrant
+      ? { mediaTicket, reconnectGrant: lease.reconnectGrant }
+      : {}),
     callId: lease.callId,
     epoch: lease.epoch,
     seq,
@@ -930,8 +939,13 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       case "heartbeat": {
         const alive = yield* lease.recordHeartbeat();
         if (!alive) return;
+        // Refresh the five-minute media ticket only for native calls, never on every heartbeat.
+        const ticket =
+          refreshTicket && --heartbeatsUntilRefresh <= 0 ? yield* refreshTicket : undefined;
+        if (ticket) heartbeatsUntilRefresh = 12;
         yield* sendSequencedControl((seq) => ({
           kind: "heartbeat.ack",
+          ...(ticket ? { mediaTicket: ticket } : {}),
           callId: lease.callId,
           epoch: lease.epoch,
           seq,
@@ -1326,6 +1340,12 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
                   Effect.orElseSucceed(() => ""),
                 )
               : Effect.succeed(""),
+          issueMediaTicket: Effect.suspend(() =>
+            auth.issueWebSocketTicket(session, { use: "media" }),
+          ).pipe(
+            Effect.map(({ ticket }) => Redacted.value(ticket)),
+            Effect.orElseSucceed(() => undefined),
+          ),
           readHubStatus,
           actionGate: Option.getOrUndefined(actionGateOpt),
           outbox: Option.getOrUndefined(outboxOpt),
