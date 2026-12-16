@@ -35,7 +35,10 @@ it("suspends on screen off when lock-screen control visibility is unknown", () =
   );
   expect(check).toContain('getInt(resolver, "lock_screen_show_notifications") == 1');
   expect(check).toContain('getInt(resolver, "lock_screen_allow_private_notifications") == 1');
-  expect(check).toContain("channel.lockscreenVisibility == Notification.VISIBILITY_PUBLIC");
+  expect(check).toContain("Notification.VISIBILITY_PUBLIC");
+  expect(check).toContain("NotificationManager.VISIBILITY_NO_OVERRIDE");
+  expect(check).not.toContain("VISIBILITY_PRIVATE");
+  expect(check).not.toContain("VISIBILITY_SECRET");
   expect(check).toContain(".getOrDefault(false)");
 });
 

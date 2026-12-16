@@ -32,7 +32,12 @@ class HubCallService : Service() {
         channel.importance >= NotificationManager.IMPORTANCE_LOW &&
         Settings.Secure.getInt(resolver, "lock_screen_show_notifications") == 1 &&
         Settings.Secure.getInt(resolver, "lock_screen_allow_private_notifications") == 1 &&
-        channel.lockscreenVisibility == Notification.VISIBILITY_PUBLIC
+        // The channel stores VISIBILITY_NO_OVERRIDE unless the user changed it; our
+        // notification itself is VISIBILITY_PUBLIC, so both show Mute/End when locked.
+        channel.lockscreenVisibility in setOf(
+          Notification.VISIBILITY_PUBLIC,
+          NotificationManager.VISIBILITY_NO_OVERRIDE,
+        )
     }.getOrDefault(false)
 
     private fun unlocked(context: Context): Boolean = runCatching {
