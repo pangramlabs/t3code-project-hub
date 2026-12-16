@@ -15827,5 +15827,33 @@
   "853e8357a5d1cea9": "Conexão pausada. Retome quando o ambiente estiver acessível.",
   "6a81f06afd3cfd22": "Chamada pausada enquanto o app ficou inativo. Retome para continuar ouvindo.",
   "8a135e63b19b5636": "Configurações",
-  "c64eba036a100631": "Peça uma atualização de status, a contagem da caixa de entrada não lida ou elabore uma ação do Coordenador."
+  "c64eba036a100631": "Peça uma atualização de status, a contagem da caixa de entrada não lida ou elabore uma ação do Coordenador.",
+  "dbba49b859bd6959": "Configurações de PR Stacks",
+  "9f031ee601ef3af9": "Modelo de categorização",
+  "7948afc90b2d10a2": "Seguir o modelo de geração de texto",
+  "81be29dd3059aebc": ["Atualmente ", ["model"]],
+  "6cbc2167b9275ecf": "Usa o modelo padrão de geração de texto do ambiente.",
+  "f22f5755d5ec6b12": "Não foi possível carregar as configurações de PR Stacks.",
+  "a88a5f313dac798f": "Salvo",
+  "36e990509ec290d6": "Não foi possível salvar as configurações de PR Stacks.",
+  "f0a1d4c8161747f1": "Todos",
+  "aae66cfa9680ba02": "Seguir padrão",
+  "085d07358060b661": "Instruções de agrupamento",
+  "e820d4fd9fb2b3c0": "Instruções opcionais para orientar os grupos semânticos e seus nomes.",
+  "a31a235d94fe7123": "ex.: Preferir grupos: evals, verify, web, misc / cleanup.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "e618673f2da854fa": "Limpar",
+  "d0043a26fc1187b2": "Ocultar PRs inativos",
+  "afb1a01e6ee53098": "Oculta pilhas de PR abertas que não foram atualizadas no período selecionado.",
+  "d0829082f67822ea": "As configurações de PR Stacks não estão disponíveis neste host.",
+  "c7f91f0e1bb048bd": "Acesso somente leitura. Permissão de operador é necessária para alterar as configurações de PR Stacks.",
+  "24dd6b062829809a": [
+    "Segue o modelo de geração de texto (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modelo usado para agrupar pilhas de PR abertas em frentes de trabalho."
 }

@@ -1,15 +1,17 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- pure synchronous SHA-256 fingerprint helper outside Effect.
 import * as NodeCrypto from "node:crypto";
-import type {
-  ProjectHubPrStack,
-  ProjectHubPrStackCiStatus,
-  ProjectHubPrStackGroup,
-  ProjectHubPrStackItem,
-  ProjectHubPrStackReviewState,
-  ProjectHubPrStacksScope,
-  ProjectId,
-  PullRequestListEntry,
-  SourceControlProviderKind,
+import {
+  PROJECT_HUB_PR_STACKS_MAX_INSTRUCTIONS_CHARS,
+  type ModelSelection,
+  type ProjectHubPrStack,
+  type ProjectHubPrStackCiStatus,
+  type ProjectHubPrStackGroup,
+  type ProjectHubPrStackItem,
+  type ProjectHubPrStackReviewState,
+  type ProjectHubPrStacksScope,
+  type ProjectId,
+  type PullRequestListEntry,
+  type SourceControlProviderKind,
 } from "@t3tools/contracts";
 
 interface DedupedPr {
@@ -70,6 +72,18 @@ export function sanitizeMetadataText(raw: string, maxLen: number): string {
     .trim()
     .slice(0, maxLen)
     .trim();
+}
+
+export function sanitizeGroupingInstructions(raw: string | null): string | null {
+  if (raw === null) return null;
+  const cleaned = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/\t/g, " ")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "")
+    .trim()
+    .slice(0, PROJECT_HUB_PR_STACKS_MAX_INSTRUCTIONS_CHARS)
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 function stripMarkupAndControl(raw: string, maxLen: number): string {
@@ -444,6 +458,25 @@ export function computeStacksFingerprint(stacks: ReadonlyArray<ProjectHubPrStack
       })),
     }));
   return NodeCrypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+export function computeCategoryFingerprint(
+  stacks: ReadonlyArray<ProjectHubPrStack>,
+  options: {
+    readonly modelSelection: ModelSelection | null;
+    readonly groupingInstructions: string | null;
+  },
+): string {
+  const stacksHash = computeStacksFingerprint(stacks);
+  return NodeCrypto.createHash("sha256")
+    .update(
+      JSON.stringify({
+        stacksHash,
+        modelSelection: options.modelSelection,
+        groupingInstructions: options.groupingInstructions,
+      }),
+    )
+    .digest("hex");
 }
 
 function titleCase(token: string): string {

@@ -26527,5 +26527,41 @@
       "v": "v"
     },
     " »"
-  ]
+  ],
+  "dbba49b859bd6959": "Paramètres des PR Stacks",
+  "f22f5755d5ec6b12": "Impossible de charger les paramètres des PR Stacks.",
+  "7bbd85cdb8f14c4e": "Afficher toutes les PR ouvertes",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Plus de ", ["days"], " jour"],
+        "other": ["Plus de ", ["days"], " jours"]
+      }
+    ]
+  ],
+  "7059b610f86881df": "Paramètres des PR Stacks enregistrés",
+  "36e990509ec290d6": "Impossible d'enregistrer les paramètres des PR Stacks.",
+  "1d3c6ad8343b1b63": "Impossible d'enregistrer les paramètres des PR Stacks",
+  "8c4103daaadf2361": "Personnalisez la façon dont les piles de pull requests ouvertes sont regroupées et filtrées dans Tous les Hubs.",
+  "7948afc90b2d10a2": "Suivre le modèle de génération de texte",
+  "9f031ee601ef3af9": "Modèle de catégorisation",
+  "e820d4fd9fb2b3c0": "Instructions facultatives pour orienter les groupes sémantiques et leur nommage.",
+  "085d07358060b661": "Instructions de regroupement",
+  "b25accad0e3bdb36": "ex. Privilégier les groupes : evals, verify, web, misc / cleanup. Regrouper les PR de déploiement de modèle multi-dépôts.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "afb1a01e6ee53098": "Masquer les piles de PR ouvertes non mises à jour pendant la période sélectionnée.",
+  "d0043a26fc1187b2": "Masquer les PR inactives",
+  "b7eb5392619514fd": "Impossible de charger les paramètres des PR Stacks",
+  "24dd6b062829809a": [
+    "Suit le modèle de génération de texte (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modèle utilisé pour regrouper les piles de PR ouvertes par axe de travail.",
+  "4f113bb0bc732b3d": "Effacer"
 }

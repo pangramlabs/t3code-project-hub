@@ -26108,5 +26108,41 @@
       "v": "v"
     },
     "”"
-  ]
+  ],
+  "dbba49b859bd6959": "PR Stacks settings",
+  "f22f5755d5ec6b12": "Could not load PR Stacks settings.",
+  "7bbd85cdb8f14c4e": "Show all open PRs",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Older than ", ["days"], " day"],
+        "other": ["Older than ", ["days"], " days"]
+      }
+    ]
+  ],
+  "7059b610f86881df": "PR Stacks settings saved",
+  "36e990509ec290d6": "Could not save PR Stacks settings.",
+  "1d3c6ad8343b1b63": "Could not save PR Stacks settings",
+  "8c4103daaadf2361": "Customize how open pull request stacks are grouped and filtered on All Hubs.",
+  "7948afc90b2d10a2": "Follow Text Generation model",
+  "9f031ee601ef3af9": "Categorizer model",
+  "e820d4fd9fb2b3c0": "Optional instructions to steer semantic workstream buckets and naming.",
+  "085d07358060b661": "Grouping instructions",
+  "b25accad0e3bdb36": "e.g. Prefer buckets: evals, verify, web, misc / cleanup. Group cross-repo model rollout PRs together.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "afb1a01e6ee53098": "Hide open PR stacks that have not been updated within the selected window.",
+  "d0043a26fc1187b2": "Hide stale PRs",
+  "b7eb5392619514fd": "Could not load PR Stacks settings",
+  "24dd6b062829809a": [
+    "Follows the Text Generation model (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Model used to group open PR stacks into workstreams.",
+  "4f113bb0bc732b3d": "Clear"
 }

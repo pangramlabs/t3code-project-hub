@@ -4,10 +4,14 @@ import {
   type ProjectHubPrStacksBindings,
 } from "@t3tools/client-runtime/project-hub-pr-stacks";
 import {
+  DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   SourceControlProviderKind,
   type ProjectHubPrStack,
+  type ProjectHubPrStacksConfig,
+  type ProjectHubPrStacksConfigUpdateInput,
   type ProjectHubPrStacksResponse,
 } from "@t3tools/contracts";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
@@ -25,6 +29,16 @@ const asOf = "2026-12-14T00:00:00.000Z";
 
 const mocks = vi.hoisted(() => ({
   supportsPrStacks: true,
+  supportsPrStacksConfig: false,
+  canReadConfig: true,
+  canEditConfig: true,
+  config: {
+    modelSelection: null,
+    groupingInstructions: null,
+    maxPrAgeDays: null,
+    updatedAt: null,
+  } as ProjectHubPrStacksConfig,
+  configCalls: [] as Array<{ readonly name: string; readonly input: unknown }>,
   appStateListeners: new Set<(state: string) => void>(),
   currentAppState: "active" as string,
   openURL: vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined),
@@ -126,6 +140,78 @@ vi.mock("../ui/AppText", () => ({
     ) : (
       <span data-class={className}>{children}</span>
     ),
+  AppTextInput: ({
+    value,
+    onChangeText,
+    editable,
+    accessibilityLabel,
+    placeholder,
+    testID,
+  }: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+    editable?: boolean;
+    accessibilityLabel?: string;
+    placeholder?: string;
+    testID?: string;
+  }) => (
+    <textarea
+      data-testid={testID}
+      aria-label={accessibilityLabel}
+      placeholder={placeholder}
+      value={value ?? ""}
+      disabled={editable === false}
+      onChange={(event) => onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+
+vi.mock("../ui/Button", () => ({
+  Button: ({
+    label,
+    accessibilityLabel,
+    disabled,
+    onPress,
+  }: {
+    label: string;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button
+      type="button"
+      aria-label={accessibilityLabel ?? label}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {label}
+    </button>
+  ),
+}));
+
+vi.mock("../ui/SelectionRow", () => ({
+  SelectionRow: ({
+    title,
+    subtitle,
+    selected,
+    disabled,
+    onPress,
+  }: {
+    title: string;
+    subtitle?: string;
+    selected?: boolean;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button type="button" aria-pressed={selected} disabled={disabled} onClick={onPress}>
+      <span>{title}</span>
+      {subtitle ? <span>{subtitle}</span> : null}
+    </button>
+  ),
+}));
+
+vi.mock("../ProviderIcon", () => ({
+  ProviderIcon: () => <span data-testid="provider-icon" />,
 }));
 
 vi.mock("../ui/AppSymbol", () => ({
@@ -198,27 +284,98 @@ vi.mock("../ui/SheetScrollView", () => ({
   SheetScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 
-vi.mock("../../state/entities", () => ({
-  useServerConfigs: () =>
-    new Map([
-      [
-        env,
-        {
-          environment: {
-            capabilities: {
-              projectHub: true,
-              projectHubHomeV1: true,
-              ...(mocks.supportsPrStacks ? { projectHubPrStacksV1: true } : {}),
-            },
-          },
-        },
+const mockServerConfig = () => ({
+  environment: {
+    capabilities: {
+      projectHub: true,
+      projectHubHomeV1: true,
+      ...(mocks.supportsPrStacks ? { projectHubPrStacksV1: true } : {}),
+      ...(mocks.supportsPrStacksConfig ? { projectHubPrStacksConfigV1: true } : {}),
+    },
+  },
+  providers: [
+    {
+      driver: "codex",
+      instanceId: ProviderInstanceId.make("codex"),
+      displayName: "Codex",
+      status: "ready",
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      checkedAt: asOf,
+      slashCommands: [],
+      skills: [],
+      models: [{ slug: "gpt-6-luna", name: "GPT-6 Luna", isCustom: false, capabilities: null }],
+    },
+    {
+      driver: "claudeAgent",
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      displayName: "Claude",
+      status: "ready",
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      checkedAt: asOf,
+      slashCommands: [],
+      skills: [],
+      models: [
+        { slug: "claude-haiku-4-5", name: "Claude Haiku 4.5", isCustom: false, capabilities: null },
       ],
-    ]),
+    },
+  ],
+});
+
+vi.mock("../../state/entities", () => ({
+  useServerConfigs: () => new Map([[env, mockServerConfig()]]),
+  useEnvironmentServerConfig: () => mockServerConfig(),
 }));
 
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     projectHubPrStacks: Atom.make(() => mocks.store!),
+    settingsValueAtom: () =>
+      Atom.make(() => ({
+        textGenerationModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6-luna",
+        },
+      })),
+    projectHubPrStacksConfigGet: {
+      __mockCmd: "getConfig",
+      permissionAtom: () => Atom.make(() => mocks.canReadConfig),
+    },
+    projectHubPrStacksConfigUpdate: {
+      __mockCmd: "updateConfig",
+      permissionAtom: () => Atom.make(() => mocks.canEditConfig),
+    },
+  },
+}));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: { readonly __mockCmd?: string }) => {
+    const name = command.__mockCmd ?? "unknown";
+    return async (payload: { readonly input: unknown }) => {
+      mocks.configCalls.push({ name, input: payload.input });
+      if (name === "getConfig") {
+        return AsyncResult.success(mocks.config);
+      }
+      if (name === "updateConfig") {
+        const patch = payload.input as ProjectHubPrStacksConfigUpdateInput;
+        mocks.config = {
+          modelSelection:
+            patch.modelSelection !== undefined ? patch.modelSelection : mocks.config.modelSelection,
+          groupingInstructions:
+            patch.groupingInstructions !== undefined
+              ? patch.groupingInstructions?.trim() || null
+              : mocks.config.groupingInstructions,
+          maxPrAgeDays:
+            patch.maxPrAgeDays !== undefined ? patch.maxPrAgeDays : mocks.config.maxPrAgeDays,
+          updatedAt: "2026-12-16T15:00:00.000Z",
+        };
+        return AsyncResult.success(mocks.config);
+      }
+      return AsyncResult.success(undefined);
+    };
   },
 }));
 
@@ -710,4 +867,101 @@ it("hydrates cached stacks without skeleton flash on remount, Mine/All return, a
   });
   expect(container.textContent).not.toContain("Updating…");
   expect(container.textContent).toContain("Voice Mode");
+});
+
+it("gates the settings gear button on projectHubPrStacksConfigV1 and edits PR Stacks settings in the sheet", async () => {
+  mocks.supportsPrStacksConfig = false;
+  mocks.canReadConfig = true;
+  mocks.canEditConfig = true;
+  mocks.config = { ...DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG };
+  mocks.configCalls.length = 0;
+
+  {
+    using olderScreen = await setup({ supportsPrStacks: true });
+    expect(
+      olderScreen.container.querySelector('[data-testid="pr-stacks-settings-button"]'),
+    ).toBeNull();
+  }
+
+  mocks.supportsPrStacksConfig = true;
+  using screen = await setup({ supportsPrStacks: true });
+  const gearButton = screen.container.querySelector<HTMLButtonElement>(
+    '[data-testid="pr-stacks-settings-button"]',
+  );
+  expect(gearButton).not.toBeNull();
+
+  await act(async () => {
+    gearButton!.click();
+  });
+
+  await vi.waitFor(() => {
+    expect(screen.container.textContent).toContain("PR Stacks settings");
+    expect(screen.container.textContent).toContain("Follow Text Generation model");
+  });
+
+  const readsBeforeSave = screen.read.mock.calls.length;
+
+  // Tap 14d stale-PR cutoff chip -> calls updateConfig({ maxPrAgeDays: 14 }) and invalidates PR stacks!
+  await screen.clickByText("14d");
+  await vi.waitFor(() => {
+    expect(mocks.configCalls).toContainEqual({
+      name: "updateConfig",
+      input: { maxPrAgeDays: 14 },
+    });
+  });
+  await vi.waitFor(() => expect(screen.read).toHaveBeenCalledTimes(readsBeforeSave + 1));
+
+  // Open model picker and select Claude Haiku 4.5
+  const pickerTrigger = screen.container.querySelector<HTMLButtonElement>(
+    '[data-testid="pr-stacks-model-picker-trigger"]',
+  );
+  expect(pickerTrigger).not.toBeNull();
+  await act(async () => {
+    pickerTrigger!.click();
+  });
+  await screen.clickByText("Claude Haiku 4.5");
+  await vi.waitFor(() => {
+    expect(mocks.configCalls).toContainEqual({
+      name: "updateConfig",
+      input: {
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-haiku-4-5",
+        },
+      },
+    });
+  });
+});
+
+it("renders HubPrStacksSettingsSheet read-only when operate permission is absent", async () => {
+  mocks.supportsPrStacksConfig = true;
+  mocks.canReadConfig = true;
+  mocks.canEditConfig = false;
+  mocks.config = {
+    modelSelection: null,
+    groupingInstructions: "Keep verify together.",
+    maxPrAgeDays: 30,
+    updatedAt: asOf,
+  };
+  mocks.configCalls.length = 0;
+
+  using screen = await setup({ supportsPrStacks: true });
+  const gearButton = screen.container.querySelector<HTMLButtonElement>(
+    '[data-testid="pr-stacks-settings-button"]',
+  );
+  await act(async () => {
+    gearButton!.click();
+  });
+
+  await vi.waitFor(() => {
+    expect(screen.container.textContent).toContain("Read-only access.");
+  });
+  const textarea = screen.container.querySelector<HTMLTextAreaElement>(
+    '[data-testid="pr-stacks-grouping-instructions-input"]',
+  );
+  expect(textarea?.disabled).toBe(true);
+  const saveButton = Array.from(screen.container.querySelectorAll("button")).find(
+    (btn) => btn.textContent === "Save",
+  );
+  expect(saveButton).toBeUndefined();
 });

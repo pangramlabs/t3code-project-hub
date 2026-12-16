@@ -26247,5 +26247,41 @@
       "v": "v"
     },
     "”"
-  ]
+  ],
+  "dbba49b859bd6959": "Inställningar för PR Stacks",
+  "f22f5755d5ec6b12": "Det gick inte att läsa in inställningarna för PR Stacks.",
+  "7bbd85cdb8f14c4e": "Visa alla öppna PR:er",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Äldre än ", ["days"], " dag"],
+        "other": ["Äldre än ", ["days"], " dagar"]
+      }
+    ]
+  ],
+  "7059b610f86881df": "Inställningar för PR Stacks sparades",
+  "36e990509ec290d6": "Det gick inte att spara inställningarna för PR Stacks.",
+  "1d3c6ad8343b1b63": "Det gick inte att spara inställningarna för PR Stacks",
+  "8c4103daaadf2361": "Anpassa hur öppna pull request-stackar grupperas och filtreras i Alla hubbar.",
+  "7948afc90b2d10a2": "Följ modellen för textgenerering",
+  "9f031ee601ef3af9": "Kategoriseringsmodell",
+  "e820d4fd9fb2b3c0": "Valfria instruktioner för att styra semantiska arbetsgrupper och namngivning.",
+  "085d07358060b661": "Grupperingsinstruktioner",
+  "b25accad0e3bdb36": "t.ex. Föredra grupper: evals, verify, web, misc / cleanup. Gruppera PR:er för modellutrullning över flera repos tillsammans.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "afb1a01e6ee53098": "Dölj öppna PR-stackar som inte har uppdaterats inom den valda perioden.",
+  "d0043a26fc1187b2": "Dölj inaktiva PR:er",
+  "b7eb5392619514fd": "Det gick inte att läsa in inställningarna för PR Stacks",
+  "24dd6b062829809a": [
+    "Följer modellen för textgenerering (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modell som används för att gruppera öppna PR-stackar i arbetsflöden.",
+  "4f113bb0bc732b3d": "Rensa"
 }

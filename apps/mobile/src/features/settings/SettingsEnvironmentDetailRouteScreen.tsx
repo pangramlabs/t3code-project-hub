@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { supportsProjectHubPrStacksConfig } from "@t3tools/client-runtime/project-hub-pr-stacks";
 import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -36,6 +37,7 @@ import { EnvironmentRoutesSection } from "./EnvironmentRoutesSection";
 import { shouldShowHubServerSwitchNotice, UpstreamServerUpgradeRows } from "./forkNotice";
 import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+import { HubPrStacksSettingsSheet } from "../../components/projectHub/HubPrStacksSettingsSheet";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -79,6 +81,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
   const [connectionExpanded, setConnectionExpanded] = useState(false);
+  const [prStacksSettingsOpen, setPrStacksSettingsOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
   const [updatingProviders, setUpdatingProviders] = useState<
@@ -371,6 +374,15 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     />
                   ) : null}
                 </SettingsSection>
+                {supportsProjectHubPrStacksConfig(capabilities) && canRead ? (
+                  <SettingsSection title={gt`Project Hub`}>
+                    <SettingsActionRow
+                      icon="gearshape"
+                      label={gt`PR Stacks`}
+                      onPress={() => setPrStacksSettingsOpen(true)}
+                    />
+                  </SettingsSection>
+                ) : null}
                 <SettingsSection title={gt`Providers`}>
                   <SettingsActionRow
                     icon="arrow.clockwise"
@@ -474,6 +486,13 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
           </>
         )}
       </ScreenScrollView>
+      {environment && supportsProjectHubPrStacksConfig(capabilities) && canRead ? (
+        <HubPrStacksSettingsSheet
+          open={prStacksSettingsOpen}
+          hosts={[{ environmentId, label: environment.environmentLabel }]}
+          onClose={() => setPrStacksSettingsOpen(false)}
+        />
+      ) : null}
     </SettingsScreen>
   );
 }

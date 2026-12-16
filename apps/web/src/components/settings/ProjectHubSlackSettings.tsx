@@ -396,8 +396,10 @@ function HubSlackConfigRow({
 
 function ProjectHubSlackEnvironmentPanel({
   environmentId,
+  embedded = false,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly embedded?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -832,13 +834,12 @@ function ProjectHubSlackEnvironmentPanel({
   };
 
   if (!canRead) {
-    return (
-      <SettingsPageContainer>
-        <p className="text-sm text-muted-foreground">
-          <T>Your session does not have permission to view Project Hub Slack settings.</T>
-        </p>
-      </SettingsPageContainer>
+    const notice = (
+      <p className="text-sm text-muted-foreground">
+        <T>Your session does not have permission to view Project Hub Slack settings.</T>
+      </p>
     );
+    return embedded ? notice : <SettingsPageContainer>{notice}</SettingsPageContainer>;
   }
 
   const canSubmitConnect =
@@ -891,8 +892,8 @@ function ProjectHubSlackEnvironmentPanel({
     }
   }
 
-  return (
-    <SettingsPageContainer>
+  const content = (
+    <>
       {loadError ? (
         <Alert variant="error">
           <AlertTriangleIcon />
@@ -1590,20 +1591,28 @@ function ProjectHubSlackEnvironmentPanel({
           </div>
         )}
       </SettingsSection>
-    </SettingsPageContainer>
+    </>
   );
+
+  return embedded ? content : <SettingsPageContainer>{content}</SettingsPageContainer>;
 }
 
-export function ProjectHubSlackSettings() {
+export function ProjectHubSlackSettings({
+  embedded = false,
+}: { readonly embedded?: boolean } = {}) {
   const { environment } = useSettingsScope();
   if (!environment) {
-    return (
-      <SettingsPageContainer>
-        <p className="text-sm text-muted-foreground">
-          <T>Connect an environment to configure Project Hub Slack settings.</T>
-        </p>
-      </SettingsPageContainer>
+    const notice = (
+      <p className="text-sm text-muted-foreground">
+        <T>Connect an environment to configure Project Hub Slack settings.</T>
+      </p>
     );
+    return embedded ? notice : <SettingsPageContainer>{notice}</SettingsPageContainer>;
   }
-  return <ProjectHubSlackEnvironmentPanel environmentId={environment.environmentId} />;
+  return (
+    <ProjectHubSlackEnvironmentPanel
+      environmentId={environment.environmentId}
+      embedded={embedded}
+    />
+  );
 }

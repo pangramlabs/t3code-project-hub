@@ -1,12 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   mergeHostPrStacks,
   supportsProjectHubPrStacks,
+  supportsProjectHubPrStacksConfig,
   type ScopedPrStack,
 } from "@t3tools/client-runtime/project-hub-pr-stacks";
 import type { EnvironmentId, ScopedProjectRef } from "@t3tools/contracts";
 import { Plural, T, Var, useGT } from "gt-react";
-import { RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon, SettingsIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { SidebarHubEntry } from "../../sidebarProjectGrouping";
@@ -35,6 +37,7 @@ function matchesQuery(stack: ScopedPrStack["stack"], query: string): boolean {
 
 export function PrStacksSection({ entries }: { entries: SidebarHubEntry[] }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const configs = useServerConfigs();
   const prStacks = useAtomValue(serverEnvironment.projectHubPrStacks);
   const [stacksOnly, setStacksOnly] = useState(false);
@@ -73,6 +76,10 @@ export function PrStacksSection({ entries }: { entries: SidebarHubEntry[] }) {
   useSyncExternalStore(prStacks.subscribe, prStacks.getSnapshot);
 
   if (capableHostIds.length === 0) return null;
+
+  const hasPrStacksConfigHost = capableHostIds.some((environmentId) =>
+    supportsProjectHubPrStacksConfig(configs.get(environmentId)?.environment.capabilities),
+  );
 
   const scope = prStacks.getScope();
   const recategorizing = prStacks.isRecategorizing();
@@ -231,6 +238,18 @@ export function PrStacksSection({ entries }: { entries: SidebarHubEntry[] }) {
             >
               <RefreshCwIcon aria-hidden />
               <T>Recategorize</T>
+            </Button>
+          ) : null}
+
+          {hasPrStacksConfigHost ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`PR Stacks settings`}
+              title={gt`PR Stacks settings`}
+              onClick={() => void navigate({ to: "/settings/project-hub" })}
+            >
+              <SettingsIcon aria-hidden />
             </Button>
           ) : null}
         </div>

@@ -63,6 +63,9 @@ import {
   ProjectHubOutboxActionInput,
   ProjectHubHomeInput,
   ProjectHubHomePage,
+  ProjectHubPrStacksConfig,
+  ProjectHubPrStacksConfigGetInput,
+  ProjectHubPrStacksConfigUpdateInput,
   ProjectHubPrStacksInput,
   ProjectHubPrStacksRecategorizeInput,
   ProjectHubPrStacksRecategorizeOutput,
@@ -829,6 +832,8 @@ export const WS_METHODS = {
   projectHubHomePage: "projectHub.homePage",
   projectHubPrStacks: "projectHub.prStacks",
   projectHubPrStacksRecategorize: "projectHub.prStacksRecategorize",
+  projectHubPrStacksConfigGet: "projectHub.prStacksConfigGet",
+  projectHubPrStacksConfigUpdate: "projectHub.prStacksConfigUpdate",
   projectHubSummariesSubscribe: "projectHub.summariesSubscribe",
   projectHubEnable: "projectHub.enable",
   projectHubDisable: "projectHub.disable",
@@ -2850,6 +2855,18 @@ const WsProjectHubPrStacksRecategorizeRpc = Rpc.make(WS_METHODS.projectHubPrStac
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubPrStacksConfigGetRpc = Rpc.make(WS_METHODS.projectHubPrStacksConfigGet, {
+  payload: ProjectHubPrStacksConfigGetInput,
+  success: ProjectHubPrStacksConfig,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubPrStacksConfigUpdateRpc = Rpc.make(WS_METHODS.projectHubPrStacksConfigUpdate, {
+  payload: ProjectHubPrStacksConfigUpdateInput,
+  success: ProjectHubPrStacksConfig,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubSummariesSubscribeRpc = Rpc.make(WS_METHODS.projectHubSummariesSubscribe, {
   payload: ProjectHubSummariesSubscribeInput,
   success: ProjectHubSummariesSnapshot,
@@ -3671,6 +3688,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubHomePageRpc,
   WsProjectHubPrStacksRpc,
   WsProjectHubPrStacksRecategorizeRpc,
+  WsProjectHubPrStacksConfigGetRpc,
+  WsProjectHubPrStacksConfigUpdateRpc,
   WsProjectHubSummariesSubscribeRpc,
   WsProjectHubEnableRpc,
   WsProjectHubDisableRpc,

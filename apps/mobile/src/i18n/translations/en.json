@@ -15610,5 +15610,33 @@
   "853e8357a5d1cea9": "Connection paused. Resume when the environment is reachable.",
   "6a81f06afd3cfd22": "Call paused while the app was inactive. Resume to continue listening.",
   "8a135e63b19b5636": "Settings",
-  "c64eba036a100631": "Ask for a status update, unread inbox count, or draft a Coordinator action."
+  "c64eba036a100631": "Ask for a status update, unread inbox count, or draft a Coordinator action.",
+  "dbba49b859bd6959": "PR Stacks settings",
+  "9f031ee601ef3af9": "Categorizer model",
+  "7948afc90b2d10a2": "Follow Text Generation model",
+  "81be29dd3059aebc": ["Currently ", ["model"]],
+  "6cbc2167b9275ecf": "Uses the environment's default Text Generation model.",
+  "f22f5755d5ec6b12": "Could not load PR Stacks settings.",
+  "a88a5f313dac798f": "Saved",
+  "36e990509ec290d6": "Could not save PR Stacks settings.",
+  "f0a1d4c8161747f1": "All",
+  "aae66cfa9680ba02": "Follow default",
+  "085d07358060b661": "Grouping instructions",
+  "e820d4fd9fb2b3c0": "Optional instructions to steer semantic workstream buckets and naming.",
+  "a31a235d94fe7123": "e.g. Prefer buckets: evals, verify, web, misc / cleanup.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "e618673f2da854fa": "Clear",
+  "d0043a26fc1187b2": "Hide stale PRs",
+  "afb1a01e6ee53098": "Hide open PR stacks that have not been updated within the selected window.",
+  "d0829082f67822ea": "PR Stacks settings are not available on this host.",
+  "c7f91f0e1bb048bd": "Read-only access. Operator permission is required to change PR Stacks settings.",
+  "24dd6b062829809a": [
+    "Follows the Text Generation model (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Model used to group open PR stacks into workstreams."
 }

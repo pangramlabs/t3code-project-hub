@@ -126,7 +126,10 @@ const mineResponse: ProjectHubPrStacksResponse = {
   errors: [],
 };
 
-function setup(options: { readonly supportsPrStacks: boolean }) {
+function setup(options: {
+  readonly supportsPrStacks: boolean;
+  readonly supportsPrStacksConfig?: boolean;
+}) {
   const stack = new DisposableStack();
   const registry = AtomRegistry.make();
   stack.defer(() => registry.dispose());
@@ -163,6 +166,7 @@ function setup(options: { readonly supportsPrStacks: boolean }) {
               projectHub: true,
               projectHubHomeV1: true,
               ...(options.supportsPrStacks ? { projectHubPrStacksV1: true } : {}),
+              ...(options.supportsPrStacksConfig ? { projectHubPrStacksConfigV1: true } : {}),
             },
           },
         },
@@ -369,4 +373,18 @@ it("hydrates cached stacks without skeleton flash on remount and shows a quiet U
   resolveRefresh?.(AsyncResult.success({ ...mineResponse, topologyState: "ready" }));
   await vi.waitFor(() => expect(secondScreen.getByText("Updating…").query()).toBeNull());
   await expect.element(secondScreen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
+});
+
+it("shows the PR Stacks settings gear button only when a host supports projectHubPrStacksConfigV1", async () => {
+  using olderHost = setup({ supportsPrStacks: true, supportsPrStacksConfig: false });
+  await using olderScreen = await render(olderHost.ui, { router: "/all-hubs" });
+  await expect.element(olderScreen.getByRole("heading", { name: "Voice Mode" })).toBeVisible();
+  expect(olderScreen.getByRole("button", { name: "PR Stacks settings" }).query()).toBeNull();
+  await olderScreen.unmount();
+
+  using capableHost = setup({ supportsPrStacks: true, supportsPrStacksConfig: true });
+  await using capableScreen = await render(capableHost.ui, { router: "/all-hubs" });
+  await expect
+    .element(capableScreen.getByRole("button", { name: "PR Stacks settings" }))
+    .toBeVisible();
 });

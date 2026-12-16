@@ -17011,5 +17011,33 @@
   "853e8357a5d1cea9": "Połączenie wstrzymane. Wznów, gdy środowisko będzie osiągalne.",
   "6a81f06afd3cfd22": "Połączenie zostało wstrzymane, gdy aplikacja była nieaktywna. Wznów, aby kontynuować nasłuchiwanie.",
   "8a135e63b19b5636": "Ustawienia",
-  "c64eba036a100631": "Poproś o aktualizację statusu, liczbę nieprzeczytanych wiadomości lub przygotuj działanie Koordynatora."
+  "c64eba036a100631": "Poproś o aktualizację statusu, liczbę nieprzeczytanych wiadomości lub przygotuj działanie Koordynatora.",
+  "dbba49b859bd6959": "Ustawienia PR Stacks",
+  "9f031ee601ef3af9": "Model kategoryzacji",
+  "7948afc90b2d10a2": "Używaj modelu generowania tekstu",
+  "81be29dd3059aebc": ["Obecnie ", ["model"]],
+  "6cbc2167b9275ecf": "Używa domyślnego modelu generowania tekstu dla tego środowiska.",
+  "f22f5755d5ec6b12": "Nie udało się wczytać ustawień PR Stacks.",
+  "a88a5f313dac798f": "Zapisano",
+  "36e990509ec290d6": "Nie udało się zapisać ustawień PR Stacks.",
+  "f0a1d4c8161747f1": "Wszystkie",
+  "aae66cfa9680ba02": "Użyj domyślnego",
+  "085d07358060b661": "Instrukcje grupowania",
+  "e820d4fd9fb2b3c0": "Opcjonalne instrukcje kierujące semantycznym grupowaniem i nazewnictwem strumieni prac.",
+  "a31a235d94fe7123": "np. Preferuj grupy: evals, verify, web, misc / cleanup.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "e618673f2da854fa": "Wyczyść",
+  "d0043a26fc1187b2": "Ukryj nieaktywne PR",
+  "afb1a01e6ee53098": "Ukryj otwarte stosy PR, które nie były aktualizowane w wybranym okresie.",
+  "d0829082f67822ea": "Ustawienia PR Stacks nie są dostępne na tym hoście.",
+  "c7f91f0e1bb048bd": "Dostęp tylko do odczytu. Zmiana ustawień PR Stacks wymaga uprawnień operatora.",
+  "24dd6b062829809a": [
+    "Używa modelu generowania tekstu (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Model używany do grupowania otwartych stosów PR w strumienie prac."
 }

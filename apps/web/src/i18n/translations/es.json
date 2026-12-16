@@ -26424,5 +26424,41 @@
       "v": "v"
     },
     "»"
-  ]
+  ],
+  "dbba49b859bd6959": "Ajustes de PR Stacks",
+  "f22f5755d5ec6b12": "No se pudieron cargar los ajustes de PR Stacks.",
+  "7bbd85cdb8f14c4e": "Mostrar todos los PR abiertos",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Más de ", ["days"], " día"],
+        "other": ["Más de ", ["days"], " días"]
+      }
+    ]
+  ],
+  "7059b610f86881df": "Ajustes de PR Stacks guardados",
+  "36e990509ec290d6": "No se pudieron guardar los ajustes de PR Stacks.",
+  "1d3c6ad8343b1b63": "No se pudieron guardar los ajustes de PR Stacks",
+  "8c4103daaadf2361": "Personaliza cómo se agrupan y filtran las pilas de pull requests abiertas en Todos los Hubs.",
+  "7948afc90b2d10a2": "Usar el modelo de generación de texto",
+  "9f031ee601ef3af9": "Modelo de categorización",
+  "e820d4fd9fb2b3c0": "Instrucciones opcionales para guiar los grupos semánticos de trabajo y sus nombres.",
+  "085d07358060b661": "Instrucciones de agrupación",
+  "b25accad0e3bdb36": "p. ej. Preferir grupos: evals, verify, web, misc / cleanup. Agrupar juntos los PR de despliegue de modelos entre repositorios.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "afb1a01e6ee53098": "Oculta las pilas de PR abiertas sin actualizaciones dentro del periodo seleccionado.",
+  "d0043a26fc1187b2": "Ocultar PR inactivos",
+  "b7eb5392619514fd": "No se pudieron cargar los ajustes de PR Stacks",
+  "24dd6b062829809a": [
+    "Usa el modelo de generación de texto (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modelo usado para agrupar las pilas de PR abiertas en líneas de trabajo.",
+  "4f113bb0bc732b3d": "Borrar"
 }

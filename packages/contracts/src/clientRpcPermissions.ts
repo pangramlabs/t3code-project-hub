@@ -124,6 +124,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubHomePage]: AuthOrchestrationReadScope,
   [WS_METHODS.projectHubPrStacks]: AuthOrchestrationReadScope,
   [WS_METHODS.projectHubPrStacksRecategorize]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubPrStacksConfigGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubPrStacksConfigUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubEnable]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubDisable]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubUpdateConfig]: AuthOrchestrationOperateScope,

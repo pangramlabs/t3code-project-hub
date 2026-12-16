@@ -21,4 +21,28 @@ describe("searchSettings", () => {
       ).toContain("agent-feedback");
     }
   });
+
+  it("finds PR Stacks settings by title and keywords", () => {
+    const items = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      localEnvironmentDisabled: false,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+    });
+    expect(searchSettings("pr stacks", items).map((item) => item.id)).toContain(
+      "project-hub-pr-stacks",
+    );
+    expect(searchSettings("categorizer model", items).map((item) => item.id)).toContain(
+      "project-hub-pr-stacks-model",
+    );
+    expect(searchSettings("grouping instructions", items).map((item) => item.id)).toContain(
+      "project-hub-pr-stacks-instructions",
+    );
+    expect(searchSettings("hide stale prs", items).map((item) => item.id)).toContain(
+      "project-hub-pr-stacks-max-age",
+    );
+  });
 });

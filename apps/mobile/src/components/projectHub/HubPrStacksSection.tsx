@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   mergeHostPrStacks,
   supportsProjectHubPrStacks,
+  supportsProjectHubPrStacksConfig,
   type ScopedPrStack,
 } from "@t3tools/client-runtime/project-hub-pr-stacks";
 import type {
@@ -23,6 +24,7 @@ import { AppText as Text } from "../ui/AppText";
 import { Chip } from "../ui/Chip";
 import { HomeAction } from "./HubHomeQuestion";
 import { HubPrStackSheet, PR_STACK_PILL_TONES, type SelectedPrStack } from "./HubPrStackSheet";
+import { HubPrStacksSettingsSheet, type HubPrStacksSettingsHost } from "./HubPrStacksSettingsSheet";
 import type { HubEntry } from "./projectHubAtoms";
 import { formatHubTimestamp } from "./projectHubUtils";
 
@@ -55,11 +57,21 @@ function HubPrStacksContent({
   onOpenHub,
 }: HubPrStacksSectionProps) {
   const gt = useGT();
+  const configs = useServerConfigs();
   const prStacks = useAtomValue(serverEnvironment.projectHubPrStacks);
   const [stacksOnly, setStacksOnly] = useState(false);
   const [selectedStackKey, setSelectedStackKey] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const capableHostIds = Array.from(new Set(entries.map((e) => e.projectRef.environmentId)));
+  const configCapableHosts: HubPrStacksSettingsHost[] = capableHostIds
+    .filter((environmentId) =>
+      supportsProjectHubPrStacksConfig(configs.get(environmentId)?.environment.capabilities),
+    )
+    .map((environmentId) => ({
+      environmentId,
+      label: environmentNames.get(environmentId) ?? "",
+    }));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scope PR stack reads to mounted capable hosts.
   useEffect(() => {
@@ -153,21 +165,41 @@ function HubPrStacksContent({
             </Text>
           ) : null}
         </View>
-        {merged.canRecategorize ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Recategorize`}
-            disabled={recategorizing || merged.isLoading}
-            hitSlop={6}
-            onPress={() => void prStacks.recategorize()}
-            className="size-9 items-center justify-center rounded-full active:opacity-70 disabled:opacity-45"
-          >
-            <SymbolView
-              name="arrow.clockwise"
-              size={16}
-              tintColorClassName="accent-foreground-muted"
-            />
-          </Pressable>
+        {merged.canRecategorize || configCapableHosts.length > 0 ? (
+          <View className="flex-row items-center gap-0.5">
+            {merged.canRecategorize ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Recategorize`}
+                disabled={recategorizing || merged.isLoading}
+                hitSlop={6}
+                onPress={() => void prStacks.recategorize()}
+                className="size-9 items-center justify-center rounded-full active:opacity-70 disabled:opacity-45"
+              >
+                <SymbolView
+                  name="arrow.clockwise"
+                  size={16}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              </Pressable>
+            ) : null}
+            {configCapableHosts.length > 0 ? (
+              <Pressable
+                testID="pr-stacks-settings-button"
+                accessibilityRole="button"
+                accessibilityLabel={gt`PR Stacks settings`}
+                hitSlop={6}
+                onPress={() => setSettingsOpen(true)}
+                className="size-9 items-center justify-center rounded-full active:opacity-70"
+              >
+                <SymbolView
+                  name="gearshape"
+                  size={16}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              </Pressable>
+            ) : null}
+          </View>
         ) : null}
       </View>
 
@@ -279,6 +311,12 @@ function HubPrStacksContent({
         selected={selectedInspector}
         onClose={() => setSelectedStackKey(null)}
         onOpenHub={onOpenHub}
+      />
+
+      <HubPrStacksSettingsSheet
+        open={settingsOpen}
+        hosts={configCapableHosts}
+        onClose={() => setSettingsOpen(false)}
       />
     </View>
   );

@@ -118,6 +118,10 @@ export function supportsProjectHubPrStacks(caps?: ExecutionEnvironmentCapabiliti
   return caps?.projectHub === true && caps.projectHubPrStacksV1 === true;
 }
 
+export function supportsProjectHubPrStacksConfig(caps?: ExecutionEnvironmentCapabilities): boolean {
+  return caps?.projectHub === true && caps.projectHubPrStacksConfigV1 === true;
+}
+
 export function mergeHostPrStacks(
   hosts: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -659,6 +663,14 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
         }
       },
       refresh: () => void load({ preserveData: true, forceRefresh: true }),
+      invalidate() {
+        markHostCacheDirty(id);
+        if (!visible || !access?.online) {
+          pendingRefresh = true;
+          return;
+        }
+        void load({ preserveData: true });
+      },
       recategorize: runRecategorize,
       pause: cancelPoll,
       resume,
@@ -743,6 +755,10 @@ export function createProjectHubPrStacks(bindings: ProjectHubPrStacksBindings) {
       else {
         for (const host of hosts.values()) host.refresh();
       }
+    },
+    invalidateHost: (id: EnvironmentId) => {
+      markHostCacheDirty(id);
+      hosts.get(id)?.invalidate();
     },
     recategorize,
     hostState: (id: EnvironmentId): ProjectHubPrStacksHostState => hosts.get(id)?.state() ?? idle,

@@ -15848,5 +15848,33 @@
   "853e8357a5d1cea9": "Conexión pausada. Reanuda cuando el entorno esté disponible.",
   "6a81f06afd3cfd22": "Llamada en pausa mientras la app estuvo inactiva. Reanuda para seguir escuchando.",
   "8a135e63b19b5636": "Ajustes",
-  "c64eba036a100631": "Pide una actualización de estado, el conteo de mensajes sin leer o redacta una acción del Coordinador."
+  "c64eba036a100631": "Pide una actualización de estado, el conteo de mensajes sin leer o redacta una acción del Coordinador.",
+  "dbba49b859bd6959": "Ajustes de PR Stacks",
+  "9f031ee601ef3af9": "Modelo de categorización",
+  "7948afc90b2d10a2": "Usar el modelo de generación de texto",
+  "81be29dd3059aebc": ["Actualmente ", ["model"]],
+  "6cbc2167b9275ecf": "Usa el modelo predeterminado de generación de texto del entorno.",
+  "f22f5755d5ec6b12": "No se pudieron cargar los ajustes de PR Stacks.",
+  "a88a5f313dac798f": "Guardado",
+  "36e990509ec290d6": "No se pudieron guardar los ajustes de PR Stacks.",
+  "f0a1d4c8161747f1": "Todos",
+  "aae66cfa9680ba02": "Usar predeterminado",
+  "085d07358060b661": "Instrucciones de agrupación",
+  "e820d4fd9fb2b3c0": "Instrucciones opcionales para guiar los grupos semánticos de trabajo y sus nombres.",
+  "a31a235d94fe7123": "p. ej. Preferir grupos: evals, verify, web, misc / cleanup.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "e618673f2da854fa": "Borrar",
+  "d0043a26fc1187b2": "Ocultar PR inactivos",
+  "afb1a01e6ee53098": "Oculta las pilas de PR abiertas sin actualizaciones dentro del periodo seleccionado.",
+  "d0829082f67822ea": "Los ajustes de PR Stacks no están disponibles en este host.",
+  "c7f91f0e1bb048bd": "Acceso de solo lectura. Se requiere permiso de operador para cambiar los ajustes de PR Stacks.",
+  "24dd6b062829809a": [
+    "Usa el modelo de generación de texto (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modelo usado para agrupar las pilas de PR abiertas en líneas de trabajo."
 }

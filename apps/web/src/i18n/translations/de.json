@@ -26490,5 +26490,41 @@
       "v": "v"
     },
     "“"
-  ]
+  ],
+  "dbba49b859bd6959": "PR-Stacks-Einstellungen",
+  "f22f5755d5ec6b12": "PR-Stacks-Einstellungen konnten nicht geladen werden.",
+  "7bbd85cdb8f14c4e": "Alle offenen PRs anzeigen",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Älter als ", ["days"], " Tag"],
+        "other": ["Älter als ", ["days"], " Tage"]
+      }
+    ]
+  ],
+  "7059b610f86881df": "PR-Stacks-Einstellungen gespeichert",
+  "36e990509ec290d6": "PR-Stacks-Einstellungen konnten nicht gespeichert werden.",
+  "1d3c6ad8343b1b63": "PR-Stacks-Einstellungen konnten nicht gespeichert werden",
+  "8c4103daaadf2361": "Passe an, wie offene Pull-Request-Stacks in Alle Hubs gruppiert und gefiltert werden.",
+  "7948afc90b2d10a2": "Textgenerierungsmodell übernehmen",
+  "9f031ee601ef3af9": "Kategorisierungsmodell",
+  "e820d4fd9fb2b3c0": "Optionale Anweisungen zur Steuerung semantischer Workstream-Gruppen und -Benennung.",
+  "085d07358060b661": "Gruppierungsanweisungen",
+  "b25accad0e3bdb36": "z. B. Bevorzugte Gruppen: evals, verify, web, misc / cleanup. Repo-übergreifende Modell-Rollout-PRs zusammenfassen.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "afb1a01e6ee53098": "Offene PR-Stacks ausblenden, die im gewählten Zeitraum nicht aktualisiert wurden.",
+  "d0043a26fc1187b2": "Veraltete PRs ausblenden",
+  "b7eb5392619514fd": "PR-Stacks-Einstellungen konnten nicht geladen werden",
+  "24dd6b062829809a": [
+    "Übernimmt das Textgenerierungsmodell (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modell zum Gruppieren offener PR-Stacks in Workstreams.",
+  "4f113bb0bc732b3d": "Löschen"
 }

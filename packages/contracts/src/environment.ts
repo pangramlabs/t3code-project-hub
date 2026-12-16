@@ -268,6 +268,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectHubHomeV1: Schema.optionalKey(Schema.Boolean),
   /** Serves `projectHub.prStacks` and `projectHub.prStacksRecategorize` on All Hubs. */
   projectHubPrStacksV1: Schema.optionalKey(Schema.Boolean),
+  /** Serves `projectHub.prStacksConfigGet` and `projectHub.prStacksConfigUpdate`. */
+  projectHubPrStacksConfigV1: Schema.optionalKey(Schema.Boolean),
   projectHubVoiceV1: Schema.optionalKey(Schema.Boolean),
   /** Serves Project Hub federation events (`cross_project_message`) when requested by subscribe input. */
   projectHubFederation: Schema.optionalKey(Schema.Boolean),

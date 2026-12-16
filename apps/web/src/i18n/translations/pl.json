@@ -28171,5 +28171,43 @@
       "v": "v"
     },
     "”"
-  ]
+  ],
+  "dbba49b859bd6959": "Ustawienia PR Stacks",
+  "f22f5755d5ec6b12": "Nie udało się wczytać ustawień PR Stacks.",
+  "7bbd85cdb8f14c4e": "Pokaż wszystkie otwarte PR",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Starsze niż ", ["days"], " dzień"],
+        "few": ["Starsze niż ", ["days"], " dni"],
+        "many": ["Starsze niż ", ["days"], " dni"],
+        "other": ["Starsze niż ", ["days"], " dni"]
+      }
+    ]
+  ],
+  "7059b610f86881df": "Zapisano ustawienia PR Stacks",
+  "36e990509ec290d6": "Nie udało się zapisać ustawień PR Stacks.",
+  "1d3c6ad8343b1b63": "Nie udało się zapisać ustawień PR Stacks",
+  "8c4103daaadf2361": "Dostosuj sposób grupowania i filtrowania otwartych stosów pull requestów w widoku Wszystkie Huby.",
+  "7948afc90b2d10a2": "Używaj modelu generowania tekstu",
+  "9f031ee601ef3af9": "Model kategoryzacji",
+  "e820d4fd9fb2b3c0": "Opcjonalne instrukcje kierujące semantycznym grupowaniem i nazewnictwem strumieni prac.",
+  "085d07358060b661": "Instrukcje grupowania",
+  "b25accad0e3bdb36": "np. Preferuj grupy: evals, verify, web, misc / cleanup. Grupuj razem PR wdrożenia modeli z różnych repozytoriów.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "afb1a01e6ee53098": "Ukryj otwarte stosy PR, które nie były aktualizowane w wybranym okresie.",
+  "d0043a26fc1187b2": "Ukryj nieaktywne PR",
+  "b7eb5392619514fd": "Nie udało się wczytać ustawień PR Stacks",
+  "24dd6b062829809a": [
+    "Używa modelu generowania tekstu (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Model używany do grupowania otwartych stosów PR w strumienie prac.",
+  "4f113bb0bc732b3d": "Wyczyść"
 }

@@ -53,6 +53,9 @@ import {
   type ProjectHubSnapshot,
   type ProjectHubHomeInput,
   type ProjectHubHomePage,
+  DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
+  type ProjectHubPrStacksConfig,
+  type ProjectHubPrStacksConfigUpdateInput,
   type ProjectHubPrStacksInput,
   type ProjectHubPrStacksRecategorizeInput,
   type ProjectHubPrStacksResponse,
@@ -405,6 +408,13 @@ export class ProjectHubService extends Context.Service<
     readonly prStacksRecategorize: (
       input: ProjectHubPrStacksRecategorizeInput,
     ) => Effect.Effect<ProjectHubPrStacksResponse, ProjectHubDomainError>;
+    readonly prStacksConfigGet: () => Effect.Effect<
+      ProjectHubPrStacksConfig,
+      ProjectHubDomainError
+    >;
+    readonly prStacksConfigUpdate: (
+      input: ProjectHubPrStacksConfigUpdateInput,
+    ) => Effect.Effect<ProjectHubPrStacksConfig, ProjectHubDomainError>;
     readonly listSummaries: () => Effect.Effect<
       ReadonlyArray<ProjectHubSummary>,
       ProjectHubStorageError
@@ -3821,6 +3831,18 @@ const make = Effect.gen(function* () {
         errors: [],
       };
     }),
+    prStacksConfigGet: Effect.fnUntraced(function* () {
+      if (Option.isSome(prStacksOpt)) {
+        return yield* prStacksOpt.value.getConfig();
+      }
+      return DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG;
+    }),
+    prStacksConfigUpdate: Effect.fnUntraced(function* (input) {
+      if (Option.isSome(prStacksOpt)) {
+        return yield* prStacksOpt.value.updateConfig(input);
+      }
+      return yield* new ProjectHubNotEnabledError({ projectId: "pr-stacks" });
+    }),
     listSummaries,
     watchSummaries,
     memory,
@@ -4239,6 +4261,10 @@ export const layerDisabled = Layer.succeed(
         };
       },
     ),
+    prStacksConfigGet: Effect.fn("ProjectHubService.disabled.prStacksConfigGet")(function* () {
+      return yield* Effect.succeed(DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG);
+    }),
+    prStacksConfigUpdate: disabledFail,
     listSummaries: Effect.fn("ProjectHubService.disabled.listSummaries")(function* () {
       return yield* Effect.succeed([]);
     }),

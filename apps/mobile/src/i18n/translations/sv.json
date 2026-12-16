@@ -15699,5 +15699,33 @@
   "853e8357a5d1cea9": "Anslutningen pausades. Återuppta när miljön kan nås.",
   "6a81f06afd3cfd22": "Samtalet pausades medan appen var inaktiv. Återuppta för att fortsätta lyssna.",
   "8a135e63b19b5636": "Inställningar",
-  "c64eba036a100631": "Be om en statusuppdatering, antal olästa i inkorgen eller utforma en koordinatoråtgärd."
+  "c64eba036a100631": "Be om en statusuppdatering, antal olästa i inkorgen eller utforma en koordinatoråtgärd.",
+  "dbba49b859bd6959": "Inställningar för PR Stacks",
+  "9f031ee601ef3af9": "Kategoriseringsmodell",
+  "7948afc90b2d10a2": "Följ modellen för textgenerering",
+  "81be29dd3059aebc": ["Just nu ", ["model"]],
+  "6cbc2167b9275ecf": "Använder miljöns standardmodell för textgenerering.",
+  "f22f5755d5ec6b12": "Det gick inte att läsa in inställningarna för PR Stacks.",
+  "a88a5f313dac798f": "Sparat",
+  "36e990509ec290d6": "Det gick inte att spara inställningarna för PR Stacks.",
+  "f0a1d4c8161747f1": "Alla",
+  "aae66cfa9680ba02": "Följ standard",
+  "085d07358060b661": "Grupperingsinstruktioner",
+  "e820d4fd9fb2b3c0": "Valfria instruktioner för att styra semantiska arbetsgrupper och namngivning.",
+  "a31a235d94fe7123": "t.ex. Föredra grupper: evals, verify, web, misc / cleanup.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "e618673f2da854fa": "Rensa",
+  "d0043a26fc1187b2": "Dölj inaktiva PR:er",
+  "afb1a01e6ee53098": "Dölj öppna PR-stackar som inte har uppdaterats inom den valda perioden.",
+  "d0829082f67822ea": "Inställningar för PR Stacks är inte tillgängliga på den här värden.",
+  "c7f91f0e1bb048bd": "Skrivskyddad åtkomst. Operatörsbehörighet krävs för att ändra inställningar för PR Stacks.",
+  "24dd6b062829809a": [
+    "Följer modellen för textgenerering (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modell som används för att gruppera öppna PR-stackar i arbetsflöden."
 }

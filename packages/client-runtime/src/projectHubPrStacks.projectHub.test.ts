@@ -13,6 +13,7 @@ import {
   createProjectHubPrStacks,
   mergeHostPrStacks,
   supportsProjectHubPrStacks,
+  supportsProjectHubPrStacksConfig,
   type ProjectHubPrStacksAccess,
   type ProjectHubPrStacksBindings,
 } from "./projectHubPrStacks.ts";
@@ -673,5 +674,97 @@ describe("projectHubPrStacks client runtime", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("gates PR Stacks config capability on both projectHub and projectHubPrStacksConfigV1", () => {
+    expect(supportsProjectHubPrStacksConfig(undefined)).toBe(false);
+    expect(
+      supportsProjectHubPrStacksConfig({
+        repositoryIdentity: false,
+        projectHubPrStacksConfigV1: true,
+      }),
+    ).toBe(false);
+    expect(
+      supportsProjectHubPrStacksConfig({
+        repositoryIdentity: false,
+        projectHub: true,
+        projectHubPrStacksV1: true,
+      }),
+    ).toBe(false);
+    expect(
+      supportsProjectHubPrStacksConfig({
+        repositoryIdentity: false,
+        projectHub: true,
+        projectHubPrStacksConfigV1: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("invalidateHost refreshes mounted hosts immediately without forceRefresh and marks cached scopes dirty", async () => {
+    const initialStack = makeStack({
+      stackKey: "github.com/pangramlabs/t3code-project-hub#root:10",
+    });
+    const updatedStack = makeStack({
+      stackKey: "github.com/pangramlabs/t3code-project-hub#root:11",
+    });
+    const read = vi
+      .fn<ProjectHubPrStacksBindings["read"]>()
+      .mockResolvedValue(
+        AsyncResult.success(makeResponse({ scope: "mine", stacks: [updatedStack], groups: [] })),
+      )
+      .mockResolvedValueOnce(
+        AsyncResult.success(makeResponse({ scope: "mine", stacks: [initialStack], groups: [] })),
+      )
+      .mockResolvedValueOnce(
+        AsyncResult.success(makeResponse({ scope: "mine", stacks: [updatedStack], groups: [] })),
+      )
+      .mockResolvedValueOnce(
+        AsyncResult.success(makeResponse({ scope: "all", stacks: [initialStack], groups: [] })),
+      )
+      .mockResolvedValueOnce(
+        AsyncResult.success(makeResponse({ scope: "all", stacks: [updatedStack], groups: [] })),
+      )
+      .mockResolvedValueOnce(
+        AsyncResult.success(makeResponse({ scope: "mine", stacks: [updatedStack], groups: [] })),
+      );
+
+    const store = createProjectHubPrStacks({
+      watchAccess(_id, update) {
+        update({ kind: "granted", epoch: "e1", online: true, operate: true });
+        return () => {};
+      },
+      read,
+      recategorize: vi.fn(),
+    });
+
+    store.show([{ environmentId: devbox, projectId: projectA }]);
+    await vi.waitFor(() => expect(store.hostState(devbox).kind).toBe("ready"));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    store.invalidateHost(devbox);
+    await vi.waitFor(() => {
+      const state = store.hostState(devbox);
+      expect(state.kind).toBe("ready");
+      if (state.kind === "ready") {
+        expect(state.data.stacks[0]?.stackKey).toBe(updatedStack.stackKey);
+      }
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(devbox, {
+      scope: "mine",
+      projectIds: [projectA],
+    });
+
+    // Switch to "all" so "mine" stays cached, mark dirty while hidden, then resume + switch back to "mine".
+    store.setScope("all");
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    store.setVisible(false);
+    store.invalidateHost(devbox);
+    store.setVisible(true);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+    store.setScope("mine");
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(5));
+
+    store.dispose();
   });
 });

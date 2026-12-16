@@ -15900,5 +15900,33 @@
   "853e8357a5d1cea9": "Connexion en pause. Reprenez lorsque l’environnement est joignable.",
   "6a81f06afd3cfd22": "Appel mis en pause pendant que l’application était inactive. Reprenez pour continuer l’écoute.",
   "8a135e63b19b5636": "Paramètres",
-  "c64eba036a100631": "Demandez un point de situation, le nombre de messages non lus ou préparez une action du Coordinateur."
+  "c64eba036a100631": "Demandez un point de situation, le nombre de messages non lus ou préparez une action du Coordinateur.",
+  "dbba49b859bd6959": "Paramètres des PR Stacks",
+  "9f031ee601ef3af9": "Modèle de catégorisation",
+  "7948afc90b2d10a2": "Suivre le modèle de génération de texte",
+  "81be29dd3059aebc": ["Actuellement ", ["model"]],
+  "6cbc2167b9275ecf": "Utilise le modèle de génération de texte par défaut de l'environnement.",
+  "f22f5755d5ec6b12": "Impossible de charger les paramètres des PR Stacks.",
+  "a88a5f313dac798f": "Enregistré",
+  "36e990509ec290d6": "Impossible d'enregistrer les paramètres des PR Stacks.",
+  "f0a1d4c8161747f1": "Toutes",
+  "aae66cfa9680ba02": "Suivre par défaut",
+  "085d07358060b661": "Instructions de regroupement",
+  "e820d4fd9fb2b3c0": "Instructions facultatives pour orienter les groupes sémantiques et leur nommage.",
+  "a31a235d94fe7123": "ex. Privilégier les groupes : evals, verify, web, misc / cleanup.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "e618673f2da854fa": "Effacer",
+  "d0043a26fc1187b2": "Masquer les PR inactives",
+  "afb1a01e6ee53098": "Masquer les piles de PR ouvertes non mises à jour pendant la période sélectionnée.",
+  "d0829082f67822ea": "Les paramètres des PR Stacks ne sont pas disponibles sur cet hôte.",
+  "c7f91f0e1bb048bd": "Accès en lecture seule. L'autorisation d'opérateur est requise pour modifier les paramètres des PR Stacks.",
+  "24dd6b062829809a": [
+    "Suit le modèle de génération de texte (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modèle utilisé pour regrouper les piles de PR ouvertes par axe de travail."
 }

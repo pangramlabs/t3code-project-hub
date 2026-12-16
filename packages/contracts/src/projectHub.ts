@@ -3105,6 +3105,37 @@ export type ProjectHubPrStacksRecategorizeInput = typeof ProjectHubPrStacksRecat
 export const ProjectHubPrStacksRecategorizeOutput = ProjectHubPrStacksResponse;
 export type ProjectHubPrStacksRecategorizeOutput = typeof ProjectHubPrStacksRecategorizeOutput.Type;
 
+export const PROJECT_HUB_PR_STACKS_MAX_INSTRUCTIONS_CHARS = 1000;
+
+const ProjectHubPrStacksMaxAgeDays = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 365 }),
+);
+
+export const ProjectHubPrStacksConfig = Schema.Struct({
+  modelSelection: Schema.NullOr(ModelSelection),
+  groupingInstructions: Schema.NullOr(Schema.String),
+  maxPrAgeDays: Schema.NullOr(ProjectHubPrStacksMaxAgeDays),
+  updatedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectHubPrStacksConfig = typeof ProjectHubPrStacksConfig.Type;
+
+export const DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG: ProjectHubPrStacksConfig = {
+  modelSelection: null,
+  groupingInstructions: null,
+  maxPrAgeDays: null,
+  updatedAt: null,
+};
+
+export const ProjectHubPrStacksConfigGetInput = Schema.Struct({});
+export type ProjectHubPrStacksConfigGetInput = typeof ProjectHubPrStacksConfigGetInput.Type;
+
+export const ProjectHubPrStacksConfigUpdateInput = Schema.Struct({
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  groupingInstructions: Schema.optional(Schema.NullOr(Schema.String)),
+  maxPrAgeDays: Schema.optional(Schema.NullOr(ProjectHubPrStacksMaxAgeDays)),
+});
+export type ProjectHubPrStacksConfigUpdateInput = typeof ProjectHubPrStacksConfigUpdateInput.Type;
+
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",
   {

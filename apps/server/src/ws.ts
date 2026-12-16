@@ -3555,6 +3555,10 @@ export const layerWsRpc = (
           projectHub.prStacks(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubPrStacksRecategorize]: (input) =>
           projectHub.prStacksRecategorize(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubPrStacksConfigGet]: () =>
+          projectHub.prStacksConfigGet().pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubPrStacksConfigUpdate]: (input) =>
+          projectHub.prStacksConfigUpdate(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubSummariesSubscribe]: (_input) =>
           projectHub.watchSummaries.pipe(Stream.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubEnable]: (input) =>

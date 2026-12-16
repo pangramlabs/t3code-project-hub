@@ -15891,5 +15891,33 @@
   "853e8357a5d1cea9": "Verbindung pausiert. Fortsetzen, sobald die Umgebung erreichbar ist.",
   "6a81f06afd3cfd22": "Anruf pausiert, während die App inaktiv war. Fortsetzen, um weiter zuzuhören.",
   "8a135e63b19b5636": "Einstellungen",
-  "c64eba036a100631": "Frage nach einem Status-Update, ungelesenen Posteingangsnachrichten oder entwirf eine Koordinator-Aktion."
+  "c64eba036a100631": "Frage nach einem Status-Update, ungelesenen Posteingangsnachrichten oder entwirf eine Koordinator-Aktion.",
+  "dbba49b859bd6959": "PR-Stacks-Einstellungen",
+  "9f031ee601ef3af9": "Kategorisierungsmodell",
+  "7948afc90b2d10a2": "Textgenerierungsmodell übernehmen",
+  "81be29dd3059aebc": ["Aktuell ", ["model"]],
+  "6cbc2167b9275ecf": "Verwendet das Standard-Textgenerierungsmodell der Umgebung.",
+  "f22f5755d5ec6b12": "PR-Stacks-Einstellungen konnten nicht geladen werden.",
+  "a88a5f313dac798f": "Gespeichert",
+  "36e990509ec290d6": "PR-Stacks-Einstellungen konnten nicht gespeichert werden.",
+  "f0a1d4c8161747f1": "Alle",
+  "aae66cfa9680ba02": "Standard übernehmen",
+  "085d07358060b661": "Gruppierungsanweisungen",
+  "e820d4fd9fb2b3c0": "Optionale Anweisungen zur Steuerung semantischer Workstream-Gruppen und -Benennung.",
+  "a31a235d94fe7123": "z. B. Bevorzugte Gruppen: evals, verify, web, misc / cleanup.",
+  "21767fdbfa75a984": [["count"], " / ", ["limit"]],
+  "e618673f2da854fa": "Löschen",
+  "d0043a26fc1187b2": "Veraltete PRs ausblenden",
+  "afb1a01e6ee53098": "Offene PR-Stacks ausblenden, die im gewählten Zeitraum nicht aktualisiert wurden.",
+  "d0829082f67822ea": "PR-Stacks-Einstellungen sind auf diesem Host nicht verfügbar.",
+  "c7f91f0e1bb048bd": "Nur Lesezugriff. Zum Ändern der PR-Stacks-Einstellungen ist die Operator-Berechtigung erforderlich.",
+  "24dd6b062829809a": [
+    "Übernimmt das Textgenerierungsmodell (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")."
+  ],
+  "a2dddc5ac0324ba1": "Modell zum Gruppieren offener PR-Stacks in Workstreams."
 }

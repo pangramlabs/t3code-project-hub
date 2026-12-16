@@ -82,6 +82,7 @@ import {
   createProjectHubPrStacks,
   type ProjectHubPrStacksAccess,
   supportsProjectHubPrStacks,
+  supportsProjectHubPrStacksConfig,
 } from "../projectHubPrStacks.ts";
 import { supportsProjectHubVoice } from "../projectHubCall.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
@@ -2074,6 +2075,36 @@ export function createServerEnvironmentAtoms<R, E>(
             }),
           ),
   });
+  const projectHubPrStacksConfigGet = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:project-hub:pr-stacks-config-get",
+    tag: WS_METHODS.projectHubPrStacksConfigGet,
+    execute: (input, registry, environmentId) =>
+      supportsProjectHubPrStacksConfig(
+        registry.get(configValueAtom(environmentId))?.environment.capabilities,
+      )
+        ? requestGuarded(WS_METHODS.projectHubPrStacksConfigGet, input)
+        : Effect.fail(
+            new EnvironmentRpcUnavailableError({
+              environmentId,
+              message: WS_METHODS.projectHubPrStacksConfigGet,
+            }),
+          ),
+  });
+  const projectHubPrStacksConfigUpdate = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:project-hub:pr-stacks-config-update",
+    tag: WS_METHODS.projectHubPrStacksConfigUpdate,
+    execute: (input, registry, environmentId) =>
+      supportsProjectHubPrStacksConfig(
+        registry.get(configValueAtom(environmentId))?.environment.capabilities,
+      )
+        ? requestGuarded(WS_METHODS.projectHubPrStacksConfigUpdate, input)
+        : Effect.fail(
+            new EnvironmentRpcUnavailableError({
+              environmentId,
+              message: WS_METHODS.projectHubPrStacksConfigUpdate,
+            }),
+          ),
+  });
   const projectHubPrStacksAccess = Atom.family((id: EnvironmentId) =>
     Atom.make((get): ProjectHubPrStacksAccess => {
       const session = get(sessions.sessionStateAtom(id));
@@ -2411,6 +2442,8 @@ export function createServerEnvironmentAtoms<R, E>(
     projectHubHome,
     projectHubPrStacksRead,
     projectHubPrStacksRecategorize,
+    projectHubPrStacksConfigGet,
+    projectHubPrStacksConfigUpdate,
     projectHubPrStacks,
     projectHubOutboxAnswer,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {

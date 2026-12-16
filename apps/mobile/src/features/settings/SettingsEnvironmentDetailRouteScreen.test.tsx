@@ -98,6 +98,9 @@ vi.mock("../../components/ui/ListActionRow", () => ({
     </button>
   ),
 }));
+vi.mock("../../components/projectHub/HubPrStacksSettingsSheet", () => ({
+  HubPrStacksSettingsSheet: () => null,
+}));
 vi.mock("../connection/ConnectionEnvironmentRow", () => ({
   ConnectionEnvironmentRow: () => null,
 }));
@@ -109,6 +112,7 @@ vi.mock("./OutdatedServerUpdateSection", () => ({
 }));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
+vi.mock("./components/SettingsSwitchRow", () => ({ SettingsSwitchRow: () => null }));
 vi.mock("./environmentUpdateCheck", () => ({
   environmentReleaseCheckAtom: () => ({ _tag: "releaseCheck" }),
   releaseCheckValue: () => null,
