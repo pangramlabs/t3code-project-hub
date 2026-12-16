@@ -15955,5 +15955,22 @@
   "35131e9d9e969569": "namn",
   "53752ca9a477b92e": "hemkanal",
   "5963872f4e423a9d": "medarbetare",
-  "bbb2f64e119a7277": "spegling av utkorg"
+  "bbb2f64e119a7277": "spegling av utkorg",
+  "8ca60deb5867d6b2": "Kör röståtgärder utan bekräftelse",
+  "5d92d92e033a3606": "Kör röståtgärder utan bekräftelse",
+  "243f2fe145376f4f": "Feltolkat tal kan starta oavsiktliga åtgärder.",
+  "4066b8e93e83f244": "Automatisk körning på",
+  "a780192787ba0339": "Stäng av",
+  "2edf92fe39aaca88": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Undertexterna rensas när samtalet avslutas. Röståtgärder kräver bekräftelse om inte automatisk körning är på."
 }

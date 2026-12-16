@@ -26563,5 +26563,24 @@
     ")."
   ],
   "a2dddc5ac0324ba1": "Modèle utilisé pour regrouper les piles de PR ouvertes par axe de travail.",
-  "4f113bb0bc732b3d": "Effacer"
+  "4f113bb0bc732b3d": "Effacer",
+  "8ca60deb5867d6b2": "Exécuter les actions vocales sans confirmation",
+  "5d92d92e033a3606": "Exécuter les actions vocales sans confirmation",
+  "243f2fe145376f4f": "Une mauvaise compréhension peut déclencher des actions involontaires.",
+  "4066b8e93e83f244": "Exécution automatique activée",
+  "a780192787ba0339": "Désactiver",
+  "3b3f0bed251f0e3b": "Confirmez la destination du son et des réponses vocales avant d’activer le microphone.",
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Les sous-titres disparaissent à la fin de l’appel. Les actions vocales nécessitent une confirmation sauf si l’exécution automatique est activée."
 }

@@ -605,6 +605,7 @@ export const ProjectHubConfig = Schema.Struct({
   rotationConfig: ProjectHubRotationConfig.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_ROTATION_CONFIG)),
   ),
+  voiceAutoRun: Schema.optionalKey(Schema.Boolean),
   // Servers predating T-301 omit reviewPolicy in snapshots; decode with defaults.
   reviewPolicy: ProjectHubReviewPolicy.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_REVIEW_POLICY)),
@@ -1802,6 +1803,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   /** HH:MM, 24-hour, for the nightly dream; the timer keeps its own timezone if it has one. */
   nightlyDreamTime: Schema.optional(TrimmedNonEmptyString),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
+  voiceAutoRun: Schema.optionalKey(Schema.Boolean),
   reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
@@ -3195,6 +3197,7 @@ export const ProjectHubVoiceTurnEndReason = Schema.Literals(["done", "interrupte
 export type ProjectHubVoiceTurnEndReason = typeof ProjectHubVoiceTurnEndReason.Type;
 
 export const ProjectHubVoiceProposalClearReason = Schema.Literals([
+  "uncertain",
   "confirmed",
   "dismissed",
   "expired",
@@ -3254,6 +3257,7 @@ export const ProjectHubVoiceActionProposal = Schema.Struct({
   ),
   createdAt: IsoDateTime,
   expiresAt: IsoDateTime,
+  trigger: Schema.optionalKey(Schema.Literal("policy")),
   locked: Schema.optionalKey(Schema.Boolean),
 });
 export type ProjectHubVoiceActionProposal = typeof ProjectHubVoiceActionProposal.Type;

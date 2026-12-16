@@ -17268,5 +17268,22 @@
   "35131e9d9e969569": "uchwyty",
   "53752ca9a477b92e": "kanał główny",
   "5963872f4e423a9d": "współpracownicy",
-  "bbb2f64e119a7277": "dublowanie skrzynki nadawczej"
+  "bbb2f64e119a7277": "dublowanie skrzynki nadawczej",
+  "8ca60deb5867d6b2": "Wykonuj polecenia głosowe bez potwierdzenia",
+  "5d92d92e033a3606": "Wykonuj polecenia głosowe bez potwierdzenia",
+  "243f2fe145376f4f": "Błędne rozpoznanie mowy może uruchomić niezamierzone działania.",
+  "4066b8e93e83f244": "Automatyczne wykonywanie włączone",
+  "a780192787ba0339": "Wyłącz",
+  "2edf92fe39aaca88": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Napisy znikają po zakończeniu rozmowy. Polecenia głosowe wymagają potwierdzenia, chyba że włączono automatyczne wykonywanie."
 }

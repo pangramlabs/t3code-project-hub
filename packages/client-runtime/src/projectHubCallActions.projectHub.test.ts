@@ -400,3 +400,35 @@ describe("projectHubCallActions", () => {
     expect(onEnd.state.kind).toBe("empty");
   });
 });
+
+it("shows the policy receipt without offering manual confirmation or dispatching a command", () => {
+  const proposal = makeProposal({ trigger: "policy", locked: true });
+  const pending = transitionProjectHubCallActionState(INITIAL_PROJECT_HUB_CALL_ACTION_STATE, {
+    type: "server_event",
+    scope: LIVE_SCOPE,
+    event: makeProposedEvent(proposal),
+  });
+  expect(pending.state.kind).toBe("confirming");
+  expect(pending.effects).toHaveLength(0);
+  const receipt = {
+    ...LIVE_SCOPE,
+    proposalId: proposal.proposalId,
+    target: HUB_REF,
+    status: "queued" as const,
+    deliveryId: "voice-msg-auto",
+    runId: null,
+  };
+  const result = transitionProjectHubCallActionState(pending.state, {
+    type: "server_event",
+    scope: LIVE_SCOPE,
+    event: {
+      ...LIVE_SCOPE,
+      seq: 6,
+      type: "action.cleared",
+      proposalId: proposal.proposalId,
+      reason: "confirmed",
+      receipt,
+    },
+  });
+  expect(result.state).toMatchObject({ kind: "confirmed", receipt });
+});

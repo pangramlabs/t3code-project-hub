@@ -26460,5 +26460,24 @@
     ")."
   ],
   "a2dddc5ac0324ba1": "Modelo usado para agrupar pilhas de PR abertas em frentes de trabalho.",
-  "4f113bb0bc732b3d": "Limpar"
+  "4f113bb0bc732b3d": "Limpar",
+  "8ca60deb5867d6b2": "Executar ações de voz sem confirmação",
+  "5d92d92e033a3606": "Executar ações de voz sem confirmação",
+  "243f2fe145376f4f": "Erros de reconhecimento de voz podem executar ações indesejadas.",
+  "4066b8e93e83f244": "Execução automática ativa",
+  "a780192787ba0339": "Desativar",
+  "3b3f0bed251f0e3b": "Confirme para onde vão o áudio e as respostas de voz antes de ativar o microfone.",
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "As legendas são apagadas ao encerrar a chamada. As ações de voz exigem confirmação, exceto quando a execução automática está ativa."
 }

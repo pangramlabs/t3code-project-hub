@@ -511,6 +511,15 @@ const normalizeReviewPolicy = (
   };
 };
 
+// Store the human-only opt-in alongside review policy, outside its patch and export schemas.
+function decodeVoiceAutoRun(raw: string | null | undefined) {
+  try {
+    return raw != null && decodeJson<{ voiceAutoRun?: unknown }>(raw)?.voiceAutoRun === true;
+  } catch {
+    return false;
+  }
+}
+
 export const decodeReviewPolicy = (raw: string | null | undefined): ProjectHubReviewPolicy => {
   if (raw === null || raw === undefined || raw.trim().length === 0) {
     return DEFAULT_REVIEW_POLICY;
@@ -793,6 +802,7 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   attentionPolicy: decodeAttentionPolicy(row.attention_policy_json),
   dreamConfig: decodeJson<ProjectHubDreamConfig>(row.dream_config_json),
   rotationConfig: decodeStoredRotationState(row.rotation_config_json).config,
+  voiceAutoRun: decodeVoiceAutoRun(row.review_policy_json),
   reviewPolicy: decodeReviewPolicy(row.review_policy_json),
   allowCrossProjectMessages:
     row.allow_cross_project_messages === undefined || row.allow_cross_project_messages === null
@@ -843,6 +853,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
       readonly dreamConfig?: DreamConfigWrite | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
+      readonly voiceAutoRun?: boolean | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
@@ -859,6 +870,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
       readonly dreamConfig?: DreamConfigWrite | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
+      readonly voiceAutoRun?: boolean | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
@@ -1338,6 +1350,7 @@ const make = Effect.gen(function* () {
                 : existingRotationState.fallbackRequest,
             modelWatermark: nextModelWatermark,
           });
+          const voiceAutoRun = input.voiceAutoRun ?? existing?.voiceAutoRun ?? false;
           const reviewPolicy = mergeReviewPolicy(
             existing?.reviewPolicy ?? DEFAULT_REVIEW_POLICY,
             input.reviewPolicy,
@@ -1393,7 +1406,7 @@ const make = Effect.gen(function* () {
               ${encodeJson(attentionPolicy)},
               ${encodeJson(dreamConfig)},
               ${rotationConfigJson},
-              ${encodeJson(reviewPolicy)},
+              ${encodeJson({ ...reviewPolicy, voiceAutoRun })},
               ${allowCrossProjectMessages ? 1 : 0},
               ${maxWakesPerHour},
               ${activeCatchUpBriefJson},
@@ -1442,6 +1455,7 @@ const make = Effect.gen(function* () {
               attentionPolicy,
               dreamConfig,
               rotationConfig,
+              voiceAutoRun,
               reviewPolicy,
               allowCrossProjectMessages,
               maxWakesPerHour,

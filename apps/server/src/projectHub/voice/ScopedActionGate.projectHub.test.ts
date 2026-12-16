@@ -3026,3 +3026,82 @@ describe("ScopedActionGate", () => {
       }),
   );
 });
+
+const autoRunFixture = Effect.gen(function* () {
+  yield* seedHub;
+  const { lease } = yield* openLiveCall(VALID_SESSION, "web-dev-1", "none");
+  const gate = yield* ScopedActionGate.ScopedActionGate;
+  const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const set = (voiceAutoRun: boolean) =>
+    configs.updateExisting({ projectId: PROJ_A, voiceAutoRun });
+  const stage = (utteranceId: string, session = VALID_SESSION) =>
+    gate.stageProposal({
+      session,
+      callId: lease.callId,
+      epoch: lease.epoch,
+      deviceId: lease.deviceId,
+      roster: lease.roster,
+      isCallLive: lease.isLive,
+      utteranceId,
+      target: REF_A,
+      action: { kind: "send", text: "Check logs" },
+    });
+  return { set, stage };
+});
+
+it.effect("defaults to staging while locked", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const { stage } = yield* autoRunFixture;
+    expect((yield* stage("one")).receipt).toBeUndefined();
+    expect(harness.sendCalls).toHaveLength(0);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect.each(["started", "queued"] as const)(
+  "auto-runs once while locked with a %s receipt",
+  (sendMode) => {
+    const harness = makeHarness({ sendMode });
+    return Effect.gen(function* () {
+      const { set, stage } = yield* autoRunFixture;
+      yield* set(true);
+      expect((yield* stage("one")).receipt?.status).toBe(sendMode);
+      expect(harness.sendCalls).toHaveLength(1);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect("never replays a delivered utterance", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const { set, stage } = yield* autoRunFixture;
+    yield* set(true);
+    yield* stage("one");
+    expect((yield* Effect.flip(stage("one")))._tag).toBe("ProjectHubConflictError");
+    expect(harness.sendCalls).toHaveLength(1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("turning auto-run off mid-call stages the next proposal", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const { set, stage } = yield* autoRunFixture;
+    yield* set(true);
+    yield* stage("one");
+    yield* set(false);
+    expect((yield* stage("two")).receipt).toBeUndefined();
+    expect(harness.sendCalls).toHaveLength(1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("auto-run refuses guest credentials even with operate scope", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const { set, stage } = yield* autoRunFixture;
+    yield* set(true);
+    expect(
+      (yield* Effect.flip(stage("one", { ...VALID_SESSION, subject: "guest:viewer" })))._tag,
+    ).toBe("EnvironmentAuthorizationError");
+    expect(harness.sendCalls).toHaveLength(0);
+  }).pipe(Effect.provide(harness.layer));
+});

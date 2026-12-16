@@ -26144,5 +26144,24 @@
     ")."
   ],
   "a2dddc5ac0324ba1": "Model used to group open PR stacks into workstreams.",
-  "4f113bb0bc732b3d": "Clear"
+  "4f113bb0bc732b3d": "Clear",
+  "8ca60deb5867d6b2": "Run voice actions without confirming",
+  "5d92d92e033a3606": "Run voice actions without confirming",
+  "243f2fe145376f4f": "Misheard speech can run unintended actions.",
+  "4066b8e93e83f244": "Auto-run on",
+  "a780192787ba0339": "Turn off",
+  "3b3f0bed251f0e3b": "Confirm where your audio and spoken replies go before opening the microphone.",
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Captions clear when the call ends. Voice actions require confirmation unless auto-run is on."
 }

@@ -16147,5 +16147,22 @@
   "35131e9d9e969569": "Handles",
   "53752ca9a477b92e": "Startkanal",
   "5963872f4e423a9d": "Mitarbeiter",
-  "bbb2f64e119a7277": "Postausgang-Spiegelung"
+  "bbb2f64e119a7277": "Postausgang-Spiegelung",
+  "8ca60deb5867d6b2": "Sprachaktionen ohne Bestätigung ausführen",
+  "5d92d92e033a3606": "Sprachaktionen ohne Bestätigung ausführen",
+  "243f2fe145376f4f": "Falsch verstandene Sprache kann unbeabsichtigte Aktionen auslösen.",
+  "4066b8e93e83f244": "Automatische Ausführung aktiv",
+  "a780192787ba0339": "Ausschalten",
+  "2edf92fe39aaca88": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Die Untertitel werden nach dem Anruf gelöscht. Sprachaktionen erfordern eine Bestätigung, außer wenn die automatische Ausführung aktiviert ist."
 }

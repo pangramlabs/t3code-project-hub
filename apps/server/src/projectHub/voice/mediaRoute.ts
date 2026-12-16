@@ -456,6 +456,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
             const staged = yield* actionGate
               .stageProposal({
+                isCallLive: lease.isLive,
                 session,
                 callId: lease.callId,
                 epoch: lease.epoch,
@@ -468,6 +469,12 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 ...(answerLabelToStage === undefined ? {} : { answerLabel: answerLabelToStage }),
               })
               .pipe(Effect.result);
+            if (staged._tag === "Success" && staged.success.receipt) {
+              yield* speakCue(
+                staged.success.receipt.status === "queued" ? "Action queued." : "Action started.",
+              );
+              return;
+            }
             const cue =
               staged._tag === "Success"
                 ? staged.success.locked
@@ -476,7 +483,9 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 : staged.failure._tag === "ProjectHubConflictError"
                   ? staged.failure.reason.toLowerCase().includes("review")
                     ? "That review item needs to be approved in the Hub."
-                    : "You already have a pending action. Confirm or dismiss it on screen first."
+                    : staged.failure.reason.includes("pending")
+                      ? "You already have a pending action. Confirm or dismiss it on screen first."
+                      : "Check the action in the Hub."
                   : "I could not stage that action right now.";
             yield* speakCue(cue);
           }).pipe(Effect.ignore, Effect.forkIn(scope));

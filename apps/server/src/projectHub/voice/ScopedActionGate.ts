@@ -59,12 +59,7 @@ import {
   type ProjectHubDomainError,
 } from "../ProjectHubErrors.ts";
 import * as ProjectOutboxService from "../ProjectOutboxService.ts";
-import {
-  isoFromEpochMs,
-  makeSha256Hasher,
-  makeUuidGenerator,
-  nowEpochMs,
-} from "../projectHubUtils.ts";
+import { encodeJson, isoFromEpochMs, makeSha256Hasher, nowEpochMs } from "../projectHubUtils.ts";
 import type { VoiceCallActorSession } from "./CallService.ts";
 import { extractStableClauses, sanitizeSpokenText } from "./ServerSpeechEngine.ts";
 
@@ -148,9 +143,10 @@ export class ScopedActionGate extends Context.Service<
       readonly action: ProjectHubVoiceConfirmAction;
       readonly summary?: string | undefined;
       readonly answerLabel?: string | undefined;
+      readonly isCallLive?: (() => boolean) | undefined;
       readonly locked?: boolean | undefined;
     }) => Effect.Effect<
-      ProjectHubVoiceActionProposal,
+      ProjectHubVoiceActionProposal & { readonly receipt?: ProjectHubVoiceConfirmOutput },
       ProjectHubDomainError | EnvironmentAuthorizationError
     >;
     readonly confirm: (input: {
@@ -762,7 +758,6 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   );
   const projectStoreOpt = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   const sessionStoreOpt = yield* Effect.serviceOption(SessionStore.SessionStore);
-  const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
 
   const environmentId = yield* serverEnvironment.getEnvironmentId;
@@ -1127,7 +1122,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
       });
     }
 
-    yield* verifyTargetHub(input.target);
+    const config = yield* verifyTargetHub(input.target);
     let outboxItem: ProjectOutboxMessage | null = null;
     if (input.action.kind === "outbox_answer" && Option.isSome(outboxOpt)) {
       outboxItem = yield* findOutboxMessage(
@@ -1146,7 +1141,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
     const resolvedSession = yield* resolveSessionBinding(input.session);
     const nowMs = yield* nowEpochMs;
     const expiresAtMs = nowMs + proposalTtlMs;
-    const proposalId = `prop-${yield* nextUuid()}`;
+    const proposalId = `prop-${yield* sha256Hex(encodeJson([input.callId, input.epoch, input.utteranceId]))}`;
 
     const normalizedAction: ProjectHubVoiceConfirmAction =
       input.action.kind === "send"
@@ -1170,9 +1165,16 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
             outboxItem?.options?.find((opt) => opt.id === normalizedAction.optionId)?.label)
           : undefined;
 
-    return yield* gateMutex.withPermits(1)(
+    const staged = yield* gateMutex.withPermits(1)(
       Effect.gen(function* () {
         const key = callEpochKey(input.callId, input.epoch);
+        if (proposalsById.has(proposalId) || input.isCallLive?.() === false) {
+          return yield* new ProjectHubConflictError({
+            entity: "VoiceProposal",
+            id: proposalId,
+            reason: "Duplicate utterance or inactive call.",
+          });
+        }
         const existingId = activeProposalByCallEpoch.get(key);
         if (existingId !== undefined) {
           const existing = proposalsById.get(existingId);
@@ -1206,6 +1208,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
           utteranceId: input.utteranceId,
           target: input.target,
           action: normalizedAction,
+          ...(config.voiceAutoRun ? { trigger: "policy" as const } : {}),
           summary: summarizeAction(normalizedAction, input.summary),
           ...(resolvedAnswerLabel === undefined ? {} : { answerLabel: resolvedAnswerLabel }),
           createdAt: isoFromEpochMs(nowMs),
@@ -1238,6 +1241,20 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
         return proposal;
       }),
     );
+    if (staged.trigger !== "policy") return staged;
+    const receipt = yield* confirm({
+      ...input,
+      request: {
+        callId: input.callId,
+        epoch: input.epoch,
+        deviceId: input.deviceId,
+        proposalId,
+        utteranceId: staged.utteranceId,
+        target: staged.target,
+        action: staged.action,
+      },
+    });
+    return { ...staged, receipt };
   });
 
   const confirm: ScopedActionGate["Service"]["confirm"] = Effect.fn("ScopedActionGate.confirm")(
@@ -1320,7 +1337,10 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
             });
           }
           const visibility = visibilityByCallEpoch.get(callEpochKey(input.callId, input.epoch));
-          if (record.locked || visibility !== "foreground") {
+          if (
+            record.proposal.trigger !== "policy" &&
+            (record.locked || visibility !== "foreground")
+          ) {
             return yield* new ProjectHubConflictError({
               entity: "VoiceProposal",
               id: request.proposalId,
@@ -1381,7 +1401,19 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               });
             }
           }
-          yield* verifyTargetHub(claimed.proposal.target);
+          const config = yield* verifyTargetHub(claimed.proposal.target);
+          if (claimed.proposal.trigger === "policy") {
+            if (!config.voiceAutoRun) {
+              return yield* new ProjectHubConflictError({
+                entity: "VoiceProposal",
+                id: claimed.proposal.proposalId,
+                reason: "Voice auto-run was turned off.",
+              });
+            }
+            for (const ref of input.roster) {
+              if (!hubRefEquals(ref, claimed.proposal.target)) yield* verifyTargetHub(ref);
+            }
+          }
 
           const action = claimed.proposal.action;
           yield* assertAllowedVoiceAction(action);
@@ -1407,7 +1439,10 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
                 reason: "Voice call is no longer live.",
               });
             }
-            if (visibilityByCallEpoch.get(claimedKey) !== "foreground") {
+            if (
+              claimed.proposal.trigger !== "policy" &&
+              visibilityByCallEpoch.get(claimedKey) !== "foreground"
+            ) {
               return new ProjectHubConflictError({
                 entity: "VoiceProposal",
                 id: claimed.proposal.proposalId,
@@ -1665,7 +1700,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
               // and never emit `superseded` so the client remains in `uncertain` ("Check in Hub").
               const failedAtMs = yield* nowEpochMs;
               yield* gateMutex.withPermits(1)(
-                Effect.sync(() => {
+                Effect.gen(function* () {
                   removeActiveSlotIfMatches(
                     claimed.callId,
                     claimed.epoch,
@@ -1686,6 +1721,18 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
                     deviceId: claimed.deviceId,
                     failedAtMs,
                   });
+                  // Automatic confirmations have no client RPC failure to resolve the pending UI.
+                  if (claimed.proposal.trigger === "policy") {
+                    yield* publishEvent({
+                      callId: claimed.callId,
+                      epoch: claimed.epoch,
+                      event: {
+                        type: "action.cleared",
+                        proposalId: claimed.proposal.proposalId,
+                        reason: "uncertain",
+                      },
+                    });
+                  }
                 }),
               );
             });

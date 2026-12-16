@@ -15867,5 +15867,22 @@
   "35131e9d9e969569": "handles",
   "53752ca9a477b92e": "home channel",
   "5963872f4e423a9d": "collaborators",
-  "bbb2f64e119a7277": "outbox mirroring"
+  "bbb2f64e119a7277": "outbox mirroring",
+  "8ca60deb5867d6b2": "Run voice actions without confirming",
+  "5d92d92e033a3606": "Run voice actions without confirming",
+  "243f2fe145376f4f": "Misheard speech can run unintended actions.",
+  "4066b8e93e83f244": "Auto-run on",
+  "a780192787ba0339": "Turn off",
+  "2edf92fe39aaca88": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Captions clear when the call ends. Voice actions require confirmation unless auto-run is on."
 }

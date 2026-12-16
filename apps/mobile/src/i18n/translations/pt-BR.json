@@ -16083,5 +16083,22 @@
   "35131e9d9e969569": "identificadores",
   "53752ca9a477b92e": "canal principal",
   "5963872f4e423a9d": "colaboradores",
-  "bbb2f64e119a7277": "espelhamento da caixa de saída"
+  "bbb2f64e119a7277": "espelhamento da caixa de saída",
+  "8ca60deb5867d6b2": "Executar ações de voz sem confirmação",
+  "5d92d92e033a3606": "Executar ações de voz sem confirmação",
+  "243f2fe145376f4f": "Erros de reconhecimento de voz podem executar ações indesejadas.",
+  "4066b8e93e83f244": "Execução automática ativa",
+  "a780192787ba0339": "Desativar",
+  "2edf92fe39aaca88": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "As legendas são apagadas ao encerrar a chamada. As ações de voz exigem confirmação, exceto quando a execução automática está ativa."
 }

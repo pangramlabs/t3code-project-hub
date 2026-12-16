@@ -377,15 +377,27 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
   const environment = environments.find((entry) => entry.environmentId === environmentId);
   const serverConfig = useEnvironmentServerConfig(environmentId);
 
-  const needsHubLookup = props.route.params.coordinatorThreadId === undefined;
   const live = useEnvironmentQuery(
-    needsHubLookup
-      ? serverEnvironment.projectHubLive({
-          environmentId,
-          input: { projectId },
-        })
-      : null,
+    serverEnvironment.projectHubLive({ environmentId, input: { projectId } }),
   );
+  const canUpdate = useAtomValue(
+    serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
+  );
+  const update = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
+  const config = live.data?.status === "supported" ? live.data.snapshot.config : null;
+  const legacyCall = config != null && config.voiceAutoRun === undefined;
+  const autoRunControl = config?.voiceAutoRun ? (
+    <Pressable
+      accessibilityRole="button"
+      disabled={!canUpdate}
+      onPress={() => void update({ environmentId, input: { projectId, voiceAutoRun: false } })}
+      className="self-center rounded-lg bg-warning px-3 py-2"
+    >
+      <Text textRole="caption" className="text-warning-foreground">
+        <T>Auto-run on</T> · <T>Turn off</T>
+      </Text>
+    </Pressable>
+  ) : null;
   const resolvedCoordinatorThreadId =
     props.route.params.coordinatorThreadId !== undefined
       ? ThreadId.make(props.route.params.coordinatorThreadId)
@@ -687,22 +699,36 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
                     textRole="caption"
                     className="min-w-0 flex-1 text-right font-t3-medium text-foreground"
                   >
-                    <T>
-                      Read-only status from <Var>{projectName}</Var> on{" "}
-                      <Var>{environmentLabel}</Var>
-                    </T>
+                    {legacyCall ? (
+                      <T>
+                        Read-only status from <Var>{projectName}</Var> on{" "}
+                        <Var>{environmentLabel}</Var>
+                      </T>
+                    ) : (
+                      <T>
+                        <Var>{projectName}</Var> · <Var>{environmentLabel}</Var>
+                      </T>
+                    )}
                   </Text>
                 </View>
               </View>
 
               <Text textRole="micro" className="text-foreground-muted">
-                <T>
-                  Live captions stay in memory for this call and clear when you end it. Leaving the
-                  app pauses the call immediately. Proposed actions always require your confirmation
-                  on screen.
-                </T>
+                {legacyCall ? (
+                  <T>
+                    Live captions stay in memory for this call and clear when you end it. Leaving
+                    the app pauses the call immediately. Proposed actions always require your
+                    confirmation on screen.
+                  </T>
+                ) : (
+                  <T>
+                    Captions clear when the call ends. Voice actions require confirmation unless
+                    auto-run is on.
+                  </T>
+                )}
               </Text>
 
+              {autoRunControl}
               {!nativeVoiceAvailable ? (
                 <View
                   testID="mobile-call-native-unavailable"
@@ -941,6 +967,7 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
               </View>
             ) : null}
 
+            {autoRunControl}
             {/* ActionStrip for confirmed Coordinator actions */}
             {snapshot.action.kind !== "empty" ? (
               <View className="px-4 pt-3">

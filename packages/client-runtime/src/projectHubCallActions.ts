@@ -56,7 +56,7 @@ export type ProjectHubCallActionState =
       readonly callId: string;
       readonly epoch: number;
       readonly proposal: ProjectHubVoiceActionProposal;
-      readonly message: string;
+      readonly message?: string;
     }
   | {
       readonly kind: "failed";
@@ -295,7 +295,7 @@ export function transitionProjectHubCallActionState(
         }
         return {
           state: {
-            kind: "staged",
+            kind: event.proposal.trigger === "policy" ? "confirming" : "staged",
             callId: event.callId,
             epoch: event.epoch,
             proposal: event.proposal,
@@ -318,6 +318,18 @@ export function transitionProjectHubCallActionState(
         if (state.kind === "confirmed") {
           // Preserve the confirmed receipt badge in-call; server cleared only the staging slot.
           return { state, accepted: false, effects: NO_EFFECTS };
+        }
+        if (event.reason === "uncertain") {
+          return {
+            state: {
+              kind: "uncertain",
+              callId: state.callId,
+              epoch: state.epoch,
+              proposal: state.proposal,
+            },
+            accepted: true,
+            effects: NO_EFFECTS,
+          };
         }
         if (event.reason === "confirmed") {
           // Reconcile confirming/uncertain/staged states to confirmed when server confirms the proposal.

@@ -13,6 +13,8 @@ const ENV_ID = EnvironmentId.make("env-call-screen");
 const PROJECT_ID = ProjectId.make("proj-call-screen");
 const COORD_THREAD_ID = ThreadId.make("thread-call-coord");
 
+let mockAutoRun = false;
+const updateConfig = vi.fn();
 let mockNativeAvailable = true;
 let mockCanOpenVoice = true;
 let mockHasScope = true;
@@ -166,12 +168,15 @@ vi.mock("../../../state/preferences", () => ({
 }));
 
 vi.mock("../../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: null }),
+  useEnvironmentQuery: () => ({
+    data: { status: "supported", snapshot: { config: { voiceAutoRun: mockAutoRun } } },
+  }),
 }));
 
 vi.mock("../../../state/server", () => ({
   serverEnvironment: {
     projectHubLive: () => null,
+    projectHubUpdateConfig: { permissionAtom: () => Atom.make(true) },
     projectHubVoiceOpen: { permissionAtom: () => Atom.make(mockCanOpenVoice) },
     projectHubVoiceConfirm: { permissionAtom: () => Atom.make(true) },
   },
@@ -182,7 +187,7 @@ vi.mock("../../../state/session", () => ({
 }));
 
 vi.mock("../../../state/use-atom-command", () => ({
-  useAtomCommand: () => vi.fn(),
+  useAtomCommand: () => updateConfig,
 }));
 
 vi.mock("../../layout/workspace/useAndroidWorkspaceNavigation", () => ({
@@ -327,8 +332,28 @@ describe("Mobile CallScreen & CallHost", () => {
       socketDisconnected: false,
       onCallScreen: false,
     };
+    mockAutoRun = false;
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("can turn off auto-run before opening the microphone", async () => {
+    mockAutoRun = true;
+    const view = await renderCallScreen();
+    try {
+      const control = Array.from(view.container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Auto-run on"),
+      );
+      expect(control).toBeDefined();
+      act(() => control!.click());
+      expect(updateConfig).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, voiceAutoRun: false },
+      });
+      expect(startCallSpy).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
   });
 
   it("never auto-starts the mic on mount and requires an explicit Start call tap after disclosure", async () => {

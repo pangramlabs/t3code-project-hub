@@ -282,24 +282,28 @@ export class ProjectHubService extends Context.Service<
       readonly callerThreadId?: ThreadId | null | undefined;
       readonly analyticsSource?: AnalyticsProjectHubDisableSource | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
-    readonly updateConfig: (input: {
-      readonly projectId: ProjectId;
-      readonly enabled?: boolean | undefined;
-      readonly goal?: string | undefined;
-      readonly coordinatorThreadId?: ThreadId | null | undefined;
-      readonly coordinatorModelSelection?: ModelSelection | null | undefined;
-      readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
-      readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
-      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
-      readonly nightlyDreamTime?: string | undefined;
-      readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
-      readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
-      readonly allowCrossProjectMessages?: boolean | undefined;
-      readonly maxWakesPerHour?: number | undefined;
-      readonly inboxCoalesceMs?: number | undefined;
-      readonly confirmMovedTo?: string | undefined;
-      readonly analyticsSource?: AnalyticsProjectHubDisableSource | undefined;
-    }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
+    readonly updateConfig: (
+      input: {
+        readonly projectId: ProjectId;
+        readonly enabled?: boolean | undefined;
+        readonly goal?: string | undefined;
+        readonly coordinatorThreadId?: ThreadId | null | undefined;
+        readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+        readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
+        readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
+        readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
+        readonly nightlyDreamTime?: string | undefined;
+        readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
+        readonly voiceAutoRun?: boolean | undefined;
+        readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
+        readonly allowCrossProjectMessages?: boolean | undefined;
+        readonly maxWakesPerHour?: number | undefined;
+        readonly inboxCoalesceMs?: number | undefined;
+        readonly confirmMovedTo?: string | undefined;
+        readonly analyticsSource?: AnalyticsProjectHubDisableSource | undefined;
+      },
+      interactiveSubject?: string,
+    ) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly syncCoordinatorModelFromComposer: (input: {
       readonly threadId: ThreadId;
       readonly modelSelection: ModelSelection;
@@ -1298,7 +1302,19 @@ const make = Effect.gen(function* () {
 
   const updateConfig: ProjectHubService["Service"]["updateConfig"] = Effect.fn(
     "ProjectHubService.updateConfig",
-  )(function* (input) {
+  )(function* (input, interactiveSubject) {
+    if (
+      input.voiceAutoRun !== undefined &&
+      (!interactiveSubject ||
+        interactiveSubject === "mcp-client" ||
+        interactiveSubject.startsWith("guest") ||
+        input.analyticsSource === "mcp")
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "voiceAutoRun",
+        reason: "Only an interactive client can change voice auto-run.",
+      });
+    }
     if (input.nightlyDreamTime !== undefined) {
       // Reject a bad time before any config change lands.
       yield* ProjectTimerService.computeNextFireAt(

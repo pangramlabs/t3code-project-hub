@@ -26283,5 +26283,24 @@
     ")."
   ],
   "a2dddc5ac0324ba1": "Modell som används för att gruppera öppna PR-stackar i arbetsflöden.",
-  "4f113bb0bc732b3d": "Rensa"
+  "4f113bb0bc732b3d": "Rensa",
+  "8ca60deb5867d6b2": "Kör röståtgärder utan bekräftelse",
+  "5d92d92e033a3606": "Kör röståtgärder utan bekräftelse",
+  "243f2fe145376f4f": "Feltolkat tal kan starta oavsiktliga åtgärder.",
+  "4066b8e93e83f244": "Automatisk körning på",
+  "a780192787ba0339": "Stäng av",
+  "3b3f0bed251f0e3b": "Bekräfta vart ljudet och de talade svaren skickas innan du slår på mikrofonen.",
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Undertexterna rensas när samtalet avslutas. Röståtgärder kräver bekräftelse om inte automatisk körning är på."
 }

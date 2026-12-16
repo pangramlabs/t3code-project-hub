@@ -383,6 +383,7 @@ export function ProjectHubSettingsSheet(props: {
   const [disablingHub, setDisablingHub] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
 
+  const updateVoicePolicy = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig, {
     reportFailure: false,
   });
@@ -1376,6 +1377,26 @@ export function ProjectHubSettingsSheet(props: {
             </View>
           </View>
 
+          {config?.voiceAutoRun !== undefined ? (
+            <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-3">
+              <View className="min-w-0 flex-1 gap-1">
+                <Text textRole="footnote" className="font-t3-medium text-foreground">
+                  <T>Run voice actions without confirming</T>
+                </Text>
+                <Text textRole="caption" className="text-foreground-muted">
+                  <T>Misheard speech can run unintended actions.</T>
+                </Text>
+              </View>
+              <ThemedSwitch
+                accessibilityLabel={gt`Run voice actions without confirming`}
+                value={config.voiceAutoRun}
+                disabled={!canUpdateConfig}
+                onValueChange={(voiceAutoRun) =>
+                  void updateVoicePolicy({ environmentId, input: { projectId, voiceAutoRun } })
+                }
+              />
+            </View>
+          ) : null}
           {props.onOpenProjectSettings || canDisableHub ? (
             <View className="gap-2">
               <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">

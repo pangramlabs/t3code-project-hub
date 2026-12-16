@@ -26526,5 +26526,24 @@
     ")."
   ],
   "a2dddc5ac0324ba1": "Modell zum Gruppieren offener PR-Stacks in Workstreams.",
-  "4f113bb0bc732b3d": "Löschen"
+  "4f113bb0bc732b3d": "Löschen",
+  "8ca60deb5867d6b2": "Sprachaktionen ohne Bestätigung ausführen",
+  "5d92d92e033a3606": "Sprachaktionen ohne Bestätigung ausführen",
+  "243f2fe145376f4f": "Falsch verstandene Sprache kann unbeabsichtigte Aktionen auslösen.",
+  "4066b8e93e83f244": "Automatische Ausführung aktiv",
+  "a780192787ba0339": "Ausschalten",
+  "3b3f0bed251f0e3b": "Bestätige vor dem Einschalten des Mikrofons, wohin dein Audio und die gesprochenen Antworten gesendet werden.",
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Die Untertitel werden nach dem Anruf gelöscht. Sprachaktionen erfordern eine Bestätigung, außer wenn die automatische Ausführung aktiviert ist."
 }

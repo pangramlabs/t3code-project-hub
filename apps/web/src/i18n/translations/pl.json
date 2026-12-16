@@ -28209,5 +28209,24 @@
     ")."
   ],
   "a2dddc5ac0324ba1": "Model używany do grupowania otwartych stosów PR w strumienie prac.",
-  "4f113bb0bc732b3d": "Wyczyść"
+  "4f113bb0bc732b3d": "Wyczyść",
+  "8ca60deb5867d6b2": "Wykonuj polecenia głosowe bez potwierdzenia",
+  "5d92d92e033a3606": "Wykonuj polecenia głosowe bez potwierdzenia",
+  "243f2fe145376f4f": "Błędne rozpoznanie mowy może uruchomić niezamierzone działania.",
+  "4066b8e93e83f244": "Automatyczne wykonywanie włączone",
+  "a780192787ba0339": "Wyłącz",
+  "3b3f0bed251f0e3b": "Przed włączeniem mikrofonu potwierdź, gdzie będą wysyłane dźwięk i odpowiedzi głosowe.",
+  "bb54549f70c0fa56": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Napisy znikają po zakończeniu rozmowy. Polecenia głosowe wymagają potwierdzenia, chyba że włączono automatyczne wykonywanie."
 }

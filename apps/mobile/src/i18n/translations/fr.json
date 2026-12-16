@@ -16156,5 +16156,22 @@
   "35131e9d9e969569": "identifiants",
   "53752ca9a477b92e": "canal principal",
   "5963872f4e423a9d": "collaborateurs",
-  "bbb2f64e119a7277": "mise en miroir de la boîte d'envoi"
+  "bbb2f64e119a7277": "mise en miroir de la boîte d'envoi",
+  "8ca60deb5867d6b2": "Exécuter les actions vocales sans confirmation",
+  "5d92d92e033a3606": "Exécuter les actions vocales sans confirmation",
+  "243f2fe145376f4f": "Une mauvaise compréhension peut déclencher des actions involontaires.",
+  "4066b8e93e83f244": "Exécution automatique activée",
+  "a780192787ba0339": "Désactiver",
+  "2edf92fe39aaca88": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Les sous-titres disparaissent à la fin de l’appel. Les actions vocales nécessitent une confirmation sauf si l’exécution automatique est activée."
 }

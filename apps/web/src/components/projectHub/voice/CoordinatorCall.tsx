@@ -48,6 +48,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { runEnvironmentSpeech } from "~/speech/runEnvironmentSpeech";
 import { useAudioChoice } from "~/speech/voiceConsent";
 import { useEnvironment } from "~/state/environments";
+import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { readPreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -425,6 +426,30 @@ export function CoordinatorTalkButton({
   );
 }
 
+function VoiceAutoRunControl({
+  environmentId,
+  projectId,
+}: {
+  environmentId: EnvironmentId;
+  projectId: ProjectId;
+}) {
+  const canUpdate = useAtomValue(
+    serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
+  );
+  const update = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
+
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      disabled={!canUpdate}
+      onClick={() => void update({ environmentId, input: { projectId, voiceAutoRun: false } })}
+    >
+      <T>Auto-run on</T> · <T>Turn off</T>
+    </Button>
+  );
+}
+
 /**
  * Persistent one-Hub voice call host mounted once as a sibling in `AppSidebarLayout`.
  * Never remounts route children when starting, docking, suspending, or ending a call.
@@ -449,6 +474,18 @@ export function CoordinatorCallHost() {
   const destinations = useResolvedCallDestinations(consentTarget);
 
   const activeTarget = snapshot.target;
+  const hub = (activeTarget ?? consentTarget)?.hubRef;
+  const live = useEnvironmentQuery(
+    hub
+      ? serverEnvironment.projectHubLive({
+          environmentId: hub.environmentId,
+          input: { projectId: hub.projectId },
+        })
+      : null,
+  );
+  const config = live.data?.status === "supported" ? live.data.snapshot.config : null;
+  const legacyCall = config != null && config.voiceAutoRun === undefined;
+  const autoRunControl = hub && config?.voiceAutoRun ? <VoiceAutoRunControl {...hub} /> : null;
   const isActive = isCoordinatorCallActive(snapshot.call);
   const onActiveHubRoute =
     activeTarget !== null &&
@@ -553,10 +590,14 @@ export function CoordinatorCallHost() {
               </T>
             </DialogTitle>
             <DialogDescription>
-              <T>
-                Read-only status call. Confirm where your audio and spoken replies go before opening
-                the microphone.
-              </T>
+              {legacyCall ? (
+                <T>
+                  Read-only status call. Confirm where your audio and spoken replies go before
+                  opening the microphone.
+                </T>
+              ) : (
+                <T>Confirm where your audio and spoken replies go before opening the microphone.</T>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -582,19 +623,34 @@ export function CoordinatorCallHost() {
                   <T>Hub context</T>
                 </dt>
                 <dd className="text-right font-medium text-foreground">
-                  <T>
-                    Read-only status from <Var>{consentTarget?.hubName ?? ""}</Var> on{" "}
-                    <Var>{consentTarget?.environmentLabel ?? ""}</Var>
-                  </T>
+                  {legacyCall ? (
+                    <T>
+                      Read-only status from <Var>{consentTarget?.hubName ?? ""}</Var> on{" "}
+                      <Var>{consentTarget?.environmentLabel ?? ""}</Var>
+                    </T>
+                  ) : (
+                    <T>
+                      <Var>{consentTarget?.hubName ?? ""}</Var> ·{" "}
+                      <Var>{consentTarget?.environmentLabel ?? ""}</Var>
+                    </T>
+                  )}
                 </dd>
               </div>
             </dl>
             <p className="text-muted-foreground text-xs">
-              <T>
-                Live captions stay in memory for this call and clear when you end it. Nothing is
-                edited or run on your Hub during a status call.
-              </T>
+              {legacyCall ? (
+                <T>
+                  Live captions stay in memory for this call and clear when you end it. Nothing is
+                  edited or run on your Hub during a status call.
+                </T>
+              ) : (
+                <T>
+                  Captions clear when the call ends. Voice actions require confirmation unless
+                  auto-run is on.
+                </T>
+              )}
             </p>
+            {autoRunControl}
             {destinations.setupMessage !== null ? (
               <p
                 className="text-warning-foreground text-xs"
@@ -666,6 +722,7 @@ export function CoordinatorCallHost() {
           <span className="min-w-0 flex-1 truncate font-medium text-xs text-foreground">
             {activeTarget.hubName}
           </span>
+          {autoRunControl}
           {isSuspended ? (
             <Badge variant="warning" size="sm">
               <T>Paused</T>
@@ -775,6 +832,7 @@ export function CoordinatorCallHost() {
             </div>
           ) : null}
 
+          {autoRunControl}
           {snapshot.action.kind !== "empty" ? (
             <ActionStrip
               environmentId={activeTarget.hubRef.environmentId}

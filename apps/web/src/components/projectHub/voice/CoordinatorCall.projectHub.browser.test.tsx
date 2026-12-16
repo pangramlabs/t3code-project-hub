@@ -7,7 +7,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, AtomRegistry } from "effect/reactivity";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -66,6 +66,7 @@ function makeFakeVoiceEnv(capabilities: {
   readonly projectHubVoiceV1?: boolean;
   readonly voiceTranscription?: boolean;
   readonly cloudVoiceTranscription?: boolean;
+  readonly voiceAutoRun?: boolean;
   readonly canConfirm?: boolean;
 }) {
   const stack = new DisposableStack();
@@ -92,6 +93,16 @@ function makeFakeVoiceEnv(capabilities: {
       },
     }),
   );
+  stack.use(
+    seed(
+      serverEnvironment.projectHubLive({ environmentId: ENV_ID, input: { projectId: PROJ_ID } }),
+      AsyncResult.success({
+        status: "supported",
+        snapshot: { config: { voiceAutoRun: capabilities.voiceAutoRun ?? false } },
+      }),
+    ),
+  );
+  stack.use(seed(serverEnvironment.projectHubUpdateConfig.permissionAtom(ENV_ID), true));
   stack.use(seed(serverEnvironment.projectHubVoiceOpen.permissionAtom(ENV_ID), true));
   stack.use(
     seed(
@@ -509,6 +520,7 @@ it("respects readAloud.environmentId matching target Hub environment when resolv
 it("runs destination consent, read-only status captions, mute, interrupt, repeat, dock continuity without remounting children, and End cleanup", async () => {
   await resetCoordinatorCallStoreForTests();
   using env = makeFakeVoiceEnv({
+    voiceAutoRun: true,
     projectHub: true,
     projectHubVoiceV1: true,
     voiceTranscription: true,
@@ -586,6 +598,9 @@ it("runs destination consent, read-only status captions, mute, interrupt, repeat
     await vi.waitFor(() => expect(fakeAudio.start).toHaveBeenCalledTimes(1));
     await expect.element(screen.getByTestId("coordinator-call-panel")).toBeInTheDocument();
 
+    await expect
+      .element(screen.getByRole("button", { name: /Auto-run on.*Turn off/ }))
+      .toBeVisible();
     // 3. Read-only status captions arrive.
     fakeSocket.emitServerJson({
       kind: "event",

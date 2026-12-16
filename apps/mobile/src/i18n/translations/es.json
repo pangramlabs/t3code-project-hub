@@ -16104,5 +16104,22 @@
   "35131e9d9e969569": "alias",
   "53752ca9a477b92e": "canal principal",
   "5963872f4e423a9d": "colaboradores",
-  "bbb2f64e119a7277": "replicación de bandeja de salida"
+  "bbb2f64e119a7277": "replicación de bandeja de salida",
+  "8ca60deb5867d6b2": "Ejecutar acciones de voz sin confirmar",
+  "5d92d92e033a3606": "Ejecutar acciones de voz sin confirmar",
+  "243f2fe145376f4f": "Si se entiende mal lo que dices, pueden ejecutarse acciones no deseadas.",
+  "4066b8e93e83f244": "Ejecución automática activa",
+  "a780192787ba0339": "Desactivar",
+  "2edf92fe39aaca88": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "30c19c4b23b4edbe": "Los subtítulos se borran al finalizar la llamada. Las acciones de voz requieren confirmación salvo que la ejecución automática esté activa."
 }

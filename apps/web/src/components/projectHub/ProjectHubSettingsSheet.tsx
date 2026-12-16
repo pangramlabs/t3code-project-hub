@@ -1427,6 +1427,27 @@ export function ProjectHubSettingsSheet({
                 ) : null}
               </section>
 
+              {config?.voiceAutoRun !== undefined ? (
+                <section className="flex items-center justify-between gap-3 py-4">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Run voice actions without confirming</T>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      <T>Misheard speech can run unintended actions.</T>
+                    </span>
+                  </div>
+                  <Switch
+                    checked={config.voiceAutoRun}
+                    disabled={!canUpdateConfig}
+                    aria-label={gt`Run voice actions without confirming`}
+                    onCheckedChange={(voiceAutoRun) =>
+                      void updateConfig({ environmentId, input: { projectId, voiceAutoRun } })
+                    }
+                  />
+                </section>
+              ) : null}
+
               {supportsProjectHubFederation ? (
                 <section className="flex items-center justify-between gap-3 py-4">
                   <div className="flex min-w-0 flex-col gap-0.5">
