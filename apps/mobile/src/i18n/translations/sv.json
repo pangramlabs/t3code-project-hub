@@ -16001,5 +16001,8 @@
   "09275e6442b8532b": "Tidsgränsen för Realtime överskreds",
   "ffc2957424ad927e": "Anslutningen bröts",
   "14462e1c9b2f7ad7": "Oväntat svar",
-  "d68f1697497b2bd8": "OpenAI är inte tillgängligt"
+  "d68f1697497b2bd8": "OpenAI är inte tillgängligt",
+  "9d30ff7c64a5b91b": "Det gick inte att spara gränserna.",
+  "f9b2b1de6e5fba04": "Tillåtet",
+  "80d09002ede2bf5e": "Inte tillfrågad"
 }

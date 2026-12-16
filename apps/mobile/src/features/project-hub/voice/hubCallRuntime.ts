@@ -142,6 +142,7 @@ export interface HubCallPlatformBindings {
 }
 
 export interface HubCallRuntimeDeps {
+  readonly consentGrant?: (envId: string) => { readonly consentOpenAIRealtimeAndCascade?: boolean };
   readonly voiceOpen: (
     environmentId: EnvironmentId,
     input: ProjectHubVoiceOpenInput,
@@ -1081,7 +1082,7 @@ async function openVoiceMediaSession(input: {
       deviceId,
       roster: [target.hubRef],
       supportsVoiceAutoRun: true,
-      speech,
+      speech: { ...speech, ...deps.consentGrant?.(target.hubRef.environmentId) },
     });
   } catch (err) {
     cleanupAppState();
@@ -1141,6 +1142,7 @@ async function openVoiceMediaSession(input: {
     callId: opened.callId,
     epoch: opened.epoch,
     roster: opened.roster,
+    fallbackReason: opened.capabilities.fallbackReason,
     startMuted: desiredMuted,
   });
   updateSnapshot({

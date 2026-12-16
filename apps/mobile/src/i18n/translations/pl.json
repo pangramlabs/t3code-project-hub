@@ -17314,5 +17314,8 @@
   "09275e6442b8532b": "Przekroczono czas oczekiwania Realtime",
   "ffc2957424ad927e": "Utracono połączenie",
   "14462e1c9b2f7ad7": "Nieoczekiwana odpowiedź",
-  "d68f1697497b2bd8": "OpenAI niedostępne"
+  "d68f1697497b2bd8": "OpenAI niedostępne",
+  "9d30ff7c64a5b91b": "Nie udało się zapisać limitów.",
+  "f9b2b1de6e5fba04": "Zezwolono",
+  "80d09002ede2bf5e": "Jeszcze nie pytano"
 }

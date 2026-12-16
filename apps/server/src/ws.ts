@@ -2348,7 +2348,11 @@ export const layerWsRpc = (
                   : error._tag === "ProjectHubNotEnabledError"
                     ? ("not_enabled" as const)
                     : ("internal" as const);
-        return new ProjectHubRequestError({ code, message: error.message });
+        return new ProjectHubRequestError({
+          code,
+          message: error.message,
+          ...(error._tag === "ProjectHubValidationError" ? { field: error.field } : {}),
+        });
       };
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>

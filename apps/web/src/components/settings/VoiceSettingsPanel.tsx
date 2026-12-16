@@ -4,6 +4,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 import { serverEnvironment } from "../../state/server";
 import {
+  consentChoiceCopy,
   voiceCallCopy,
   supportsProjectHubVoice,
   voiceFallbackCopy,
@@ -2138,11 +2139,10 @@ function CallEngine({
                 </SelectItem>
               </SelectPopup>
             </Select>
-            {choice !== null ? (
-              <Button variant="outline" size="sm" onClick={reset}>
-                {resolve(voiceCallCopy.revoke)}
-              </Button>
-            ) : null}
+            <span>{resolve(consentChoiceCopy(choice))}</span>
+            <Button variant="outline" size="sm" disabled={choice === null} onClick={reset}>
+              {resolve(voiceCallCopy.revoke)}
+            </Button>
             {error ? <span role="alert">{resolve(voiceCallCopy.storage)}</span> : null}
           </div>
         }

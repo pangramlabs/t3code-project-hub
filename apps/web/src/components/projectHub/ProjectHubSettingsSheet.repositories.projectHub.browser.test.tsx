@@ -1,3 +1,4 @@
+import * as Exit from "effect/Exit";
 import { Atom } from "effect/reactivity";
 import { serverEnvironment } from "../../state/server";
 import {
@@ -188,7 +189,13 @@ it("keeps the draft and explains when the server denies a paid call limit change
   using _permission = vi
     .spyOn(serverEnvironment.projectHubUpdateConfig, "permissionAtom")
     .mockReturnValue(Atom.make(true));
-  saveLimits.mockResolvedValueOnce({ _tag: "Failure" });
+  saveLimits.mockResolvedValueOnce(
+    Exit.fail({
+      _tag: "ProjectHubRequestError",
+      code: "invalid_request",
+      field: "voiceCallMinutes",
+    }),
+  );
   await using _screen = await render(setup(true, true));
   const usd = page.getByRole("textbox", { name: "Realtime USD per call" });
   await usd.fill("0.5");

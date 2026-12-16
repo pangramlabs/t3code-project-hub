@@ -15913,5 +15913,8 @@
   "09275e6442b8532b": "Realtime timed out",
   "ffc2957424ad927e": "Connection lost",
   "14462e1c9b2f7ad7": "Unexpected reply",
-  "d68f1697497b2bd8": "OpenAI unavailable"
+  "d68f1697497b2bd8": "OpenAI unavailable",
+  "9d30ff7c64a5b91b": "Could not save limits.",
+  "f9b2b1de6e5fba04": "Allowed",
+  "80d09002ede2bf5e": "Not asked"
 }

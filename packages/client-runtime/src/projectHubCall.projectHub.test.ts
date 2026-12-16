@@ -1,3 +1,6 @@
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { mFallback } from "gt-i18n";
 import { it } from "@effect/vitest";
 import {
   ProjectHubVoiceFallbackReason,
@@ -16,7 +19,8 @@ import { describe, expect, vi } from "vite-plus/test";
 import { PrimaryConnectionTarget, type PreparedConnection } from "./connection/model.ts";
 import {
   createCallConsentStore,
-  realtimeConsentCapability,
+  callConsentGate,
+  callEngineDetail,
   voiceFallbackCopy,
   saveCallLimits,
   voiceCallCopy,
@@ -551,14 +555,14 @@ it("only grants realtime after local consent for this environment", () => {
     (key) => memory.get(key) ?? null,
     (key, value) => memory.set(key, value),
   );
-  const capability = (id: string) => realtimeConsentCapability(true, store.get(id));
+  const capability = callConsentGate("a", true, store, null, vi.fn()).consentGrant;
   expect(capability("a")).toEqual({});
   store.set("a", false);
   expect(capability("a")).toEqual({});
   store.set("a", true);
   expect(capability("a")).toEqual({ consentOpenAIRealtimeAndCascade: true });
   expect(capability("b")).toEqual({});
-  expect(realtimeConsentCapability(false, true)).toEqual({});
+  expect(callConsentGate("a", false, store, null, vi.fn()).consentGrant("a")).toEqual({});
   store.set("a", null);
   expect(capability("a")).toEqual({});
 });
@@ -567,10 +571,36 @@ it("has a message for every fallback", () => {
     expect(voiceFallbackCopy[reason]).toBeTruthy();
 });
 it("validates call limits before saving and surfaces policy denial", async () => {
-  const save = vi.fn(async () => ({ _tag: "Failure" }));
+  const save = vi.fn(async () =>
+    AsyncResult.failure(Cause.fail({ _tag: "ProjectHubValidationError", field: "voiceCallUsd" })),
+  );
   for (const bad of ["0", "-1", "Infinity", ""])
     expect(await saveCallLimits("1", bad, save)).toBe(voiceCallCopy.invalid);
   expect(save).not.toHaveBeenCalled();
   expect(await saveCallLimits("10", "0.25", save)).toBe(voiceCallCopy.denied);
   expect(save).toHaveBeenCalledWith({ voiceCallMinutes: 10, voiceCallUsd: 0.25 });
+});
+
+it("uses generic copy when a limit save fails in transit", async () => {
+  expect(
+    await saveCallLimits("10", "1", async () =>
+      AsyncResult.failure(Cause.fail(new Error("offline"))),
+    ),
+  ).toBe(voiceCallCopy.saveFailed);
+});
+
+it("keeps the grant fallback reason when the media socket becomes ready", () => {
+  const call = { callId: "call", epoch: 1, roster: [HUB_A] };
+  const connecting = transitionProjectHubCallState(INITIAL_PROJECT_HUB_CALL_STATE, {
+    ...call,
+    type: "connect",
+    fallbackReason: "missing-key",
+  });
+  const live = transitionProjectHubCallState(connecting.state, {
+    ...call,
+    type: "ready",
+    seq: 1,
+    capabilities: CAPABILITIES,
+  });
+  expect(callEngineDetail(live.state, mFallback)).toContain(voiceFallbackCopy["missing-key"]);
 });

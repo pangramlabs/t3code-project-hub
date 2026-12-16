@@ -1577,3 +1577,19 @@ it.effect("does not report a missing key when cascade is configured", () =>
     expect(lease.realtime).toBeUndefined();
   }).pipe(Effect.provide(makeHarness())),
 );
+
+it.effect("explains a missing key only for a consented realtime grant", () =>
+  Effect.gen(function* () {
+    yield* seedHubs;
+    const calls = yield* CallService.ProjectHubVoiceCallService;
+    const input = { deviceId: "dev", roster: [REF_A] };
+    const plain = yield* calls.open(VALID_SESSION, input);
+    expect(plain.capabilities.fallbackReason).toBeUndefined();
+    const consented = yield* calls.open(VALID_SESSION, {
+      ...input,
+      callId: plain.callId,
+      speech: { consentOpenAIRealtimeAndCascade: true },
+    });
+    expect(consented.capabilities.fallbackReason).toBe("missing-key");
+  }).pipe(Effect.provide(makeHarness({ realtimeAvailable: false }))),
+);

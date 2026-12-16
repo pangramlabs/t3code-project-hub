@@ -10,6 +10,8 @@ import {
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceSuspendReason,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import type { AtomCommandResult } from "./state/runtime.ts";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 
@@ -111,6 +113,7 @@ export type ProjectHubCallAction =
       readonly callId: string;
       readonly epoch: number;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+      readonly fallbackReason?: ProjectHubVoiceFallbackReason | undefined;
       readonly startMuted?: boolean;
     }
   | {
@@ -250,6 +253,7 @@ export function transitionProjectHubCallState(
             epoch: action.epoch,
             roster: [...action.roster],
           },
+          ...(action.fallbackReason ? { fallbackReason: action.fallbackReason } : {}),
           localMuted: action.startMuted === true,
           capture: action.startMuted ? { kind: "muted" } : { kind: "listening" },
           playback: { kind: "quiet" },
@@ -606,6 +610,10 @@ export const voiceCallCopy = {
   minutes: msg("Realtime minutes per call"),
   usd: msg("Realtime USD per call"),
   invalid: msg("Enter two numbers greater than zero."),
+  saveFailed: msg("Could not save limits."),
+  allowed: msg("Allowed"),
+  declined: msg("Declined"),
+  notAsked: msg("Not asked"),
   denied: msg("Could not save limits. Use a signed-in web, desktop or mobile app."),
   storage: msg("Could not save call consent."),
 };
@@ -639,8 +647,34 @@ export function callEngineDetail(call: ProjectHubCallState, resolve: M) {
     : resolve(voiceCallCopy.cascade);
 }
 
-export function realtimeConsentCapability(enabled: boolean, choice: boolean | null) {
-  return enabled && choice === true ? { consentOpenAIRealtimeAndCascade: true } : {};
+export function consentChoiceCopy(choice: boolean | null) {
+  return choice === null
+    ? voiceCallCopy.notAsked
+    : choice
+      ? voiceCallCopy.allowed
+      : voiceCallCopy.declined;
+}
+
+export function callConsentGate(
+  consentId: string | null,
+  decision: boolean | null,
+  store: ReturnType<typeof createCallConsentStore>,
+  failedConsent: string | null,
+  setFailedConsent: (id: string | null) => void,
+) {
+  const storageError = consentId !== null && failedConsent === consentId && decision === null;
+  return {
+    storageError,
+    needsChoice: consentId !== null && decision === null && !storageError,
+    chooseRealtime(allow: boolean) {
+      if (consentId) setFailedConsent(store.set(consentId, allow) ? null : consentId);
+    },
+    consentGrant(envId: string) {
+      return decision === true && consentId === envId && store.get(envId) === true
+        ? { consentOpenAIRealtimeAndCascade: true }
+        : {};
+    },
+  };
 }
 
 export function createCallConsentStore(
@@ -689,10 +723,19 @@ export async function saveCallLimits(
   usd: string,
   save: (
     limits: NonNullable<ReturnType<typeof parseCallLimits>>,
-  ) => Promise<{ readonly _tag: string }>,
+  ) => Promise<AtomCommandResult<unknown, unknown>>,
 ) {
   const limits = parseCallLimits(minutes, usd);
   if (!limits) return voiceCallCopy.invalid;
   const result = await save(limits);
-  return result._tag === "Failure" ? voiceCallCopy.denied : null;
+  if (result._tag === "Success") return null;
+  const error = Cause.squash(result.cause);
+  return typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    (error._tag === "ProjectHubValidationError" || error._tag === "ProjectHubRequestError") &&
+    "field" in error &&
+    (error.field === "voiceCallMinutes" || error.field === "voiceCallUsd")
+    ? voiceCallCopy.denied
+    : voiceCallCopy.saveFailed;
 }

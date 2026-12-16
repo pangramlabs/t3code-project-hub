@@ -399,7 +399,7 @@ describe("Mobile CallScreen & CallHost", () => {
           start.deps.voiceOpen(ENV_ID, {
             deviceId: "test",
             roster: [start.target.hubRef],
-            speech: start.speech,
+            speech: { ...start.speech, ...start.deps.consentGrant?.(ENV_ID) },
           });
         updateConfig.mockResolvedValue({ _tag: "Success", value: {} });
         await open();

@@ -1,3 +1,4 @@
+import { callConsent } from "../../../callConsent";
 import { StandupRoom } from "./StandupRoom";
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
@@ -67,6 +68,7 @@ function makeFakeVoiceEnv(capabilities: {
   readonly projectHubVoiceV1?: boolean;
   readonly voiceTranscription?: boolean;
   readonly cloudVoiceTranscription?: boolean;
+  readonly realtime?: boolean;
   readonly voiceAutoRun?: boolean;
   readonly canConfirm?: boolean;
 }) {
@@ -81,6 +83,7 @@ function makeFakeVoiceEnv(capabilities: {
       },
       connection: { phase: "connected" },
       serverConfig: {
+        settings: { voiceCallEngine: capabilities.realtime ? "openai-realtime" : "cascade" },
         environment: {
           environmentId: ENV_ID,
           label: "Devbox",
@@ -1983,3 +1986,57 @@ it("keeps a staged Standup proposal visible after navigating away", async () => 
     await resetCoordinatorCallStoreForTests();
   }
 });
+
+it.each(["Cascade", "OpenAI Realtime"])(
+  "gates Start and checks %s consent again at open",
+  async (choice) => {
+    await resetCoordinatorCallStoreForTests();
+    using env = makeFakeVoiceEnv({
+      realtime: true,
+      projectHubVoiceV1: true,
+      voiceTranscription: true,
+    });
+    const grants: (boolean | undefined)[] = [];
+    setCoordinatorCallTestAdapters({
+      probeSpeechReadiness: async () => READY_LOCAL_SPEECH,
+      voiceOpen: async (_, input) => {
+        grants.push(input.speech?.consentOpenAIRealtimeAndCascade);
+        throw new Error("stop after grant");
+      },
+    });
+    callConsent.set(ENV_ID, null);
+    try {
+      await using screen = await render(
+        <RegistryContext.Provider value={env.registry}>
+          <CoordinatorTalkButton
+            environmentId={ENV_ID}
+            projectId={PROJ_ID}
+            coordinatorThreadId={THREAD_ID}
+            projectName="Alpha Hub"
+          />
+          <CoordinatorCallHost />
+        </RegistryContext.Provider>,
+        { router: `/project-hub/${ENV_ID}/${PROJ_ID}` },
+      );
+      const talk = screen.getByTestId("project-hub-talk-button");
+      const start = screen.getByTestId("coordinator-call-consent-start");
+      await userEvent.click(talk);
+      await expect.element(start).toBeDisabled();
+      await userEvent.click(screen.getByRole("button", { name: choice, exact: true }));
+      await expect.element(start).toBeEnabled();
+      await userEvent.click(start);
+      await vi.waitFor(() => expect(grants).toEqual([choice === "Cascade" ? undefined : true]));
+      if (choice === "OpenAI Realtime") {
+        await userEvent.click(talk);
+        await expect.element(start).toBeEnabled();
+        // A different tab can revoke consent before its storage event reaches this tab.
+        localStorage.removeItem("t3.call.v1." + encodeURIComponent(ENV_ID));
+        await userEvent.click(start);
+        await vi.waitFor(() => expect(grants).toEqual([true, undefined]));
+      }
+    } finally {
+      callConsent.set(ENV_ID, null);
+      await resetCoordinatorCallStoreForTests();
+    }
+  },
+);

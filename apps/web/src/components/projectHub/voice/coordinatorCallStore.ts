@@ -114,6 +114,7 @@ export interface CoordinatorCallSocketLike {
 }
 
 export interface CoordinatorCallRuntimeDeps {
+  readonly consentGrant?: (envId: string) => { readonly consentOpenAIRealtimeAndCascade?: boolean };
   readonly voiceOpen: (
     environmentId: EnvironmentId,
     input: ProjectHubVoiceOpenInput,
@@ -499,7 +500,7 @@ export async function startConsentedCoordinatorCall(input: {
       deviceId,
       roster: target.members?.map((m) => m.hubRef) ?? [target.hubRef],
       supportsVoiceAutoRun: true,
-      speech,
+      speech: { ...speech, ...mergedDeps.consentGrant?.(target.hubRef.environmentId) },
     });
   } catch (err) {
     if (!isCurrentAttempt()) return;
@@ -538,6 +539,7 @@ export async function startConsentedCoordinatorCall(input: {
     callId: opened.callId,
     epoch: opened.epoch,
     roster: opened.roster,
+    fallbackReason: opened.capabilities.fallbackReason,
     startMuted: snapshot.call.localMuted,
   });
   updateSnapshot({ call: connectTransition.state });

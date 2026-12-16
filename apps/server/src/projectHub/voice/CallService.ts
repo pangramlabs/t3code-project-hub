@@ -875,8 +875,11 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           grantToken,
           expiresAt: isoFromEpochMs(expiresAtMs),
           roster: verifiedRoster,
-          capabilities:
-            realtime && !budget.reason ? realtimeCapabilities : voiceEngine.capabilities,
+          capabilities: !realtime
+            ? voiceEngine.capabilities
+            : budget.reason
+              ? { ...voiceEngine.capabilities, fallbackReason: budget.reason }
+              : realtimeCapabilities,
         } satisfies ProjectHubVoiceOpenOutput;
       }),
     );

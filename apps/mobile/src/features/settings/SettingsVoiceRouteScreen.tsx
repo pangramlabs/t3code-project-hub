@@ -1,5 +1,6 @@
 import { serverEnvironment } from "../../state/server";
 import {
+  consentChoiceCopy,
   voiceCallCopy,
   supportsProjectHubVoice,
   voiceFallbackCopy,
@@ -654,9 +655,12 @@ function CallEngine({
         disabled={!canUpdate || missing}
         onPress={() => select("openai-realtime")}
       />
-      {choice !== null ? (
-        <SettingsActionRow label={resolve(voiceCallCopy.revoke)} onPress={reset} />
-      ) : null}
+      <SettingsActionRow
+        label={resolve(voiceCallCopy.revoke)}
+        description={resolve(consentChoiceCopy(choice))}
+        disabled={choice === null}
+        onPress={reset}
+      />
       {error ? <Text>{resolve(voiceCallCopy.storage)}</Text> : null}
     </SettingsSection>
   );

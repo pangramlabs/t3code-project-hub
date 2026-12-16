@@ -3145,6 +3145,7 @@ export type ProjectHubPrStacksConfigUpdateInput = typeof ProjectHubPrStacksConfi
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",
   {
+    field: Schema.optionalKey(Schema.String),
     code: Schema.Literals([
       "not_found",
       "conflict",
@@ -3184,7 +3185,28 @@ export const ProjectHubVoiceHubRef = Schema.Struct({
 });
 export type ProjectHubVoiceHubRef = typeof ProjectHubVoiceHubRef.Type;
 
+export const ProjectHubVoiceFallbackReason = Schema.Literals([
+  "budget",
+  "capture",
+  "capture-limit",
+  "configuration",
+  "fidelity",
+  "metering",
+  "missing-key",
+  "output-limit",
+  "paid-call-active",
+  "protocol",
+  "quota",
+  "rollover",
+  "timeout",
+  "transport",
+  "unsolicited",
+  "vendor",
+]);
+export type ProjectHubVoiceFallbackReason = typeof ProjectHubVoiceFallbackReason.Type;
+
 export const ProjectHubVoiceCapabilities = Schema.Struct({
+  fallbackReason: Schema.optionalKey(ProjectHubVoiceFallbackReason),
   engine: Schema.optionalKey(Schema.Literals(["cascade", "openai-realtime"])),
   nativeTurnDetection: Schema.Boolean,
   nativeBargeIn: Schema.Boolean,
@@ -3272,26 +3294,6 @@ const ProjectHubVoiceEventEnvelopeFields = {
   epoch: PositiveInt,
   seq: PositiveInt,
 };
-
-export const ProjectHubVoiceFallbackReason = Schema.Literals([
-  "budget",
-  "capture",
-  "capture-limit",
-  "configuration",
-  "fidelity",
-  "metering",
-  "missing-key",
-  "output-limit",
-  "paid-call-active",
-  "protocol",
-  "quota",
-  "rollover",
-  "timeout",
-  "transport",
-  "unsolicited",
-  "vendor",
-]);
-export type ProjectHubVoiceFallbackReason = typeof ProjectHubVoiceFallbackReason.Type;
 
 export const ProjectHubVoiceCallEventBody = Schema.Union([
   Schema.Struct({

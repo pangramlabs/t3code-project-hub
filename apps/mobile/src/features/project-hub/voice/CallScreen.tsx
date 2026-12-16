@@ -2,7 +2,7 @@ import {
   supportsProjectHubVoice,
   voiceCallCopy,
   callEngineDetail,
-  realtimeConsentCapability,
+  callConsentGate,
 } from "@t3tools/client-runtime/project-hub-call";
 import { callConsent, useCallConsent } from "../../../callConsent";
 import { useAtomValue } from "@effect/atom-react";
@@ -478,11 +478,13 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
   const consentId = destinations.realtime ? environmentId : null;
   const decision = useCallConsent(consentId);
   const [failedConsent, setFailedConsent] = useState<string | null>(null);
-  const storageError = consentId !== null && failedConsent === consentId && decision === null;
-  const chooseRealtime = (allow: boolean) => {
-    if (consentId) setFailedConsent(callConsent.set(consentId, allow) ? null : consentId);
-  };
-  const needsChoice = consentId !== null && decision === null && !storageError;
+  const { storageError, chooseRealtime, needsChoice, consentGrant } = callConsentGate(
+    consentId,
+    decision,
+    callConsent,
+    failedConsent,
+    setFailedConsent,
+  );
   const canStartCall =
     target !== null &&
     nativeVoiceAvailable &&
@@ -501,14 +503,11 @@ export function ProjectHubVoiceCallScreen(props: ProjectHubVoiceCallRouteProps) 
       target,
       speech,
       deps: {
+        consentGrant,
         voiceOpen: async (envId, input) => {
-          const grant = realtimeConsentCapability(
-            consentId === envId && decision === true,
-            consentId === envId ? callConsent.get(envId) : null,
-          );
           const result = await voiceOpen({
             environmentId: envId,
-            input: { ...input, speech: { ...input.speech, ...grant } },
+            input,
           });
           if (result._tag === "Failure") {
             const reason = Cause.prettyErrors(result.cause)[0]?.message;

@@ -293,7 +293,9 @@ export function ProjectHubSettingsSheet({
   const [confirmDisableOpen, setConfirmDisableOpen] = useState(false);
   const [disablingHub, setDisablingHub] = useState(false);
 
-  const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
+  const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig, {
+    reportFailure: false,
+  });
   const saveLimits = async () => {
     setSavingLimits(true);
     const error = await saveCallLimits(minutes, usd, (limits) =>

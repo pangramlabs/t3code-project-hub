@@ -16150,5 +16150,8 @@
   "09275e6442b8532b": "Tiempo de espera de Realtime agotado",
   "ffc2957424ad927e": "Conexión perdida",
   "14462e1c9b2f7ad7": "Respuesta inesperada",
-  "d68f1697497b2bd8": "OpenAI no disponible"
+  "d68f1697497b2bd8": "OpenAI no disponible",
+  "9d30ff7c64a5b91b": "No se pudieron guardar los límites.",
+  "f9b2b1de6e5fba04": "Permitido",
+  "80d09002ede2bf5e": "Sin preguntar"
 }
