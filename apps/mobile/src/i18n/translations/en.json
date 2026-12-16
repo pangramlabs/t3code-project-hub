@@ -15638,5 +15638,234 @@
     },
     ")."
   ],
-  "a2dddc5ac0324ba1": "Model used to group open PR stacks into workstreams."
+  "a2dddc5ac0324ba1": "Model used to group open PR stacks into workstreams.",
+  "bcbd7f82e14ba240": ["Default (", ["model"], ")"],
+  "ba30007427030d21": "None",
+  "7bbd85cdb8f14c4e": "Show all open PRs",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Older than ", ["days"], " day"],
+        "other": ["Older than ", ["days"], " days"]
+      }
+    ]
+  ],
+  "8c4103daaadf2361": "Customize how open pull request stacks are grouped and filtered on All Hubs.",
+  "7b804d39a8317f23": "Edit PR Stacks settings",
+  "06a1b2aa277047b1": "View PR Stacks settings",
+  "5397f77aa2a7d4b5": "Project Hub is not available",
+  "d86234335e9d9108": "None of the selected environments advertise Project Hub support. Upgrade your host or choose another environment.",
+  "9f06af97b55e7def": "Connect an environment to configure Project Hub settings.",
+  "98ffa6082fe8fad6": "Hub disabled",
+  "2dbf0d26a7233fd4": "Name collision: set a custom handle",
+  "8ede7458c2cb56a8": ["Enable Slack for ", ["project"]],
+  "2a569d3e1e42c190": ["Slack handle for ", ["project"]],
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "191133a667ec3ca7": "e.g. t3code",
+  "49d8e46e87fecb1f": ["Home channel ID for ", ["project"]],
+  "6a0fb4cd50ab8a5a": ["Outbox mirroring for ", ["project"], ": ", ["mode"]],
+  "3f605a0fa44e51de": ["Save Slack settings for ", ["project"]],
+  "df229218eeaa2ce5": ["Remove collaborator ", ["userId"], " from ", ["project"]],
+  "fbf4382f3e7c8caa": ["Collaborator Slack User ID for ", ["project"]],
+  "b8d8ee2e4a77ab66": "Slack User ID (e.g. U0123456789)",
+  "831f1d32bfeae805": ["Collaborator name for ", ["project"]],
+  "7f879e9053679146": "Name (optional)",
+  "46cec08fc67fa384": "Add collaborator",
+  "95f0afe5bbc5eebf": ["Add collaborator to ", ["project"]],
+  "33cd3c0aca1cccf1": "Could not load Slack status.",
+  "331ac34aa919823c": "Could not open Slack authorization page.",
+  "20dd84c08343bbcf": "Could not start Slack connection.",
+  "8c92b1e4139f317b": "Could not cancel Slack connection.",
+  "cf6446b83e166a43": "Slack verified and connected.",
+  "2e5648a6d880ad48": "Could not connect Slack.",
+  "5732eb91c5526a88": "Slack disconnected and tokens cleared.",
+  "886cde2457893bc0": "Slack disconnected.",
+  "9440e3dd852c2cc9": "Could not disconnect Slack.",
+  "ffa2fe2a78456f03": "Clear Slack tokens?",
+  "a8362693ca0e861e": "Disconnect Slack?",
+  "6408da4d264e61b3": "This disconnects Socket Mode and removes the saved App-Level and Bot tokens from this environment.",
+  "265e2682d33fd2b7": "This disconnects the Slack bridge on this environment. You can reconnect at any time.",
+  "5d393c56285a219e": "Clear tokens",
+  "53d711033da5e0e2": "Could not generate link code.",
+  "f60bc6f17a785d38": "Could not authorize Slack user.",
+  "e56976667c707c49": "Could not remove Slack user.",
+  "486d334b59672aae": "Could not add project collaborator.",
+  "5ea87064995cb05e": "Could not remove project collaborator.",
+  "3523cfd76f8df793": "Slack Hub settings saved.",
+  "680764a577289175": "Could not save Hub settings.",
+  "e05682fd36bc217f": "Slack",
+  "e4035b8f9c21e126": "Could not load Slack bridge status",
+  "b70bb2caebc9ae62": "Paused on copied server state",
+  "1f5bd22e321b0054": "This server is running on a copied database, so Slack Socket Mode stays disconnected and will never steal live events from the original environment.",
+  "9cbaf2cb44594c4f": "Disabled by managed policy",
+  "5d4253856c6687e7": [
+    ["policy"],
+    " disables external webhook and Slack bridge intake on this host."
+  ],
+  "c15b214128d3d918": "Multiple Socket Mode connections detected",
+  "8c92683308ee9b1d": [
+    "Slack reported ",
+    ["count"],
+    " active connections or rapid disconnects. Use one dedicated Slack app per B3 environment so live servers do not compete for events."
+  ],
+  "4edf83a30bbf24ff": "Refresh Slack status",
+  "4727ea4bc1f3cab4": "Slack Workspace",
+  "2e759a0f5c79d0ea": ["Workspace ", ["teamId"], " · Bot ", ["botUserId"]],
+  "b77e312246ace923": ["Workspace ", ["teamId"]],
+  "262e50812ee8ab78": ["Bot ", ["botUserId"]],
+  "cc3f6d87162cf266": "T3 Connect tunnel offline",
+  "b15b0f128ae895f9": "Slack messages and button clicks will resume automatically when this environment's T3 Connect tunnel reconnects. No re-authorization is needed.",
+  "1db8c8a2716739d5": "Slack needs to be reconnected",
+  "13d40ae795da4b50": "This environment's T3 Connect link was removed. Re-link T3 Connect in Environments, then reconnect Slack.",
+  "62b3b79987250898": [
+    "The B3 Project Hub app was uninstalled from ",
+    ["workspace"],
+    ". Reconnect Slack to restore access (your Hub handles and operators are preserved)."
+  ],
+  "21e61786b1ec8595": "your Slack workspace",
+  "748337fb9265f876": [
+    "Slack authorization for ",
+    ["workspace"],
+    " was revoked. Reconnect Slack to restore access (your Hub handles and operators are preserved)."
+  ],
+  "ae5330570932c49e": "Reconnect Slack",
+  "71ebc48ada52f182": "Open Environments",
+  "3ee681e5d4c251e3": "Open Slack",
+  "caee6f5ab3c36e74": "Connect Slack",
+  "0325345a208bc875": "Active",
+  "73e34b2541674fd2": "Connect your own Slack app over Socket Mode to message Project Hub Coordinators and get replies in the same Slack thread.",
+  "0f6c0a34db0b0e81": "Create a dedicated Socket Mode app for this environment with pre-filled scopes and bot events.",
+  "74b3555de9d329a4": "Create Slack App",
+  "5461e8f3e46d8c5b": "Hide manifest YAML",
+  "8f34f92c5c37d5ed": "Manifest YAML",
+  "781d7441a0bd982b": "Copy YAML",
+  "956c42c5dc7eab0f": "App-Level Token (xapp-...)",
+  "b55d03f4bc1ee6e1": ["Saved (••••", ["last4"], "), paste to rotate"],
+  "e89b06f8c322b888": "Bot User OAuth Token (xoxb-...)",
+  "aa3929dbdec19e82": "Verify & Connect",
+  "537844fa0202bdd3": "Environment admins (all Hubs)",
+  "47a13e8738a1d3f2": "Only listed Slack users can message Coordinators. Messages from everyone else are ignored.",
+  "7950965b0d7b82e2": "Shell access warning",
+  "b360b19c0036cb50": "Authorized users can trigger shell commands on this machine. Only add people you trust with access to this host.",
+  "919b6346b7820d61": "Authorize yourself via DM",
+  "de73750934826cbe": "Generate a 10-minute single-use code, then DM it to your Slack bot to enroll your Slack user ID.",
+  "3e203796fa427c56": "Generate link code",
+  "2507ad05ecc28301": ["Remove Slack operator ", ["userId"]],
+  "b7945e8623ef9b97": "Slack User ID",
+  "90d1527efccc70ef": "Operator display name",
+  "a1f68cc0174a4a56": "Display name (optional)",
+  "9195e24e4459bada": "Add operator",
+  "2c43128b48688a43": "Slack-enabled Project Hubs",
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "edc1b4371931bc0a": "Enable Slack",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "f90d73d622ff411d": "Home channel ID (optional)",
+  "692699ae8d55ee26": "Outbox mirroring",
+  "1def48c0508a42b4": "Project collaborators (chat only)",
+  "e68673c3aa8441bf": "Update this environment to manage project collaborators.",
+  "706a0f629bcd96c3": "In 1-click mode, collaborators can chat inside Slack threads you start for this Hub (and anywhere in self-hosted Socket Mode).",
+  "d1e6ada01d7cd534": "Your session does not have permission to view Project Hub Slack settings.",
+  "7357c642b318b724": [
+    "Connected by ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2add348bb2570b95": "Connected.",
+  "d0260c53759ad205": "Connecting to Slack…",
+  "5ab085ed24b53d64": "Complete the authorization prompt in your browser to finish connecting your workspace.",
+  "bc23ec244d1e4bde": "1-click Slack setup",
+  "98a4066a458a4779": "Connect your Slack workspace in one click. Your Slack account is authorized automatically.",
+  "2a92499f9ffe69ff": "Connecting here will replace your Socket Mode setup once Slack authorization completes.",
+  "5ac8e1234b5e69ad": "1-click Slack setup requires T3 Connect",
+  "1665e8e816f2d2df": "Link this environment to T3 Connect in Environments to enable 1-click Slack setup, or configure a self-hosted Socket Mode app below.",
+  "aa77bbd0e65831b0": "Loading Slack status…",
+  "cb7d2cbffd31dd1b": "Advanced / Self-hosted (Socket Mode)",
+  "227172f10af689e7": "1. Create a Slack app",
+  "d315f24763c289a8": "Copyable Slack app manifest (YAML)",
+  "5a4813c8edb4d8e8": "2. Paste tokens & connect",
+  "e0e7c4fe99447747": [
+    "Workspace: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · App token:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Bot token: ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "4fc1977ec4afca71": [
+    "Last error: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61da658b7dbce752": "App-Level Token (xapp-...)",
+  "36607da6f70b999c": "Bot User OAuth Token (xoxb-...)",
+  "ab3c73bf669eb44c": "Your Slack account is authorized automatically when you connect. Add additional teammates by Slack User ID below.",
+  "f4f53404b9d73440": [
+    "DM your Slack bot: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "110c875a3b8ddbec": [
+    "Single-use · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " attempts remaining"
+  ],
+  "2c7b1bb4e90cff13": [
+    "A single-use link code is active ·",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " attempts remaining. Generate a new code to view one in this session."
+  ],
+  "32729ba403aff516": "No Slack operators are authorized yet. Add a Slack user ID below.",
+  "c40f17b503c93564": "No Slack operators are authorized yet. Generate a link code or add a Slack user ID below.",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack.",
+  "923433741e1c10a2": "Connected",
+  "81637e5d81ca080e": "Connecting",
+  "c4955b010c0c6a0a": "Disconnected",
+  "921e608e5fef7ef6": "Error",
+  "ac801a64519ff450": "Paused (copied state)",
+  "7ca1a1e2fc0fd299": "Disabled by policy",
+  "86655d6b9c31a680": "Replies only",
+  "a9d21f5f286ab5cc": "Replies + home alerts",
+  "05dd8051e97f1113": "categorizer model",
+  "1ec0f88997c6678d": "grouping instructions",
+  "580f75da856ffe7f": "stale PRs",
+  "b6b049960b723c95": "hide stale PRs",
+  "4637ae4270f69f59": "operators",
+  "b58bd3a56b94e578": "admins",
+  "1392c3122a726fd0": "link code",
+  "35131e9d9e969569": "handles",
+  "53752ca9a477b92e": "home channel",
+  "5963872f4e423a9d": "collaborators",
+  "bbb2f64e119a7277": "outbox mirroring"
 }

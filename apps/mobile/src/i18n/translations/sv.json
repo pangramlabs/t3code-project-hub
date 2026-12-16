@@ -15727,5 +15727,233 @@
     },
     ")."
   ],
-  "a2dddc5ac0324ba1": "Modell som används för att gruppera öppna PR-stackar i arbetsflöden."
+  "a2dddc5ac0324ba1": "Modell som används för att gruppera öppna PR-stackar i arbetsflöden.",
+  "bcbd7f82e14ba240": ["Standard (", ["model"], ")"],
+  "ba30007427030d21": "Ingen",
+  "7bbd85cdb8f14c4e": "Visa alla öppna PR:er",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Äldre än ", ["days"], " dag"],
+        "other": ["Äldre än ", ["days"], " dagar"]
+      }
+    ]
+  ],
+  "8c4103daaadf2361": "Anpassa hur öppna pull request-stackar grupperas och filtreras i Alla hubbar.",
+  "7b804d39a8317f23": "Redigera PR Stacks-inställningar",
+  "06a1b2aa277047b1": "Visa PR Stacks-inställningar",
+  "5397f77aa2a7d4b5": "Project Hub är inte tillgängligt",
+  "d86234335e9d9108": "Ingen av de valda miljöerna har stöd för Project Hub. Uppgradera din värd eller välj en annan miljö.",
+  "9f06af97b55e7def": "Anslut en miljö för att konfigurera inställningar för Project Hub.",
+  "98ffa6082fe8fad6": "Hub inaktiverad",
+  "2dbf0d26a7233fd4": "Namnkonflikt: ange ett anpassat handle",
+  "8ede7458c2cb56a8": ["Aktivera Slack för ", ["project"]],
+  "2a569d3e1e42c190": ["Slack-handle för ", ["project"]],
+  "a9a0c05a55e4a2b1": ["Standard: ", ["slug"]],
+  "191133a667ec3ca7": "t.ex. t3code",
+  "49d8e46e87fecb1f": ["Hemkanal-ID för ", ["project"]],
+  "6a0fb4cd50ab8a5a": ["Spegling av utkorg för ", ["project"], ": ", ["mode"]],
+  "3f605a0fa44e51de": ["Spara Slack-inställningar för ", ["project"]],
+  "df229218eeaa2ce5": ["Ta bort medarbetare ", ["userId"], " från ", ["project"]],
+  "fbf4382f3e7c8caa": ["Slack-användar-ID för medarbetare i ", ["project"]],
+  "b8d8ee2e4a77ab66": "Slack-användar-ID (t.ex. U0123456789)",
+  "831f1d32bfeae805": ["Medarbetarens namn för ", ["project"]],
+  "7f879e9053679146": "Namn (valfritt)",
+  "46cec08fc67fa384": "Lägg till medarbetare",
+  "95f0afe5bbc5eebf": ["Lägg till medarbetare i ", ["project"]],
+  "33cd3c0aca1cccf1": "Kunde inte läsa in Slack-status.",
+  "331ac34aa919823c": "Det gick inte att öppna Slack-auktoriseringssidan.",
+  "20dd84c08343bbcf": "Det gick inte att starta Slack-anslutningen.",
+  "8c92b1e4139f317b": "Det gick inte att avbryta Slack-anslutningen.",
+  "cf6446b83e166a43": "Slack verifierad och ansluten.",
+  "2e5648a6d880ad48": "Det gick inte att ansluta till Slack.",
+  "5732eb91c5526a88": "Slack frånkopplat och token rensade.",
+  "886cde2457893bc0": "Slack frånkopplat.",
+  "9440e3dd852c2cc9": "Det gick inte att koppla från Slack.",
+  "ffa2fe2a78456f03": "Rensa Slack-token?",
+  "a8362693ca0e861e": "Koppla från Slack?",
+  "6408da4d264e61b3": "Detta kopplar från Socket Mode och tar bort sparade App-Level- och Bot-token från denna miljö.",
+  "265e2682d33fd2b7": "Detta kopplar från Slack-bryggan i denna miljö. Du kan ansluta igen när som helst.",
+  "5d393c56285a219e": "Rensa token",
+  "53d711033da5e0e2": "Det gick inte att generera länkkod.",
+  "f60bc6f17a785d38": "Det gick inte att auktorisera Slack-användaren.",
+  "e56976667c707c49": "Det gick inte att ta bort Slack-användaren.",
+  "486d334b59672aae": "Det gick inte att lägga till projektmedarbetaren.",
+  "5ea87064995cb05e": "Det gick inte att ta bort projektmedarbetaren.",
+  "3523cfd76f8df793": "Slack Hub-inställningar sparade.",
+  "680764a577289175": "Det gick inte att spara Hub-inställningarna.",
+  "e05682fd36bc217f": "Slack",
+  "e4035b8f9c21e126": "Kunde inte läsa in status för Slack-bryggan",
+  "b70bb2caebc9ae62": "Pausad på kopierat servertillstånd",
+  "1f5bd22e321b0054": "Den här servern kör på en kopierad databas, så Slack Socket Mode förblir frånkopplad och stjäl aldrig livehändelser från den ursprungliga miljön.",
+  "9cbaf2cb44594c4f": "Inaktiverad av hanterad policy",
+  "5d4253856c6687e7": [
+    ["policy"],
+    " inaktiverar externa webhooks och Slack-bryggans mottagning på denna värd."
+  ],
+  "c15b214128d3d918": "Flera Socket Mode-anslutningar upptäcktes",
+  "8c92683308ee9b1d": [
+    "Slack rapporterade ",
+    ["count"],
+    " aktiva anslutningar eller snabba frånkopplingar. Använd en dedikerad Slack-app per B3-miljö så att aktiva servrar inte konkurrerar om händelser."
+  ],
+  "4edf83a30bbf24ff": "Uppdatera Slack-status",
+  "4727ea4bc1f3cab4": "Slack-arbetsyta",
+  "2e759a0f5c79d0ea": ["Arbetsyta ", ["teamId"], " · Bot ", ["botUserId"]],
+  "b77e312246ace923": ["Arbetsyta ", ["teamId"]],
+  "262e50812ee8ab78": ["Bot ", ["botUserId"]],
+  "cc3f6d87162cf266": "T3 Connect-tunneln är offline",
+  "b15b0f128ae895f9": "Slack-meddelanden och knappklick återupptas automatiskt när miljöns T3 Connect-tunnel återansluter. Ingen ny auktorisering behövs.",
+  "1db8c8a2716739d5": "Slack behöver återanslutas",
+  "13d40ae795da4b50": "Den här miljöns T3 Connect-länk togs bort. Länka T3 Connect igen i Miljöer och återanslut sedan Slack.",
+  "62b3b79987250898": [
+    "B3 Project Hub-appen avinstallerades från ",
+    ["workspace"],
+    ". Återanslut Slack för att återställa åtkomsten (dina Hub-namn och operatörer bevaras)."
+  ],
+  "21e61786b1ec8595": "din Slack-arbetsyta",
+  "748337fb9265f876": [
+    "Slack-auktoriseringen för ",
+    ["workspace"],
+    " återkallades. Återanslut Slack för att återställa åtkomsten (dina Hub-namn och operatörer bevaras)."
+  ],
+  "ae5330570932c49e": "Återanslut Slack",
+  "71ebc48ada52f182": "Öppna Miljöer",
+  "3ee681e5d4c251e3": "Öppna Slack",
+  "caee6f5ab3c36e74": "Anslut Slack",
+  "0325345a208bc875": "Aktiv",
+  "73e34b2541674fd2": "Anslut din egen Slack-app via Socket Mode för att skicka meddelanden till Project Hub-koordinatorer och få svar i samma Slack-tråd.",
+  "0f6c0a34db0b0e81": "Skapa en dedikerad Socket Mode-app för den här miljön med förifyllda behörigheter och bot-händelser.",
+  "74b3555de9d329a4": "Skapa Slack-app",
+  "5461e8f3e46d8c5b": "Dölj manifest-YAML",
+  "8f34f92c5c37d5ed": "Manifest-YAML",
+  "781d7441a0bd982b": "Kopiera YAML",
+  "956c42c5dc7eab0f": "Token på appnivå (xapp-...)",
+  "b55d03f4bc1ee6e1": ["Sparad (••••", ["last4"], "), klistra in för att rotera"],
+  "e89b06f8c322b888": "Bot User OAuth-token (xoxb-...)",
+  "aa3929dbdec19e82": "Verifiera och anslut",
+  "537844fa0202bdd3": "Miljöadministratörer (alla Hubbar)",
+  "47a13e8738a1d3f2": "Endast listade Slack-användare kan skicka meddelanden till koordinatorer. Meddelanden från alla andra ignoreras.",
+  "7950965b0d7b82e2": "Varning om skalåtkomst",
+  "b360b19c0036cb50": "Auktoriserade användare kan köra skalkommandon på den här datorn. Lägg bara till personer du litar på med åtkomst till den här värden.",
+  "919b6346b7820d61": "Auktorisera dig via DM",
+  "de73750934826cbe": "Generera en engångskod giltig i 10 minuter och skicka den som DM till din Slack-bot för att registrera ditt Slack-användar-ID.",
+  "3e203796fa427c56": "Skapa länkkod",
+  "2507ad05ecc28301": ["Ta bort Slack-operatör ", ["userId"]],
+  "b7945e8623ef9b97": "Slack-användar-ID",
+  "90d1527efccc70ef": "Operatörens visningsnamn",
+  "a1f68cc0174a4a56": "Visningsnamn (valfritt)",
+  "9195e24e4459bada": "Lägg till operatör",
+  "2c43128b48688a43": "Slack-aktiverade Project Hubs",
+  "f47a9343b0ef0c59": "Välj vilka Project Hubs som tar emot Slack-meddelanden. Meddelanden dirigeras automatiskt efter projektnamn eller slug (till exempel project-name: eller #project-name), eller så kan du ange ett valfritt anpassat handle eller en hemkanal.",
+  "edc1b4371931bc0a": "Aktivera Slack",
+  "1828b37cfe4e0e75": "Anpassat handle (valfritt)",
+  "f90d73d622ff411d": "Hemkanal-ID (valfritt)",
+  "692699ae8d55ee26": "Outbox-spegling",
+  "1def48c0508a42b4": "Projektmedarbetare (endast chatt)",
+  "e68673c3aa8441bf": "Uppdatera den här miljön för att hantera projektmedarbetare.",
+  "706a0f629bcd96c3": "I 1-klicksläge kan medarbetare chatta i Slack-trådar som du startar för den här Hubben (och var som helst i egenvärdad Socket Mode).",
+  "d1e6ada01d7cd534": "Din session saknar behörighet att visa Project Hubs Slack-inställningar.",
+  "7357c642b318b724": [
+    "Ansluten av ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2add348bb2570b95": "Ansluten.",
+  "d0260c53759ad205": "Ansluter till Slack…",
+  "5ab085ed24b53d64": "Slutför auktoriseringen i din webbläsare för att ansluta din arbetsyta.",
+  "bc23ec244d1e4bde": "1-klickskonfiguration för Slack",
+  "98a4066a458a4779": "Anslut din Slack-arbetsyta med ett klick. Ditt Slack-konto auktoriseras automatiskt.",
+  "2a92499f9ffe69ff": "Att ansluta här ersätter din Socket Mode-konfiguration när Slack-auktoriseringen är klar.",
+  "5ac8e1234b5e69ad": "1-klickskonfiguration för Slack kräver T3 Connect",
+  "1665e8e816f2d2df": "Länka den här miljön till T3 Connect i Miljöer för att aktivera Slack-konfiguration med ett klick, eller konfigurera en egen värdad Socket Mode-app nedan.",
+  "aa77bbd0e65831b0": "Läser in Slack-status…",
+  "cb7d2cbffd31dd1b": "Avancerat / Egen drift (Socket Mode)",
+  "227172f10af689e7": "1. Skapa en Slack-app",
+  "d315f24763c289a8": "Kopierbart Slack-appmanifest (YAML)",
+  "5a4813c8edb4d8e8": "2. Klistra in token och anslut",
+  "e0e7c4fe99447747": [
+    "Arbetsyta: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · App-token:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Bot-token: ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "4fc1977ec4afca71": [
+    "Senaste fel: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61da658b7dbce752": "Token på appnivå (xapp-...)",
+  "36607da6f70b999c": "Bot User OAuth-token (xoxb-...)",
+  "ab3c73bf669eb44c": "Ditt Slack-konto auktoriseras automatiskt när du ansluter. Lägg till fler teammedlemmar med Slack-användar-ID nedan.",
+  "f4f53404b9d73440": [
+    "Skicka ett direktmeddelande till din Slack-bot: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "110c875a3b8ddbec": [
+    "Engångskod · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " försök kvar"
+  ],
+  "2c7b1bb4e90cff13": [
+    "En engångslänkkod är aktiv · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " försök kvar. Generera en ny kod för att visa en i den här sessionen."
+  ],
+  "32729ba403aff516": "Inga Slack-operatörer är auktoriserade ännu. Lägg till ett Slack-användar-ID nedan.",
+  "c40f17b503c93564": "Inga Slack-operatörer är auktoriserade ännu. Skapa en länkkod eller lägg till ett Slack-användar-ID nedan.",
+  "e01d7a2a8190aa91": "Det finns inga Project Hubs i den här miljön ännu. Aktivera Project Hub på ett projekt först för att ansluta det till Slack.",
+  "923433741e1c10a2": "Ansluten",
+  "81637e5d81ca080e": "Ansluter",
+  "c4955b010c0c6a0a": "Frånkopplad",
+  "921e608e5fef7ef6": "Fel",
+  "ac801a64519ff450": "Pausad (kopierat tillstånd)",
+  "7ca1a1e2fc0fd299": "Inaktiverad av policy",
+  "86655d6b9c31a680": "Endast svar",
+  "a9d21f5f286ab5cc": "Svar + kanalvarningar",
+  "05dd8051e97f1113": "kategoriseringsmodell",
+  "1ec0f88997c6678d": "grupperingsinstruktioner",
+  "580f75da856ffe7f": "inaktuella PR:er",
+  "b6b049960b723c95": "dölj inaktuella PR:er",
+  "4637ae4270f69f59": "operatörer",
+  "b58bd3a56b94e578": "administratörer",
+  "1392c3122a726fd0": "länkkod",
+  "35131e9d9e969569": "namn",
+  "53752ca9a477b92e": "hemkanal",
+  "5963872f4e423a9d": "medarbetare",
+  "bbb2f64e119a7277": "spegling av utkorg"
 }

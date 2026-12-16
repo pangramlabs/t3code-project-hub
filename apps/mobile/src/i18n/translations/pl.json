@@ -17039,5 +17039,234 @@
     },
     ")."
   ],
-  "a2dddc5ac0324ba1": "Model używany do grupowania otwartych stosów PR w strumienie prac."
+  "a2dddc5ac0324ba1": "Model używany do grupowania otwartych stosów PR w strumienie prac.",
+  "bcbd7f82e14ba240": ["Domyślny (", ["model"], ")"],
+  "ba30007427030d21": "Brak",
+  "7bbd85cdb8f14c4e": "Pokaż wszystkie otwarte PR",
+  "fd7afbbad2209a51": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Starsze niż ", ["days"], " dzień"],
+        "few": ["Starsze niż ", ["days"], " dni"],
+        "many": ["Starsze niż ", ["days"], " dni"],
+        "other": ["Starsze niż ", ["days"], " dni"]
+      }
+    ]
+  ],
+  "8c4103daaadf2361": "Dostosuj sposób grupowania i filtrowania otwartych stosów pull requestów w widoku Wszystkie Huby.",
+  "7b804d39a8317f23": "Edytuj ustawienia PR Stacks",
+  "06a1b2aa277047b1": "Wyświetl ustawienia PR Stacks",
+  "5397f77aa2a7d4b5": "Project Hub jest niedostępny",
+  "d86234335e9d9108": "Żadne z wybranych środowisk nie obsługuje Project Hub. Zaktualizuj hosta lub wybierz inne środowisko.",
+  "9f06af97b55e7def": "Połącz środowisko, aby skonfigurować ustawienia Project Hub.",
+  "98ffa6082fe8fad6": "Hub wyłączony",
+  "2dbf0d26a7233fd4": "Konflikt nazw: ustaw własny alias",
+  "8ede7458c2cb56a8": ["Włącz Slacka dla ", ["project"]],
+  "2a569d3e1e42c190": ["Alias Slacka dla ", ["project"]],
+  "a9a0c05a55e4a2b1": ["Domyślnie: ", ["slug"]],
+  "191133a667ec3ca7": "np. t3code",
+  "49d8e46e87fecb1f": ["ID kanału domowego dla ", ["project"]],
+  "6a0fb4cd50ab8a5a": ["Dublowanie skrzynki nadawczej dla ", ["project"], ": ", ["mode"]],
+  "3f605a0fa44e51de": ["Zapisz ustawienia Slack dla ", ["project"]],
+  "df229218eeaa2ce5": ["Usuń współpracownika ", ["userId"], " z ", ["project"]],
+  "fbf4382f3e7c8caa": ["ID użytkownika Slack współpracownika dla ", ["project"]],
+  "b8d8ee2e4a77ab66": "ID użytkownika Slack (np. U0123456789)",
+  "831f1d32bfeae805": ["Nazwa współpracownika dla ", ["project"]],
+  "7f879e9053679146": "Nazwa (opcjonalnie)",
+  "46cec08fc67fa384": "Dodaj współpracownika",
+  "95f0afe5bbc5eebf": ["Dodaj współpracownika do ", ["project"]],
+  "33cd3c0aca1cccf1": "Nie udało się wczytać statusu Slacka.",
+  "331ac34aa919823c": "Nie udało się otworzyć strony autoryzacji Slacka.",
+  "20dd84c08343bbcf": "Nie udało się uruchomić połączenia ze Slackiem.",
+  "8c92b1e4139f317b": "Nie udało się anulować połączenia ze Slackiem.",
+  "cf6446b83e166a43": "Slack zweryfikowany i połączony.",
+  "2e5648a6d880ad48": "Nie udało się połączyć ze Slackiem.",
+  "5732eb91c5526a88": "Rozłączono Slack i usunięto tokeny.",
+  "886cde2457893bc0": "Rozłączono Slack.",
+  "9440e3dd852c2cc9": "Nie udało się rozłączyć Slacka.",
+  "ffa2fe2a78456f03": "Usunąć tokeny Slacka?",
+  "a8362693ca0e861e": "Rozłączyć Slacka?",
+  "6408da4d264e61b3": "Spowoduje to rozłączenie trybu Socket Mode i usunięcie zapisanych tokenów App-Level oraz Bot z tego środowiska.",
+  "265e2682d33fd2b7": "Spowoduje to rozłączenie mostu Slack w tym środowisku. Możesz połączyć się ponownie w dowolnym momencie.",
+  "5d393c56285a219e": "Wyczyść tokeny",
+  "53d711033da5e0e2": "Nie udało się wygenerować kodu parowania.",
+  "f60bc6f17a785d38": "Nie udało się autoryzować użytkownika Slacka.",
+  "e56976667c707c49": "Nie udało się usunąć użytkownika Slacka.",
+  "486d334b59672aae": "Nie udało się dodać współpracownika projektu.",
+  "5ea87064995cb05e": "Nie udało się usunąć współpracownika projektu.",
+  "3523cfd76f8df793": "Zapisano ustawienia Huba Slack.",
+  "680764a577289175": "Nie udało się zapisać ustawień Huba.",
+  "e05682fd36bc217f": "Slack",
+  "e4035b8f9c21e126": "Nie udało się wczytać statusu mostu Slack",
+  "b70bb2caebc9ae62": "Wstrzymano dla skopiowanego stanu serwera",
+  "1f5bd22e321b0054": "Ten serwer działa na skopiowanej bazie danych, dlatego Slack Socket Mode pozostaje rozłączony i nigdy nie przejmie zdarzeń na żywo z oryginalnego środowiska.",
+  "9cbaf2cb44594c4f": "Wyłączone przez zarządzaną politykę",
+  "5d4253856c6687e7": [
+    ["policy"],
+    " wyłącza zewnętrzne webhooki i odbiór mostu Slack na tym hoście."
+  ],
+  "c15b214128d3d918": "Wykryto wiele połączeń Socket Mode",
+  "8c92683308ee9b1d": [
+    "Slack zgłosił ",
+    ["count"],
+    " aktywnych połączeń lub częste rozłączenia. Używaj jednej dedykowanej aplikacji Slack na środowisko B3, aby aktywne serwery nie konkurowały o zdarzenia."
+  ],
+  "4edf83a30bbf24ff": "Odśwież status Slacka",
+  "4727ea4bc1f3cab4": "Obszar roboczy Slack",
+  "2e759a0f5c79d0ea": ["Obszar roboczy ", ["teamId"], " · Bot ", ["botUserId"]],
+  "b77e312246ace923": ["Obszar roboczy ", ["teamId"]],
+  "262e50812ee8ab78": ["Bot ", ["botUserId"]],
+  "cc3f6d87162cf266": "Tunel T3 Connect jest offline",
+  "b15b0f128ae895f9": "Wiadomości ze Slacka i kliknięcia przycisków zostaną wznowione automatycznie, gdy tunel T3 Connect tego środowiska ponownie się połączy. Ponowna autoryzacja nie jest wymagana.",
+  "1db8c8a2716739d5": "Slack wymaga ponownego połączenia",
+  "13d40ae795da4b50": "Powiązanie T3 Connect tego środowiska zostało usunięte. Połącz ponownie T3 Connect w sekcji Środowiska, a następnie połącz ponownie Slacka.",
+  "62b3b79987250898": [
+    "Aplikacja B3 Project Hub została odinstalowana z ",
+    ["workspace"],
+    ". Połącz ponownie Slacka, aby przywrócić dostęp (Twoje uchwyty Hubów i operatorzy zostaną zachowani)."
+  ],
+  "21e61786b1ec8595": "Twojego obszaru roboczego Slack",
+  "748337fb9265f876": [
+    "Autoryzacja Slack dla ",
+    ["workspace"],
+    " została cofnięta. Połącz ponownie Slacka, aby przywrócić dostęp (Twoje uchwyty Hubów i operatorzy zostaną zachowani)."
+  ],
+  "ae5330570932c49e": "Połącz ponownie Slacka",
+  "71ebc48ada52f182": "Otwórz Środowiska",
+  "3ee681e5d4c251e3": "Otwórz Slacka",
+  "caee6f5ab3c36e74": "Połącz Slacka",
+  "0325345a208bc875": "Aktywne",
+  "73e34b2541674fd2": "Połącz własną aplikację Slack przez Socket Mode, aby wysyłać wiadomości do koordynatorów Project Hub i otrzymywać odpowiedzi w tym samym wątku Slacka.",
+  "0f6c0a34db0b0e81": "Utwórz dedykowaną aplikację Socket Mode dla tego środowiska ze wstępnie wypełnionymi uprawnieniami i zdarzeniami bota.",
+  "74b3555de9d329a4": "Utwórz aplikację Slack",
+  "5461e8f3e46d8c5b": "Ukryj manifest YAML",
+  "8f34f92c5c37d5ed": "Manifest YAML",
+  "781d7441a0bd982b": "Kopiuj YAML",
+  "956c42c5dc7eab0f": "Token poziomu aplikacji (xapp-...)",
+  "b55d03f4bc1ee6e1": ["Zapisano (••••", ["last4"], "), wklej, aby podmienić"],
+  "e89b06f8c322b888": "Token OAuth użytkownika bota (xoxb-...)",
+  "aa3929dbdec19e82": "Zweryfikuj i połącz",
+  "537844fa0202bdd3": "Administratorzy środowiska (wszystkie Huby)",
+  "47a13e8738a1d3f2": "Tylko wymienieni użytkownicy Slacka mogą wysyłać wiadomości do koordynatorów. Wiadomości od pozostałych osób są ignorowane.",
+  "7950965b0d7b82e2": "Ostrzeżenie o dostępie do powłoki",
+  "b360b19c0036cb50": "Autoryzowani użytkownicy mogą uruchamiać polecenia powłoki na tej maszynie. Dodawaj tylko osoby, którym ufasz z dostępem do tego hosta.",
+  "919b6346b7820d61": "Autoryzuj się przez DM",
+  "de73750934826cbe": "Wygeneruj jednorazowy kod ważny przez 10 minut, a następnie wyślij go w DM do swojego bota Slack, aby dodać swoje ID użytkownika.",
+  "3e203796fa427c56": "Wygeneruj kod łączenia",
+  "2507ad05ecc28301": ["Usuń operatora Slack ", ["userId"]],
+  "b7945e8623ef9b97": "ID użytkownika Slack",
+  "90d1527efccc70ef": "Nazwa wyświetlana operatora",
+  "a1f68cc0174a4a56": "Nazwa wyświetlana (opcjonalnie)",
+  "9195e24e4459bada": "Dodaj operatora",
+  "2c43128b48688a43": "Project Huby z włączonym Slackiem",
+  "f47a9343b0ef0c59": "Wybierz, które Project Huby przyjmują wiadomości ze Slacka. Wiadomości są automatycznie kierowane według nazwy projektu lub sluga (np. project-name: albo #project-name), albo możesz opcjonalnie ustawić własny alias lub kanał domowy.",
+  "edc1b4371931bc0a": "Włącz Slacka",
+  "1828b37cfe4e0e75": "Własny alias (opcjonalnie)",
+  "f90d73d622ff411d": "ID kanału domowego (opcjonalnie)",
+  "692699ae8d55ee26": "Odbicie Outbox",
+  "1def48c0508a42b4": "Współpracownicy projektu (tylko czat)",
+  "e68673c3aa8441bf": "Zaktualizuj to środowisko, aby zarządzać współpracownikami projektu.",
+  "706a0f629bcd96c3": "W trybie 1-kliknięcia współpracownicy mogą rozmawiać w wątkach Slacka rozpoczętych dla tego Huba (a w samodzielnie hostowanym Socket Mode — wszędzie).",
+  "d1e6ada01d7cd534": "Twoja sesja nie ma uprawnień do przeglądania ustawień Slacka w Project Hub.",
+  "7357c642b318b724": [
+    "Połączono przez ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2add348bb2570b95": "Połączono.",
+  "d0260c53759ad205": "Łączenie ze Slackiem…",
+  "5ab085ed24b53d64": "Zakończ autoryzację w przeglądarce, aby dokończyć łączenie obszaru roboczego.",
+  "bc23ec244d1e4bde": "Konfiguracja Slack jednym kliknięciem",
+  "98a4066a458a4779": "Połącz swój obszar roboczy Slack jednym kliknięciem. Twoje konto Slack zostanie autoryzowane automatycznie.",
+  "2a92499f9ffe69ff": "Połączenie tutaj zastąpi Twoją konfigurację Socket Mode po zakończeniu autoryzacji Slack.",
+  "5ac8e1234b5e69ad": "Konfiguracja Slack jednym kliknięciem wymaga T3 Connect",
+  "1665e8e816f2d2df": "Połącz to środowisko z T3 Connect w sekcji Środowiska, aby włączyć konfigurację Slack jednym kliknięciem, lub skonfiguruj poniżej własną aplikację Socket Mode.",
+  "aa77bbd0e65831b0": "Ładowanie statusu Slack…",
+  "cb7d2cbffd31dd1b": "Zaawansowane / Self-hosted (Socket Mode)",
+  "227172f10af689e7": "1. Utwórz aplikację Slack",
+  "d315f24763c289a8": "Manifest aplikacji Slack do skopiowania (YAML)",
+  "5a4813c8edb4d8e8": "2. Wklej tokeny i połącz",
+  "e0e7c4fe99447747": [
+    "Obszar roboczy: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · Token aplikacji:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Token bota: ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "4fc1977ec4afca71": [
+    "Ostatni błąd: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61da658b7dbce752": "Token poziomu aplikacji (xapp-...)",
+  "36607da6f70b999c": "Token OAuth użytkownika bota (xoxb-...)",
+  "ab3c73bf669eb44c": "Twoje konto Slack jest autoryzowane automatycznie po połączeniu. Dodaj kolejnych członków zespołu poniżej, podając ich identyfikator użytkownika Slack.",
+  "f4f53404b9d73440": [
+    "Wyślij wiadomość prywatną do bota Slack: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "110c875a3b8ddbec": [
+    "Jednorazowy · pozostało prób: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2c7b1bb4e90cff13": [
+    "Jednorazowy kod łączenia jest aktywny · pozostało prób: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Wygeneruj nowy kod, aby wyświetlić go w tej sesji."
+  ],
+  "32729ba403aff516": "Żaden operator Slack nie jest jeszcze autoryzowany. Dodaj identyfikator użytkownika Slack poniżej.",
+  "c40f17b503c93564": "Żaden operator Slacka nie jest jeszcze autoryzowany. Wygeneruj kod łączenia lub dodaj ID użytkownika Slacka poniżej.",
+  "e01d7a2a8190aa91": "W tym środowisku nie ma jeszcze żadnego Project Huba. Najpierw włącz Project Hub w projekcie, aby połączyć go ze Slackiem.",
+  "923433741e1c10a2": "Połączono",
+  "81637e5d81ca080e": "Łączenie",
+  "c4955b010c0c6a0a": "Rozłączono",
+  "921e608e5fef7ef6": "Błąd",
+  "ac801a64519ff450": "Wstrzymano (skopiowany stan)",
+  "7ca1a1e2fc0fd299": "Wyłączone przez politykę",
+  "86655d6b9c31a680": "Tylko odpowiedzi",
+  "a9d21f5f286ab5cc": "Odpowiedzi + alerty kanału",
+  "05dd8051e97f1113": "model kategoryzacji",
+  "1ec0f88997c6678d": "instrukcje grupowania",
+  "580f75da856ffe7f": "nieaktywne PR",
+  "b6b049960b723c95": "ukryj nieaktywne PR",
+  "4637ae4270f69f59": "operatorzy",
+  "b58bd3a56b94e578": "administratorzy",
+  "1392c3122a726fd0": "kod parowania",
+  "35131e9d9e969569": "uchwyty",
+  "53752ca9a477b92e": "kanał główny",
+  "5963872f4e423a9d": "współpracownicy",
+  "bbb2f64e119a7277": "dublowanie skrzynki nadawczej"
 }

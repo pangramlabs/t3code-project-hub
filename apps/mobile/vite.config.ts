@@ -81,6 +81,8 @@ const reactTests = [
   "src/features/project-hub/voice/ActionStrip.projectHub.test.tsx",
   "src/features/project-hub/voice/CallScreen.projectHub.test.tsx",
   "src/features/settings/SettingsProjectOverviewRouteScreen.test.tsx",
+  "src/features/settings/SettingsProjectHubRouteScreen.projectHub.test.tsx",
+  "src/features/settings/SettingsProjectHubRegistration.projectHub.test.tsx",
   "src/features/settings/settings-environment-filter.test.tsx",
   "src/widgets/SubscriptionUsageCoordinator.test.tsx",
 ];

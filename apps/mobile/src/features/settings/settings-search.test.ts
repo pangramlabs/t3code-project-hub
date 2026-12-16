@@ -22,6 +22,13 @@ const SECTIONS = [
   },
   { title: "Code", rows: [{ id: "SettingsProjectOverview", label: "Projects" }] },
   {
+    title: "Agents",
+    rows: [
+      { id: "SettingsScheduledTasks", label: "Scheduled tasks" },
+      { id: "SettingsProjectHub", label: "Project Hub" },
+    ],
+  },
+  {
     title: "Server settings",
     rows: [
       { id: "SettingsProviderAccounts", label: "Provider accounts" },
@@ -51,6 +58,9 @@ describe("filterSettingsSections", () => {
     { query: "vibration", expected: [["Interface", ["Chat"]]] },
     { query: "haptics", expected: [["Interface", ["Chat"]]] },
     { query: "read aloud", expected: [["Interface", ["Voice"]]] },
+    { query: "slack", expected: [["Agents", ["Project Hub"]]] },
+    { query: "pr stacks", expected: [["Agents", ["Project Hub"]]] },
+    { query: "socket mode", expected: [["Agents", ["Project Hub"]]] },
     {
       query: "server settings",
       expected: [["Server settings", ["Provider accounts", "Source control & issues"]]],
