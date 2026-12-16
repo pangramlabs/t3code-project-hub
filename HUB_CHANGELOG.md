@@ -12,7 +12,7 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
-## v0.1.16-nightly.20261216.46 — 2026-12-16
+## v0.1.16-nightly.20261216.47 — 2026-12-16
 
 Customizable PR Stacks Settings across Web, Desktop, and Mobile, reliable cross-repo semantic PR categorization, complete authored Mine PR loading, and instant persisted SWR caching across PR refreshes and restarts.
 
