@@ -998,3 +998,68 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }),
 );
+
+it.effect(
+  "prunes expired and excess persisted topology rows while preserving category cache rows",
+  () =>
+    Effect.gen(function* () {
+      const layer = makeHarness({});
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const service = yield* ProjectHubPrStacksService.ProjectHubPrStacksService;
+        yield* config.upsert({ projectId, enabled: true });
+
+        yield* db.sql`
+          INSERT INTO hub_pr_stack_categories (
+            scope_key, fingerprint, categories_json, classifier_kind, model_id, created_at, expires_at
+          )
+          VALUES (
+            'v2:mine', 'fp-cat', '[]', 'model', 'gpt-6-luna', '2026-12-16T00:00:00.000Z', '2099-01-01T00:00:00.000Z'
+          )
+        `;
+        yield* db.sql`
+          INSERT INTO hub_pr_stack_categories (
+            scope_key, fingerprint, categories_json, classifier_kind, model_id, created_at, expires_at
+          )
+          VALUES (
+            'topology:v1:expired-entry', 'fp-exp', '{"stacks":[],"errors":[],"fetchedAtMs":1}',
+            'topology', NULL, '2099-01-01T00:00:00.000Z', '1969-12-31T00:00:00.000Z'
+          )
+        `;
+        for (let i = 0; i < 18; i++) {
+          const scopeKey = `topology:v1:seed-${String(i).padStart(2, "0")}`;
+          const createdAt = `1969-12-31T23:${String(i).padStart(2, "0")}:00.000Z`;
+          yield* db.sql`
+            INSERT INTO hub_pr_stack_categories (
+              scope_key, fingerprint, categories_json, classifier_kind, model_id, created_at, expires_at
+            )
+            VALUES (
+              ${scopeKey}, 'fp-seed', '{"stacks":[],"errors":[],"fetchedAtMs":1}',
+              'topology', NULL, ${createdAt}, '2099-01-01T00:00:00.000Z'
+            )
+          `;
+        }
+
+        yield* service.list({ scope: "mine", projectIds: [projectId] });
+        yield* service.drain;
+
+        const topologyRows = yield* db.sql<{ readonly scope_key: string }>`
+          SELECT scope_key FROM hub_pr_stack_categories WHERE scope_key LIKE 'topology:v1:%'
+        `;
+        const categoryRows = yield* db.sql<{ readonly scope_key: string }>`
+          SELECT scope_key FROM hub_pr_stack_categories WHERE scope_key = 'v2:mine'
+        `;
+
+        expect(topologyRows).toHaveLength(16);
+        expect(topologyRows.some((row) => row.scope_key === "topology:v1:expired-entry")).toBe(
+          false,
+        );
+        expect(topologyRows.some((row) => row.scope_key === "topology:v1:seed-00")).toBe(false);
+        expect(topologyRows.some((row) => row.scope_key === "topology:v1:seed-01")).toBe(false);
+        expect(topologyRows.some((row) => row.scope_key === "topology:v1:seed-02")).toBe(false);
+        expect(categoryRows).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }),
+);

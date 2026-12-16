@@ -385,6 +385,7 @@ const make = Effect.gen(function* () {
       errors: snapshot.errors,
       fetchedAtMs: snapshot.fetchedAtMs,
     });
+    const topologyPrefixLike = `${TOPOLOGY_PERSIST_PREFIX}%`;
     yield* db.sql`
       INSERT INTO hub_pr_stack_categories (
         scope_key, fingerprint, categories_json, classifier_kind, model_id, created_at, expires_at
@@ -406,6 +407,26 @@ const make = Effect.gen(function* () {
         created_at = excluded.created_at,
         expires_at = excluded.expires_at
     `.pipe(
+      Effect.andThen(
+        db.sql`
+          DELETE FROM hub_pr_stack_categories
+          WHERE scope_key LIKE ${topologyPrefixLike}
+            AND expires_at <= ${createdAt}
+        `,
+      ),
+      Effect.andThen(
+        db.sql`
+          DELETE FROM hub_pr_stack_categories
+          WHERE scope_key LIKE ${topologyPrefixLike}
+            AND scope_key NOT IN (
+              SELECT scope_key
+              FROM hub_pr_stack_categories
+              WHERE scope_key LIKE ${topologyPrefixLike}
+              ORDER BY created_at DESC, scope_key DESC
+              LIMIT ${MAX_TOPOLOGY_CACHE_ENTRIES}
+            )
+        `,
+      ),
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "writePersistedTopology", cause }),
       ),
