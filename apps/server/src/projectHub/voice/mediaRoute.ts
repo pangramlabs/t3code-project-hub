@@ -93,8 +93,8 @@ export const readRealtimeStatus = Effect.fn("voice.readRealtimeStatus")(function
       unread: status.unreadOutboxCount,
     };
     return {
-      data,
-      text: `${data.hub}, ${data.ageSeconds} seconds ago, ${data.inProgress} in progress, ${data.ready} ready, ${data.unread} unread.`,
+      text: FloorController.formatReadOnlyHubStatusReply(status),
+      realtimeStatus: `${data.hub}, ${data.ageSeconds} seconds ago, ${data.inProgress} in progress, ${data.ready} ready, ${data.unread} unread.`,
     };
   }
   return null;
@@ -487,8 +487,8 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
                 : "This Hub is currently unavailable.");
             yield* voiceSession
               .say({
-                trusted: !snapshot,
-                ...(snapshot ? { snapshot: snapshot.data, question: effect.question } : {}),
+                trusted: true,
+                ...(snapshot ? { realtimeStatus: snapshot.realtimeStatus } : {}),
                 turnId: effect.turnId,
                 speaker: effect.speaker,
                 generation: effect.generation,

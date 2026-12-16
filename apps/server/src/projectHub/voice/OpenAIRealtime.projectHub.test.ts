@@ -4,10 +4,12 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import {
+  extractStableClauses,
   makeServerSpeechEngine,
   type ServerSpeechEngineDeps,
   type ServerSpeechEngineOptions,
 } from "./ServerSpeechEngine.ts";
+import { formatReadOnlyHubStatusReply } from "./FloorController.ts";
 import { readRealtimeStatus } from "./mediaRoute.ts";
 import { RealtimeBudget } from "./RealtimeBudget.ts";
 import type { Connect } from "./OpenAIRealtime.ts";
@@ -30,9 +32,11 @@ function script(
     usd?: number;
     badEcho?: boolean;
     missingUsage?: boolean;
+    cached?: number;
   } = {},
   hooks?: ServerSpeechEngineOptions,
 ) {
+  const synthesized: string[] = [];
   const sent: Array<{ type: string; audio_end_ms?: number; audio?: string }> = [];
   let receive = (event: object) => {
     void event;
@@ -89,7 +93,12 @@ function script(
               output: [item],
               usage: tools.length
                 ? { ...usage, output_token_details: { audio_tokens: 0, text_tokens: 20 } }
-                : usage,
+                : options.cached !== undefined
+                  ? {
+                      ...usage,
+                      input_token_details: { text_tokens: 12, cached_tokens: options.cached },
+                    }
+                  : usage,
             },
           });
       },
@@ -98,7 +107,12 @@ function script(
   const engine = makeServerSpeechEngine(
     {
       speechService: {},
-      localSynthesis: { stream: () => Stream.succeed(new Uint8Array([1])) },
+      localSynthesis: {
+        stream: ({ text }: { text: string }) => {
+          synthesized.push(text);
+          return Stream.succeed(new Uint8Array([1]));
+        },
+      },
       cloudSpeech: { realtimeKey: Effect.succeed(options.key === null ? null : "script") },
     } as unknown as ServerSpeechEngineDeps,
     { ...hooks, connectRealtime },
@@ -113,6 +127,7 @@ function script(
     budget,
     engine: { ...engine, open },
     sent,
+    synthesized,
     started: started.promise,
     receive: (event: object) => receive(event),
   };
@@ -226,19 +241,60 @@ it.effect("uses a fresh roster snapshot without disclosing task titles", () =>
       ),
     );
     expect(reads).toBe(2);
-    const s = yield* setup({ transcript: status!.text });
+    const s = yield* setup({
+      transcript: "Alpha, zero seconds ago, one in progress, two ready, three unread.",
+    });
     yield* s.session.say({
       ...say,
       textStream: Stream.succeed(status!.text),
-      snapshot: status!.data,
-      question: "status",
+      trusted: true,
+      realtimeStatus: status!.realtimeStatus,
     });
-    yield* s.waitForAudio();
+    expect((yield* s.waitForAudio()).audio.byteLength).toBeGreaterThan(1);
     const request = s.sent.find((m) => m.type === "response.create");
     expect(request).toMatchObject({
-      response: { tools: [], input: [{ content: [{ text: expect.stringContaining("Alpha") }] }] },
+      response: { tools: [], input: [{ content: [{ text: status!.realtimeStatus }] }] },
     });
     expect(JSON.stringify(request)).not.toContain("private");
+    expect(JSON.stringify(request)).not.toContain("AGE");
+  }).pipe(Effect.scoped),
+);
+it.effect("speaks the trusted cascade reply on the same turn after a wrong count", () =>
+  Effect.gen(function* () {
+    const status = yield* readRealtimeStatus([CONTRACT_HUB_A], CONTRACT_HUB_A, () =>
+      Effect.succeed(projection),
+    );
+    const s = yield* setup({ transcript: status!.realtimeStatus.replace("2 ready", "nine ready") });
+    yield* s.session.say({
+      ...say,
+      trusted: true,
+      realtimeStatus: status!.realtimeStatus,
+      textStream: Stream.succeed(status!.text),
+    });
+    yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === "fidelity");
+    const expected = formatReadOnlyHubStatusReply(projection);
+    for (const clause of extractStableClauses(expected, true).clauses) {
+      const chunk = yield* s.waitForAudio();
+      expect(chunk).toMatchObject({
+        turnId: say.turnId,
+        generation: 1,
+        audio: new Uint8Array([1]),
+      });
+      expect(s.synthesized[chunk.clauseSeq! - 1]).toBe(clause);
+      yield* s.session.playoutDrained(say.turnId, 1, chunk.clauseSeq);
+    }
+
+    expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({ reason: "done" });
+  }).pipe(Effect.scoped),
+);
+it.effect("settles cached response text at $0.40 per million", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ cached: 10 });
+    yield* s.session.say(say);
+    yield* s.waitForAudio();
+    // 2 uncached + 10 cached text inputs and 20 audio outputs cost 1,292 microdollars.
+    expect(s.budget.reserve({ minutes: 10, usd: 0.001293 }, 0, 0, 0)).toBeDefined();
+    expect(s.budget.reserve({ minutes: 10, usd: 0.001291 }, 0, 0, 0)).toBeUndefined();
   }).pipe(Effect.scoped),
 );
 it.effect("refuses out-of-roster reads before accessing the projection", () =>

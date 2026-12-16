@@ -70,8 +70,7 @@ export interface VoiceDownlinkAudioChunk {
 
 export interface VoiceSayRequest {
   readonly trusted?: boolean;
-  readonly snapshot?: object;
-  readonly question?: string | undefined;
+  readonly realtimeStatus?: string;
   readonly turnId: string;
   readonly speaker: ProjectHubVoiceHubRef;
   readonly generation: number;

@@ -1493,7 +1493,7 @@ export function makeServerSpeechEngine(
         speaker: request.speaker,
       });
 
-      const speakClause = Effect.fnUntraced(function* (clause: string) {
+      const speakClause = Effect.fnUntraced(function* (clause: string, verifiedPcm?: Uint8Array) {
         if (!isGenerationCurrent()) return;
         const trimmed = clause.trim();
         if (trimmed.length === 0) return;
@@ -1573,32 +1573,26 @@ export function makeServerSpeechEngine(
           });
         });
 
-        const synthesis =
-          realtime?.active && !request.trusted
-            ? Stream.unwrap(
-                realtime
-                  .speak(trimmed, request.generation, clauseSeq, request.snapshot, request.question)
-                  .pipe(
-                    Effect.map((pcm) =>
-                      pcm
-                        ? encodeMp3(pcm, 24000).pipe(
-                            Stream.mapError(
-                              () =>
-                                new VoiceSessionEngine.VoiceSessionEngineError({
-                                  operation: "say",
-                                  reason: "Audio encoding failed.",
-                                }),
-                            ),
-                          )
-                        : Stream.empty,
-                    ),
-                  ),
-              )
-            : synthesizeClauseStream(
-                trimmed,
-                grant.speech?.speakerVoices?.find((v) => v.projectId === request.speaker.projectId)
-                  ?.voice,
-              );
+        const pcm =
+          verifiedPcm ??
+          (realtime?.active && !request.trusted
+            ? yield* realtime.speak(trimmed, request.generation, clauseSeq)
+            : undefined);
+        const synthesis = pcm
+          ? encodeMp3(pcm, 24000).pipe(
+              Stream.mapError(
+                () =>
+                  new VoiceSessionEngine.VoiceSessionEngineError({
+                    operation: "say",
+                    reason: "Audio encoding failed.",
+                  }),
+              ),
+            )
+          : synthesizeClauseStream(
+              trimmed,
+              grant.speech?.speakerVoices?.find((v) => v.projectId === request.speaker.projectId)
+                ?.voice,
+            );
         const synthResult = yield* synthesis.pipe(
           Stream.runForEach((part) =>
             Effect.gen(function* () {
@@ -1639,7 +1633,21 @@ export function makeServerSpeechEngine(
       });
 
       let textBuffer = "";
-      const runTurn = request.textStream.pipe(
+      // Only the compact, title-free status may go to realtime. On rejection the full
+      // local reply follows the usual clause, cancellation and playout path.
+      const replyStream = Stream.unwrap(
+        Effect.gen(function* () {
+          if (request.realtimeStatus && realtime?.active && isGenerationCurrent()) {
+            const pcm = yield* realtime.speak(request.realtimeStatus, request.generation, 1);
+            if (pcm) {
+              yield* speakClause(request.realtimeStatus, pcm);
+              return Stream.empty;
+            }
+          }
+          return request.textStream;
+        }),
+      );
+      const runTurn = replyStream.pipe(
         Stream.runForEach((chunk) =>
           Effect.gen(function* () {
             if (!isGenerationCurrent()) return;
