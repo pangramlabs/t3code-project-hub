@@ -89,8 +89,7 @@ function provesContinuation(
   proof: string | undefined,
   thumbprint: string | undefined,
 ) {
-  if (!thumbprint) return true;
-  if (!proof) return false;
+  if (!thumbprint || !proof) return false;
   const [x, y, signature] = proof.split(".");
   if (!x || !y || !signature) return false;
   const jwk = { kty: "EC", crv: "P-256", x, y } as const;
@@ -982,7 +981,13 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       });
     }
 
-    const reconnectGrant = input.nativeReconnect ? yield* mintGrantToken() : undefined;
+    const reconnectGrant =
+      input.nativeReconnect &&
+      resolvedSession.proofKeyVerified &&
+      ScopedActionGate.hasProofKeyThumbprint(claimed.proofKeyThumbprint) &&
+      resolvedSession.proofKeyThumbprint === claimed.proofKeyThumbprint
+        ? yield* mintGrantToken()
+        : undefined;
     const reconnect = reconnectGrant
       ? {
           hash: yield* sha256Hex(reconnectGrant),

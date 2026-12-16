@@ -1,13 +1,18 @@
 package expo.modules.t3hubvoice
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 
 // Only an existing, foreground-started call can own this service. A stale
 // PendingIntent or a process restart cannot construct an audio session.
@@ -18,17 +23,46 @@ class HubCallService : Service() {
 
     @Volatile internal var owner: HubMedia? = null
 
-    fun available(context: Context): Boolean {
+    private fun lockedControlsVisible(context: Context): Boolean = runCatching {
+      val resolver = context.contentResolver
+      val manager = context.getSystemService(NotificationManager::class.java)
+      if (Build.VERSION.SDK_INT < 26 || manager == null) return false
+      val channel = manager.getNotificationChannel(CHANNEL) ?: return false
+      manager.areNotificationsEnabled() &&
+        channel.importance >= NotificationManager.IMPORTANCE_LOW &&
+        Settings.Secure.getInt(resolver, "lock_screen_show_notifications") == 1 &&
+        Settings.Secure.getInt(resolver, "lock_screen_allow_private_notifications") == 1 &&
+        channel.lockscreenVisibility == Notification.VISIBILITY_PUBLIC
+    }.getOrDefault(false)
+
+    private fun unlocked(context: Context): Boolean = runCatching {
+      context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+        context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+    }.getOrDefault(false)
+
+    fun available(context: Context): Boolean = runCatching {
       val manager = context.getSystemService(NotificationManager::class.java) ?: return false
       val enabled = Build.VERSION.SDK_INT < 26 ||
         manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
       val intent = Intent(context, HubCallService::class.java)
-      return enabled && manager.areNotificationsEnabled() &&
-        context.packageManager.resolveService(intent, 0) != null
-    }
+      enabled && manager.areNotificationsEnabled() &&
+        context.packageManager.resolveService(intent, 0) != null &&
+        (unlocked(context) || lockedControlsVisible(context))
+    }.getOrDefault(false)
   }
 
   private var bound: HubMedia? = null
+
+  private val screenOff = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      if (!lockedControlsVisible(context)) bound?.command("suspend")
+    }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+  }
 
   override fun onBind(intent: Intent?) = null
 
@@ -102,6 +136,7 @@ class HubCallService : Service() {
   }
 
   override fun onDestroy() {
+    unregisterReceiver(screenOff)
     bound?.command("suspend")
     bound = null
     super.onDestroy()

@@ -425,13 +425,24 @@ describe("CallService", () => {
     }).pipe(Effect.provide(makeHarness().pipe(Layer.provideMerge(sessionsLayer)))),
   );
 
+  it.effect("keyless calls receive no continuation and can resume with a foreground grant", () =>
+    Effect.gen(function* () {
+      const { proofKeyThumbprint: _key, ...session } = VALID_SESSION;
+      const { calls, lease, next } = yield* nativeCall(session);
+      expect(lease.reconnectGrant).toBeUndefined();
+      yield* lease.disconnect();
+      const grant = yield* calls.open(session, { ...phone, callId: next.callId, roster: [REF_A] });
+      expect((yield* calls.redeemGrant(session, { ...grant, ...phone })).epoch).toBe(2);
+    }).pipe(Effect.provide(makeHarness())),
+  );
+
   it.effect(
     "a native continuation advances exactly one epoch and cannot reclaim another device's call",
     () =>
       Effect.gen(function* () {
         yield* seedHubs;
         const calls = yield* CallService.ProjectHubVoiceCallService;
-        const { proofKeyThumbprint: _key, ...session } = VALID_SESSION;
+        const session = { ...VALID_SESSION, proofKeyThumbprint };
         const device = { deviceId: "phone", nativeReconnect: true };
         const opened = yield* calls.open(session, {
           deviceId: device.deviceId,
@@ -446,22 +457,31 @@ describe("CallService", () => {
           epoch: 2,
           grantToken: first.reconnectGrant!,
         };
+        expect((yield* calls.redeemGrant(session, next).pipe(Effect.result))._tag).toBe("Failure");
+        const signed = { ...next, reconnectProof: proof(next.grantToken) };
         const wrongDevice = yield* calls
-          .redeemGrant(session, { ...next, deviceId: "other" })
+          .redeemGrant(session, { ...signed, deviceId: "other" })
           .pipe(Effect.result);
         expect(wrongDevice._tag).toBe("Failure");
-        const second = yield* calls.redeemGrant(session, next);
+        const second = yield* calls.redeemGrant(session, signed);
         expect(second.isLive()).toBe(true);
         expect(second.supportsVoiceAutoRun).toBe(true);
         expect(second.roster).toEqual(first.roster);
-        expect((yield* calls.redeemGrant(session, next).pipe(Effect.result))._tag).toBe("Failure");
+        expect((yield* calls.redeemGrant(session, signed).pipe(Effect.result))._tag).toBe(
+          "Failure",
+        );
         yield* calls.open(session, {
           callId: opened.callId,
           deviceId: "other",
           roster: [REF_A],
         });
         const stale = yield* calls
-          .redeemGrant(session, { ...next, epoch: 3, grantToken: second.reconnectGrant! })
+          .redeemGrant(session, {
+            ...next,
+            epoch: 3,
+            grantToken: second.reconnectGrant!,
+            reconnectProof: proof(second.reconnectGrant!),
+          })
           .pipe(Effect.result);
         expect(stale._tag).toBe("Failure");
       }).pipe(Effect.provide(makeHarness())),

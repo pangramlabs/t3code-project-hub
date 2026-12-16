@@ -306,8 +306,9 @@ describe("mediaRoute", () => {
       const calls = yield* CallService.ProjectHubVoiceCallService;
       const engine = yield* VoiceSessionEngine.VoiceSessionEngine;
       yield* configs.upsert({ projectId: PROJ_A, enabled: true, coordinatorThreadId: THREAD_A });
+      const session = { ...VALID_SESSION, proofKeyThumbprint: "phone-key" };
       for (const nativeReconnect of [false, true]) {
-        const opened = yield* calls.open(VALID_SESSION, { deviceId: "phone", roster: [REF_A] });
+        const opened = yield* calls.open(session, { deviceId: "phone", roster: [REF_A] });
         const mem = yield* makeMemorySocket();
         const scope = { callId: opened.callId, epoch: opened.epoch };
         yield* mem.sendText({
@@ -319,9 +320,7 @@ describe("mediaRoute", () => {
           seq: 1,
         });
         yield* mem.sendText({ ...scope, kind: "end", seq: 2 });
-        yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, engine, {}).pipe(
-          Effect.scoped,
-        );
+        yield* runVoiceMediaSocket(mem.socket, session, calls, engine, {}).pipe(Effect.scoped);
         const ready = yield* mem.nextControl();
         if (ready.kind !== "ready") throw new Error("Expected ready");
         expect(ready).not.toHaveProperty("mediaTicket");
