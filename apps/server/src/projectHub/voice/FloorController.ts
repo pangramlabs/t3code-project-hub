@@ -53,6 +53,7 @@ export const INITIAL_FLOOR_STATE: FloorState = {
 export type VoiceUtteranceIntent = "repeat" | "status" | "confirm_attempt" | "action";
 
 export type FloorInput =
+  | { readonly type: "request_repeat"; readonly speaker: ProjectHubVoiceHubRef }
   | { readonly type: "skip"; readonly generation: number }
   | { readonly type: "exclude"; readonly projectId: ProjectId }
   | { readonly type: "round"; readonly roster: readonly ProjectHubVoiceHubRef[] }
@@ -415,6 +416,14 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
       return state.kind === "round" && state.generation === input.generation
         ? nextLine(state, state.remaining, state.roundId, true)
         : { state, effects: NO_EFFECTS };
+    case "request_repeat":
+      return startAnswering(state, input.speaker, (turnId, generation) => ({
+        type: "speak_text",
+        speaker: input.speaker,
+        turnId,
+        generation,
+        text: "Please repeat that request.",
+      }));
     case "repeat": {
       if (
         state.lastSpoken !== null &&

@@ -1060,10 +1060,11 @@ export function makeServerSpeechEngine(
 
     const interruptActiveTurn = Effect.fnUntraced(function* (
       generationCeiling: number,
-      playedMs = 0,
+      playedMs?: number,
       seq?: number,
     ) {
       if (speaking.kind !== "speaking" || speaking.generation > generationCeiling) {
+        if (playedMs !== undefined) realtime?.truncate(generationCeiling, playedMs, seq);
         return;
       }
       const active = speaking;
@@ -1078,7 +1079,11 @@ export function makeServerSpeechEngine(
       ? yield* openRealtime(
           grant.realtime,
           deps.cloudSpeech?.realtimeKey ?? Effect.succeed(null),
-          emitEvent,
+          (event) => {
+            if (event.type === "capture" && event.interruptedUtteranceId !== undefined)
+              finalizedUtterances.add(event.interruptedUtteranceId);
+            return emitEvent(event);
+          },
           () => {
             const generation = speaking.kind === "speaking" ? speaking.generation : 0;
             return Effect.suspend(() =>
@@ -1195,7 +1200,7 @@ export function makeServerSpeechEngine(
                 highestCancelledGeneration,
                 speaking.generation,
               );
-              yield* interruptActiveTurn(speaking.generation);
+              yield* interruptActiveTurn(speaking.generation, 0);
               if (isFeedStale()) return;
             }
 
@@ -1447,9 +1452,11 @@ export function makeServerSpeechEngine(
         return;
       }
 
+      // A new turn retires any vendor interruption still awaiting a playout report.
+      realtime?.truncate(request.generation - 1, 0);
       if (speaking.kind === "speaking") {
         highestCancelledGeneration = Math.max(highestCancelledGeneration, speaking.generation);
-        yield* interruptActiveTurn(speaking.generation);
+        yield* interruptActiveTurn(speaking.generation, 0);
       }
 
       highestStartedGeneration = request.generation;
@@ -1781,7 +1788,9 @@ export function makeServerSpeechEngine(
 
   return VoiceSessionEngine.VoiceSessionEngine.of({
     capabilities,
-    realtimeAvailable: deps.cloudSpeech?.realtimeKey?.pipe(Effect.map(Boolean)),
+    realtimeAvailable: deps.cloudSpeech?.realtimeKey?.pipe(
+      Effect.map((key) => (key === undefined ? undefined : Boolean(key))),
+    ),
     validateSpeechConfig,
     open,
   });

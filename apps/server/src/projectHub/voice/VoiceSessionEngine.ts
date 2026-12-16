@@ -103,7 +103,7 @@ export class VoiceSessionEngine extends Context.Service<
   VoiceSessionEngine,
   {
     readonly capabilities: ProjectHubVoiceCapabilities;
-    readonly realtimeAvailable?: Effect.Effect<boolean> | undefined;
+    readonly realtimeAvailable?: Effect.Effect<boolean | undefined> | undefined;
     readonly validateSpeechConfig?: (
       speech?: ProjectHubVoiceSpeechConfig | undefined,
     ) => Effect.Effect<void, VoiceSessionEngineError>;

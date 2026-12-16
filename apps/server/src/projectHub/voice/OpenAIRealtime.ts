@@ -3,7 +3,10 @@ import { WebSocket } from "undici";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
-import type { ProjectHubVoiceCallEventBody } from "@t3tools/contracts";
+import type {
+  ProjectHubVoiceCallEventBody,
+  ProjectHubVoiceFallbackReason,
+} from "@t3tools/contracts";
 import type { RealtimePlan } from "./RealtimeBudget.ts";
 import type { VoiceUplinkAudioFrame } from "./VoiceSessionEngine.ts";
 
@@ -53,10 +56,12 @@ const proposal = {
     additionalProperties: false,
   },
 };
+type TokenDetails = { audio_tokens?: number; text_tokens?: number };
 type Usage = {
   input_tokens: number;
   output_tokens: number;
-  input_token_details?: { audio_tokens: number };
+  input_token_details?: TokenDetails;
+  output_token_details?: TokenDetails;
 };
 type Item = {
   id: string;
@@ -95,7 +100,7 @@ type Capture = {
   id: number;
   bytes: number;
   item?: string;
-  settle: (cost: number) => void;
+  settle: (cost?: number) => void;
   result: PromiseWithResolvers<string>;
   phase: "collecting" | "committed";
 };
@@ -107,7 +112,7 @@ type Reply = {
   clauseSeq: number;
   pcm: Buffer[];
   bytes: number;
-  settle: (cost: number) => void;
+  settle: (cost?: number) => void;
   result: PromiseWithResolvers<Item | undefined>;
 };
 const normalized = (s: string) =>
@@ -130,9 +135,14 @@ function resample(bytes: Uint8Array) {
   return out.toString("base64");
 }
 
+function audioTokens(total: number, details?: TokenDetails) {
+  return details?.audio_tokens ?? total - (details?.text_tokens ?? 0);
+}
+
 function cost(usage: Usage | undefined, transcription = false) {
+  if (!usage || usage.input_tokens === undefined || usage.output_tokens === undefined)
+    return undefined;
   if (
-    !usage ||
     !Number.isSafeInteger(usage.input_tokens) ||
     !Number.isSafeInteger(usage.output_tokens) ||
     usage.input_tokens + usage.output_tokens === 0 ||
@@ -140,19 +150,25 @@ function cost(usage: Usage | undefined, transcription = false) {
     usage.output_tokens < 0
   )
     return NaN;
-  const audio = usage.input_token_details?.audio_tokens ?? usage.input_tokens;
+  const audio = audioTokens(usage.input_tokens, usage.input_token_details);
   if (!Number.isSafeInteger(audio) || audio < 0 || audio > usage.input_tokens) return NaN;
+  const outputAudio = transcription
+    ? 0
+    : audioTokens(usage.output_tokens, usage.output_token_details);
+  if (!Number.isSafeInteger(outputAudio) || outputAudio < 0 || outputAudio > usage.output_tokens)
+    return NaN;
   return (
     ((usage.input_tokens - audio) * (transcription ? 1.25 : 4) +
       audio * (transcription ? 3 : 32) +
-      usage.output_tokens * (transcription ? 5 : 64)) /
+      (usage.output_tokens - outputAudio) * (transcription ? 5 : 16) +
+      outputAudio * 64) /
     1e6
   );
 }
 
 export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
   plan: RealtimePlan,
-  key: Effect.Effect<string | null>,
+  key: Effect.Effect<string | null | undefined>,
   emit: (event: ProjectHubVoiceCallEventBody) => Effect.Effect<void>,
   barge: () => Effect.Effect<void>,
   dial: Connect = connect,
@@ -185,14 +201,22 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
     retained.clear();
     cancelled.clear();
   };
-  const fallback = (reason: string) => {
+  const fallback = (reason: ProjectHubVoiceFallbackReason) => {
     if (connection.kind === "closed") return;
+    const interruptedUtteranceId = capture?.id;
     budget.stop(reason);
     close("closed");
     Queue.offerUnsafe(
       events,
       barge().pipe(
-        Effect.andThen(emit({ type: "capture", state: "listening", fallbackReason: reason })),
+        Effect.andThen(
+          emit({
+            type: "capture",
+            state: "listening",
+            fallbackReason: reason,
+            ...(interruptedUtteranceId === undefined ? {} : { interruptedUtteranceId }),
+          }),
+        ),
       ),
     );
   };
@@ -576,7 +600,7 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       item.type !== "message" ||
       item.id !== reply.item ||
       item.content?.length !== 1 ||
-      content?.type !== "audio" ||
+      content?.type !== "output_audio" ||
       !reply.bytes ||
       normalized(content.transcript ?? "") !== normalized(text)
     ) {
@@ -586,7 +610,7 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
     retained.set(clauseSeq, reply);
     return Buffer.concat(reply.pcm);
   });
-  const cancel = (generation: number, playedMs: number, seq?: number) => {
+  const cancel = (generation: number, playedMs?: number, seq?: number) => {
     const current = pending;
     if (current && current.generation <= generation) {
       send({ type: "response.cancel", ...(current.id ? { response_id: current.id } : {}) });
@@ -610,6 +634,9 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       current.result.resolve(undefined);
       if (current.item) retained.set(current.clauseSeq, current);
     }
+    if (playedMs !== undefined) truncate(generation, playedMs, seq);
+  };
+  const truncate = (generation: number, playedMs: number, seq?: number) => {
     for (const [index, r] of retained) {
       if (r.generation > generation) continue;
       const position = seq === index || (!seq && index === 1) ? playedMs : 0;
@@ -628,6 +655,7 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
     feed,
     abort,
     cancel,
+    truncate,
     speak,
     approveProposal,
     drain: (seq: number) => retained.delete(seq),

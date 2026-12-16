@@ -48,6 +48,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
           ),
         ),
       );
+      expect(yield* service.realtimeKey!).toBeUndefined();
       // A full dictionary plus a hint still stays within xAI's 100-term limit.
       const words = Array.from({ length: 99 }, (_, index) => `word${index}`);
       const transcribe = (pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer)) =>

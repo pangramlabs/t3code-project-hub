@@ -148,6 +148,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         } as never);
 
         expect(verified.sessionId).toBe(bearer.sessionId);
+        expect(verified.deviceType).toBe("bot");
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
@@ -875,7 +876,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           origin: "https://box.tail1234.ts.net",
           "x-forwarded-host": "box.tail1234.ts.net",
         });
-        yield* upgrade({ origin: "t3code://app" });
+        expect((yield* upgrade({ origin: "t3code://app" })).deviceType).toBe("desktop");
         yield* upgrade({ origin: "http://localhost:5733" });
         yield* upgrade({});
 
@@ -947,6 +948,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           } as never;
           const verified = yield* serverAuth.authenticateWebSocketUpgrade(request, "rpc");
           expect(verified.sessionId).toBe(bearer.sessionId);
+          expect(verified.deviceType).toBe("bot");
           expect((yield* serverAuth.authenticateHttpRequest(request)).sessionId).toBe(
             bearer.sessionId,
           );

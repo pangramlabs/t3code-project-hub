@@ -329,6 +329,20 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
   const environmentId = yield* serverEnvironment.getEnvironmentId;
   const mutex = yield* Semaphore.make(1);
   const calls = new Map<string, VoiceCallRecord>();
+  const overlapsPaidCall = (callId: string, roster: readonly ProjectHubVoiceHubRef[]) => {
+    for (const other of calls.values()) {
+      if (
+        other.callId === callId ||
+        !other.budget ||
+        other.budget.reason ||
+        (other.kind === "suspended" && other.reason === "network")
+      )
+        continue;
+      if (other.roster.some((hub) => roster.some((ref) => ref.projectId === hub.projectId)))
+        return true;
+    }
+    return false;
+  };
   const pendingGrants = new Map<string, PendingVoiceGrant>();
 
   // Advertise projectHubVoiceV1 only when a real VoiceSessionEngine is installed in this scope.
@@ -745,7 +759,8 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     const resolvedSession = yield* resolveSessionBinding(session);
 
     const consent = input.speech?.consentOpenAIRealtimeAndCascade === true;
-    const available = consent && (yield* voiceEngine.realtimeAvailable ?? Effect.succeed(false));
+    const available =
+      consent && voiceEngine.realtimeAvailable ? yield* voiceEngine.realtimeAvailable : undefined;
     const grantToken = yield* mintGrantToken();
     const grantTokenHash = yield* sha256Hex(grantToken);
     const nowMs = yield* nowEpochMs;
@@ -804,21 +819,23 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         const verifiedRoster = [...input.roster];
         const budget = calls.get(callId)?.budget ?? new RealtimeBudget(nowMs);
         if (epoch > 1) budget.reconnect();
-        if (consent && !available) budget.stop("missing-key");
-        const realtime = consent
-          ? {
-              budget,
-              limits: Effect.forEach(verifiedRoster, (ref) =>
-                configService.get(ref.projectId),
-              ).pipe(
-                Effect.map((configs) => ({
-                  minutes: Math.min(...configs.map((c) => c?.voiceCallMinutes ?? 10)),
-                  usd: Math.min(...configs.map((c) => c?.voiceCallUsd ?? 1)),
-                })),
-                Effect.orElseSucceed(() => ({ minutes: 0, usd: 0 })),
-              ),
-            }
-          : undefined;
+        if (available === false) budget.stop("missing-key");
+        if (available && overlapsPaidCall(callId, verifiedRoster)) budget.stop("paid-call-active");
+        const realtime =
+          available !== undefined
+            ? {
+                budget,
+                limits: Effect.forEach(verifiedRoster, (ref) =>
+                  configService.get(ref.projectId),
+                ).pipe(
+                  Effect.map((configs) => ({
+                    minutes: Math.min(...configs.map((c) => c?.voiceCallMinutes ?? 10)),
+                    usd: Math.min(...configs.map((c) => c?.voiceCallUsd ?? 1)),
+                  })),
+                  Effect.orElseSucceed(() => ({ minutes: 0, usd: 0 })),
+                ),
+              }
+            : undefined;
         const grant: PendingVoiceGrant = {
           realtime,
           grantTokenHash,
@@ -837,7 +854,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
         pendingGrants.set(grantTokenHash, grant);
         calls.set(callId, {
           kind: "grant_pending",
-          budget,
+          budget: realtime?.budget,
           callId,
           epoch,
           sessionId: resolvedSession.sessionId,
@@ -1216,6 +1233,8 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
                 reason: "Voice call state changed during resume.",
               });
             }
+            if (latest.budget && overlapsPaidCall(latest.callId, latest.roster))
+              latest.budget.stop("paid-call-active");
             yield* cancelExpiryFiber(latest.expiryFiber);
             calls.set(activated.callId, {
               kind: "live",

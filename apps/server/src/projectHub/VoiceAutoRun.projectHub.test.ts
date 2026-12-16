@@ -17,15 +17,21 @@ const layer = Layer.unwrap(
   }),
 ).pipe(Layer.provideMerge(NodeServices.layer));
 
+const browser = { subject: "browser", deviceType: "desktop" } as const;
 const projectId = ProjectId.make("voice-policy");
-it.effect.each([undefined, "mcp-client", "guest:viewer"])(
+it.effect.each([undefined, "cli-issued-session", "mcp-client", "guest:viewer"])(
   "rejects voice auto-run changes without an interactive subject (%s)",
   (subject) =>
     Effect.gen(function* () {
       const hub = yield* ProjectHubService;
       yield* hub.enable({ projectId, createCoordinatorThread: false });
       const error = yield* Effect.flip(
-        hub.updateConfig({ projectId, voiceAutoRun: true }, subject),
+        hub.updateConfig(
+          { projectId, voiceAutoRun: true },
+          subject
+            ? { subject, deviceType: subject === "cli-issued-session" ? "bot" : "desktop" }
+            : undefined,
+        ),
       );
       expect(error._tag).toBe("ProjectHubValidationError");
     }).pipe(Effect.provide(layer)),
@@ -35,7 +41,7 @@ it.effect("preserves interactive opt-in across unrelated Hub updates", () =>
   Effect.gen(function* () {
     const hub = yield* ProjectHubService;
     yield* hub.enable({ projectId, createCoordinatorThread: false });
-    yield* hub.updateConfig({ projectId, voiceAutoRun: true }, "browser");
+    yield* hub.updateConfig({ projectId, voiceAutoRun: true }, browser);
     expect(
       (yield* hub.updateConfig({ projectId, reviewPolicy: { maxRounds: 3 } })).voiceAutoRun,
     ).toBe(true);
@@ -47,12 +53,12 @@ it.effect("turn-off waits for dispatch to release the project lock", () =>
     const hub = yield* ProjectHubService;
     const configs = yield* ProjectHubConfigService;
     yield* hub.enable({ projectId, createCoordinatorThread: false });
-    yield* hub.updateConfig({ projectId, voiceAutoRun: true }, "browser");
+    yield* hub.updateConfig({ projectId, voiceAutoRun: true }, browser);
     const update = yield* configs.withProjectLock(
       projectId,
       Effect.gen(function* () {
         const pending = yield* hub
-          .updateConfig({ projectId, voiceAutoRun: false }, "browser")
+          .updateConfig({ projectId, voiceAutoRun: false }, browser)
           .pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust(0);
         expect(pending.pollUnsafe()).toBeUndefined();
@@ -63,14 +69,19 @@ it.effect("turn-off waits for dispatch to release the project lock", () =>
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect.each([undefined, "mcp-client", "agent:worker"])(
+it.effect.each([undefined, "cli-issued-session", "mcp-client", "agent:worker"])(
   "rejects a paid limit from %s",
   (subject) =>
     Effect.gen(function* () {
       const hub = yield* ProjectHubService;
       yield* hub.enable({ projectId, createCoordinatorThread: false });
       const error = yield* Effect.flip(
-        hub.updateConfig({ projectId, voiceCallUsd: 9, voiceCallMinutes: 20 }, subject),
+        hub.updateConfig(
+          { projectId, voiceCallUsd: 9, voiceCallMinutes: 20 },
+          subject
+            ? { subject, deviceType: subject === "cli-issued-session" ? "bot" : "desktop" }
+            : undefined,
+        ),
       );
       expect(error._tag).toBe("ProjectHubValidationError");
     }).pipe(Effect.provide(layer)),
@@ -79,7 +90,7 @@ it.effect("preserves human limits across review policy edits", () =>
   Effect.gen(function* () {
     const hub = yield* ProjectHubService;
     yield* hub.enable({ projectId, createCoordinatorThread: false });
-    yield* hub.updateConfig({ projectId, voiceCallUsd: 2, voiceCallMinutes: 30 }, "browser");
+    yield* hub.updateConfig({ projectId, voiceCallUsd: 2, voiceCallMinutes: 30 }, browser);
     expect(yield* hub.updateConfig({ projectId, reviewPolicy: { maxRounds: 3 } })).toMatchObject({
       voiceCallUsd: 2,
       voiceCallMinutes: 30,

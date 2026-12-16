@@ -69,7 +69,7 @@ function script(
           : {
               id,
               type: "message",
-              content: [{ type: "audio", transcript: options.transcript ?? text }],
+              content: [{ type: "output_audio", transcript: options.transcript ?? text }],
             };
         receive({ type: "response.output_item.added", item, response_id: id });
         if (!tools.length)
@@ -83,7 +83,14 @@ function script(
         if (!options.hold)
           receive({
             type: "response.done",
-            response: { id, status: "completed", output: [item], usage },
+            response: {
+              id,
+              status: "completed",
+              output: [item],
+              usage: tools.length
+                ? { ...usage, output_token_details: { audio_tokens: 0, text_tokens: 20 } }
+                : usage,
+            },
           });
       },
     };
@@ -103,6 +110,7 @@ function script(
       realtime: { budget, limits: Effect.succeed({ minutes: 120, usd: options.usd ?? 1 }) },
     });
   return {
+    budget,
     engine: { ...engine, open },
     sent,
     started: started.promise,
@@ -180,7 +188,6 @@ it.effect.each([true, false])("only accepts one exact proposal for a final (forg
 it.effect.each([
   [{ usd: 0.01 }, "budget"],
   [{ key: null }, "missing-key"],
-  [{ missingUsage: true }, "metering"],
 ] as const)("falls back with a reason for %o", ([options, reason]) =>
   Effect.gen(function* () {
     const s = yield* setup(options);
@@ -252,6 +259,12 @@ it.effect("vendor speech start interrupts the speaking generation once", () =>
       reason: "interrupted",
       generation: 1,
     });
+    expect(s.sent.some((m) => m.type === "conversation.item.truncate")).toBe(false);
+    yield* s.session.cancel(1, 87, 1);
+    yield* s.session.cancel(1, 99, 1);
+    expect(s.sent.filter((m) => m.type === "conversation.item.truncate")).toMatchObject([
+      { audio_end_ms: 87 },
+    ]);
   }).pipe(Effect.scoped),
 );
 it.effect("reconciles spend before the next reservation with a reduced limit", () =>
@@ -261,4 +274,57 @@ it.effect("reconciles spend before the next reservation with a reduced limit", (
     expect(budget.reserve({ minutes: 10, usd: 0.065 }, 0.06, 20000, 1000)).toBeUndefined();
     expect(budget.reason).toBe("budget");
   }),
+);
+it.effect("keeps the reserved cost for a completed transcription without usage", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ missingUsage: true });
+    yield* s.session.feed(frame);
+    expect(s.budget.reason).toBeUndefined();
+    expect(s.budget.reserve({ minutes: 10, usd: 0.089 }, 0.06, 1000, 0)).toBeUndefined();
+    expect(s.budget.reason).toBe("budget");
+  }).pipe(Effect.scoped),
+);
+it.effect("charges proposal output at the text rate", () =>
+  Effect.gen(function* () {
+    const s = yield* setup();
+    yield* s.session.feed(frame);
+    expect(yield* s.session.approveProposal!("1")).toBe(true);
+    expect(s.budget.reserve({ minutes: 10, usd: 0.061 }, 0.06, 1000, 0)).toBeDefined();
+  }).pipe(Effect.scoped),
+);
+it.effect("drops the tail of an interrupted utterance before cascade capture", () =>
+  Effect.gen(function* () {
+    const s = yield* setup();
+    yield* s.session.feed({ ...frame, endOfUtterance: false });
+    yield* TestClock.adjust("15 seconds");
+    expect(
+      yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === "capture-limit"),
+    ).toMatchObject({ interruptedUtteranceId: 1 });
+    yield* s.session.feed({ ...frame, seq: 2, endOfUtterance: false });
+    yield* s.session.feed({ ...frame, seq: 3 });
+    expect(s.events.filter((e) => e.type === "heard" && e.final)).toEqual([]);
+    expect(s.events.filter((e) => e.type === "capture" && e.state === "speaking")).toHaveLength(1);
+  }).pipe(Effect.scoped),
+);
+it.effect("plays completed output_audio without falling back", () =>
+  Effect.gen(function* () {
+    const s = yield* setup();
+    yield* s.session.say(say);
+    expect((yield* s.waitForAudio()).audio.byteLength).toBeGreaterThan(1);
+    expect(s.session.capabilities.engine).toBe("openai-realtime");
+  }).pipe(Effect.scoped),
+);
+it.effect("retires an unreported interruption at zero before the next turn", () =>
+  Effect.gen(function* () {
+    const s = yield* setup();
+    yield* s.session.say(say);
+    yield* s.waitForAudio();
+    yield* s.session.feed({ ...frame, endOfUtterance: false });
+    s.receive({ type: "input_audio_buffer.speech_started" });
+    yield* s.waitForEvent((e) => e.type === "turn.ended");
+    yield* s.session.say({ ...say, turnId: "two", generation: 2, trusted: true });
+    expect(s.sent.filter((m) => m.type === "conversation.item.truncate")).toMatchObject([
+      { audio_end_ms: 0 },
+    ]);
+  }).pipe(Effect.scoped),
 );

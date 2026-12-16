@@ -1,3 +1,4 @@
+import type { ProjectHubVoiceFallbackReason } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 
 export interface CallLimits {
@@ -6,7 +7,7 @@ export interface CallLimits {
 }
 type BudgetState =
   | { kind: "active"; spent: number; reserved: number }
-  | { kind: "stopped"; reason: string };
+  | { kind: "stopped"; reason: ProjectHubVoiceFallbackReason };
 
 export class RealtimeBudget {
   private state: BudgetState = { kind: "active", spent: 0, reserved: 0 };
@@ -20,7 +21,7 @@ export class RealtimeBudget {
   get reason() {
     return this.state.kind === "stopped" ? this.state.reason : undefined;
   }
-  stop(reason: string) {
+  stop(reason: ProjectHubVoiceFallbackReason) {
     this.state = { kind: "stopped", reason };
   }
   reserve(limit: CallLimits, amount: number, durationMs: number, now: number) {
@@ -35,7 +36,7 @@ export class RealtimeBudget {
     }
     s.reserved += amount;
     let outstanding = true;
-    return (cost: number) => {
+    return (cost = amount) => {
       if (!outstanding || s.kind !== "active" || this.state !== s) return;
       outstanding = false;
       s.reserved -= amount;

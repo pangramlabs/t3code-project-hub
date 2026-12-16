@@ -304,7 +304,10 @@ export class ProjectHubService extends Context.Service<
         readonly confirmMovedTo?: string | undefined;
         readonly analyticsSource?: AnalyticsProjectHubDisableSource | undefined;
       },
-      interactiveSubject?: string,
+      session?: Pick<
+        import("../auth/EnvironmentAuth.ts").AuthenticatedSession,
+        "subject" | "deviceType"
+      >,
     ) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly syncCoordinatorModelFromComposer: (input: {
       readonly threadId: ThreadId;
@@ -1304,15 +1307,17 @@ const make = Effect.gen(function* () {
 
   const updateConfig: ProjectHubService["Service"]["updateConfig"] = Effect.fn(
     "ProjectHubService.updateConfig",
-  )(function* (input, interactiveSubject) {
+  )(function* (input, session) {
     if (
       (input.voiceAutoRun !== undefined ||
         input.voiceCallMinutes !== undefined ||
         input.voiceCallUsd !== undefined) &&
-      (!interactiveSubject ||
-        interactiveSubject === "mcp-client" ||
-        interactiveSubject.startsWith("agent") ||
-        interactiveSubject.startsWith("guest") ||
+      (!session?.deviceType ||
+        session.deviceType === "bot" ||
+        !session.subject ||
+        session.subject === "mcp-client" ||
+        session.subject.startsWith("agent") ||
+        session.subject.startsWith("guest") ||
         input.analyticsSource === "mcp")
     ) {
       return yield* new ProjectHubValidationError({

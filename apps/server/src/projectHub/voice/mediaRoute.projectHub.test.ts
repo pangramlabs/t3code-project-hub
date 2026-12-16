@@ -657,6 +657,50 @@ describe("mediaRoute", () => {
       }),
   );
 
+  it.effect("asks for a repeat in the trusted voice after interrupted capture", () =>
+    Effect.gen(function* () {
+      const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const calls = yield* CallService.ProjectHubVoiceCallService;
+      const engine = yield* VoiceSessionEngine.VoiceSessionEngine;
+      const cue = yield* Deferred.make<VoiceSessionEngine.VoiceSayRequest>();
+      yield* configs.upsert({ projectId: PROJ_A, enabled: true, coordinatorThreadId: THREAD_A });
+      const grant = yield* calls.open(VALID_SESSION, { deviceId: "d1", roster: [REF_A] });
+      const mem = yield* makeMemorySocket();
+      yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, {
+        ...engine,
+        open: (grantInput) =>
+          engine.open(grantInput).pipe(
+            Effect.map((session) => ({
+              ...session,
+              events: Stream.concat(
+                Stream.make({
+                  type: "capture",
+                  state: "listening",
+                  fallbackReason: "capture-limit",
+                  interruptedUtteranceId: 1,
+                } as const),
+                session.events,
+              ),
+              say: (request) => Deferred.succeed(cue, request).pipe(Effect.asVoid),
+            })),
+          ),
+      }).pipe(Effect.scoped, Effect.forkChild);
+      yield* mem.sendText({
+        kind: "auth",
+        grantToken: grant.grantToken,
+        callId: grant.callId,
+        epoch: 1,
+        deviceId: "d1",
+        seq: 1,
+      });
+      const request = yield* Deferred.await(cue);
+      expect(request.trusted).toBe(true);
+      expect(Array.from(yield* Stream.runCollect(request.textStream))).toEqual([
+        "Please repeat that request.",
+      ]);
+    }).pipe(Effect.provide(makeCallDeps())),
+  );
+
   it.effect("streams downlink MP3 frames and honors prioritized cancel", () =>
     Effect.gen(function* () {
       let activeSession: VoiceSessionEngine.VoiceSession | undefined;

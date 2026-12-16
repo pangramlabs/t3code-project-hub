@@ -1506,3 +1506,39 @@ it.effect("keeps older clients on cascade even with a key", () =>
     expect(grant.capabilities.voices).toBe("per-speaker");
   }).pipe(Effect.provide(makeHarness({ realtimeAvailable: true }))),
 );
+it.effect("reserves every Standup Hub until disconnect or End", () =>
+  Effect.gen(function* () {
+    yield* seedHubs;
+    const calls = yield* CallService.ProjectHubVoiceCallService;
+    const open = Effect.fnUntraced(function* (deviceId: string, roster: ProjectHubVoiceHubRef[]) {
+      const grant = yield* calls.open(VALID_SESSION, {
+        deviceId,
+        roster,
+        speech: { consentOpenAIRealtimeAndCascade: true },
+      });
+      return yield* calls.redeemGrant(VALID_SESSION, { ...grant, deviceId });
+    });
+    const first = yield* open("one", [REF_A, REF_B]);
+    expect((yield* open("two", [REF_B])).realtime?.budget.reason).toBe("paid-call-active");
+    yield* first.disconnect();
+    const second = yield* open("three", [REF_B]);
+    expect(second.realtime!.budget.reason).toBeUndefined();
+    yield* first.resume(VALID_SESSION);
+    expect(first.realtime!.budget.reason).toBe("paid-call-active");
+    yield* second.end();
+    expect((yield* open("four", [REF_B])).realtime!.budget.reason).toBeUndefined();
+  }).pipe(Effect.provide(makeHarness({ realtimeAvailable: true }))),
+);
+it.effect("does not report a missing key when cascade is configured", () =>
+  Effect.gen(function* () {
+    yield* seedHubs;
+    const calls = yield* CallService.ProjectHubVoiceCallService;
+    const grant = yield* calls.open(VALID_SESSION, {
+      deviceId: "dev",
+      roster: [REF_A],
+      speech: { consentOpenAIRealtimeAndCascade: true },
+    });
+    const lease = yield* calls.redeemGrant(VALID_SESSION, { ...grant, deviceId: "dev" });
+    expect(lease.realtime).toBeUndefined();
+  }).pipe(Effect.provide(makeHarness())),
+);

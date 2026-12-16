@@ -826,7 +826,10 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     Stream.runForEach((eventBody) =>
       Effect.gen(function* () {
         if (eventBody.type === "capture" && eventBody.fallbackReason) {
-          yield* flushInputBuffer();
+          yield* flushInputBuffer(eventBody.interruptedUtteranceId);
+          const speaker = roster()[0];
+          if (speaker && eventBody.interruptedUtteranceId !== undefined)
+            yield* dispatchFloor({ type: "request_repeat", speaker });
         }
         if (eventBody.type === "turn.started") {
           activeSpeakingGeneration = Math.max(activeSpeakingGeneration, eventBody.generation);

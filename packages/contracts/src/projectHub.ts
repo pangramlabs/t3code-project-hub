@@ -3273,11 +3273,32 @@ const ProjectHubVoiceEventEnvelopeFields = {
   seq: PositiveInt,
 };
 
+export const ProjectHubVoiceFallbackReason = Schema.Literals([
+  "budget",
+  "capture",
+  "capture-limit",
+  "configuration",
+  "fidelity",
+  "metering",
+  "missing-key",
+  "output-limit",
+  "paid-call-active",
+  "protocol",
+  "quota",
+  "rollover",
+  "timeout",
+  "transport",
+  "unsolicited",
+  "vendor",
+]);
+export type ProjectHubVoiceFallbackReason = typeof ProjectHubVoiceFallbackReason.Type;
+
 export const ProjectHubVoiceCallEventBody = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("capture"),
     state: ProjectHubVoiceCaptureState,
-    fallbackReason: Schema.optionalKey(Schema.String),
+    fallbackReason: Schema.optionalKey(ProjectHubVoiceFallbackReason),
+    interruptedUtteranceId: Schema.optionalKey(Schema.Int),
   }),
   Schema.Struct({
     type: Schema.Literal("heard"),
@@ -3337,7 +3358,8 @@ export const ProjectHubVoiceCallEvent = Schema.Union([
     ...ProjectHubVoiceEventEnvelopeFields,
     type: Schema.Literal("capture"),
     state: ProjectHubVoiceCaptureState,
-    fallbackReason: Schema.optionalKey(Schema.String),
+    fallbackReason: Schema.optionalKey(ProjectHubVoiceFallbackReason),
+    interruptedUtteranceId: Schema.optionalKey(Schema.Int),
   }),
   Schema.Struct({
     ...ProjectHubVoiceEventEnvelopeFields,
