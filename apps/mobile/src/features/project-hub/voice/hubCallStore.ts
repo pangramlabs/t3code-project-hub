@@ -1,3 +1,4 @@
+import { createLockedMedia } from "./lockedMedia";
 import { getProjectHubVoiceMediaUrl } from "@t3tools/client-runtime/project-hub-call";
 import {
   getCloudSpeechKeys,
@@ -69,6 +70,7 @@ async function resolveDefaultMediaUrl(environmentId: EnvironmentId): Promise<str
 }
 
 registerHubCallPlatformBindings({
+  createLockedMedia,
   createVoiceController: () => createHubVoiceController(),
   requestMicPermission: requestDefaultMicPermission,
   getMediaUrl: resolveDefaultMediaUrl,

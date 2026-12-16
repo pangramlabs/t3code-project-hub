@@ -1,0 +1,108 @@
+package expo.modules.t3hubvoice
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+
+// Only an existing, foreground-started call can own this service. A stale
+// PendingIntent or a process restart cannot construct an audio session.
+class HubCallService : Service() {
+  companion object {
+    private const val CHANNEL = "hub-voice"
+    private const val NOTIFICATION = 0x543343
+
+    @Volatile internal var owner: HubMedia? = null
+
+    fun available(context: Context): Boolean {
+      val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+      val enabled = Build.VERSION.SDK_INT < 26 ||
+        manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+      val intent = Intent(context, HubCallService::class.java)
+      return enabled && manager.areNotificationsEnabled() &&
+        context.packageManager.resolveService(intent, 0) != null
+    }
+  }
+
+  private var bound: HubMedia? = null
+
+  override fun onBind(intent: Intent?) = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val call = owner
+    if (call == null || intent == null || intent.getStringExtra("id") != call.id) {
+      if (call == null) stopSelf(startId)
+      return START_NOT_STICKY
+    }
+    when (intent.action) {
+      "start" -> {
+        bound = call
+        try {
+          startForeground(NOTIFICATION, notification(call))
+          call.serviceReady(this)
+        } catch (_: RuntimeException) {
+          bound = null
+          stopSelf(startId)
+        }
+      }
+      "end", "mute", "unmute" -> if (bound === call) call.command(intent.action!!)
+    }
+    return START_NOT_STICKY
+  }
+
+  internal fun update(call: HubMedia) {
+    if (owner !== call) return
+    runCatching {
+      requireNotNull(
+        getSystemService(NotificationManager::class.java)
+      ).notify(NOTIFICATION, notification(call))
+    }.onFailure { call.command("suspend") }
+  }
+
+  private fun notification(call: HubMedia): Notification {
+    val labels = call.labels
+    fun action(key: String): Notification.Action {
+      val intent = Intent(this, HubCallService::class.java).setAction(key).putExtra("id", call.id)
+      val pending = PendingIntent.getService(
+        this,
+        call.id.hashCode(),
+        intent,
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+      )
+      return Notification.Action.Builder(null, labels[key], pending).build()
+    }
+    val manager = requireNotNull(getSystemService(NotificationManager::class.java))
+    val builder = if (Build.VERSION.SDK_INT >= 26) {
+      manager.createNotificationChannel(
+        NotificationChannel(CHANNEL, labels["channel"], NotificationManager.IMPORTANCE_LOW)
+      )
+      Notification.Builder(this, CHANNEL)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(this)
+    }
+    if (Build.VERSION.SDK_INT >= 31) {
+      builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+    }
+    return builder.setSmallIcon(android.R.drawable.ic_btn_speak_now)
+      .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setContentTitle(labels["title"]).setContentText(labels[call.status])
+      .addAction(action(if (call.muted) "unmute" else "mute"))
+      .addAction(action("end")).build()
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    bound?.command("end")
+  }
+
+  override fun onDestroy() {
+    bound?.command("suspend")
+    bound = null
+    super.onDestroy()
+  }
+}

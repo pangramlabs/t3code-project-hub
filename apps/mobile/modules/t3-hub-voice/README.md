@@ -1,8 +1,13 @@
-# `t3-hub-voice` (Program B2 Native Duplex Audio Spike)
+# `t3-hub-voice`
 
 Native Expo module implementing full-duplex 16 kHz mono PCM16 voice capture, post-echo near-end VAD, 200 ms pre-roll, 80 ms / 2,560 B uplink batching, near-end barge-in ducking/restore/flush, and generation-scoped playout for T3 Project Hub Voice Mode.
 
-**Scope guard (Program B2):** Dev-only loopback harness and native engine only. No production button, route, Live Activity, Android foreground service, or signing changes (those land in Programs B5/B6).
+Foreground calls suspend on lock by default. For a physical test build, set
+`T3CODE_HUB_LOCKED_CALLS=1` before Expo prebuild and rebuild the native app. Keep
+`T3CODE_HUB_LOCKED_CALL_NAME` unset for a private display or set it to `1` to show
+the Hub name. Allow notifications on Android and Live Activities on iOS. Personal
+Team builds lack the widget extension. Without working controls or server support,
+keep the call in the foreground.
 
 ## Audio & Lifecycle Contract
 
@@ -30,7 +35,18 @@ Invoke `createDuplexLoopbackHarness(createHubVoiceController())` from a local de
 6. **OS interruption check:** Trigger Siri / incoming call (iOS) or another voice app (Android) during active loopback; verify `suspendedEvents` includes `{ reason: "interruption" }` and playout flushes cleanly.
 7. **Dictation coexistence check:** Call `harness.stop()`, then run normal composer voice dictation and read-aloud playback; verify both succeed without audio session errors.
 
-### 2. Exit Metrics Checklist (Record Before Committing to B6 Background Parity)
+### 2. Locked walk
+
+Start the call while unlocked. Verify Mute and End on both systems and Skip on iOS.
+Walk for 30 minutes per device on both Serve and Connect. Switch from Wi-Fi to
+cellular, check for gaps, and verify that partial speech never replays. Check
+access revocation, a competing device, denied microphone access and idle expiry.
+Review staged actions only after unlocking. Verify that End releases the microphone
+and that no notification action can restart it. Record OS, device, route, model,
+cold starts, heat, battery drain, bytes per minute and any overlapping speech,
+wrong targets or duplicate writes.
+
+### 3. Exit metrics
 
 | Metric / Check                                          | Target        | iPhone + AirPods | Android + Bluetooth |
 | ------------------------------------------------------- | ------------- | ---------------- | ------------------- |

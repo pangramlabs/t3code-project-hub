@@ -401,3 +401,24 @@ export class DuplexAudioStateMachine {
     });
   }
 }
+
+// A lock transition can retain an already running duplex owner, never acquire one.
+export type DuplexContinuity = "foreground" | "arming" | "armed" | "locked" | "suspended";
+export function transitionDuplexContinuity(
+  state: DuplexContinuity,
+  event: "attach" | "controlsReady" | "controlsLost" | "background" | "foreground" | "suspend",
+): DuplexContinuity {
+  if (state === "suspended" || event === "suspend") return "suspended";
+  switch (event) {
+    case "attach":
+      return state === "foreground" ? "arming" : state;
+    case "controlsLost":
+      return state === "locked" ? "suspended" : "foreground";
+    case "controlsReady":
+      return state === "arming" ? "armed" : state;
+    case "background":
+      return state === "armed" || state === "locked" ? "locked" : "suspended";
+    case "foreground":
+      return state === "locked" ? "armed" : state;
+  }
+}

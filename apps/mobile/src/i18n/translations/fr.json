@@ -16173,5 +16173,8 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "Les sous-titres disparaissent à la fin de l’appel. Les actions vocales nécessitent une confirmation sauf si l’exécution automatique est activée."
+  "30c19c4b23b4edbe": "Les sous-titres disparaissent à la fin de l’appel. Les actions vocales nécessitent une confirmation sauf si l’exécution automatique est activée.",
+  "eca27cb760d39839": "Appel du coordinateur",
+  "c9b52596d9e065c0": "Passer",
+  "290697130e4e1406": "Reconnexion"
 }

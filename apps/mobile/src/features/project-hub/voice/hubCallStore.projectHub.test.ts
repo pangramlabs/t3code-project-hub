@@ -83,6 +83,7 @@ const AIRPODS_ROUTE: HubVoiceRouteInfo = {
 };
 
 class FakeSocket implements HubCallSocketLike {
+  native?: NonNullable<HubCallSocketLike["native"]>;
   binaryType = "arraybuffer";
   readyState = 0;
   bufferedAmount = 0;
@@ -225,7 +226,10 @@ class FakeNativeController implements HubVoiceController {
   }
 }
 
-function makeHarness(overrides: Partial<HubCallRuntimeDeps> = {}) {
+function makeHarness(
+  overrides: Partial<HubCallRuntimeDeps> = {},
+  native?: HubCallSocketLike["native"],
+) {
   const sockets: FakeSocket[] = [];
   const controller = new FakeNativeController();
   let appState: HubCallAppStateStatus = "active";
@@ -279,6 +283,7 @@ function makeHarness(overrides: Partial<HubCallRuntimeDeps> = {}) {
     requestMicPermission,
     createWebSocket: () => {
       const sock = new FakeSocket();
+      if (native) sock.native = native;
       sockets.push(sock);
       return sock;
     },
@@ -548,6 +553,66 @@ describe("hubCallStore", () => {
     expect(
       sock.sentControl.some((f) => f.kind === "cancel" && f.generation === 2 && f.playedMs === 420),
     ).toBe(true);
+  });
+
+  it("stages a locked proposal until unlock without stopping the native owner", async () => {
+    const native: NonNullable<HubCallSocketLike["native"]> = { arm: vi.fn(), onState: null };
+    const h = makeHarness({}, native);
+    const socket = await h.bringLive();
+    expect(native.arm).toHaveBeenCalledOnce();
+    native.onState?.("armed", "");
+    h.setAppState("inactive");
+    h.setAppState("background");
+    socket.triggerServerJson({
+      kind: "event",
+      event: {
+        type: "action.proposed",
+        callId: "voice-call-1",
+        epoch: 1,
+        seq: 2,
+        proposal: makeProposal(),
+      },
+    });
+    expect(getHubCallSnapshot().action).toMatchObject({ kind: "staged", locked: true });
+    await confirmHubCallAction({ proposalId: "prop-1", voiceConfirm: h.voiceConfirm });
+    expect(h.voiceConfirm).not.toHaveBeenCalled();
+    h.setAppState("active");
+    expect(getHubCallSnapshot().action).toMatchObject({ kind: "staged", locked: false });
+    expect(h.controller.stopCount).toBe(0);
+  });
+
+  it("a fresh native media epoch while locked never starts the microphone again", async () => {
+    const native: NonNullable<HubCallSocketLike["native"]> = { arm: vi.fn(), onState: null };
+    const h = makeHarness({}, native);
+    const socket = await h.bringLive();
+    native.onState?.("armed", "");
+    h.setAppState("background");
+    native.onState?.("muted", "true");
+    socket.triggerServerJson({
+      kind: "ready",
+      callId: "voice-call-1",
+      epoch: 2,
+      seq: 1,
+      roster: [TEST_TARGET.hubRef],
+      capabilities: { nativeTurnDetection: true, nativeBargeIn: true, voices: "per-speaker" },
+      heartbeatIntervalMs: 10000,
+      actionsSupported: true,
+    });
+    expect(getHubCallSnapshot().call).toMatchObject({
+      lifecycle: { kind: "live", epoch: 2 },
+      localMuted: true,
+    });
+    expect(h.controller.startCalls).toHaveLength(1);
+  });
+
+  it("falls back to suspension when controls have not acknowledged startup", async () => {
+    const native: NonNullable<HubCallSocketLike["native"]> = { arm: vi.fn(), onState: null };
+    const h = makeHarness({}, native);
+    await h.bringLive();
+    h.setAppState("background");
+    native.onState?.("armed", "");
+    expect(getHubCallSnapshot().call.lifecycle.kind).toBe("suspended");
+    expect(h.controller.stopCount).toBe(1);
   });
 
   it("immediately suspends and flushes native buffers when AppState leaves foreground, and re-acquires fresh grant if socket closed", async () => {

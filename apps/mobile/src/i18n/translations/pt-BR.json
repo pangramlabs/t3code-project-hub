@@ -16100,5 +16100,8 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "As legendas são apagadas ao encerrar a chamada. As ações de voz exigem confirmação, exceto quando a execução automática está ativa."
+  "30c19c4b23b4edbe": "As legendas são apagadas ao encerrar a chamada. As ações de voz exigem confirmação, exceto quando a execução automática está ativa.",
+  "eca27cb760d39839": "Chamada com o coordenador",
+  "c9b52596d9e065c0": "Pular",
+  "290697130e4e1406": "Reconectando"
 }

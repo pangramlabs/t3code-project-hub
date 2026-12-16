@@ -15972,5 +15972,8 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "Undertexterna rensas när samtalet avslutas. Röståtgärder kräver bekräftelse om inte automatisk körning är på."
+  "30c19c4b23b4edbe": "Undertexterna rensas när samtalet avslutas. Röståtgärder kräver bekräftelse om inte automatisk körning är på.",
+  "eca27cb760d39839": "Koordinatorsamtal",
+  "c9b52596d9e065c0": "Hoppa över",
+  "290697130e4e1406": "Återansluter"
 }

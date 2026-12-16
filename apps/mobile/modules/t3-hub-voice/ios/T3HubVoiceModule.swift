@@ -24,7 +24,7 @@ private struct VoiceConfig: Sendable {
   }
 }
 
-private struct RouteInfo: Sendable {
+struct RouteInfo: Sendable {
   let inputName: String
   let outputName: String
   let kind: String
@@ -104,7 +104,7 @@ private final class EventEmitter: @unchecked Sendable {
     DispatchQueue.main.async { [weak self] in
       guard let module = self?.module else { return }
       let (name, payload) = event.toPayload()
-      module.sendEvent(name, payload)
+      if module.media?.consume(name, payload) != true { module.sendEvent(name, payload) }
     }
   }
 }
@@ -377,7 +377,7 @@ private func mp3InputDataProc(
   return noErr
 }
 
-private final class HubVoiceCore: @unchecked Sendable {
+final class HubVoiceCore: @unchecked Sendable {
   private static let sampleRate: Double = 16_000
   private static let frameMs = 20
   private static let frameBytes = 640
@@ -410,7 +410,7 @@ private final class HubVoiceCore: @unchecked Sendable {
   private var utteranceCounter = 0
   private var frameSeq = 0
 
-  func setEmitter(_ emitter: EventEmitter?) {
+  fileprivate func setEmitter(_ emitter: EventEmitter?) {
     queue.sync { self.emitter = emitter }
   }
 
@@ -427,7 +427,7 @@ private final class HubVoiceCore: @unchecked Sendable {
     return Self.readCurrentRoute(voiceProcessingActive: vpActive)
   }
 
-  func startSession(_ nextConfig: VoiceConfig) throws -> RouteInfo {
+  fileprivate func startSession(_ nextConfig: VoiceConfig) throws -> RouteInfo {
     stopSession()
 
     let session = AVAudioSession.sharedInstance()
@@ -504,7 +504,17 @@ private final class HubVoiceCore: @unchecked Sendable {
       }
       registerObservers()
       audioEngine.prepare()
-      try audioEngine.start()
+      let start = { @MainActor in
+        guard UIApplication.shared.applicationState == .active,
+              self.queue.sync(execute: { self.engine === audioEngine && self.phase == .live })
+        else { throw NSError(domain: "T3HubVoice", code: 1) }
+        try audioEngine.start()
+      }
+      if Thread.isMainThread {
+        try MainActor.assumeIsolated { try start() }
+      } else {
+        try DispatchQueue.main.sync { try start() }
+      }
       player.volume = 1.0
       player.play()
       return Self.readCurrentRoute(voiceProcessingActive: vpEnabled)
@@ -884,17 +894,37 @@ private final class HubVoiceCore: @unchecked Sendable {
 
 public final class T3HubVoiceModule: Module {
   private let core = HubVoiceCore()
+  fileprivate var media: HubMedia?
 
   public func definition() -> ModuleDefinition {
     let core = self.core
 
     Name("T3HubVoice")
-    Events("captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
+    Events("media", "captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
 
     OnCreate {
       core.setEmitter(EventEmitter(self))
     }
 
+    Function("canLock") { HubMedia.available }
+    Function("openMedia") { (id: String, url: String, labels: [String: String], activity: String) in
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.media?.finish()
+        let transport = HubMedia(id: id, url: url, labels: labels, activity: activity, core: core) { [weak self] type, data in
+          self?.sendEvent("media", ["id": id, "type": type, "data": data])
+        }
+        self.media = transport
+        transport.connect()
+      }
+    }
+    Function("mediaCommand") { (id: String, command: String) in
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.media?.id == id else { return }
+        self.media?.command(command)
+        if command == "close" { self.media = nil }
+      }
+    }
     Function("getCapabilities") { () -> [String: Any] in
       [
         "available": true,
@@ -927,6 +957,8 @@ public final class T3HubVoiceModule: Module {
     AsyncFunction("cancelPlayout") { (gen: Int) -> Int in core.cancelPlayout(gen) }
     AsyncFunction("getRouteInfo") { () -> [String: Any] in core.currentRouteInfo().toDictionary() }
     OnDestroy {
+      let transport = self.media
+      DispatchQueue.main.async { transport?.finish() }
       core.setEmitter(nil)
       core.stopSession()
     }

@@ -16121,5 +16121,8 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "Los subtítulos se borran al finalizar la llamada. Las acciones de voz requieren confirmación salvo que la ejecución automática esté activa."
+  "30c19c4b23b4edbe": "Los subtítulos se borran al finalizar la llamada. Las acciones de voz requieren confirmación salvo que la ejecución automática esté activa.",
+  "eca27cb760d39839": "Llamada con el coordinador",
+  "c9b52596d9e065c0": "Omitir",
+  "290697130e4e1406": "Reconectando"
 }

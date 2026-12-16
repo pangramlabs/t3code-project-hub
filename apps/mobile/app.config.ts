@@ -568,6 +568,10 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
       "./plugins/withIosCocoaPodsUuidCache.cjs",
       // Compile out the unused pedometer to avoid an iOS motion purpose string.
       ["expo-sensors", { motionPermission: false }],
+      [
+        "./plugins/withHubVoice.cjs",
+        { enabled: resolvedRepoEnv.T3CODE_HUB_LOCKED_CALLS === "1", ios: !isIosPersonalTeamBuild },
+      ],
       // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.
       ...(!isIosPersonalTeamBuild
         ? [
@@ -588,6 +592,8 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
       ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
     ],
     extra: {
+      hubLockedCalls: resolvedRepoEnv.T3CODE_HUB_LOCKED_CALLS === "1",
+      hubLockedCallName: resolvedRepoEnv.T3CODE_HUB_LOCKED_CALL_NAME === "1",
       appVariant,
       iosPersonalTeamBuild: isIosPersonalTeamBuild,
       personalOverlay: resolvedIdentity.isPersonalOverlay,

@@ -17285,5 +17285,8 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "Napisy znikają po zakończeniu rozmowy. Polecenia głosowe wymagają potwierdzenia, chyba że włączono automatyczne wykonywanie."
+  "30c19c4b23b4edbe": "Napisy znikają po zakończeniu rozmowy. Polecenia głosowe wymagają potwierdzenia, chyba że włączono automatyczne wykonywanie.",
+  "eca27cb760d39839": "Rozmowa z koordynatorem",
+  "c9b52596d9e065c0": "Pomiń",
+  "290697130e4e1406": "Ponowne łączenie"
 }

@@ -15884,5 +15884,8 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "Captions clear when the call ends. Voice actions require confirmation unless auto-run is on."
+  "30c19c4b23b4edbe": "Captions clear when the call ends. Voice actions require confirmation unless auto-run is on.",
+  "eca27cb760d39839": "Coordinator call",
+  "c9b52596d9e065c0": "Skip",
+  "290697130e4e1406": "Reconnecting"
 }

@@ -1,6 +1,7 @@
 package expo.modules.t3hubvoice
 
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -336,9 +337,41 @@ class T3HubVoiceModule : Module() {
   private var utteranceCounter = 0
   private var frameSeq = 0
 
+  @Volatile private var media: HubMedia? = null
+
+  private fun routeEvent(name: String, payload: Map<String, Any>) {
+    val transport = media
+    if (transport != null && name != "routeChange") transport.consume(name, payload)
+    else sendEvent(name, payload)
+  }
+
   override fun definition() = ModuleDefinition {
     Name("T3HubVoice")
-    Events("captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
+    Events("media", "captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
+
+    Function("canLock") { isForeground() && HubCallService.available(reactContext()) }
+    Function("openMedia") { id: String, url: String, labels: Map<String, String>, _: String ->
+      media?.command("close")
+      val transport = HubMedia(id, url, labels, reactContext().applicationContext,
+        audioIO = HubAudioIO(
+          foreground = ::isForeground,
+          mute = { value -> synchronized(lock) { applyMuteLocked(value) } },
+          cancel = { gen -> synchronized(lock) { cancelPlayoutLocked(gen) } },
+          play = { gen, seq, data -> enqueuePlayoutChunk(gen, seq, "mp3", data) },
+          stop = { if (media?.id == id) stopSession() },
+        ),
+        report = { type, data -> sendEvent("media", mapOf("id" to id, "type" to type, "data" to data)) })
+      media = transport
+      transport.start()
+    }
+    Function("mediaCommand") { id: String, command: String ->
+      media?.takeIf { it.id == id }?.let {
+        it.command(command)
+        if (command == "close") media = null
+      }
+    }
+    OnActivityEntersForeground { media?.visibility(true) }
+    OnActivityEntersBackground { media?.visibility(false) }
 
     Function("getCapabilities") {
       mapOf(
@@ -361,7 +394,7 @@ class T3HubVoiceModule : Module() {
     }
     AsyncFunction("cancelPlayout").Coroutine { gen: Int -> synchronized(lock) { cancelPlayoutLocked(gen) } }
     AsyncFunction("getRouteInfo").Coroutine { -> currentRouteInfo(audioManager()).toMap() }
-    OnDestroy { stopSession(); playoutExec.shutdownNow(); scope.cancel() }
+    OnDestroy { media?.command("close"); stopSession(); playoutExec.shutdownNow(); scope.cancel() }
   }
 
   private fun reactContext(): Context = requireNotNull(appContext.reactContext) { "React context unavailable." }
@@ -370,7 +403,9 @@ class T3HubVoiceModule : Module() {
   private fun isForeground(): Boolean {
     val info = ActivityManager.RunningAppProcessInfo()
     ActivityManager.getMyMemoryState(info)
-    return info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    if (info.importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return false
+    val activity = appContext.currentActivity ?: return false
+    return activity.hasWindowFocus() && activity.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
   }
 
   private fun startSession(nextConfig: VoiceConfig): Map<String, Any> {
@@ -457,6 +492,7 @@ class T3HubVoiceModule : Module() {
             track.play()
             headBaseFrames = readHeadFramesLocked(track)
           }
+          check(isForeground()) { "Foreground lost during audio setup." }
           record.startRecording()
           captureJob = scope.launch { captureLoop(record) }
         }
@@ -479,7 +515,7 @@ class T3HubVoiceModule : Module() {
     val stoppedEpoch: Long
     synchronized(lock) {
       (capture as? CaptureState.Utterance)?.let { u ->
-        sendEvent("utterance", mapOf("utteranceId" to u.id, "reason" to "stopped", "durationMs" to u.durationMs))
+        routeEvent("utterance", mapOf("utteranceId" to u.id, "reason" to "stopped", "durationMs" to u.durationMs))
       }
       phase = SessionPhase.IDLE
       capture = CaptureState.Listening
@@ -606,7 +642,7 @@ class T3HubVoiceModule : Module() {
           if (action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
             lastRouteWasPrivate = route.isPrivateRoute
             lastRouteWasHeadset = route.isPrivateHeadsetRoute
-            sendEvent("routeChange", route.toMap())
+            routeEvent("routeChange", route.toMap())
             suspendLocked("route", "audioBecomingNoisy", route.toMap())
             return
           }
@@ -644,7 +680,7 @@ class T3HubVoiceModule : Module() {
   }
 
   private fun handleRouteTransitionLocked(route: RouteInfo, deviceLost: Boolean) {
-    sendEvent("routeChange", route.toMap())
+    routeEvent("routeChange", route.toMap())
     val lostHeadset = lastRouteWasHeadset && !route.isPrivateHeadsetRoute
     val lostPrivate = lastRouteWasPrivate && !route.isPrivateRoute
     lastRouteWasHeadset = route.isPrivateHeadsetRoute
@@ -679,12 +715,12 @@ class T3HubVoiceModule : Module() {
     preRoll.clear()
     pendingBatch.clear()
     (capture as? CaptureState.Utterance)?.let { u ->
-      sendEvent("utterance", mapOf("utteranceId" to u.id, "reason" to "suspended", "durationMs" to u.durationMs))
+      routeEvent("utterance", mapOf("utteranceId" to u.id, "reason" to "suspended", "durationMs" to u.durationMs))
       capture = CaptureState.Listening
     }
     val payload = mutableMapOf<String, Any>("reason" to reason, "detail" to detail)
     if (route != null) payload["route"] = route
-    sendEvent("suspended", payload)
+    routeEvent("suspended", payload)
   }
 
   private fun applyMuteLocked(nextMuted: Boolean) {
@@ -692,12 +728,12 @@ class T3HubVoiceModule : Module() {
     pendingBatch.clear()
     if (nextMuted) {
       (capture as? CaptureState.Utterance)?.let { u ->
-        sendEvent("utterance", mapOf("utteranceId" to u.id, "reason" to "muted", "durationMs" to u.durationMs))
+        routeEvent("utterance", mapOf("utteranceId" to u.id, "reason" to "muted", "durationMs" to u.durationMs))
       }
       (playout as? PlayoutState.Ducked)?.let { d ->
         playout = PlayoutState.Playing(d.gen)
         synchronized(playoutLock) { activeTrack?.setVolume(1.0f) }
-        sendEvent("bargeIn", mapOf("kind" to "restored", "generation" to d.gen, "cutoffLatencyMs" to 0))
+        routeEvent("bargeIn", mapOf("kind" to "restored", "generation" to d.gen, "cutoffLatencyMs" to 0))
       }
       capture = CaptureState.Muted
     } else if (capture is CaptureState.Muted) {
@@ -810,7 +846,7 @@ class T3HubVoiceModule : Module() {
         val heardMs = synchronized(playoutLock) { heardMsUnderPlayoutLock() }
         flushPlayoutLocked()
         playedMs = heardMs
-        sendEvent("error", mapOf("code" to "PLAYOUT_WRITE_ERROR", "message" to "AudioTrack.write failed for generation $gen."))
+        routeEvent("error", mapOf("code" to "PLAYOUT_WRITE_ERROR", "message" to "AudioTrack.write failed for generation $gen."))
       }
       return
     }
@@ -868,11 +904,11 @@ class T3HubVoiceModule : Module() {
       if (remaining == 0L) {
         playedMs = heardMs
         playout = PlayoutState.Quiet
-        sendEvent("playoutDrained", mapOf("generation" to gen, "playedMs" to heardMs))
+        routeEvent("playoutDrained", mapOf("generation" to gen, "playedMs" to heardMs))
       } else {
         flushPlayoutLocked()
         playedMs = heardMs
-        sendEvent(
+        routeEvent(
           "error",
           mapOf(
             "code" to "PLAYOUT_DRAIN_TIMEOUT",
@@ -931,7 +967,7 @@ class T3HubVoiceModule : Module() {
       val read = record.read(frame, 0, FRAME_BYTES, AudioRecord.READ_BLOCKING)
       if (synchronized(lock) { phase != SessionPhase.LIVE || audioRecord !== record }) break
       if (read < 0) {
-        sendEvent("error", mapOf("code" to "CAPTURE_READ_ERROR", "message" to "AudioRecord.read: $read"))
+        routeEvent("error", mapOf("code" to "CAPTURE_READ_ERROR", "message" to "AudioRecord.read: $read"))
         stopSession()
         break
       }
@@ -950,7 +986,7 @@ class T3HubVoiceModule : Module() {
         if (voiced) {
           playout = PlayoutState.Ducked(p.gen, FRAME_MS, SystemClock.elapsedRealtime())
           synchronized(playoutLock) { activeTrack?.setVolume(config.duckGain) }
-          sendEvent("bargeIn", mapOf("kind" to "ducked", "generation" to p.gen, "cutoffLatencyMs" to 0))
+          routeEvent("bargeIn", mapOf("kind" to "ducked", "generation" to p.gen, "cutoffLatencyMs" to 0))
         }
         return
       }
@@ -960,7 +996,7 @@ class T3HubVoiceModule : Module() {
           pushPreRoll(frame)
           playout = PlayoutState.Playing(p.gen)
           synchronized(playoutLock) { activeTrack?.setVolume(1.0f) }
-          sendEvent("bargeIn", mapOf("kind" to "restored", "generation" to p.gen, "cutoffLatencyMs" to elapsed))
+          routeEvent("bargeIn", mapOf("kind" to "restored", "generation" to p.gen, "cutoffLatencyMs" to elapsed))
           return
         }
         if (p.candidateMs + FRAME_MS < config.bargeInConfirmMs) {
@@ -969,7 +1005,7 @@ class T3HubVoiceModule : Module() {
           return
         }
         flushPlayoutLocked()
-        sendEvent("bargeIn", mapOf("kind" to "confirmed", "generation" to p.gen, "cutoffLatencyMs" to elapsed))
+        routeEvent("bargeIn", mapOf("kind" to "confirmed", "generation" to p.gen, "cutoffLatencyMs" to elapsed))
         startUtteranceLocked(frame)
         return
       }
@@ -987,7 +1023,7 @@ class T3HubVoiceModule : Module() {
         if (pendingBatch.size >= MAX_BATCH) flushBatchLocked(c.id, rms, false)
         if (nextDur >= config.maxUtteranceMs || nextQuiet >= config.endpointQuietMs) {
           flushBatchLocked(c.id, rms, false)
-          sendEvent("utterance", mapOf("utteranceId" to c.id, "reason" to if (nextDur >= config.maxUtteranceMs) "cap" else "endpoint", "durationMs" to nextDur))
+          routeEvent("utterance", mapOf("utteranceId" to c.id, "reason" to if (nextDur >= config.maxUtteranceMs) "cap" else "endpoint", "durationMs" to nextDur))
           capture = CaptureState.Listening
           preRoll.clear()
         }
@@ -1008,12 +1044,12 @@ class T3HubVoiceModule : Module() {
     preRoll.clear()
     val dur = (drained.size + 1) * FRAME_MS
     capture = CaptureState.Utterance(id, dur, 0)
-    sendEvent("utterance", mapOf("utteranceId" to id, "reason" to "started", "durationMs" to dur))
+    routeEvent("utterance", mapOf("utteranceId" to id, "reason" to "started", "durationMs" to dur))
     for (i in drained.indices step MAX_BATCH) {
       val slice = drained.subList(i, minOf(drained.size, i + MAX_BATCH))
       val combined = concatBytes(slice)
       frameSeq += 1
-      sendEvent("captureFrame", mapOf("utteranceId" to id, "seq" to frameSeq, "pcm16" to combined, "durationMs" to slice.size * FRAME_MS, "rmsDbfs" to rmsDbfs(combined), "isPreRoll" to true))
+      routeEvent("captureFrame", mapOf("utteranceId" to id, "seq" to frameSeq, "pcm16" to combined, "durationMs" to slice.size * FRAME_MS, "rmsDbfs" to rmsDbfs(combined), "isPreRoll" to true))
     }
     pendingBatch.clear()
     pendingBatch.add(first)
@@ -1025,7 +1061,7 @@ class T3HubVoiceModule : Module() {
     val dur = pendingBatch.size * FRAME_MS
     pendingBatch.clear()
     frameSeq += 1
-    sendEvent("captureFrame", mapOf("utteranceId" to id, "seq" to frameSeq, "pcm16" to combined, "durationMs" to dur, "rmsDbfs" to rms, "isPreRoll" to isPreRoll))
+    routeEvent("captureFrame", mapOf("utteranceId" to id, "seq" to frameSeq, "pcm16" to combined, "durationMs" to dur, "rmsDbfs" to rms, "isPreRoll" to isPreRoll))
   }
 
   private fun currentRouteInfo(manager: AudioManager, deviceOverride: AudioDeviceInfo? = null): RouteInfo {

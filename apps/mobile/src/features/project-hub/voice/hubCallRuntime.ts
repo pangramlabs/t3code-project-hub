@@ -39,6 +39,10 @@ import {
   type HubVoiceNativeSubscription,
   type HubVoiceRouteInfo,
 } from "../../../../modules/t3-hub-voice/src/T3HubVoice.types.ts";
+import {
+  transitionDuplexContinuity,
+  type DuplexContinuity,
+} from "../../../../modules/t3-hub-voice/src/duplexStateMachine.ts";
 import type { HubVoiceController } from "../../../../modules/t3-hub-voice/src/T3HubVoiceModule.ts";
 
 export const MAX_HUB_CALL_CAPTIONS = 100;
@@ -92,7 +96,21 @@ export interface HubCallSnapshot {
   readonly onCallScreen: boolean;
 }
 
+export type NativeCallEvent =
+  | "armed"
+  | "disarmed"
+  | "muted"
+  | "ended"
+  | "suspended"
+  | "capture"
+  | "captureEnd"
+  | "drained";
+
 export interface HubCallSocketLike {
+  readonly native?: {
+    arm(): void;
+    onState: ((state: NativeCallEvent, data: string) => void) | null;
+  };
   binaryType: string;
   readonly readyState: number;
   readonly bufferedAmount?: number | undefined;
@@ -110,6 +128,7 @@ export interface HubCallMicPermissionResult {
 }
 
 export interface HubCallPlatformBindings {
+  readonly createLockedMedia?: (url: string, hubName: string) => HubCallSocketLike | null;
   readonly createVoiceController: () => HubVoiceController;
   readonly requestMicPermission: () => Promise<HubCallMicPermissionResult>;
   readonly getMediaUrl: (environmentId: EnvironmentId) => Promise<string>;
@@ -254,6 +273,7 @@ interface ActiveMobileCallSession {
   missedHeartbeats: number;
   playoutEnqueueChain: Promise<void>;
   speakerRestartChain: Promise<void>;
+  continuity: DuplexContinuity;
   captureArmed: boolean;
   nativeStartSeq: number;
   pendingResumeToken: symbol | null;
@@ -446,7 +466,7 @@ function resolveWireUtteranceId(session: ActiveMobileCallSession, nativeId: stri
 
 function getVisibilityForAppState(
   state: HubCallAppStateStatus | string | null | undefined,
-): ProjectHubVoiceVisibilityState {
+): Extract<ProjectHubVoiceVisibilityState, "foreground" | "background"> {
   return state === "active" ? "foreground" : "background";
 }
 
@@ -696,7 +716,10 @@ async function cancelPlaybackGeneration(
   clearGenerationPlayoutUpTo(session, generation);
 
   let playedMs = 0;
-  if (options.alreadyCancelledNative) {
+  if (session.socket.native) {
+    // The transport maps wire generations to local decoder generations across reconnects.
+    playedMs = 0;
+  } else if (options.alreadyCancelledNative) {
     playedMs = startedAtMs !== undefined ? Math.max(1, getNow(session.deps) - startedAtMs) : 0;
   } else {
     const nativePlayedMs = await session.controller.cancelPlayout(generation).catch(() => 0);
@@ -942,6 +965,17 @@ async function openVoiceMediaSession(input: {
     if (activeSession?.sessionToken !== sessionRef.sessionToken) return;
     const current = sessionRef;
     const visibility = getVisibilityForAppState(nextAppState);
+    if (current.socket.native && snapshot.call.lifecycle.kind === "live") {
+      current.continuity = transitionDuplexContinuity(current.continuity, visibility);
+      if (current.continuity === "locked") {
+        const action = transitionProjectHubCallActionState(snapshot.action, {
+          type: "visibility_changed",
+          locked: true,
+        });
+        updateSnapshot({ action: action.state });
+        return;
+      }
+    }
     if (nextAppState !== "active") {
       if (current.awaitingMicPermission && nextAppState === "inactive") return;
       const wasAwaitingResumedStart = current.awaitingResumedStart;
@@ -1120,7 +1154,8 @@ async function openVoiceMediaSession(input: {
 
   const socket: HubCallSocketLike = deps.createWebSocket
     ? deps.createWebSocket(mediaUrl)
-    : (new WebSocket(mediaUrl) as unknown as HubCallSocketLike);
+    : (defaultPlatformBindings?.createLockedMedia?.(mediaUrl, target.hubName) ??
+      (new WebSocket(mediaUrl) as unknown as HubCallSocketLike));
   socket.binaryType = "arraybuffer";
 
   const suspendLocally = (reason: ProjectHubVoiceSuspendReason, notifyServer: boolean) => {
@@ -1152,6 +1187,7 @@ async function openVoiceMediaSession(input: {
     missedHeartbeats: 0,
     playoutEnqueueChain: Promise.resolve(),
     speakerRestartChain: Promise.resolve(),
+    continuity: socket.native ? transitionDuplexContinuity("foreground", "attach") : "foreground",
     captureArmed: false,
     nativeStartSeq: 0,
     pendingResumeToken: null,
@@ -1343,6 +1379,50 @@ async function openVoiceMediaSession(input: {
 
   activeSession = session;
 
+  if (socket.native) {
+    socket.native.onState = (state, data) => {
+      if (!isCurrentSession()) return;
+      switch (state) {
+        case "capture":
+        case "captureEnd":
+          updateSnapshot({
+            call: transitionProjectHubCallState(snapshot.call, {
+              type: state === "capture" ? "capture.utterance_started" : "capture.utterance_ended",
+              utteranceId: Number(data),
+            }).state,
+          });
+          break;
+        case "drained":
+          if (!snapshot.hasRepeatableClause) updateSnapshot({ hasRepeatableClause: true });
+          break;
+        case "disarmed":
+          session.continuity = transitionDuplexContinuity(session.continuity, "controlsLost");
+          break;
+        case "armed":
+          session.continuity = transitionDuplexContinuity(session.continuity, "controlsReady");
+          break;
+        case "muted":
+          updateSnapshot({
+            call: transitionProjectHubCallState(snapshot.call, {
+              type: "capture.mute",
+              muted: data === "true",
+            }).state,
+          });
+          break;
+        case "ended":
+          void endHubCall();
+          break;
+        case "suspended":
+          session.continuity = "suspended";
+          suspendLocally(
+            data === "route" ? "route" : data === "interruption" ? "interruption" : "network",
+            false,
+          );
+          break;
+      }
+    };
+  }
+
   socket.onopen = () => {
     if (!isCurrentSession()) return;
     if (setupInterrupted || getAppState() !== "active") {
@@ -1369,6 +1449,34 @@ async function openVoiceMediaSession(input: {
       }
       switch (frame.kind) {
         case "ready": {
+          const lifecycle = snapshot.call.lifecycle;
+          // Native recovery keeps the existing microphone and starts a fresh media epoch.
+          if (
+            socket.native &&
+            lifecycle.kind === "live" &&
+            frame.callId === lifecycle.callId &&
+            frame.epoch === lifecycle.epoch + 1
+          ) {
+            const connected = transitionProjectHubCallState(snapshot.call, {
+              type: "connect",
+              callId: frame.callId,
+              epoch: frame.epoch,
+              roster: frame.roster,
+              startMuted: snapshot.call.localMuted,
+            });
+            const ready = transitionProjectHubCallState(connected.state, {
+              ...frame,
+              type: "ready",
+            });
+            session.actionsSupported = frame.actionsSupported === true;
+            session.generationMeta.clear();
+            updateSnapshot({
+              call: ready.state,
+              action: INITIAL_PROJECT_HUB_CALL_ACTION_STATE,
+              hasRepeatableClause: false,
+            });
+            return;
+          }
           if (setupInterrupted || getAppState() !== "active") {
             void endHubCall("protocol_error", { code: "background_start_forbidden" });
             return;
@@ -1410,7 +1518,7 @@ async function openVoiceMediaSession(input: {
               muted: true,
             } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
           }
-          if (session.heartbeatTimer === null) {
+          if (!socket.native && session.heartbeatTimer === null) {
             session.heartbeatTimer = setInterval(() => {
               if (!isCurrentSession()) return;
               if (snapshot.call.lifecycle.kind === "live") {
@@ -1471,6 +1579,7 @@ async function openVoiceMediaSession(input: {
                 }
               }
               session.captureArmed = true;
+              socket.native?.arm();
               updateSnapshot({ routeInfo: route });
             })
             .catch((err: unknown) => {
@@ -1754,7 +1863,7 @@ async function openVoiceMediaSession(input: {
               text: frame.event.text,
               final: frame.event.final,
             });
-          } else if (frame.event.type === "turn.started") {
+          } else if (frame.event.type === "turn.started" && !socket.native) {
             session.generationMeta.set(frame.event.generation, {
               turnId: frame.event.turnId,
               activeClause: null,
@@ -1764,19 +1873,21 @@ async function openVoiceMediaSession(input: {
               priorClausesPlayedMs: 0,
             });
           } else if (frame.event.type === "turn.text") {
-            const genState = getOrCreateGenerationPlayout(
-              session,
-              frame.event.generation,
-              frame.event.turnId,
-            );
-            if (frame.event.clauseSeq !== undefined) {
-              if (
-                genState.receivingClause !== null &&
-                genState.receivingClause.clauseSeq === undefined
-              ) {
-                genState.receivingClause.clauseSeq = frame.event.clauseSeq;
-              } else {
-                genState.knownTextClauseSeqs.push(frame.event.clauseSeq);
+            if (!socket.native) {
+              const genState = getOrCreateGenerationPlayout(
+                session,
+                frame.event.generation,
+                frame.event.turnId,
+              );
+              if (frame.event.clauseSeq !== undefined) {
+                if (
+                  genState.receivingClause !== null &&
+                  genState.receivingClause.clauseSeq === undefined
+                ) {
+                  genState.receivingClause.clauseSeq = frame.event.clauseSeq;
+                } else {
+                  genState.knownTextClauseSeqs.push(frame.event.clauseSeq);
+                }
               }
             }
             nextCaptions = appendBoundedHubCallCaption(nextCaptions, {
@@ -1786,7 +1897,7 @@ async function openVoiceMediaSession(input: {
               text: frame.event.text,
               final: true,
             });
-          } else if (frame.event.type === "turn.audio_end") {
+          } else if (frame.event.type === "turn.audio_end" && !socket.native) {
             const genState = getOrCreateGenerationPlayout(
               session,
               frame.event.generation,
@@ -1816,7 +1927,7 @@ async function openVoiceMediaSession(input: {
           }
 
           for (const effect of next.effects) {
-            if (effect.type === "flush_output_buffer") {
+            if (!socket.native && effect.type === "flush_output_buffer") {
               clearGenerationPlayoutUpTo(session, Math.max(1, next.state.cancelledGeneration));
               void session.controller
                 .cancelPlayout(Math.max(1, next.state.cancelledGeneration))
@@ -1990,7 +2101,8 @@ export function toggleHubCallMute(): void {
     next.state.lifecycle.kind === "live" &&
     activeSession.pendingResumeToken === null
   ) {
-    void activeSession.controller.setMuted(nextMuted).catch(() => {});
+    if (!activeSession.socket.native)
+      void activeSession.controller.setMuted(nextMuted).catch(() => {});
     sendControlFrame(activeSession, {
       kind: "mute",
       callId: next.state.lifecycle.callId,
@@ -2144,6 +2256,7 @@ export async function resumeHubCall(): Promise<void> {
 
   // If the WebSocket dropped while suspended (or network suspended), re-acquire a fresh grant + media WS.
   if (
+    session.socket.native ||
     snapshot.socketDisconnected ||
     session.socket.readyState !== WS_OPEN ||
     reason === "network"
@@ -2274,6 +2387,7 @@ export async function confirmHubCallAction(input: {
   const session = activeSession;
   if (session === null || snapshot.call.lifecycle.kind !== "live") return;
   const token = session.sessionToken;
+  if (resolveAppStateGetter(session.deps)() !== "active" || session.continuity === "locked") return;
   const confirmAttemptId = currentAttemptId;
   const transition = transitionProjectHubCallActionState(snapshot.action, {
     type: "confirm_requested",
