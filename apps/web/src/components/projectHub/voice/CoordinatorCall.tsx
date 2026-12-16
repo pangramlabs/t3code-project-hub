@@ -31,7 +31,7 @@ import {
   RotateCcwIcon,
   SquareIcon,
 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -53,6 +53,7 @@ import { serverEnvironment } from "~/state/server";
 import { readPreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 
+import { CallDock, VoiceAutoRunControl, StandupAutoRunControls } from "./CallDock";
 import { ActionStrip } from "./ActionStrip";
 import {
   clearCoordinatorCallError,
@@ -78,6 +79,7 @@ import {
 } from "./coordinatorCallStore";
 
 interface ResolvedSpeechDestinations {
+  readonly voices?: readonly string[] | undefined;
   readonly loading: boolean;
   readonly ready: boolean;
   readonly speech: ProjectHubVoiceSpeechConfig | null;
@@ -126,6 +128,7 @@ async function probeEnvironmentSpeechReadiness(
             .filter((model) => model.install?.state === "installed")
             .map((model) => model.id)
         : [],
+    voices: new Map(localCatalog?.models.map((m) => [m.id, m.voices ?? []])),
     localTtsDefaultModel: localCatalog?.defaultModel ?? "",
     cloudKeys,
   };
@@ -352,6 +355,7 @@ function useResolvedCallDestinations(
   return {
     loading: false,
     ready: true,
+    voices: tts.kind === "local" ? readiness.voices?.get(tts.model ?? "") : undefined,
     speech: { stt, tts },
     micDestination,
     ttsDestination,
@@ -391,6 +395,7 @@ export function CoordinatorTalkButton({
   }
 
   const isThisHubActive =
+    !snapshot.target?.members &&
     isCoordinatorCallActive(snapshot.call) &&
     snapshot.target?.hubRef.environmentId === environmentId &&
     snapshot.target.hubRef.projectId === projectId;
@@ -426,32 +431,8 @@ export function CoordinatorTalkButton({
   );
 }
 
-function VoiceAutoRunControl({
-  environmentId,
-  projectId,
-}: {
-  environmentId: EnvironmentId;
-  projectId: ProjectId;
-}) {
-  const canUpdate = useAtomValue(
-    serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
-  );
-  const update = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
-
-  return (
-    <Button
-      size="xs"
-      variant="outline"
-      disabled={!canUpdate}
-      onClick={() => void update({ environmentId, input: { projectId, voiceAutoRun: false } })}
-    >
-      <T>Auto-run on</T> · <T>Turn off</T>
-    </Button>
-  );
-}
-
 /**
- * Persistent one-Hub voice call host mounted once as a sibling in `AppSidebarLayout`.
+ * Persistent voice call host mounted once as a sibling in `AppSidebarLayout`.
  * Never remounts route children when starting, docking, suspending, or ending a call.
  */
 export function CoordinatorCallHost() {
@@ -471,6 +452,8 @@ export function CoordinatorCallHost() {
     getCoordinatorCallSnapshot,
   );
   const consentTarget = snapshot.consentRequest;
+  const consentName =
+    consentTarget?.members?.map((m) => m.hubName).join(", ") ?? consentTarget?.hubName ?? "";
   const destinations = useResolvedCallDestinations(consentTarget);
 
   const activeTarget = snapshot.target;
@@ -491,13 +474,25 @@ export function CoordinatorCallHost() {
     activeTarget !== null &&
     pathname ===
       `/project-hub/${encodeURIComponent(activeTarget.hubRef.environmentId)}/${encodeURIComponent(activeTarget.hubRef.projectId)}`;
-  const showExpanded = isActive && (onActiveHubRoute || snapshot.expandedOverride);
-  const showCompactDock = isActive && !showExpanded;
+  const standup = isActive && activeTarget?.members;
+  const showExpanded = !standup && isActive && (onActiveHubRoute || snapshot.expandedOverride);
+  const showCompactDock = !standup && isActive && !showExpanded;
 
+  const voiceForm = useRef<HTMLFormElement>(null);
   const handleStartConsented = () => {
     if (consentTarget === null || !destinations.ready || destinations.speech === null) return;
-    const speech = destinations.speech;
+    const data = voiceForm.current ? new FormData(voiceForm.current) : null;
+    const speakerVoices = consentTarget.members?.flatMap((m) => {
+      const voice = data?.get(m.hubRef.projectId);
+      return typeof voice === "string" && voice ? [{ projectId: m.hubRef.projectId, voice }] : [];
+    });
+    const speech = { ...destinations.speech, ...(speakerVoices?.length ? { speakerVoices } : {}) };
     const target = consentTarget;
+    if (pathname === "/standup" && !target.members)
+      void navigate({
+        to: "/project-hub/$environmentId/$projectId",
+        params: { environmentId: target.hubRef.environmentId, projectId: target.hubRef.projectId },
+      });
     void startConsentedCoordinatorCall({
       target,
       speech,
@@ -525,6 +520,8 @@ export function CoordinatorCallHost() {
     });
   };
 
+  const actionProjectId =
+    snapshot.action.kind === "empty" ? undefined : snapshot.action.proposal.target.projectId;
   const handleReturnToHub = () => {
     if (activeTarget === null) return;
     setCoordinatorCallExpanded(true);
@@ -532,7 +529,7 @@ export function CoordinatorCallHost() {
       to: "/project-hub/$environmentId/$projectId",
       params: {
         environmentId: activeTarget.hubRef.environmentId,
-        projectId: activeTarget.hubRef.projectId,
+        projectId: actionProjectId ?? activeTarget.hubRef.projectId,
       },
     });
   };
@@ -586,7 +583,7 @@ export function CoordinatorCallHost() {
           <DialogHeader>
             <DialogTitle>
               <T>
-                Talk to <Var>{consentTarget?.hubName ?? ""}</Var>
+                Talk to <Var>{consentName}</Var>
               </T>
             </DialogTitle>
             <DialogDescription>
@@ -625,13 +622,12 @@ export function CoordinatorCallHost() {
                 <dd className="text-right font-medium text-foreground">
                   {legacyCall ? (
                     <T>
-                      Read-only status from <Var>{consentTarget?.hubName ?? ""}</Var> on{" "}
+                      Read-only status from <Var>{consentName}</Var> on{" "}
                       <Var>{consentTarget?.environmentLabel ?? ""}</Var>
                     </T>
                   ) : (
                     <T>
-                      <Var>{consentTarget?.hubName ?? ""}</Var> ·{" "}
-                      <Var>{consentTarget?.environmentLabel ?? ""}</Var>
+                      <Var>{consentName}</Var> · <Var>{consentTarget?.environmentLabel ?? ""}</Var>
                     </T>
                   )}
                 </dd>
@@ -650,7 +646,11 @@ export function CoordinatorCallHost() {
                 </T>
               )}
             </p>
-            {autoRunControl}
+            {consentTarget?.members ? (
+              <StandupAutoRunControls members={consentTarget.members} />
+            ) : (
+              autoRunControl
+            )}
             {destinations.setupMessage !== null ? (
               <p
                 className="text-warning-foreground text-xs"
@@ -658,6 +658,26 @@ export function CoordinatorCallHost() {
               >
                 {destinations.setupMessage}
               </p>
+            ) : null}
+            {consentTarget?.members && destinations.voices?.length ? (
+              <form ref={voiceForm} className="divide-y text-sm">
+                {consentTarget.members.map((m) => (
+                  <label
+                    key={m.hubRef.projectId}
+                    className="flex items-center justify-between gap-2 py-2"
+                  >
+                    {m.hubName}
+                    <select name={m.hubRef.projectId} className="max-w-1/2 bg-background">
+                      <option value="">{gt`Default`}</option>
+                      {destinations.voices?.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </form>
             ) : null}
           </DialogPanel>
           <DialogFooter>
@@ -712,6 +732,23 @@ export function CoordinatorCallHost() {
         </div>
       ) : null}
 
+      {standup && pathname !== "/standup" ? <CallDock snapshot={snapshot} /> : null}
+      {standup && pathname === "/standup" && snapshot.action.kind !== "empty" ? (
+        <div className="fixed bottom-16 right-4 z-40 max-w-sm bg-background">
+          <ActionStrip
+            environmentId={activeTarget.hubRef.environmentId}
+            hubName={
+              standup.find((m) => m.hubRef.projectId === actionProjectId)?.hubName ??
+              activeTarget.hubName
+            }
+            action={snapshot.action}
+            onConfirm={handleConfirmAction}
+            onDismiss={dismissCoordinatorCallAction}
+            onUndoDismiss={undoDismissCoordinatorCallAction}
+            onReviewInHub={handleReturnToHub}
+          />
+        </div>
+      ) : null}
       {showCompactDock && activeTarget !== null ? (
         <aside
           aria-label={gt`Active voice call dock`}

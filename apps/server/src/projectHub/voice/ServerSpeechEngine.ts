@@ -1086,11 +1086,12 @@ export function makeServerSpeechEngine(
 
     const synthesizeClauseStream = (
       clause: string,
+      voice: string | undefined,
     ): Stream.Stream<
       CloudSpeech.SpeechSynthesisPart,
       VoiceSessionEngine.VoiceSessionEngineError
     > => {
-      const request = buildSynthesisRequest(clause, ttsConfig);
+      const request = buildSynthesisRequest(clause, voice ? { ...ttsConfig, voice } : ttsConfig);
       if (ttsConfig.kind === "cloud") {
         if (deps.cloudSpeech === undefined) {
           return Stream.fail(
@@ -1535,7 +1536,11 @@ export function makeServerSpeechEngine(
           });
         });
 
-        const synthResult = yield* synthesizeClauseStream(trimmed).pipe(
+        const synthResult = yield* synthesizeClauseStream(
+          trimmed,
+          grant.speech?.speakerVoices?.find((v) => v.projectId === request.speaker.projectId)
+            ?.voice,
+        ).pipe(
           Stream.runForEach((part) =>
             Effect.gen(function* () {
               if (!isGenerationCurrent()) return;

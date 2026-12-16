@@ -26163,5 +26163,19 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "Captions clear when the call ends. Voice actions require confirmation unless auto-run is on."
+  "30c19c4b23b4edbe": "Captions clear when the call ends. Voice actions require confirmation unless auto-run is on.",
+  "e018a48ba3739786": "Standup",
+  "201d23b39a70d0df": "Resume",
+  "31f70f4dd249d6b2": "Return",
+  "6dee8b9c94927632": "Talk to",
+  "fa081cfca6657e83": "Unmute",
+  "fdacfa462e6fa207": "Mute",
+  "b3b87fb870e58948": "Unpin",
+  "02f1b13873d61620": "One-to-one",
+  "795f6b613f378165": "Remove",
+  "fbf8c62592c26dd7": "Choose 2–5 Hubs on one server",
+  "5e8a5fd80c06c44c": "All of you",
+  "6de69f985a5eb5dd": "Interrupt",
+  "d7b65bf65faaad09": "Edit roster",
+  "d2a1e6cd086c5c14": "Choose Hubs"
 }

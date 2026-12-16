@@ -21,6 +21,16 @@ export interface FloorSpokenClause {
 
 export type FloorState =
   | {
+      readonly kind: "round";
+      readonly speaker: ProjectHubVoiceHubRef;
+      readonly remaining: readonly ProjectHubVoiceHubRef[];
+      readonly roundId: number;
+      readonly turnId: string;
+      readonly generation: number;
+      readonly nextGeneration: number;
+      readonly lastSpoken: FloorSpokenClause | null;
+    }
+  | {
       readonly kind: "open";
       readonly nextGeneration: number;
       readonly lastSpoken: FloorSpokenClause | null;
@@ -43,11 +53,16 @@ export const INITIAL_FLOOR_STATE: FloorState = {
 export type VoiceUtteranceIntent = "repeat" | "status" | "confirm_attempt" | "action";
 
 export type FloorInput =
+  | { readonly type: "skip"; readonly generation: number }
+  | { readonly type: "exclude"; readonly projectId: ProjectId }
+  | { readonly type: "round"; readonly roster: readonly ProjectHubVoiceHubRef[] }
   | {
       readonly type: "user_utterance";
       readonly utteranceId: string;
       readonly text: string;
       readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+      readonly names?: ReadonlyMap<ProjectId, string>;
+      readonly addressed?: ProjectId | undefined;
       readonly actionsEnabled?: boolean | undefined;
     }
   | {
@@ -77,6 +92,14 @@ export type FloorInput =
     };
 
 export type FloorEffect =
+  | {
+      readonly type: "round_line";
+      readonly roundId: number;
+      readonly generation: number;
+      readonly turnId: string;
+      readonly speaker: ProjectHubVoiceHubRef;
+      readonly roster: readonly ProjectHubVoiceHubRef[];
+    }
   | { readonly type: "cancel"; readonly generation: number }
   | {
       readonly type: "fetch_hub_status";
@@ -307,7 +330,7 @@ function startAnswering(
   buildEffect: (turnId: string, generation: number) => FloorEffect,
 ): FloorTransition {
   const effects: Array<FloorEffect> = [];
-  if (state.kind === "answering") {
+  if (state.kind !== "open") {
     effects.push({ type: "cancel", generation: state.generation });
   }
   const generation = state.nextGeneration;
@@ -326,14 +349,66 @@ function startAnswering(
   };
 }
 
-/**
- * Authoritative single-Hub (`open | answering`) floor reducer.
- * Extended in B7 with multi-Hub `round` scheduling without changing single-Hub transitions.
- */
+function nextLine(
+  state: FloorState,
+  roster: readonly ProjectHubVoiceHubRef[],
+  roundId: number,
+  cancel: boolean,
+): FloorTransition {
+  const effects: FloorEffect[] =
+    cancel && state.kind !== "open" ? [{ type: "cancel", generation: state.generation }] : [];
+  const [speaker, ...remaining] = roster;
+  const { nextGeneration: generation, lastSpoken } = state;
+  if (!speaker) return { state: { kind: "open", nextGeneration: generation, lastSpoken }, effects };
+  const turnId = `turn-${generation}`;
+  effects.push({ type: "round_line", roundId, generation, turnId, speaker, roster });
+  return {
+    state: {
+      kind: "round",
+      speaker,
+      remaining,
+      roundId,
+      generation,
+      turnId,
+      nextGeneration: generation + 1,
+      lastSpoken,
+    },
+    effects,
+  };
+}
+
 export function reduceFloorState(state: FloorState, input: FloorInput): FloorTransition {
   switch (input.type) {
+    case "round":
+      return nextLine(state, input.roster, state.nextGeneration, true);
+    case "exclude": {
+      if (state.kind === "open") return { state, effects: NO_EFFECTS };
+      if (state.speaker.projectId === input.projectId)
+        return state.kind === "round"
+          ? nextLine(state, state.remaining, state.roundId, true)
+          : reduceFloorState(state, { type: "interrupt" });
+      return {
+        state:
+          state.kind === "round"
+            ? {
+                ...state,
+                remaining: state.remaining.filter((h) => h.projectId !== input.projectId),
+              }
+            : state,
+        effects: NO_EFFECTS,
+      };
+    }
+    case "skip":
+      if (state.kind === "answering" && state.generation === input.generation)
+        return reduceFloorState(state, { type: "interrupt" });
+      return state.kind === "round" && state.generation === input.generation
+        ? nextLine(state, state.remaining, state.roundId, true)
+        : { state, effects: NO_EFFECTS };
     case "repeat": {
-      if (state.lastSpoken !== null) {
+      if (
+        state.lastSpoken !== null &&
+        input.roster.some((h) => h.projectId === state.lastSpoken?.speaker.projectId)
+      ) {
         const last = state.lastSpoken;
         return startAnswering(state, last.speaker, (turnId, generation) => ({
           type: "speak_text",
@@ -357,18 +432,44 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
     }
 
     case "user_utterance": {
-      const trimmed = input.text.trim();
-      if (trimmed.length === 0) {
-        return { state, effects: NO_EFFECTS };
-      }
+      let trimmed = input.text.trim();
+      if (!trimmed) return { state, effects: NO_EFFECTS };
+      if (/^all of you\b/i.test(trimmed))
+        return reduceFloorState(state, { type: "round", roster: input.roster });
+      const normalized = trimmed.toLowerCase();
+      const matches = input.roster
+        .flatMap((h) => {
+          const name = input.names?.get(h.projectId)?.trim().toLowerCase();
+          if (!name) return [];
+          const alias = [name, name.split(/\s+/)[0]].find(
+            (a) =>
+              a && normalized.startsWith(a) && /^[\s,:.!?]|^$/.test(normalized.slice(a.length)),
+          );
+          return alias ? [{ h, alias }] : [];
+        })
+        .sort((a, b) => b.alias.length - a.alias.length);
+      const match = matches[0];
+      if (match) trimmed = trimmed.slice(match.alias.length).replace(/^[\s,:.!?]+/, "") || "status";
       const intent = classifyVoiceUtterance(trimmed);
       if (intent === "repeat") {
         return reduceFloorState(state, { type: "repeat", roster: input.roster });
       }
-      const target = input.roster[0];
+      const target =
+        match?.h ?? input.roster.find((h) => h.projectId === input.addressed) ?? input.roster[0];
       if (target === undefined) {
         return { state, effects: NO_EFFECTS };
       }
+      if (
+        (input.roster.length > 1 || (input.names?.size ?? 0) > 1) &&
+        ((!match && !input.addressed) || (match && matches[1]?.alias === match.alias))
+      )
+        return startAnswering(state, target, (turnId, generation) => ({
+          type: "speak_text",
+          speaker: target,
+          turnId,
+          generation,
+          text: "Which Hub? Say the full name or select a Hub.",
+        }));
       if (input.actionsEnabled === true) {
         if (intent === "confirm_attempt") {
           return startAnswering(state, target, (turnId, generation) => ({
@@ -408,7 +509,7 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
     }
 
     case "clause_spoken": {
-      if (state.kind !== "answering" || state.generation !== input.generation) {
+      if (state.kind === "open" || state.generation !== input.generation) {
         return { state, effects: NO_EFFECTS };
       }
       const trimmed = input.text.trim();
@@ -426,12 +527,14 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
 
     case "turn_ended": {
       if (
-        state.kind !== "answering" ||
+        state.kind === "open" ||
         state.generation !== input.generation ||
         state.turnId !== input.turnId
       ) {
         return { state, effects: NO_EFFECTS };
       }
+      if (state.kind === "round" && input.reason !== "interrupted")
+        return nextLine(state, state.remaining, state.roundId, false);
       return {
         state: {
           kind: "open",
@@ -443,7 +546,7 @@ export function reduceFloorState(state: FloorState, input: FloorInput): FloorTra
     }
 
     case "interrupt": {
-      if (state.kind !== "answering") {
+      if (state.kind === "open") {
         return { state, effects: NO_EFFECTS };
       }
       if (input.generation !== undefined && input.generation < state.generation) {
@@ -480,6 +583,32 @@ function compactTitle(raw: string): string | null {
   if (sanitized.length <= MAX_SPOKEN_TITLE_CHARS) return sanitized;
   return `${sanitized.slice(0, MAX_SPOKEN_TITLE_CHARS - 1).trimEnd()}…`;
 }
+
+export const readRoundLines = Effect.fn("FloorController.readRoundLines")(function* (
+  roster: readonly ProjectHubVoiceHubRef[],
+  names: ReadonlyMap<ProjectId, string>,
+  read: (speaker: ProjectHubVoiceHubRef) => Effect.Effect<VoiceHubReadOnlyStatus | null>,
+) {
+  const date = (yield* DateTime.now).pipe(DateTime.formatIso).slice(0, 10);
+  const entries = yield* Effect.forEach(
+    roster,
+    (speaker) =>
+      Effect.gen(function* () {
+        const status = yield* read(speaker).pipe(
+          Effect.timeout("2 seconds"),
+          Effect.orElseSucceed(() => null),
+        );
+        const name =
+          compactTitle(status?.hubName || names.get(speaker.projectId) || "Hub") ?? "Hub";
+        const line = status
+          ? `${name}, ${status.asOfIso.slice(0, 10)}: ${status.inProgressCount} in progress, ${status.readyCount} ready.`
+          : `${name}, ${date}: unavailable.`;
+        return [speaker.projectId, line] as const;
+      }),
+    { concurrency: 5 },
+  );
+  return new Map(entries);
+});
 
 function formatSpokenTimeUtc(iso: string): string {
   const parsed = DateTime.make(iso);

@@ -26479,5 +26479,19 @@
       "v": "v"
     }
   ],
-  "30c19c4b23b4edbe": "Los subtítulos se borran al finalizar la llamada. Las acciones de voz requieren confirmación salvo que la ejecución automática esté activa."
+  "30c19c4b23b4edbe": "Los subtítulos se borran al finalizar la llamada. Las acciones de voz requieren confirmación salvo que la ejecución automática esté activa.",
+  "e018a48ba3739786": "Reunión diaria",
+  "201d23b39a70d0df": "Reanudar",
+  "31f70f4dd249d6b2": "Volver",
+  "6dee8b9c94927632": "Hablar con",
+  "fa081cfca6657e83": "Activar sonido",
+  "fdacfa462e6fa207": "Silenciar",
+  "b3b87fb870e58948": "Desfijar",
+  "02f1b13873d61620": "En privado",
+  "795f6b613f378165": "Quitar",
+  "fbf8c62592c26dd7": "Elige de 2 a 5 Hubs en un servidor",
+  "5e8a5fd80c06c44c": "Todos",
+  "6de69f985a5eb5dd": "Interrumpir",
+  "d7b65bf65faaad09": "Editar participantes",
+  "d2a1e6cd086c5c14": "Elegir Hubs"
 }

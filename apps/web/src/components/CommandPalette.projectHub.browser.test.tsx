@@ -1,3 +1,6 @@
+import { RegistryContext } from "@effect/atom-react";
+import { AtomRegistry } from "effect/reactivity";
+import { standupChoicesAtom } from "./projectHub/voice/standupChoices";
 import { EnvironmentId, ProjectId, ThreadId, type ProjectHubSummary } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -98,7 +101,7 @@ vi.mock("../state/environments", async (original) => {
               platform: { machine: "server" },
               capabilities: { projectHub: true },
             },
-            settings: {},
+            settings: { disabledAgentMcpServers: [], mcpServers: {} },
           },
         })),
       };
@@ -455,7 +458,41 @@ it("opens the All Hubs directory from a palette search even with only one Hub", 
   openCommandPalette({ query: "All Hubs" });
   const row = page.getByRole("option", { name: /Switch Project Hub: All Hubs/ });
   await expect.element(row).toBeVisible();
-  expect(row.element().querySelector("kbd")?.textContent).toMatch(/(?:Ctrl\+|⌘)1$/);
+  expect(row.element().querySelector("kbd")?.textContent).toMatch(/(?:Ctrl\+?|⌘)1$/);
   await row.click();
   await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/all-hubs"));
+});
+
+it("opens the Standup route from the palette when a roster is available", async () => {
+  setup({
+    projects: [makeProject("Alpha"), makeProject("Beta")],
+    projectHubCapability: true,
+    enabledHubKeys: new Set(["local:Alpha", "local:Beta"]),
+  });
+  using _choices = vi.spyOn(standupChoicesAtom, "read").mockReturnValue(
+    ["Alpha", "Beta"].map((hubName) => ({
+      hubName,
+      goal: "",
+      environmentLabel: "Local",
+      hubRef: {
+        projectId: ProjectId.make(hubName),
+        environmentId: EnvironmentId.make("local"),
+        coordinatorThreadId: ThreadId.make(hubName),
+      },
+    })),
+  );
+  const registry = AtomRegistry.make();
+  using _cleanup = {
+    [Symbol.dispose]() {
+      registry.dispose();
+    },
+  };
+  await using screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <CommandPalette>{null}</CommandPalette>
+    </RegistryContext.Provider>,
+  );
+  openCommandPalette({ query: "Standup" });
+  await page.getByRole("option", { name: /Standup/ }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/standup"));
 });

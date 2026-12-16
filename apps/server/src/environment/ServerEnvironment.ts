@@ -442,7 +442,7 @@ export const make = Effect.gen(function* () {
           ...(projectHubPrStacksV1
             ? { projectHubPrStacksV1, projectHubPrStacksConfigV1: true }
             : {}),
-          ...(projectHubVoiceV1 ? { projectHubVoiceV1 } : {}),
+          ...(projectHubVoiceV1 ? { projectHubVoiceV1, projectHubStandupV1: true } : {}),
         },
       };
     }),

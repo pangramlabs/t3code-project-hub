@@ -63,6 +63,7 @@ export interface VoiceMediaSocketOptions {
   readonly maxUnsentInputBytes?: number;
   readonly maxUnsentInputFrames?: number;
   readonly sessionInvalidated?: Effect.Effect<void>;
+  readonly hubName?: (speaker: ProjectHubVoiceHubRef) => Effect.Effect<string>;
   readonly readHubStatus?: VoiceHubStatusReader | undefined;
   readonly actionGate?: ScopedActionGate.ScopedActionGate["Service"] | undefined;
   readonly outbox?: ProjectOutboxService.ProjectOutboxService["Service"] | undefined;
@@ -287,6 +288,25 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
   // Bounded input queue (enforced by queuedInputBytes + queuedInputFrames) drained 1 frame at a time.
   const inputQueue = yield* Queue.unbounded<QueuedUplinkFrame>();
+  type Id = ProjectHubVoiceHubRef["projectId"];
+  const names = new Map<Id, string>();
+  if (lease.roster.length > 1 && options.hubName) {
+    for (const h of lease.roster) names.set(h.projectId, yield* options.hubName(h));
+  }
+  const excluded = new Set<Id>();
+  let pinned: Id | undefined;
+  let addressed: Id | undefined;
+  const roster = () =>
+    lease.roster
+      .filter((h) => !excluded.has(h.projectId))
+      .sort((a, b) => Number(b.projectId === pinned) - Number(a.projectId === pinned));
+  let batch: { id: number; lines: Fiber.Fiber<Map<Id, string>> } | undefined;
+  const recentOutput: string[] = [];
+  const normalizeSpeech = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
   let floorState: FloorController.FloorState = FloorController.INITIAL_FLOOR_STATE;
   let activeStatusFiber: Fiber.Fiber<void, never> | null = null;
   let activeConfirmedRun: ScopedActionGate.ConfirmedCoordinatorRunEvent | null = null;
@@ -311,6 +331,11 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     const transition = FloorController.reduceFloorState(floorState, input);
     floorState = transition.state;
     for (const effect of transition.effects) {
+      if (
+        effect.type !== "cancel" &&
+        (floorState.kind === "open" || floorState.generation !== effect.generation)
+      )
+        continue;
       switch (effect.type) {
         case "cancel": {
           cancelledGeneration = Math.max(cancelledGeneration, effect.generation);
@@ -330,6 +355,37 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
               })
               .pipe(Effect.ignore);
           }
+          break;
+        }
+        case "round_line": {
+          const read = options.readHubStatus;
+          if (batch?.id !== effect.roundId) {
+            const lines = yield* FloorController.readRoundLines(effect.roster, names, (speaker) =>
+              read ? read({ speaker }) : Effect.succeed(null),
+            ).pipe(Effect.forkIn(scope));
+            batch = { id: effect.roundId, lines };
+          }
+          const lines = batch.lines;
+          activeStatusFiber = yield* Effect.gen(function* () {
+            const text = (yield* Fiber.join(lines)).get(effect.speaker.projectId);
+            if (
+              !text ||
+              closed ||
+              !lease.isLive() ||
+              floorState.kind !== "round" ||
+              floorState.generation !== effect.generation ||
+              effect.generation <= cancelledGeneration
+            )
+              return;
+            yield* voiceSession
+              .say({
+                turnId: effect.turnId,
+                speaker: effect.speaker,
+                generation: effect.generation,
+                textStream: Stream.succeed(text),
+              })
+              .pipe(Effect.ignore);
+          }).pipe(Effect.forkIn(scope));
           break;
         }
         case "fetch_hub_status": {
@@ -623,6 +679,14 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
           queuedInputFrames = Math.max(0, queuedInputFrames - 1);
           if (!lease.isLive() || muted) return;
           if (abortedUtteranceId !== null && entry.frame.utteranceId === abortedUtteranceId) return;
+          if (
+            lease.roster.length > 1 &&
+            entry.frame.pcm16.byteLength > 0 &&
+            floorState.kind !== "open"
+          ) {
+            yield* dispatchFloor({ type: "interrupt" });
+            if (entry.inputGeneration !== inputGeneration || !lease.isLive() || muted) return;
+          }
           yield* voiceSession.feed(entry.frame);
         }),
       ),
@@ -692,9 +756,17 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         ) {
           return;
         }
+        if (lease.roster.length > 1) {
+          if (eventBody.type === "heard" && recentOutput.includes(normalizeSpeech(eventBody.text)))
+            return;
+          if (eventBody.type === "turn.text") {
+            recentOutput.push(normalizeSpeech(eventBody.text));
+            if (recentOutput.length > 5) recentOutput.shift();
+          }
+        }
         yield* sendEvent(eventBody);
         if (eventBody.type === "turn.text") {
-          const speaker = floorState.kind === "answering" ? floorState.speaker : lease.roster[0];
+          const speaker = floorState.kind !== "open" ? floorState.speaker : lease.roster[0];
           if (speaker !== undefined && eventBody.generation === activeTurnGeneration) {
             const clauseSeq = eventBody.clauseSeq ?? (nextImplicitClauseSeq += 1);
             if (!failedClauseSeqs.has(clauseSeq)) {
@@ -723,7 +795,9 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
             type: "user_utterance",
             utteranceId: eventBody.utteranceId,
             text: eventBody.text,
-            roster: lease.roster,
+            roster: roster(),
+            names,
+            addressed,
             actionsEnabled: options.actionGate !== undefined,
           });
         }
@@ -912,9 +986,41 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
         yield* voiceSession.cancel(frame.generation, frame.playedMs).pipe(Effect.ignore);
         return;
       }
+      case "standup": {
+        if (!lease.isLive() || lease.roster.length < 2) return;
+        const cmd = frame.command;
+        if (cmd.type === "round" || cmd.type === "skip") {
+          yield* dispatchFloor(cmd.type === "round" ? { type: "round", roster: roster() } : cmd);
+          return;
+        }
+        if (!lease.roster.some((h) => h.projectId === cmd.projectId)) return;
+        switch (cmd.type) {
+          case "mute":
+            excluded.add(cmd.projectId);
+            if (addressed === cmd.projectId) addressed = undefined;
+            yield* dispatchFloor({ type: "exclude", projectId: cmd.projectId });
+            break;
+          case "unmute":
+            excluded.delete(cmd.projectId);
+            break;
+          case "pin":
+            pinned = cmd.projectId;
+            break;
+          case "unpin":
+            pinned = undefined;
+            break;
+          case "talk":
+            if (!excluded.has(cmd.projectId)) {
+              addressed = cmd.projectId;
+              yield* dispatchFloor({ type: "interrupt" });
+            }
+            break;
+        }
+        return;
+      }
       case "repeat": {
         if (!lease.isLive()) return;
-        yield* dispatchFloor({ type: "repeat", roster: lease.roster });
+        yield* dispatchFloor({ type: "repeat", roster: roster() });
         return;
       }
       case "utterance.end": {
@@ -1042,6 +1148,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       case "end": {
         closed = true;
         exitDisposition = "ended";
+        yield* dispatchFloor({ type: "interrupt" });
         yield* lease.end();
         yield* writer.write(new Socket.CloseEvent(1000, "Voice call ended")).pipe(Effect.ignore);
         return;
@@ -1212,6 +1319,13 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
           .pipe(Effect.ignore);
         yield* runVoiceMediaSocket(socket, session, callServiceOpt.value, voiceEngineOpt.value, {
           sessionInvalidated,
+          hubName: (speaker) =>
+            Option.isSome(projectStoreOpt)
+              ? projectStoreOpt.value.get(speaker.projectId).pipe(
+                  Effect.map((p) => (Option.isSome(p) ? p.value.title : "")),
+                  Effect.orElseSucceed(() => ""),
+                )
+              : Effect.succeed(""),
           readHubStatus,
           actionGate: Option.getOrUndefined(actionGateOpt),
           outbox: Option.getOrUndefined(outboxOpt),

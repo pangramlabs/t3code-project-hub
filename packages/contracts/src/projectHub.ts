@@ -3445,6 +3445,11 @@ const ProjectHubVoiceTtsConfig = Schema.Union([
 export type ProjectHubVoiceTtsConfig = typeof ProjectHubVoiceTtsConfig.Type;
 
 const ProjectHubVoiceSpeechConfig = Schema.Struct({
+  speakerVoices: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ projectId: ProjectId, voice: Schema.String.check(Schema.isMaxLength(160)) }),
+    ).check(Schema.isMaxLength(5)),
+  ),
   stt: Schema.optionalKey(ProjectHubVoiceSttConfig),
   tts: Schema.optionalKey(ProjectHubVoiceTtsConfig),
 });
@@ -3540,6 +3545,20 @@ export const ProjectHubVoiceClientControlFrame = Schema.Union([
     generation: PositiveInt,
     playedMs: NonNegativeInt,
     clauseSeq: Schema.optionalKey(PositiveInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("standup"),
+    callId: VoiceBoundedId,
+    epoch: PositiveInt,
+    seq: PositiveInt,
+    command: Schema.Union([
+      Schema.Struct({ type: Schema.Literal("round") }),
+      Schema.Struct({ type: Schema.Literal("skip"), generation: PositiveInt }),
+      Schema.Struct({
+        type: Schema.Literals(["mute", "unmute", "pin", "unpin", "talk"]),
+        projectId: ProjectId,
+      }),
+    ]),
   }),
   Schema.Struct({
     kind: Schema.Literal("repeat"),

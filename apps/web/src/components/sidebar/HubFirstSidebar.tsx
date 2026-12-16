@@ -15,6 +15,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { Button } from "../ui/button";
 import { useSidebarMobile } from "../ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./SidebarChrome";
+import { StandupEntry } from "../projectHub/voice/StandupEntry";
 import { SidebarHubSection } from "./SidebarHubSection";
 
 const DIRECT_OPEN_KEY = "t3code:project-hub:direct-open:v1";
@@ -61,6 +62,7 @@ function HubSidebar({
   return (
     <>
       <SidebarChromeHeader isElectron={isElectron} />
+      <StandupEntry />
       <SidebarHubSection navigation={navigation} />
       <div
         className={

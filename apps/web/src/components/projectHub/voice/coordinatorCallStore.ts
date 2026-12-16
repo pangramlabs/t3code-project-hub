@@ -53,7 +53,16 @@ import { readPreparedConnection } from "~/state/session";
 export const MAX_COORDINATOR_CALL_CAPTIONS = 100;
 export const MAX_COORDINATOR_CALL_CAPTION_BYTES = 512;
 
+export interface StandupMember {
+  readonly hubRef: ProjectHubVoiceHubRef;
+  readonly hubName: string;
+  readonly goal: string;
+}
 export interface CoordinatorCallTarget {
+  readonly members?: readonly StandupMember[];
+  readonly excluded?: readonly ProjectHubVoiceHubRef["projectId"][];
+  readonly pinned?: ProjectHubVoiceHubRef["projectId"] | undefined;
+  readonly addressed?: ProjectHubVoiceHubRef["projectId"] | undefined;
   readonly hubRef: ProjectHubVoiceHubRef;
   readonly hubName: string;
   readonly environmentLabel: string;
@@ -62,6 +71,7 @@ export interface CoordinatorCallTarget {
 export interface CoordinatorCallCaption {
   readonly id: string;
   readonly speaker: "user" | "hub";
+  readonly projectId?: ProjectHubVoiceHubRef["projectId"];
   readonly speakerLabel: string;
   readonly text: string;
   readonly final: boolean;
@@ -75,6 +85,7 @@ export interface CoordinatorCallError {
 export interface CoordinatorCallSpeechReadiness {
   readonly localSttReady: boolean;
   readonly localTtsInstalledModels: ReadonlyArray<string>;
+  readonly voices?: ReadonlyMap<string, readonly string[]>;
   readonly localTtsDefaultModel: string;
   readonly cloudKeys: CloudSpeechKeys | null;
 }
@@ -300,6 +311,8 @@ export function isCoordinatorCallActive(state: ProjectHubCallState): boolean {
 export function requestCoordinatorCall(target: CoordinatorCallTarget): void {
   if (
     isCoordinatorCallActive(snapshot.call) &&
+    !target.members &&
+    !snapshot.target?.members &&
     snapshot.target?.hubRef.environmentId === target.hubRef.environmentId &&
     snapshot.target.hubRef.projectId === target.hubRef.projectId
   ) {
@@ -462,7 +475,7 @@ export async function startConsentedCoordinatorCall(input: {
     type: "connect",
     callId: `pending-${attemptId}`,
     epoch: 1,
-    roster: [target.hubRef],
+    roster: target.members?.map((m) => m.hubRef) ?? [target.hubRef],
     startMuted: false,
   });
 
@@ -484,7 +497,7 @@ export async function startConsentedCoordinatorCall(input: {
   try {
     opened = await mergedDeps.voiceOpen(target.hubRef.environmentId, {
       deviceId,
-      roster: [target.hubRef],
+      roster: target.members?.map((m) => m.hubRef) ?? [target.hubRef],
       supportsVoiceAutoRun: true,
       speech,
     });
@@ -873,14 +886,22 @@ export async function startConsentedCoordinatorCall(input: {
               text: frame.event.text,
               final: frame.event.final,
             });
-          } else if (frame.event.type === "turn.text") {
+          } else if (
+            frame.event.type === "turn.text" &&
+            next.state.playback.kind === "playing" &&
+            next.state.playback.generation === frame.event.generation
+          ) {
+            const projectId = next.state.playback.speaker.projectId;
             if (frame.event.clauseSeq !== undefined) {
               session.segmentedGenerations.add(frame.event.generation);
             }
             nextCaptions = appendBoundedCaption(nextCaptions, {
               id: `turn:${frame.event.turnId}:${frame.event.seq}`,
               speaker: "hub",
-              speakerLabel: target.hubName,
+              projectId,
+              speakerLabel:
+                target.members?.find((m) => m.hubRef.projectId === projectId)?.hubName ??
+                target.hubName,
               text: frame.event.text,
               final: true,
             });
@@ -1020,6 +1041,40 @@ export function interruptCoordinatorCallSpeaking(): void {
   }
 }
 
+export function standupCommand(
+  command: Extract<ProjectHubVoiceClientControlFrame, { kind: "standup" }>["command"],
+) {
+  const {
+    target,
+    call: { lifecycle },
+  } = snapshot;
+  if (!target?.members || lifecycle.kind !== "live" || !activeSession) return;
+  sendControlFrame(activeSession, {
+    kind: "standup",
+    callId: lifecycle.callId,
+    epoch: lifecycle.epoch,
+    command,
+  } as Omit<ProjectHubVoiceClientControlFrame, "seq">);
+  if ("projectId" in command) {
+    const id = command.projectId;
+    const excluded = new Set(target.excluded);
+    if (command.type === "mute") excluded.add(id);
+    if (command.type === "unmute") excluded.delete(id);
+    updateSnapshot({
+      target: {
+        ...target,
+        excluded: [...excluded],
+        pinned: command.type === "pin" ? id : command.type === "unpin" ? undefined : target.pinned,
+        addressed:
+          command.type === "talk"
+            ? id
+            : command.type === "mute" && target.addressed === id
+              ? undefined
+              : target.addressed,
+      },
+    });
+  }
+}
 export function repeatCoordinatorCallLastClause(): void {
   if (snapshot.call.lifecycle.kind !== "live" || activeSession === null) return;
   sendControlFrame(activeSession, {

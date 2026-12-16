@@ -333,6 +333,7 @@ import {
 import { supportsProjectHubVoice } from "@t3tools/client-runtime/project-hub-call";
 import { projectHubSummaryKey, requestProjectHubTabFocus } from "./projectHub/projectHubUtils";
 import { openNewProjectHubDialog } from "./projectHub/NewProjectHubDialog";
+import { standupChoicesAtom } from "./projectHub/voice/standupChoices";
 import { requestCoordinatorCall } from "./projectHub/voice/coordinatorCallStore";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
@@ -627,6 +628,7 @@ function OpenCommandPaletteDialog(props: {
           project.id === activeCopyThreadOrDraft.projectId,
       )
     : undefined;
+  const canStandup = useAtomValue(standupChoicesAtom).length > 0;
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
@@ -2437,6 +2439,17 @@ function OpenCommandPaletteDialog(props: {
       },
     }),
   );
+  if (canStandup)
+    actionItems.push({
+      kind: "action",
+      value: "action:standup",
+      title: gt`Standup`,
+      searchTerms: ["standup", "hub", "voice"],
+      icon: <PhoneIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/standup" });
+      },
+    });
   if (canCreateNewHub) {
     actionItems.push({
       kind: "action",
