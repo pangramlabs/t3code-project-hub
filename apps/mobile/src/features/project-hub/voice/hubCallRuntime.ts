@@ -128,7 +128,11 @@ export interface HubCallMicPermissionResult {
 }
 
 export interface HubCallPlatformBindings {
-  readonly createLockedMedia?: (url: string, hubName: string) => HubCallSocketLike | null;
+  readonly createLockedMedia?: (
+    url: string,
+    hubName: string,
+    isCurrent: () => boolean,
+  ) => Promise<HubCallSocketLike | null>;
   readonly createVoiceController: () => HubVoiceController;
   readonly requestMicPermission: () => Promise<HubCallMicPermissionResult>;
   readonly getMediaUrl: (environmentId: EnvironmentId) => Promise<string>;
@@ -1152,10 +1156,23 @@ async function openVoiceMediaSession(input: {
   const sessionToken = Symbol("mobile-hub-call");
   const isCurrentSession = () => isCurrentAttempt() && activeSession?.sessionToken === sessionToken;
 
-  const socket: HubCallSocketLike = deps.createWebSocket
-    ? deps.createWebSocket(mediaUrl)
-    : (defaultPlatformBindings?.createLockedMedia?.(mediaUrl, target.hubName) ??
-      (new WebSocket(mediaUrl) as unknown as HubCallSocketLike));
+  const nativeSocket = deps.createWebSocket
+    ? null
+    : await defaultPlatformBindings?.createLockedMedia?.(
+        mediaUrl,
+        target.hubName,
+        () => isCurrentAttempt() && !setupInterrupted,
+      );
+
+  if (!isCurrentAttempt() || setupInterrupted) {
+    nativeSocket?.close();
+    cleanupAppState();
+    return;
+  }
+  const socket =
+    nativeSocket ??
+    deps.createWebSocket?.(mediaUrl) ??
+    (new WebSocket(mediaUrl) as unknown as HubCallSocketLike);
   socket.binaryType = "arraybuffer";
 
   const suspendLocally = (reason: ProjectHubVoiceSuspendReason, notifyServer: boolean) => {

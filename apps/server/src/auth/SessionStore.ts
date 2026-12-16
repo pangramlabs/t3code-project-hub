@@ -464,6 +464,12 @@ export class SessionStore extends Context.Service<
     readonly verifyWebSocketToken: (
       token: string,
     ) => Effect.Effect<VerifiedWebSocketTicket, SessionCredentialError>;
+    readonly resolveLiveSession: (
+      sessionId: AuthSessionId,
+    ) => Effect.Effect<
+      AuthSessions.AuthSessionRecord | undefined,
+      SessionCredentialVerificationError
+    >;
     readonly listActive: () => Effect.Effect<
       ReadonlyArray<AuthClientSession>,
       SessionCredentialInternalError
@@ -1171,6 +1177,38 @@ const make = Effect.gen(function* () {
     } satisfies VerifiedWebSocketTicket;
   });
 
+  const resolveLiveSession = Effect.fn("SessionStore.resolveLiveSession")(function* (
+    sessionId: AuthSessionId,
+  ) {
+    const read = (id: AuthSessionId) =>
+      authSessions.getById({ sessionId: id }).pipe(
+        Effect.mapError(
+          (cause) => new SessionCredentialVerificationError({ sessionId: id, cause }),
+        ),
+        Effect.map(Option.getOrUndefined),
+      );
+    const original = yield* read(sessionId);
+    if (!original || original.revokedAt !== null) return;
+    const now = (yield* DateTime.now).epochMilliseconds;
+    if (original.expiresAt.epochMilliseconds > now) return original;
+    const key = yield* authSessions
+      .getProofKeyThumbprint({ sessionId })
+      .pipe(
+        Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
+      );
+    const nextId = Option.isSome(key) && latestSessionByProofKey.get(key.value);
+    if (!nextId || nextId === sessionId) return;
+    const next = yield* read(nextId);
+    if (
+      next &&
+      next.revokedAt === null &&
+      next.expiresAt.epochMilliseconds > now &&
+      next.subject === original.subject &&
+      original.scopes.every((scope) => next.scopes.includes(scope))
+    )
+      return { ...next, scopes: original.scopes };
+  });
+
   const listActive: SessionStore["Service"]["listActive"] = Effect.fn("SessionStore.listActive")(
     function* () {
       const now = yield* DateTime.now;
@@ -1363,6 +1401,7 @@ const make = Effect.gen(function* () {
     verify,
     issueWebSocketToken,
     verifyWebSocketToken,
+    resolveLiveSession,
     listActive,
     awaitInvalidation,
     get streamChanges() {

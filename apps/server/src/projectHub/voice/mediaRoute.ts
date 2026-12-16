@@ -22,7 +22,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -31,6 +30,7 @@ import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Socket from "effect/socket/Socket";
 
+import { requestUrl } from "../../requestUrl.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
@@ -59,7 +59,7 @@ export type VoiceHubStatusReader = (input: {
 }) => Effect.Effect<FloorController.VoiceHubReadOnlyStatus | null>;
 
 export interface VoiceMediaSocketOptions {
-  readonly issueMediaTicket?: Effect.Effect<string | undefined>;
+  readonly continuation?: string | undefined;
   readonly handshakeTimeoutMs?: number;
   readonly heartbeatIntervalMs?: number;
   readonly maxUnsentInputBytes?: number;
@@ -86,7 +86,7 @@ function isForbiddenMediaSubject(subject: string): boolean {
   );
 }
 
-function hasRequiredMediaScopes(session: EnvironmentAuth.AuthenticatedSession): boolean {
+function hasRequiredMediaScopes(session: CallService.VoiceCallActorSession): boolean {
   return (
     !isForbiddenMediaSubject(session.subject) &&
     session.scopes.includes(AuthOrchestrationOperateScope) &&
@@ -246,12 +246,16 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
     );
   }
   const authFrame = authFrameResult.success;
+  if (options.continuation && options.continuation !== authFrame.grantToken) {
+    return yield* failAndClose("invalid_grant", "Voice continuation mismatch.");
+  }
   lastClientControlSeq = authFrame.seq;
 
   const leaseResult = yield* callService
     .redeemGrant(session, {
       grantToken: authFrame.grantToken,
-      nativeReconnect: authFrame.nativeReconnect === true && options.issueMediaTicket !== undefined,
+      nativeReconnect: authFrame.nativeReconnect === true,
+      reconnectProof: authFrame.reconnectProof,
       callId: authFrame.callId,
       epoch: authFrame.epoch,
       deviceId: authFrame.deviceId,
@@ -661,14 +665,9 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
   const actionsSupported = options.actionGate !== undefined;
 
-  const refreshTicket = lease.reconnectGrant ? options.issueMediaTicket : undefined;
-  const mediaTicket = refreshTicket ? yield* refreshTicket : undefined;
-  let heartbeatsUntilRefresh = 12;
   yield* sendSequencedControl((seq) => ({
     kind: "ready",
-    ...(mediaTicket && lease.reconnectGrant
-      ? { mediaTicket, reconnectGrant: lease.reconnectGrant }
-      : {}),
+    ...(lease.reconnectGrant ? { reconnectGrant: lease.reconnectGrant } : {}),
     callId: lease.callId,
     epoch: lease.epoch,
     seq,
@@ -939,13 +938,8 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
       case "heartbeat": {
         const alive = yield* lease.recordHeartbeat();
         if (!alive) return;
-        // Refresh the five-minute media ticket only for native calls, never on every heartbeat.
-        const ticket =
-          refreshTicket && --heartbeatsUntilRefresh <= 0 ? yield* refreshTicket : undefined;
-        if (ticket) heartbeatsUntilRefresh = 12;
         yield* sendSequencedControl((seq) => ({
           kind: "heartbeat.ack",
-          ...(ticket ? { mediaTicket: ticket } : {}),
           callId: lease.callId,
           epoch: lease.epoch,
           seq,
@@ -1309,13 +1303,15 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
       PROJECT_HUB_VOICE_MEDIA_PATH,
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        const sessionResult = yield* auth
-          .authenticateWebSocketUpgrade(request, "media")
-          .pipe(Effect.result);
-        if (sessionResult._tag === "Failure") {
-          return HttpServerResponse.empty({ status: 401 });
-        }
-        const session = sessionResult.success;
+        const ticket = Option.getOrUndefined(requestUrl(request))?.searchParams.get("wsTicket");
+        const match = /^voice\.(voice-call-[a-f0-9-]+)\.([A-Za-z0-9_-]{43})$/.exec(ticket ?? "");
+        const session =
+          match && Option.isSome(callServiceOpt)
+            ? yield* callServiceOpt.value.reconnectSession(match[1]!, match[2]!)
+            : yield* auth
+                .authenticateWebSocketUpgrade(request, "media")
+                .pipe(Effect.orElseSucceed(() => undefined));
+        if (!session) return HttpServerResponse.empty({ status: 401 });
         if (!hasRequiredMediaScopes(session)) {
           return HttpServerResponse.empty({ status: 403 });
         }
@@ -1340,12 +1336,7 @@ export const projectHubVoiceMediaRouteLayer = Layer.unwrap(
                   Effect.orElseSucceed(() => ""),
                 )
               : Effect.succeed(""),
-          issueMediaTicket: Effect.suspend(() =>
-            auth.issueWebSocketTicket(session, { use: "media" }),
-          ).pipe(
-            Effect.map(({ ticket }) => Redacted.value(ticket)),
-            Effect.orElseSucceed(() => undefined),
-          ),
+          continuation: match?.[2],
           readHubStatus,
           actionGate: Option.getOrUndefined(actionGateOpt),
           outbox: Option.getOrUndefined(outboxOpt),

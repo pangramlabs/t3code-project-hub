@@ -46,7 +46,7 @@ private enum VoiceEvent: Sendable {
   case captureFrame(utteranceId: String, seq: Int, pcm16: Data, durationMs: Int, rmsDbfs: Double, isPreRoll: Bool)
   case utterance(utteranceId: String, reason: String, durationMs: Int)
   case bargeIn(kind: String, generation: Int, cutoffLatencyMs: Int)
-  case playoutDrained(generation: Int, playedMs: Int)
+  case playoutDrained(generation: Int, seq: Int, playedMs: Int)
   case routeChange(RouteInfo)
   case suspended(reason: String, detail: String, route: RouteInfo?)
   case error(code: String, message: String)
@@ -69,8 +69,8 @@ private enum VoiceEvent: Sendable {
       return ("utterance", ["utteranceId": utteranceId, "reason": reason, "durationMs": durationMs])
     case let .bargeIn(kind, generation, cutoffLatencyMs):
       return ("bargeIn", ["kind": kind, "generation": generation, "cutoffLatencyMs": cutoffLatencyMs])
-    case let .playoutDrained(generation, playedMs):
-      return ("playoutDrained", ["generation": generation, "playedMs": playedMs])
+    case let .playoutDrained(generation, seq, playedMs):
+      return ("playoutDrained", ["generation": generation, "seq": seq, "playedMs": playedMs])
     case let .routeChange(route):
       return ("routeChange", route.toDictionary())
     case let .suspended(reason, detail, route):
@@ -676,7 +676,7 @@ final class HubVoiceCore: @unchecked Sendable {
           self.scheduledCount = max(0, self.scheduledCount - 1)
           if self.scheduledCount == 0 {
             self.playout = .quiet
-            self.emitLocked(.playoutDrained(generation: gen, playedMs: self.playedMs))
+            self.emitLocked(.playoutDrained(generation: gen, seq: seq, playedMs: self.playedMs))
           }
         }
       }
@@ -907,11 +907,11 @@ public final class T3HubVoiceModule: Module {
     }
 
     Function("canLock") { HubMedia.available }
-    Function("openMedia") { (id: String, url: String, labels: [String: String], activity: String) in
+    Function("openMedia") { (id: String, url: String, labels: [String: String], activity: String, proofKey: [String: String]) in
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.media?.finish()
-        let transport = HubMedia(id: id, url: url, labels: labels, activity: activity, core: core) { [weak self] type, data in
+        let transport = HubMedia(id: id, url: url, labels: labels, activity: activity, proofKey: proofKey, core: core) { [weak self] type, data in
           self?.sendEvent("media", ["id": id, "type": type, "data": data])
         }
         self.media = transport

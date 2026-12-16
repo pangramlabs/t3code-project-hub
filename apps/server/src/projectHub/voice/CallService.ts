@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect Crypto has no ECDSA signature verification.
+import * as NodeCrypto from "node:crypto";
+import { computeDpopJwkThumbprint } from "@t3tools/shared/dpop";
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
@@ -80,6 +83,30 @@ export class ProjectHubVoiceGrantError extends Schema.TaggedError<ProjectHubVoic
   }
 }
 
+// The one-use continuation is the challenge. Its registry entry binds the call, device and epoch.
+function provesContinuation(
+  token: string,
+  proof: string | undefined,
+  thumbprint: string | undefined,
+) {
+  if (!thumbprint) return true;
+  if (!proof) return false;
+  const [x, y, signature] = proof.split(".");
+  if (!x || !y || !signature) return false;
+  const jwk = { kty: "EC", crv: "P-256", x, y } as const;
+  if (computeDpopJwkThumbprint(jwk) !== thumbprint) return false;
+  try {
+    return NodeCrypto.verify(
+      "sha256",
+      Buffer.from("t3-voice-reconnect:" + token),
+      NodeCrypto.createPublicKey({ format: "jwk", key: jwk }),
+      Buffer.from(signature, "base64url"),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type VoiceCallActorSession = Pick<
   EnvironmentAuth.AuthenticatedSession,
   "sessionId" | "subject" | "method" | "scopes" | "proofKeyThumbprint"
@@ -145,10 +172,15 @@ export class ProjectHubVoiceCallService extends Context.Service<
       ProjectHubVoiceOpenOutput,
       ProjectHubDomainError | EnvironmentAuthorizationError
     >;
+    readonly reconnectSession: (
+      callId: string,
+      token: string,
+    ) => Effect.Effect<VoiceCallActorSession | undefined>;
     readonly redeemGrant: (
       session: VoiceCallActorSession,
       input: {
         readonly nativeReconnect?: boolean;
+        readonly reconnectProof?: string | undefined;
         readonly grantToken: string;
         readonly callId: string;
         readonly epoch: number;
@@ -187,6 +219,7 @@ interface PendingVoiceGrant extends ScopedActionGate.VoiceSessionBinding {
 }
 
 interface ReconnectBinding {
+  readonly supportsVoiceAutoRun: boolean | undefined;
   readonly hash: string;
   readonly speech: ProjectHubVoiceSpeechConfig | undefined;
 }
@@ -607,10 +640,25 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
   // Immediately revoke active voice calls if their session is revoked.
   if (Option.isSome(sessionStoreOpt)) {
     yield* sessionStoreOpt.value.streamChanges.pipe(
-      Stream.runForEach((change) =>
-        change.type === "clientRemoved"
-          ? revokeSession(change.sessionId, "access_revoked").pipe(Effect.asVoid)
-          : Effect.void,
+      Stream.runForEach(
+        Effect.fnUntraced(function* (change) {
+          if (change.type !== "clientRemoved") return;
+          // Removing the last socket of an expired Connect session also emits clientRemoved.
+          if (
+            Array.from(calls.values()).some(
+              (record) =>
+                record.sessionId === change.sessionId &&
+                record.kind !== "grant_pending" &&
+                record.reconnect,
+            )
+          ) {
+            const live = yield* sessionStoreOpt.value
+              .resolveLiveSession(change.sessionId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (live && live.sessionId !== change.sessionId) return;
+          }
+          yield* revokeSession(change.sessionId, "access_revoked");
+        }),
       ),
       Effect.ignore,
       Effect.forkIn(scope),
@@ -789,6 +837,27 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
     );
   });
 
+  const reconnectSession = Effect.fn("ProjectHubVoiceCallService.reconnectSession")(function* (
+    callId: string,
+    token: string,
+  ) {
+    const record = calls.get(callId);
+    if (
+      !record ||
+      record.kind === "grant_pending" ||
+      !record.reconnect ||
+      record.reconnect.hash !== (yield* sha256Hex(token)) ||
+      Option.isNone(sessionStoreOpt)
+    )
+      return;
+    if (record.kind === "suspended" && record.expiresAtMs <= (yield* nowEpochMs)) return;
+    const live = yield* sessionStoreOpt.value
+      .resolveLiveSession(record.sessionId)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (!live || live.subject !== record.subject) return;
+    return live;
+  });
+
   const redeemGrant: ProjectHubVoiceCallService["Service"]["redeemGrant"] = Effect.fn(
     "ProjectHubVoiceCallService.redeemGrant",
   )(function* (session, input) {
@@ -818,6 +887,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       previous.reconnect?.hash === grantTokenHash &&
       previous.deviceId === input.deviceId &&
       previous.epoch + 1 === input.epoch &&
+      provesContinuation(input.grantToken, input.reconnectProof, previous.proofKeyThumbprint) &&
       ScopedActionGate.sessionMatchesBinding(resolvedSession, previous)
     ) {
       const next = yield* open(
@@ -826,6 +896,9 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           callId: previous.callId,
           deviceId: previous.deviceId,
           roster: previous.roster,
+          ...(previous.reconnect.supportsVoiceAutoRun !== undefined
+            ? { supportsVoiceAutoRun: previous.reconnect.supportsVoiceAutoRun }
+            : {}),
           ...(previous.reconnect.speech ? { speech: previous.reconnect.speech } : {}),
         },
         previous.epoch,
@@ -911,7 +984,11 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
 
     const reconnectGrant = input.nativeReconnect ? yield* mintGrantToken() : undefined;
     const reconnect = reconnectGrant
-      ? { hash: yield* sha256Hex(reconnectGrant), speech: claimed.speech }
+      ? {
+          hash: yield* sha256Hex(reconnectGrant),
+          speech: claimed.speech,
+          supportsVoiceAutoRun: claimed.supportsVoiceAutoRun,
+        }
       : undefined;
     const revocation = yield* Deferred.make<VoiceCallRevocationReason>();
     const activated = yield* mutex.withPermits(1)(
@@ -1263,6 +1340,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
 
   return ProjectHubVoiceCallService.of({
     open,
+    reconnectSession,
     redeemGrant,
     confirm,
     revoke,

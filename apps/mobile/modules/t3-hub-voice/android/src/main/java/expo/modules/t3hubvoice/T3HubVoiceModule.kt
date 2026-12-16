@@ -350,10 +350,11 @@ class T3HubVoiceModule : Module() {
     Events("media", "captureFrame", "utterance", "bargeIn", "playoutDrained", "routeChange", "suspended", "error")
 
     Function("canLock") { isForeground() && HubCallService.available(reactContext()) }
-    Function("openMedia") { id: String, url: String, labels: Map<String, String>, _: String ->
+    Function("openMedia") { id: String, url: String, labels: Map<String, String>, _: String, proofKey: Map<String, String> ->
       media?.command("close")
       val transport = HubMedia(id, url, labels, reactContext().applicationContext,
         audioIO = HubAudioIO(
+          signContinuation = { token -> reconnectProof(proofKey, token) },
           foreground = ::isForeground,
           mute = { value -> synchronized(lock) { applyMuteLocked(value) } },
           cancel = { gen -> synchronized(lock) { cancelPlayoutLocked(gen) } },
@@ -801,12 +802,12 @@ class T3HubVoiceModule : Module() {
     if (!committed) return false
 
     playoutExec.execute {
-      writeAndDrainPlayoutChunk(gen, epoch, pcm16)
+      writeAndDrainPlayoutChunk(gen, seq, epoch, pcm16)
     }
     return true
   }
 
-  private fun writeAndDrainPlayoutChunk(gen: Int, epoch: Long, pcm16: ByteArray) {
+  private fun writeAndDrainPlayoutChunk(gen: Int, seq: Int, epoch: Long, pcm16: ByteArray) {
     var offset = 0
     val totalBytes = pcm16.size and 1.inv()
     var writeFailed = false
@@ -904,7 +905,7 @@ class T3HubVoiceModule : Module() {
       if (remaining == 0L) {
         playedMs = heardMs
         playout = PlayoutState.Quiet
-        routeEvent("playoutDrained", mapOf("generation" to gen, "playedMs" to heardMs))
+        routeEvent("playoutDrained", mapOf("generation" to gen, "seq" to seq, "playedMs" to heardMs))
       } else {
         flushPlayoutLocked()
         playedMs = heardMs

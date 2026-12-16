@@ -3519,6 +3519,7 @@ export const ProjectHubVoiceClientControlFrame = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("auth"),
     nativeReconnect: Schema.optionalKey(Schema.Boolean),
+    reconnectProof: Schema.optionalKey(TrimmedNonEmptyString),
     grantToken: TrimmedNonEmptyString,
     callId: VoiceBoundedId,
     epoch: PositiveInt,
@@ -3638,12 +3639,10 @@ export const ProjectHubVoiceServerControlFrame = Schema.Union([
     roster: ProjectHubVoiceRoster,
     heartbeatIntervalMs: PositiveInt,
     reconnectGrant: Schema.optionalKey(TrimmedNonEmptyString),
-    mediaTicket: Schema.optionalKey(TrimmedNonEmptyString),
     actionsSupported: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("heartbeat.ack"),
-    mediaTicket: Schema.optionalKey(TrimmedNonEmptyString),
     callId: VoiceBoundedId,
     epoch: PositiveInt,
     seq: PositiveInt,

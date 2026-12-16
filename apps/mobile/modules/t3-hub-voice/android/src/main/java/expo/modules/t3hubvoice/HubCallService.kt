@@ -49,7 +49,7 @@ class HubCallService : Service() {
           stopSelf(startId)
         }
       }
-      "end", "mute", "unmute" -> if (bound === call) call.command(intent.action!!)
+      "end", "mute", "unmute", "suspend" -> if (bound === call) call.command(intent.action!!)
     }
     return START_NOT_STICKY
   }
@@ -65,16 +65,16 @@ class HubCallService : Service() {
 
   private fun notification(call: HubMedia): Notification {
     val labels = call.labels
-    fun action(key: String): Notification.Action {
+    fun pending(key: String): PendingIntent {
       val intent = Intent(this, HubCallService::class.java).setAction(key).putExtra("id", call.id)
-      val pending = PendingIntent.getService(
+      return PendingIntent.getService(
         this,
         call.id.hashCode(),
         intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
       )
-      return Notification.Action.Builder(null, labels[key], pending).build()
     }
+    fun action(key: String) = Notification.Action.Builder(null, labels[key], pending(key)).build()
     val manager = requireNotNull(getSystemService(NotificationManager::class.java))
     val builder = if (Build.VERSION.SDK_INT >= 26) {
       manager.createNotificationChannel(
@@ -89,6 +89,7 @@ class HubCallService : Service() {
       builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
     }
     return builder.setSmallIcon(android.R.drawable.ic_btn_speak_now)
+      .setDeleteIntent(pending("suspend"))
       .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL)
       .setVisibility(Notification.VISIBILITY_PUBLIC)
       .setContentTitle(labels["title"]).setContentText(labels[call.status])

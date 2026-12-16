@@ -17,6 +17,7 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 
 internal class HubAudioIO(
+  var signContinuation: (String) -> String?,
   val foreground: () -> Boolean,
   val mute: (Boolean) -> Unit,
   val cancel: (Int) -> Int,
@@ -103,6 +104,7 @@ internal class HubMedia(
                 "grantToken",
                 token
               ).put("deviceId", device).put("nativeReconnect", true)
+                .put("reconnectProof", audioIO.signContinuation(token))
             )
           }
         }
@@ -163,7 +165,7 @@ internal class HubMedia(
     val armed = phase == Phase.LIVE || phase == Phase.RECOVERING
     if (!active && (!armed || !HubCallService.available(context))) {
       finish("interruption")
-    } else if (actions) {
+    } else if (actions && phase != Phase.RECOVERING) {
       send("visibility", JSONObject().put("state", if (active) "foreground" else "background"))
     }
   }
@@ -283,7 +285,7 @@ internal class HubMedia(
         skip()
       }
       "playoutDrained" -> if (payload["generation"] == localGeneration) {
-        drainedThrough = lastAudio
+        drainedThrough = maxOf(drainedThrough, payload["seq"] as Int)
         drain()
       }
     }
@@ -333,10 +335,6 @@ internal class HubMedia(
     }
     val event = frame.optJSONObject("event") ?: frame
     if (event.optInt("epoch") != epoch || event.optString("callId") != call) return
-    (frame.remove("mediaTicket") as? String)?.let { ticket ->
-      val url = request.url.newBuilder().setQueryParameter("wsTicket", ticket).build()
-      request = request.newBuilder().url(url).build()
-    }
     when (kind) {
       "heartbeat.ack" -> missed = 0
       "ready" -> ready(frame)
@@ -351,6 +349,10 @@ internal class HubMedia(
     val recovering = phase == Phase.RECOVERING
     if (phase != Phase.OPENING && !recovering) return
     continuation = frame.remove("reconnectGrant") as? String
+    continuation?.let { token ->
+      val url = request.url.newBuilder().setQueryParameter("wsTicket", "voice.$call.$token").build()
+      request = request.newBuilder().url(url).build()
+    }
     actions = frame.optBoolean("actionsSupported")
     missed = 0
     timer = queue.scheduleAtFixedRate({
@@ -445,6 +447,7 @@ internal class HubMedia(
     if (phase == Phase.CLOSED) return
     phase = Phase.CLOSED
     timer?.cancel(false)
+    audioIO.signContinuation = { null }
     audioIO.stop()
     if (HubCallService.owner === this) {
       HubCallService.owner = null

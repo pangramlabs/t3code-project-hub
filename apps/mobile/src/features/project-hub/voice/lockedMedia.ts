@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { loadStoredDpopProofKeyPair } from "../../cloud/dpop";
 import { requireOptionalNativeModule } from "expo";
 import Constants from "expo-constants";
 import { msg } from "gt-react-native";
@@ -15,12 +17,22 @@ interface MediaEvent {
 
 interface LockedBridge {
   canLock(): boolean;
-  openMedia(id: string, url: string, labels: Record<string, string>, activity: string): void;
+  openMedia(
+    id: string,
+    url: string,
+    labels: Record<string, string>,
+    activity: string,
+    proofKey: Record<string, string>,
+  ): void;
   mediaCommand(id: string, command: string): void;
   addListener(event: "media", listener: (event: MediaEvent) => void): { remove(): void };
 }
 
-export function createLockedMedia(url: string, hubName: string): HubCallSocketLike | null {
+export async function createLockedMedia(
+  url: string,
+  hubName: string,
+  isCurrent: () => boolean,
+): Promise<HubCallSocketLike | null> {
   const extra = Constants.expoConfig?.extra;
   if (
     extra?.hubLockedCalls !== true ||
@@ -29,6 +41,10 @@ export function createLockedMedia(url: string, hubName: string): HubCallSocketLi
     return null;
   const bridge = requireOptionalNativeModule<LockedBridge>("T3HubVoice");
   if (!bridge?.canLock?.()) return null;
+  const pair = await Effect.runPromise(
+    loadStoredDpopProofKeyPair().pipe(Effect.orElseSucceed(() => null)),
+  );
+  if (!isCurrent()) return null;
   const id = uuidv4();
   const labels = {
     channel: m(msg("Coordinator call")),
@@ -84,7 +100,13 @@ export function createLockedMedia(url: string, hubName: string): HubCallSocketLi
         socket.native?.onState?.(event.type, event.data);
     }
   });
-  bridge.openMedia(id, url, { ...labels, title: initial.title }, activity?.getId() ?? "");
+  bridge.openMedia(
+    id,
+    url,
+    { ...labels, title: initial.title },
+    activity?.getId() ?? "",
+    pair?.privateJwk ?? {},
+  );
   return socket;
 }
 

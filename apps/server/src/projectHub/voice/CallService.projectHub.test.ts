@@ -1,4 +1,9 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect Crypto has no ECDSA signing.
+import * as NodeCrypto from "node:crypto";
+import { computeDpopJwkThumbprint } from "@t3tools/shared/dpop";
+import * as Duration from "effect/Duration";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as PlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import {
@@ -172,7 +177,7 @@ function makeHarness(options?: {
         Layer.provideMerge(projectStoreLayer),
         Layer.provideMerge(sessionLayer),
         Layer.provideMerge(engineLayer),
-        Layer.provide(NodeCrypto.layer),
+        Layer.provide(PlatformCrypto.layer),
       );
       return callLayer;
     }),
@@ -311,18 +316,129 @@ describe("CallService", () => {
       }).pipe(Effect.provide(makeHarness())),
   );
 
+  const phone = { deviceId: "phone", nativeReconnect: true };
+  const key = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const { x, y } = key.publicKey.export({ format: "jwk" });
+  const proofKeyThumbprint = computeDpopJwkThumbprint({ kty: "EC", crv: "P-256", x: x!, y: y! });
+  const proof = (token: string) =>
+    [
+      x,
+      y,
+      NodeCrypto.sign(
+        "sha256",
+        Buffer.from("t3-voice-reconnect:" + token),
+        key.privateKey,
+      ).toString("base64url"),
+    ].join(".");
+  const nativeCall = Effect.fnUntraced(function* (session: CallService.VoiceCallActorSession) {
+    yield* seedHubs;
+    const calls = yield* CallService.ProjectHubVoiceCallService;
+    const opened = yield* calls.open(session, { ...phone, roster: [REF_A] });
+    const lease = yield* calls.redeemGrant(session, { ...opened, ...phone });
+    const next = { ...phone, callId: opened.callId, epoch: 2, grantToken: lease.reconnectGrant! };
+    return { calls, lease, next };
+  });
+
+  it.effect("requires the device key to sign this continuation before consuming its epoch", () =>
+    Effect.gen(function* () {
+      const session = { ...VALID_SESSION, proofKeyThumbprint };
+      const { calls, next } = yield* nativeCall(session);
+      for (const reconnectProof of [undefined, proof("stale")]) {
+        expect(
+          (yield* calls.redeemGrant(session, { ...next, reconnectProof }).pipe(Effect.result))._tag,
+        ).toBe("Failure");
+      }
+      expect(
+        (yield* calls.redeemGrant(session, { ...next, reconnectProof: proof(next.grantToken) }))
+          .epoch,
+      ).toBe(2);
+    }).pipe(Effect.provide(makeHarness())),
+  );
+
+  const sessionsLayer = SessionStore.layer.pipe(
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(ENV_ID),
+      }),
+    ),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "voice-rotation-" })),
+    Layer.provide(PlatformCrypto.layer),
+    Layer.provide(NodeServices.layer),
+  );
+  const relay = {
+    subject: "managed-relay-bootstrap",
+    method: "dpop-access-token",
+    proofKeyThumbprint,
+    ttl: Duration.hours(1),
+    scopes: VALID_SESSION.scopes,
+  } as const;
+  const realCall = Effect.gen(function* () {
+    const sessions = yield* SessionStore.SessionStore;
+    const original = yield* sessions.issue(relay);
+    return {
+      sessions,
+      ...(yield* nativeCall({ ...VALID_SESSION, ...relay, sessionId: original.sessionId })),
+    };
+  });
+  it.effect("a continuation upgrades only its own live call and dies on End", () =>
+    Effect.gen(function* () {
+      const { calls, next, lease } = yield* realCall;
+      expect(yield* calls.reconnectSession("other", next.grantToken)).toBeUndefined();
+      expect(yield* calls.reconnectSession(next.callId, next.grantToken)).toBeDefined();
+      yield* lease.end();
+      expect(yield* calls.reconnectSession(next.callId, next.grantToken)).toBeUndefined();
+    }).pipe(Effect.provide(makeHarness().pipe(Layer.provideMerge(sessionsLayer)))),
+  );
+  it.effect("rejects an outstanding continuation after session revocation", () =>
+    Effect.gen(function* () {
+      const { calls, next, lease, sessions } = yield* realCall;
+      yield* sessions.revoke(lease.sessionId);
+      expect(yield* calls.reconnectSession(next.callId, next.grantToken)).toBeUndefined();
+    }).pipe(Effect.provide(makeHarness().pipe(Layer.provideMerge(sessionsLayer)))),
+  );
+
+  it.effect("rejects a continuation once its suspended call expires", () =>
+    Effect.gen(function* () {
+      const { calls, next, lease } = yield* realCall;
+      yield* lease.disconnect();
+      yield* TestClock.adjust("61 seconds");
+      expect(yield* calls.reconnectSession(next.callId, next.grantToken)).toBeUndefined();
+    }).pipe(Effect.provide(makeHarness().pipe(Layer.provideMerge(sessionsLayer)))),
+  );
+
+  it.effect("hands off through a Connect successor after the original hour expires", () =>
+    Effect.gen(function* () {
+      const { calls, next, lease, sessions } = yield* realCall;
+      yield* TestClock.adjust("50 minutes");
+      const renewed = yield* sessions.issue(relay);
+      yield* TestClock.adjust("11 minutes");
+      yield* lease.disconnect();
+      const session = yield* calls.reconnectSession(next.callId, next.grantToken);
+      expect(session?.sessionId).toBe(renewed.sessionId);
+      const resumed = yield* calls.redeemGrant(session!, {
+        ...next,
+        reconnectProof: proof(next.grantToken),
+      });
+      expect(resumed.epoch).toBe(2);
+    }).pipe(Effect.provide(makeHarness().pipe(Layer.provideMerge(sessionsLayer)))),
+  );
+
   it.effect(
     "a native continuation advances exactly one epoch and cannot reclaim another device's call",
     () =>
       Effect.gen(function* () {
         yield* seedHubs;
         const calls = yield* CallService.ProjectHubVoiceCallService;
+        const { proofKeyThumbprint: _key, ...session } = VALID_SESSION;
         const device = { deviceId: "phone", nativeReconnect: true };
-        const opened = yield* calls.open(VALID_SESSION, {
+        const opened = yield* calls.open(session, {
           deviceId: device.deviceId,
+          supportsVoiceAutoRun: true,
           roster: [REF_A],
         });
-        const first = yield* calls.redeemGrant(VALID_SESSION, { ...opened, ...device });
+        const first = yield* calls.redeemGrant(session, { ...opened, ...device });
         yield* first.disconnect();
         const next = {
           ...device,
@@ -331,21 +447,21 @@ describe("CallService", () => {
           grantToken: first.reconnectGrant!,
         };
         const wrongDevice = yield* calls
-          .redeemGrant(VALID_SESSION, { ...next, deviceId: "other" })
+          .redeemGrant(session, { ...next, deviceId: "other" })
           .pipe(Effect.result);
         expect(wrongDevice._tag).toBe("Failure");
-        const second = yield* calls.redeemGrant(VALID_SESSION, next);
+        const second = yield* calls.redeemGrant(session, next);
         expect(second.isLive()).toBe(true);
-        expect((yield* calls.redeemGrant(VALID_SESSION, next).pipe(Effect.result))._tag).toBe(
-          "Failure",
-        );
-        yield* calls.open(VALID_SESSION, {
+        expect(second.supportsVoiceAutoRun).toBe(true);
+        expect(second.roster).toEqual(first.roster);
+        expect((yield* calls.redeemGrant(session, next).pipe(Effect.result))._tag).toBe("Failure");
+        yield* calls.open(session, {
           callId: opened.callId,
           deviceId: "other",
           roster: [REF_A],
         });
         const stale = yield* calls
-          .redeemGrant(VALID_SESSION, { ...next, epoch: 3, grantToken: second.reconnectGrant! })
+          .redeemGrant(session, { ...next, epoch: 3, grantToken: second.reconnectGrant! })
           .pipe(Effect.result);
         expect(stale._tag).toBe("Failure");
       }).pipe(Effect.provide(makeHarness())),
@@ -700,7 +816,7 @@ describe("CallService", () => {
           ),
           Layer.provide(envLayer),
           Layer.provide(VoiceSessionEngine.layerLoopback()),
-          Layer.provide(NodeCrypto.layer),
+          Layer.provide(PlatformCrypto.layer),
         ),
         innerScope,
       );
@@ -810,7 +926,7 @@ describe("CallService", () => {
           Layer.provideMerge(SqlitePersistence.layerMemory),
           Layer.provideMerge(ServerSettings.layerTest()),
           Layer.provide(ServerConfig.layerTest(dir, { prefix: "voice-proj-del-" })),
-          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, PlatformCrypto.layer)),
         );
         const envLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
           getEnvironmentId: Effect.succeed(ENV_ID),
@@ -823,7 +939,7 @@ describe("CallService", () => {
           Layer.provideMerge(envLayer),
           Layer.provideMerge(VoiceSessionEngine.layerLoopback()),
           Layer.provideMerge(projectLayer),
-          Layer.provide(NodeCrypto.layer),
+          Layer.provide(PlatformCrypto.layer),
         );
 
         yield* Effect.gen(function* () {

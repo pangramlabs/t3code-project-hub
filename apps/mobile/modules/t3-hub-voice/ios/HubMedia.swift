@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UIKit
 
@@ -29,6 +30,7 @@ final class HubMedia: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   private let activity: String
   private let labels: [String: String]
   private let report: (String, String) -> Void
+  private var proofKey: [String: String]
   private let core: HubVoiceCore
   private var phase = Phase.opening
   private var socket: URLSessionWebSocketTask?
@@ -57,10 +59,11 @@ final class HubMedia: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   private var actions = false
 
   init(id: String, url: String, labels: [String: String], activity: String,
-       core: HubVoiceCore, report: @escaping (String, String) -> Void) {
+       proofKey: [String: String], core: HubVoiceCore, report: @escaping (String, String) -> Void) {
     self.id = id
     self.labels = labels
     self.activity = activity
+    self.proofKey = proofKey
     self.core = core
     self.report = report
     self.endpoint = URLComponents(string: url)
@@ -89,7 +92,7 @@ final class HubMedia: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         let active = note.name == UIApplication.didBecomeActiveNotification
         if !active && ((self.phase != .live && self.phase != .recovering) || !self.controlsActive) {
           self.finish("interruption")
-        } else if self.actions {
+        } else if self.actions && self.phase != .recovering {
           self.send("visibility", ["state": active ? "foreground" : "background"])
         }
       })
@@ -113,7 +116,19 @@ final class HubMedia: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       epoch += 1
       controlSeq = 0
       continuation = nil
-      send("auth", ["deviceId": device, "grantToken": token, "nativeReconnect": true])
+      var auth: [String: Any] = ["deviceId": device, "grantToken": token, "nativeReconnect": true]
+      if let d = proofKey["d"], let x = proofKey["x"], let y = proofKey["y"] {
+        let scalar = d.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        guard let data = Data(base64Encoded: scalar + "="),
+              let key = try? P256.Signing.PrivateKey(rawRepresentation: data),
+              let signature = try? key.signature(for: Data("t3-voice-reconnect:\(token)".utf8))
+        else { finish("network"); return }
+        let encoded = signature.derRepresentation.base64EncodedString()
+          .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+          .replacingOccurrences(of: "=", with: "")
+        auth["reconnectProof"] = "\(x).\(y).\(encoded)"
+      }
+      send("auth", auth)
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak ws] in
       guard let self, let ws, self.socket === ws else { return }
@@ -278,7 +293,8 @@ final class HubMedia: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       if payload["kind"] as? String == "confirmed" && payload["generation"] as? Int == localGeneration { skip() }
     case "playoutDrained":
       if payload["generation"] as? Int == localGeneration {
-        drainedThrough = lastAudio
+        guard let seq = payload["seq"] as? Int else { break }
+        drainedThrough = max(drainedThrough, seq)
         drain()
       }
     default: break
@@ -295,16 +311,16 @@ final class HubMedia: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
     let event = frame["event"] as? [String: Any] ?? frame
     guard event["epoch"] as? Int == epoch, event["callId"] as? String == call else { return }
-    if let ticket = frame.removeValue(forKey: "mediaTicket") as? String {
-      var items = endpoint?.queryItems?.filter { $0.name != "wsTicket" } ?? []
-      items.append(URLQueryItem(name: "wsTicket", value: ticket))
-      endpoint?.queryItems = items
-    }
     if kind == "heartbeat.ack" { missed = 0; return }
     if kind == "ready" {
       let recovering = phase == .recovering
       guard phase == .opening || recovering else { return }
       continuation = frame.removeValue(forKey: "reconnectGrant") as? String
+      if let token = continuation {
+        var items = endpoint?.queryItems?.filter { $0.name != "wsTicket" } ?? []
+        items.append(URLQueryItem(name: "wsTicket", value: "voice.\(call).\(token)"))
+        endpoint?.queryItems = items
+      }
       actions = frame["actionsSupported"] as? Bool == true
       missed = 0
       timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
@@ -411,6 +427,7 @@ final class HubMedia: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     session?.finishTasksAndInvalidate()
     session = nil
     continuation = nil
+    proofKey.removeAll()
     endpoint = nil
     _ = Self.adapter?.perform(NSSelectorFromString("publish:"), with: ["id": activity] as NSDictionary)
     if let reason { report("suspended", reason) }

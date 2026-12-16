@@ -300,7 +300,7 @@ describe("mediaRoute", () => {
       ),
   );
 
-  it.effect("returns replacement media credentials only to opted-in native transports", () =>
+  it.effect("returns only a call continuation and never a general media ticket", () =>
     Effect.gen(function* () {
       const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
       const calls = yield* CallService.ProjectHubVoiceCallService;
@@ -319,12 +319,12 @@ describe("mediaRoute", () => {
           seq: 1,
         });
         yield* mem.sendText({ ...scope, kind: "end", seq: 2 });
-        yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, engine, {
-          issueMediaTicket: Effect.succeed("fresh"),
-        }).pipe(Effect.scoped);
+        yield* runVoiceMediaSocket(mem.socket, VALID_SESSION, calls, engine, {}).pipe(
+          Effect.scoped,
+        );
         const ready = yield* mem.nextControl();
         if (ready.kind !== "ready") throw new Error("Expected ready");
-        expect(ready.mediaTicket).toBe(nativeReconnect ? "fresh" : undefined);
+        expect(ready).not.toHaveProperty("mediaTicket");
         expect(Boolean(ready.reconnectGrant)).toBe(nativeReconnect);
       }
     }).pipe(Effect.provide(makeCallDeps())),
