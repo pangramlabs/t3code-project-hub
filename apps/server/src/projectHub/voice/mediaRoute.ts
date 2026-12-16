@@ -94,7 +94,7 @@ export const readRealtimeStatus = Effect.fn("voice.readRealtimeStatus")(function
     };
     return {
       text: FloorController.formatReadOnlyHubStatusReply(status),
-      realtimeStatus: `${data.hub}, ${data.ageSeconds} seconds ago, ${data.inProgress} in progress, ${data.ready} ready, ${data.unread} unread.`,
+      realtimeStatus: `${data.hub}, ${data.ageSeconds} ${data.ageSeconds === 1 ? "second" : "seconds"} ago, ${data.inProgress} in progress, ${data.ready} ready, ${data.unread} unread.`,
     };
   }
   return null;
