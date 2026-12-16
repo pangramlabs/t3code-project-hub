@@ -401,14 +401,49 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.16-nightly.20261215.45">v0.1.16-nightly.20261215.45</a>
+            <a class="release-bar-tag" href="#v0.1.16-nightly.20261216.46">v0.1.16-nightly.20261216.46</a>
             <span class="badge badge-nightly">Nightly</span>
-            <time datetime="2026-12-15">Dec 15, 2026</time>
+            <time datetime="2026-12-16">Dec 16, 2026</time>
           </div>
           <a class="release-bar-link" href="https://github.com/pangramlabs/t3code-project-hub/releases">All GitHub Releases →</a>
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.16-nightly.20261216.46">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.16-nightly.20261216.46">v0.1.16-nightly.20261216.46</a>
+                  <a class="permalink" href="#v0.1.16-nightly.20261216.46" aria-label="Permalink to v0.1.16-nightly.20261216.46">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-16">Dec 16, 2026</time>
+            </header>
+            <p class="release-summary">Customizable PR Stacks Settings across Web, Desktop, and Mobile, reliable cross-repo semantic PR categorization, complete authored Mine PR loading, and instant persisted SWR caching across PR refreshes and restarts.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>PR Stacks Settings (Web, Desktop &amp; Mobile)</strong>: Configure a dedicated <strong>Categorizer model</strong> override (defaulting to your Text Generation model), add optional <strong>Grouping instructions</strong> to steer semantic buckets across repos, and set a <strong>Hide stale PRs</strong> recency cutoff (<code>7d</code> / <code>14d</code> / <code>30d</code> / <code>60d</code> / <code>All</code>) from <strong>Settings -&gt; Project Hub</strong>, Mobile Environment Settings, or the Settings button next to <strong>Recategorize</strong> on <strong>All Hubs</strong>.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Cross-repo semantic PR categorization &amp; instant persisted SWR cache</strong>: Enriched semantic classification with enabled Hub context and cross-repo workstream clustering, persisted PR stack topology snapshots in SQLite (24h TTL, bounded to 16 entries) and kept cached snapshots warm across PR watch refreshes so repeat and post-restart loads render immediately while refreshing in the background.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>Codex strict structured-output schema error &amp; missing Mine PRs</strong>: Fixed the <code>invalid_json_schema</code> 400 error that prevented Codex models (<code>gpt-6-luna</code>) from categorizing PR stacks semantically, and switched <strong>Mine</strong> queries to <code>involvement: &quot;authored&quot;</code> with bounded multi-page pagination so open authored PRs are no longer truncated behind coworker activity.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.16-nightly.20261216.46">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.16-nightly.20261215.45">
             <header class="release-header">
               <div class="release-title">

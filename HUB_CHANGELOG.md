@@ -12,6 +12,22 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.16-nightly.20261216.46 — 2026-12-16
+
+Customizable PR Stacks Settings across Web, Desktop, and Mobile, reliable cross-repo semantic PR categorization, complete authored Mine PR loading, and instant persisted SWR caching across PR refreshes and restarts.
+
+### New
+
+- **PR Stacks Settings (Web, Desktop & Mobile)**: Configure a dedicated **Categorizer model** override (defaulting to your Text Generation model), add optional **Grouping instructions** to steer semantic buckets across repos, and set a **Hide stale PRs** recency cutoff (`7d` / `14d` / `30d` / `60d` / `All`) from **Settings -> Project Hub**, Mobile Environment Settings, or the Settings button next to **Recategorize** on **All Hubs**.
+
+### Improved
+
+- **Cross-repo semantic PR categorization & instant persisted SWR cache**: Enriched semantic classification with enabled Hub context and cross-repo workstream clustering, persisted PR stack topology snapshots in SQLite (24h TTL, bounded to 16 entries) and kept cached snapshots warm across PR watch refreshes so repeat and post-restart loads render immediately while refreshing in the background.
+
+### Fixed
+
+- **Codex strict structured-output schema error & missing Mine PRs**: Fixed the `invalid_json_schema` 400 error that prevented Codex models (`gpt-6-luna`) from categorizing PR stacks semantically, and switched **Mine** queries to `involvement: "authored"` with bounded multi-page pagination so open authored PRs are no longer truncated behind coworker activity.
+
 ## v0.1.16-nightly.20261215.45 — 2026-12-15
 
 Foreground Coordinator Voice Calls on iOS and Android (Program B5), fixed Coordinator voice calls failing after hourly B3 Connect DPoP token rotation, and cleaner spoken replies that skip raw Markdown links and custom URI schemes.
