@@ -485,6 +485,7 @@ export async function startConsentedCoordinatorCall(input: {
     opened = await mergedDeps.voiceOpen(target.hubRef.environmentId, {
       deviceId,
       roster: [target.hubRef],
+      supportsVoiceAutoRun: true,
       speech,
     });
   } catch (err) {

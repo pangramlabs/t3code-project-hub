@@ -246,11 +246,12 @@ const openLiveCall = (
   session: CallService.VoiceCallActorSession = VALID_SESSION,
   deviceId = "web-dev-1",
   visibility: "foreground" | "none" = "foreground",
+  capabilities: { supportsVoiceAutoRun?: boolean } = {},
 ) =>
   Effect.gen(function* () {
     const calls = yield* CallService.ProjectHubVoiceCallService;
     const gate = yield* ScopedActionGate.ScopedActionGate;
-    const opened = yield* calls.open(session, { deviceId, roster: [REF_A] });
+    const opened = yield* calls.open(session, { deviceId, roster: [REF_A], ...capabilities });
     const lease = yield* calls.redeemGrant(session, {
       grantToken: opened.grantToken,
       callId: opened.callId,
@@ -3027,43 +3028,47 @@ describe("ScopedActionGate", () => {
   );
 });
 
-const autoRunFixture = Effect.gen(function* () {
-  yield* seedHub;
-  const { lease } = yield* openLiveCall(VALID_SESSION, "web-dev-1", "none");
-  const gate = yield* ScopedActionGate.ScopedActionGate;
-  const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
-  const set = (voiceAutoRun: boolean) =>
-    configs.updateExisting({ projectId: PROJ_A, voiceAutoRun });
-  const stage = (utteranceId: string, session = VALID_SESSION) =>
-    gate.stageProposal({
-      session,
-      callId: lease.callId,
-      epoch: lease.epoch,
-      deviceId: lease.deviceId,
-      roster: lease.roster,
-      isCallLive: lease.isLive,
-      utteranceId,
-      target: REF_A,
-      action: { kind: "send", text: "Check logs" },
-    });
-  return { set, stage };
-});
+const autoRunFixture = (
+  capabilities: { supportsVoiceAutoRun?: boolean } = { supportsVoiceAutoRun: true },
+) =>
+  Effect.gen(function* () {
+    yield* seedHub;
+    const { lease } = yield* openLiveCall(VALID_SESSION, "web-dev-1", "none", capabilities);
+    const gate = yield* ScopedActionGate.ScopedActionGate;
+    const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const set = (voiceAutoRun: boolean) =>
+      configs.updateExisting({ projectId: PROJ_A, voiceAutoRun });
+    const stage = (utteranceId: string, session = VALID_SESSION) =>
+      gate.stageProposal({
+        session,
+        supportsVoiceAutoRun: lease.supportsVoiceAutoRun,
+        callId: lease.callId,
+        epoch: lease.epoch,
+        deviceId: lease.deviceId,
+        roster: lease.roster,
+        isCallLive: lease.isLive,
+        utteranceId,
+        target: REF_A,
+        action: { kind: "send", text: "Check logs" },
+      });
+    return { set, stage };
+  });
 
 it.effect("defaults to staging while locked", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
-    const { stage } = yield* autoRunFixture;
+    const { stage } = yield* autoRunFixture();
     expect((yield* stage("one")).receipt).toBeUndefined();
     expect(harness.sendCalls).toHaveLength(0);
   }).pipe(Effect.provide(harness.layer));
 });
 
 it.effect.each(["started", "queued"] as const)(
-  "auto-runs once while locked with a %s receipt",
+  "auto-runs once for a capable locked caller with a %s receipt",
   (sendMode) => {
     const harness = makeHarness({ sendMode });
     return Effect.gen(function* () {
-      const { set, stage } = yield* autoRunFixture;
+      const { set, stage } = yield* autoRunFixture();
       yield* set(true);
       expect((yield* stage("one")).receipt?.status).toBe(sendMode);
       expect(harness.sendCalls).toHaveLength(1);
@@ -3074,7 +3079,7 @@ it.effect.each(["started", "queued"] as const)(
 it.effect("never replays a delivered utterance", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
-    const { set, stage } = yield* autoRunFixture;
+    const { set, stage } = yield* autoRunFixture();
     yield* set(true);
     yield* stage("one");
     expect((yield* Effect.flip(stage("one")))._tag).toBe("ProjectHubConflictError");
@@ -3085,7 +3090,7 @@ it.effect("never replays a delivered utterance", () => {
 it.effect("turning auto-run off mid-call stages the next proposal", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
-    const { set, stage } = yield* autoRunFixture;
+    const { set, stage } = yield* autoRunFixture();
     yield* set(true);
     yield* stage("one");
     yield* set(false);
@@ -3097,11 +3102,34 @@ it.effect("turning auto-run off mid-call stages the next proposal", () => {
 it.effect("auto-run refuses guest credentials even with operate scope", () => {
   const harness = makeHarness();
   return Effect.gen(function* () {
-    const { set, stage } = yield* autoRunFixture;
+    const { set, stage } = yield* autoRunFixture();
     yield* set(true);
     expect(
       (yield* Effect.flip(stage("one", { ...VALID_SESSION, subject: "guest:viewer" })))._tag,
     ).toBe("EnvironmentAuthorizationError");
     expect(harness.sendCalls).toHaveLength(0);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("stages for a caller that omitted auto-run support even when enabled", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const { set, stage } = yield* autoRunFixture({});
+    yield* set(true);
+    expect((yield* stage("one")).trigger).toBeUndefined();
+    expect(harness.sendCalls).toHaveLength(0);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("speaks the queued receipt before a silent Coordinator reply", () => {
+  const harness = makeHarness({ sendMode: "queued", runFollower: () => Stream.never });
+  return Effect.gen(function* () {
+    const { set, stage } = yield* autoRunFixture();
+    const gate = yield* ScopedActionGate.ScopedActionGate;
+    const runs = yield* gate.subscribeConfirmedRuns;
+    yield* set(true);
+    yield* stage("one");
+    const first = yield* runs.pipe(Stream.flatMap(gate.followConfirmedRun), Stream.runHead);
+    expect(first).toEqual(Option.some("Action queued."));
   }).pipe(Effect.provide(harness.layer));
 });

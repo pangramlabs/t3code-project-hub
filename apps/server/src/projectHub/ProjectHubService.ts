@@ -1326,6 +1326,7 @@ const make = Effect.gen(function* () {
     const updated =
       input.coordinatorThreadId !== undefined ||
       input.enabled !== undefined ||
+      input.voiceAutoRun !== undefined ||
       input.coordinatorModelSelection !== undefined
         ? yield* rotation.withProjectLock(
             input.projectId,

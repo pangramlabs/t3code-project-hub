@@ -102,6 +102,7 @@ export interface ConfirmedCoordinatorRunEvent {
   readonly status: "queued" | "started";
   readonly deliveryId: string | null;
   readonly runId: RunId;
+  readonly trigger?: "policy" | undefined;
   readonly afterSequence: number | null;
 }
 
@@ -144,6 +145,7 @@ export class ScopedActionGate extends Context.Service<
       readonly summary?: string | undefined;
       readonly answerLabel?: string | undefined;
       readonly isCallLive?: (() => boolean) | undefined;
+      readonly supportsVoiceAutoRun?: boolean | undefined;
       readonly locked?: boolean | undefined;
     }) => Effect.Effect<
       ProjectHubVoiceActionProposal & { readonly receipt?: ProjectHubVoiceConfirmOutput },
@@ -1208,7 +1210,9 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
           utteranceId: input.utteranceId,
           target: input.target,
           action: normalizedAction,
-          ...(config.voiceAutoRun ? { trigger: "policy" as const } : {}),
+          ...(input.supportsVoiceAutoRun && config.voiceAutoRun
+            ? { trigger: "policy" as const }
+            : {}),
           summary: summarizeAction(normalizedAction, input.summary),
           ...(resolvedAnswerLabel === undefined ? {} : { answerLabel: resolvedAnswerLabel }),
           createdAt: isoFromEpochMs(nowMs),
@@ -1541,6 +1545,7 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
                 status,
                 deliveryId: receipt.deliveryId,
                 runId: sent.run.id,
+                trigger: claimed.proposal.trigger,
                 afterSequence,
               } satisfies ConfirmedCoordinatorRunEvent,
             };
@@ -1998,17 +2003,23 @@ const make = Effect.fn("ScopedActionGate.make")(function* (options: ScopedAction
   });
 
   const followConfirmedRun: ScopedActionGate["Service"]["followConfirmedRun"] = (run) => {
-    if (runFollower === null) {
-      return Stream.succeed("Action confirmed. Check the Hub thread for the Coordinator response.");
-    }
-    return buildSpokenTextStreamFromRunEvents(
-      runFollower({
-        target: run.target,
-        runId: run.runId,
-        initialStatus: run.status,
-        afterSequence: run.afterSequence,
-      }),
-    );
+    const reply =
+      runFollower === null
+        ? Stream.succeed("Action confirmed. Check the Hub thread for the Coordinator response.")
+        : buildSpokenTextStreamFromRunEvents(
+            runFollower({
+              target: run.target,
+              runId: run.runId,
+              initialStatus: run.status,
+              afterSequence: run.afterSequence,
+            }),
+          );
+    return run.trigger === "policy"
+      ? Stream.concat(
+          Stream.succeed(run.status === "queued" ? "Action queued." : "Action started."),
+          reply,
+        )
+      : reply;
   };
 
   const subscribeEvents: ScopedActionGate["Service"]["subscribeEvents"] = Effect.map(

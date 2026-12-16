@@ -3458,6 +3458,7 @@ export const ProjectHubVoiceOpenInput = Schema.Unknown.check(
       callId: Schema.optionalKey(VoiceBoundedId),
       deviceId: VoiceBoundedId,
       roster: ProjectHubVoiceRoster,
+      supportsVoiceAutoRun: Schema.optionalKey(Schema.Boolean),
       speech: Schema.optionalKey(ProjectHubVoiceSpeechConfig),
     }),
   ),

@@ -2,6 +2,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+import { ProjectHubConfigService } from "./ProjectHubConfigService.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
@@ -36,5 +39,26 @@ it.effect("preserves interactive opt-in across unrelated Hub updates", () =>
     expect(
       (yield* hub.updateConfig({ projectId, reviewPolicy: { maxRounds: 3 } })).voiceAutoRun,
     ).toBe(true);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("turn-off waits for dispatch to release the project lock", () =>
+  Effect.gen(function* () {
+    const hub = yield* ProjectHubService;
+    const configs = yield* ProjectHubConfigService;
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* hub.updateConfig({ projectId, voiceAutoRun: true }, "browser");
+    const update = yield* configs.withProjectLock(
+      projectId,
+      Effect.gen(function* () {
+        const pending = yield* hub
+          .updateConfig({ projectId, voiceAutoRun: false }, "browser")
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust(0);
+        expect(pending.pollUnsafe()).toBeUndefined();
+        return pending;
+      }),
+    );
+    expect((yield* Fiber.join(update)).voiceAutoRun).toBe(false);
   }).pipe(Effect.provide(layer)),
 );

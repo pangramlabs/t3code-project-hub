@@ -101,6 +101,7 @@ export interface ActiveVoiceCallLease {
   readonly sessionId: AuthSessionId;
   readonly deviceId: string;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+  readonly supportsVoiceAutoRun?: boolean | undefined;
   readonly speech?: ProjectHubVoiceSpeechConfig | undefined;
   readonly revocation: Deferred.Deferred<VoiceCallRevocationReason>;
   readonly isLive: () => boolean;
@@ -177,6 +178,7 @@ interface PendingVoiceGrant extends ScopedActionGate.VoiceSessionBinding {
   readonly epoch: number;
   readonly deviceId: string;
   readonly roster: ReadonlyArray<ProjectHubVoiceHubRef>;
+  readonly supportsVoiceAutoRun?: boolean | undefined;
   readonly speech?: ProjectHubVoiceSpeechConfig | undefined;
   readonly expiresAtMs: number;
 }
@@ -741,6 +743,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
           proofKeyThumbprint: resolvedSession.proofKeyThumbprint,
           deviceId: input.deviceId,
           roster: verifiedRoster,
+          supportsVoiceAutoRun: input.supportsVoiceAutoRun,
           ...(input.speech === undefined ? {} : { speech: input.speech }),
           expiresAtMs,
         };
@@ -901,6 +904,7 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       sessionId: activated.sessionId,
       deviceId: activated.deviceId,
       roster: activated.roster,
+      supportsVoiceAutoRun: activated.supportsVoiceAutoRun,
       ...(activated.speech === undefined ? {} : { speech: activated.speech }),
       revocation,
       isLive: () => {

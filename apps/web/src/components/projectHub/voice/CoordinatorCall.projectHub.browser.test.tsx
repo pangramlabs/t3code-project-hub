@@ -7,7 +7,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -105,10 +105,9 @@ function makeFakeVoiceEnv(capabilities: {
   stack.use(seed(serverEnvironment.projectHubUpdateConfig.permissionAtom(ENV_ID), true));
   stack.use(seed(serverEnvironment.projectHubVoiceOpen.permissionAtom(ENV_ID), true));
   stack.use(
-    seed(
-      serverEnvironment.projectHubVoiceConfirm.permissionAtom(ENV_ID),
-      capabilities.canConfirm ?? true,
-    ),
+    vi
+      .spyOn(serverEnvironment.projectHubVoiceConfirm, "permissionAtom")
+      .mockReturnValue(Atom.make(capabilities.canConfirm ?? true)),
   );
   return {
     registry,

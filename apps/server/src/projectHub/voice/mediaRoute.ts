@@ -456,6 +456,7 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
 
             const staged = yield* actionGate
               .stageProposal({
+                supportsVoiceAutoRun: lease.supportsVoiceAutoRun,
                 isCallLive: lease.isLive,
                 session,
                 callId: lease.callId,
@@ -470,6 +471,8 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
               })
               .pipe(Effect.result);
             if (staged._tag === "Success" && staged.success.receipt) {
+              // Run followers speak the receipt before the reply in their own floor generation.
+              if (staged.success.receipt.runId != null) return;
               yield* speakCue(
                 staged.success.receipt.status === "queued" ? "Action queued." : "Action started.",
               );

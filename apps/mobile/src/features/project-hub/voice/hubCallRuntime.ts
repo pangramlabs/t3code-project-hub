@@ -1042,6 +1042,7 @@ async function openVoiceMediaSession(input: {
       ...(input.resumeCallId === undefined ? {} : { callId: input.resumeCallId }),
       deviceId,
       roster: [target.hubRef],
+      supportsVoiceAutoRun: true,
       speech,
     });
   } catch (err) {
