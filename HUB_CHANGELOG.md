@@ -12,6 +12,27 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+Record for agent: one narrated screen recording becomes a single timed brief for the agent, with clicks marked in any app on desktop. Plus a thread's browser beside the Project Hub, opt-in OpenAI Realtime voice calls, multi-Hub Standup, and voice auto-run.
+
+### New
+
+- **Record for agent (Web & Desktop)**: Record your screen while you talk. Frames are picked automatically (always the first and last, the rest spread across the recording), your narration is transcribed with timestamps, and the agent gets one message with a single timeline. Mask anything sensitive before sending, or turn on auto-send with a 5-second cancel. The video stays on your device unless you save it.
+- **Clicks in any app (Desktop)**: When you record a full display, clicks in other apps are marked on the frames. This needs Input Monitoring permission on macOS. It only listens for mouse clicks, never the keyboard, and only while a recording runs. Wayland isn't supported.
+- **A thread's browser beside the Hub**: Open any thread's in-app browser from the Coordinator chat, a worker row, an open thread, or the command palette. It opens in a resizable pane next to the Hub, so you no longer leave the Hub to see it.
+- **Realtime voice calls (opt-in)**: Choose OpenAI Realtime (GPT-Realtime-2.1) per environment for lower-latency Coordinator calls, with consent, per-Hub minute and spending limits, and a clear note when a call falls back to the standard voice engine.
+- **Multi-Hub Standup**: Run one voice Standup across several Hubs, with proposals kept visible and calls that stay live while you navigate.
+- **Voice auto-run (opt-in, per Hub)**: Let a Hub run confirmed voice actions without tapping Confirm. Off by default, and only you can turn it on.
+- **Settings -> Project Hub on mobile**: Configure PR Stacks and the Slack Bridge from the mobile app.
+
+### Improved
+
+- **Screenshot feedback to a Hub thread**: Review and send annotated screenshots straight to a Hub thread.
+- **Hub header**: Hub environment names are preserved, project titles are no longer duplicated, and the Coordinator header stays readable at narrow widths.
+
+### Fixed
+
+- **Voice calls across interruptions**: Voice budgets, queued speech, and playback position are kept when a call is interrupted, and realtime status updates are batched so they play smoothly.
+
 ## v0.1.16-nightly.20261216.47 — 2026-12-16
 
 Customizable PR Stacks Settings across Web, Desktop, and Mobile, reliable cross-repo semantic PR categorization, complete authored Mine PR loading, and instant persisted SWR caching across PR refreshes and restarts.
