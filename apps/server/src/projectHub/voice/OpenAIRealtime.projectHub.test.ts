@@ -93,7 +93,11 @@ function script(
               status: "completed",
               output: [item],
               usage: tools.length
-                ? { ...usage, output_token_details: { audio_tokens: 0, text_tokens: 20 } }
+                ? {
+                    ...usage,
+                    input_token_details: { text_tokens: 12 },
+                    output_token_details: { audio_tokens: 0, text_tokens: 20 },
+                  }
                 : options.cached !== undefined
                   ? {
                       ...usage,
@@ -350,7 +354,9 @@ it.effect("charges proposal output at the text rate", () =>
     const s = yield* setup();
     yield* s.session.feed(frame);
     expect(yield* s.session.approveProposal!("1")).toBe(true);
-    expect(s.budget.reserve({ minutes: 10, usd: 0.061 }, 0.06, 1000, 0)).toBeDefined();
+    // 136 microdollars for transcription plus 12 text inputs and 20 text outputs cost 664 total.
+    expect(s.budget.reserve({ minutes: 10, usd: 0.000665 }, 0, 0, 0)).toBeDefined();
+    expect(s.budget.reserve({ minutes: 10, usd: 0.000663 }, 0, 0, 0)).toBeUndefined();
   }).pipe(Effect.scoped),
 );
 it.effect("drops the tail of an interrupted utterance before cascade capture", () =>

@@ -22,7 +22,7 @@ export type Connect = (
   failed: () => void,
 ) => SocketPort;
 const connect: Connect = (key, open, message, failed) => {
-  const socket = new WebSocket("wss://api.openai.com/v1/realtime?model=gpt-realtime", {
+  const socket = new WebSocket("wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1", {
     headers: { Authorization: "Bearer " + key },
   });
   socket.onopen = open;
@@ -212,7 +212,7 @@ function cost(usage: Usage | undefined, transcription = false) {
     ((usage.input_tokens - audio - cached) * (transcription ? 1.25 : 4) +
       cached * 0.4 +
       audio * (transcription ? 3 : 32) +
-      (usage.output_tokens - outputAudio) * (transcription ? 5 : 16) +
+      (usage.output_tokens - outputAudio) * (transcription ? 5 : 24) +
       outputAudio * 64) /
     1e6
   );
