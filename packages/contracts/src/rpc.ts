@@ -25,6 +25,7 @@ import {
   ProjectHubArtifactListInput,
   ProjectHubArtifactListResult,
   ProjectHubArtifactPinInput,
+  ProjectHubFeedbackInput,
   ProjectHubArtifactPublishInput,
   ProjectHubArtifactReadInput,
   ProjectHubArtifactReplyCommentInput,
@@ -856,6 +857,7 @@ export const WS_METHODS = {
   projectHubArtifactList: "projectHub.artifactList",
   projectHubArtifactRead: "projectHub.artifactRead",
   projectHubArtifactBrowserPreviewUrl: "projectHub.artifactBrowserPreviewUrl",
+  projectHubFeedback: "projectHub.feedback",
   projectHubArtifactPublish: "projectHub.artifactPublish",
   projectHubArtifactPin: "projectHub.artifactPin",
   projectHubArtifactArchive: "projectHub.artifactArchive",
@@ -3003,6 +3005,11 @@ const WsProjectHubArtifactBrowserPreviewUrlRpc = Rpc.make(
   },
 );
 
+const WsProjectHubFeedbackRpc = Rpc.make(WS_METHODS.projectHubFeedback, {
+  payload: ProjectHubFeedbackInput,
+  success: Schema.Boolean,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
 const WsProjectHubArtifactPublishRpc = Rpc.make(WS_METHODS.projectHubArtifactPublish, {
   payload: ProjectHubArtifactPublishInput,
   success: ProjectArtifactContent,
@@ -3712,6 +3719,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubArtifactListRpc,
   WsProjectHubArtifactReadRpc,
   WsProjectHubArtifactBrowserPreviewUrlRpc,
+  WsProjectHubFeedbackRpc,
   WsProjectHubArtifactPublishRpc,
   WsProjectHubArtifactPinRpc,
   WsProjectHubArtifactArchiveRpc,

@@ -141,6 +141,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubHabitDismiss]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubHabitRestore]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubHabitPruneStale]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubFeedback]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactPublish]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactPin]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactArchive]: AuthOrchestrationOperateScope,

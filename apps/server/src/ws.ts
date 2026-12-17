@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -276,7 +277,12 @@ import {
   createDeterministicAttachmentId,
 } from "./attachmentStore.ts";
 import { parseBase64DataUrl } from "./imageMime.ts";
-import { deletePendingAttachment, issueAttachmentUploadUrl } from "./assets/AttachmentUpload.ts";
+import { deliverFeedback } from "./projectHub/FeedbackService.ts";
+import {
+  recordPendingUploadOwner,
+  deletePendingAttachment,
+  issueAttachmentUploadUrl,
+} from "./assets/AttachmentUpload.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
@@ -3641,6 +3647,13 @@ export const layerWsRpc = (
           createArtifactBrowserPreviewUrl(input, currentSessionId).pipe(
             Effect.mapError(toProjectHubRequestError),
           ),
+        [WS_METHODS.projectHubFeedback]: (input) =>
+          deliverFeedback(
+            input,
+            projectHub,
+            "feedback:" + currentSessionId + ":" + input.deliveryId,
+            config.attachmentsDir,
+          ).pipe(Effect.provide(intakeContext)),
         [WS_METHODS.projectHubArtifactPublish]: (input) =>
           projectHub.publishArtifact(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactPin]: (input) =>
@@ -4812,7 +4825,23 @@ export const layerWsRpc = (
               layoutCommandApprovalWrites.set({ projectId: input.projectId, ...approval }),
             { discard: true },
           ).pipe(Effect.andThen(taskFolders.layoutCommands(input.projectId))),
-        [WS_METHODS.attachmentsCreateUploadUrl]: (input) => issueAttachmentUploadUrl(input),
+        [WS_METHODS.attachmentsCreateUploadUrl]: (input) =>
+          input.type === "file" || !input.feedbackDeliveryId
+            ? issueAttachmentUploadUrl(input)
+            : issueAttachmentUploadUrl(input).pipe(
+                Effect.tap(({ attachmentId }) =>
+                  Clock.currentTimeMillis.pipe(
+                    Effect.map((nowMs) =>
+                      recordPendingUploadOwner({
+                        attachmentId,
+                        attachmentsDir: config.attachmentsDir,
+                        owner: "feedback:" + currentSessionId + ":" + input.feedbackDeliveryId,
+                        nowMs,
+                      }),
+                    ),
+                  ),
+                ),
+              ),
         [WS_METHODS.attachmentsDelete]: (input) => deletePendingAttachment(input.attachmentId),
         [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
         [WS_METHODS.agentSessionsImport]: (input) =>

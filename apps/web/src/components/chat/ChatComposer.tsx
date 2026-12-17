@@ -1,3 +1,4 @@
+import { FeedbackButton } from "../projectHub/FeedbackButton";
 import { copySnapshot } from "./copySnapshot";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
@@ -4989,6 +4990,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
+                    {activeProjectId && (
+                      <FeedbackButton
+                        key={environmentId + activeProjectId}
+                        environmentId={environmentId}
+                        projectId={activeProjectId}
+                        threadId={activeThreadId}
+                      />
+                    )}
                     {speechControls}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}

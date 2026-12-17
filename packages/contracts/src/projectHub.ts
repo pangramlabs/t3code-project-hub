@@ -1,3 +1,4 @@
+import { ChatAttachmentId as FeedbackAttachmentId } from "./chatAttachment.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -3833,3 +3834,35 @@ export function decodeProjectHubVoiceBinaryFrame(
     },
   };
 }
+
+const FeedbackLine = Schema.String.check(Schema.isMaxLength(4000));
+const Fraction = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
+export const FeedbackBrief = Schema.Struct({
+  change: FeedbackLine,
+  notes: FeedbackLine,
+  expected: FeedbackLine,
+  caption: FeedbackLine,
+  width: PositiveInt.check(Schema.isLessThanOrEqualTo(2560)),
+  height: PositiveInt.check(Schema.isLessThanOrEqualTo(2560)),
+  marks: Schema.Array(
+    Schema.Struct({
+      kind: Schema.Literals(["pin", "circle", "mask"]),
+      x: Fraction,
+      y: Fraction,
+      width: Fraction,
+      height: Fraction,
+    }),
+  ).check(Schema.isMaxLength(64)),
+});
+export type FeedbackBrief = typeof FeedbackBrief.Type;
+export const ProjectHubFeedbackInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  deliveryId: Schema.String.check(Schema.isUUID()),
+  brief: FeedbackBrief,
+  action: Schema.Literals(["check", "send"]),
+  images: Schema.Boolean,
+  attachmentId: Schema.optional(FeedbackAttachmentId),
+  sizeBytes: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(5 * 1024 * 1024))),
+});
+export type ProjectHubFeedbackInput = typeof ProjectHubFeedbackInput.Type;

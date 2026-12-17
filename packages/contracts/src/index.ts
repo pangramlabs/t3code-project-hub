@@ -74,6 +74,7 @@ export * from "./workflow.ts";
 export * from "./artifactCommentAnchors.ts";
 export * from "./artifactShares.ts";
 export * from "./projectHub.ts";
+export * from "./feedbackBrief.ts";
 export * from "./worktreeMcp.ts";
 export * from "./resourceTelemetry.ts";
 export * from "./rpc.ts";

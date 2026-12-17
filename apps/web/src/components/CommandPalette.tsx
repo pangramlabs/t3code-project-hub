@@ -1,3 +1,5 @@
+import { useOwnerWindow } from "../lib/ownerWindow";
+import { ImagePlusIcon } from "lucide-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -508,6 +510,7 @@ function OpenCommandPaletteDialog(props: {
   const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const feedbackWindow = useOwnerWindow();
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
   const setEnvironmentPinned = useSetEnvironmentPinned();
@@ -2250,6 +2253,9 @@ function OpenCommandPaletteDialog(props: {
   const canManageProjectHubShare = useAtomValue(
     serverEnvironment.projectHubArtifactSharePublish.permissionAtom(contextualHubEnvironmentId),
   );
+  const canSendFeedback = useAtomValue(
+    serverEnvironment.projectHubFeedback.permissionAtom(contextualHubEnvironmentId),
+  );
   const canOpenProjectHubVoice = useAtomValue(
     serverEnvironment.projectHubVoiceOpen.permissionAtom(contextualHubEnvironmentId),
   );
@@ -2261,6 +2267,24 @@ function OpenCommandPaletteDialog(props: {
       ),
     );
     const hubEnabled = contextualHubSummary?.enabled === true;
+    if (
+      hubEnabled &&
+      canSendFeedback &&
+      (projectHubRouteRef !== null || paletteRouteTarget !== null) &&
+      contextualProjectRef?.projectId === contextualProjectHubTarget.projectId &&
+      contextualProjectRef.environmentId === contextualHubEnvironmentId
+    )
+      actionItems.push({
+        kind: "action",
+        value: "action:hub-feedback",
+        title: gt`Record for agent`,
+        description: "Ctrl/⌘ + Alt + Shift + F",
+        searchTerms: ["feedback", "screenshot"],
+        icon: <ImagePlusIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          feedbackWindow.dispatchEvent(new Event("hub-feedback"));
+        },
+      });
     actionItems.push({
       kind: "action",
       value: "action:project-hub",

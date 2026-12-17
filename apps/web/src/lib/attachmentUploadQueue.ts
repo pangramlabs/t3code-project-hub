@@ -693,3 +693,41 @@ export function releaseDraftAttachments(
     releaseDraftAttachment(attachment);
   }
 }
+
+export async function uploadFeedbackFrame(
+  environmentId: EnvironmentId,
+  file: File,
+  feedbackDeliveryId: string,
+) {
+  const mimeType = "image/jpeg";
+  const result = await Effect.runPromise(
+    runAttachmentUploadCycle({
+      registry: appAtomRegistry,
+      createUploadUrl: attachmentEnvironment.createUploadUrl,
+      remove: attachmentEnvironment.remove,
+      environmentId,
+      upload: { name: file.name, mimeType, sizeBytes: file.size, feedbackDeliveryId },
+      resolveUploadUrl: (url) => {
+        const connection = readPreparedConnection(environmentId);
+        return canOperate(environmentId) && connection
+          ? resolveAssetUrl(connection.httpBaseUrl, url)
+          : null;
+      },
+      transport: (url) =>
+        Effect.tryPromise({
+          try: (signal) =>
+            uploadBytes({
+              url,
+              file,
+              mimeType,
+              signal,
+              onTransportFailure: () => {},
+              onProgress: () => {},
+            }),
+          catch: attachmentUploadError,
+        }),
+    }),
+  );
+  if (result.status !== "uploaded") throw new Error();
+  return result.attachmentId;
+}

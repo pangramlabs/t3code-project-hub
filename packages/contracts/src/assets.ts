@@ -134,7 +134,10 @@ const fileAttachmentCreateUploadUrlInput = (maxBytes: number) =>
 
 /** The server refuses a file past the usual cap unless the upload arrives on a direct route. */
 export const AttachmentCreateUploadUrlInput = Schema.Union([
-  ImageAttachmentCreateUploadUrlInput,
+  Schema.Struct({
+    ...ImageAttachmentCreateUploadUrlInput.fields,
+    feedbackDeliveryId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
+  }),
   fileAttachmentCreateUploadUrlInput(PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES),
 ]);
 /** Uploads an agent tool prepares stay within the usual cap. */

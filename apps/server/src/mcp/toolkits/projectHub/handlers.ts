@@ -1,3 +1,4 @@
+import { feedbackMarkdown } from "@t3tools/contracts";
 // oxlint-disable effecttsgo/node-builtin-import -- FileSystem.open lacks O_NONBLOCK to reject FIFOs without blocking.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -2482,6 +2483,20 @@ const makeHandlers = (
               action: "project_artifact publish",
               detail: "markdown | html | json | code_ref | image | file_ref",
             });
+            if (input.feedback) {
+              return {
+                content: yield* hub.artifacts
+                  .publish({
+                    projectId,
+                    slug,
+                    title,
+                    kind: "markdown",
+                    content: feedbackMarkdown(input.feedback),
+                    sourceThreadId: threadId,
+                  })
+                  .pipe(Effect.mapError(mapDomainError)),
+              };
+            }
             return yield* Effect.acquireUseRelease(
               resolveArtifactContent(
                 files,
