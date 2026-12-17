@@ -1,3 +1,5 @@
+import { msg } from "gt-i18n";
+import { m } from "../i18n/messages.ts";
 import {
   desktopCapturer,
   dialog,
@@ -49,14 +51,14 @@ export const requestRecordingDisplay: Handler = (request, callback) => {
       const rows = choices.slice(page, page + 5);
       const more = choices.length > 5;
       const { response } = await dialog.showMessageBox({
-        title: "Record for agent",
-        message: "Choose what to share",
-        detail: "Choose a full display to mark clicks in other apps.",
+        title: m(msg("Record for agent")),
+        message: m(msg("Choose what to share")),
+        detail: m(msg("Choose a full display to mark clicks in other apps.")),
         buttons: [
-          "T3 viewport",
+          m(msg("T3 viewport")),
           ...rows.map((s) => s.name.slice(0, 72)),
-          ...(more ? ["More…"] : []),
-          "Cancel",
+          ...(more ? [m(msg("More…"))] : []),
+          m(msg("Cancel")),
         ],
         defaultId: 0,
         cancelId: rows.length + (more ? 2 : 1),

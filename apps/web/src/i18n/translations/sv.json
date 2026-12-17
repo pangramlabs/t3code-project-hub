@@ -26352,13 +26352,11 @@
   "8da2cb2319c96a81": "Kasta",
   "3c1b66a2c683daa3": "Skicka",
   "93578cfe5d20a3bc": "Skicka till",
-  "e961ea303d2bf87c": "Endast meddelande",
   "2b025572d068a099": "Öppna trådens webbläsare i Hubben",
   "1f4b6d3f5d320942": "Öppna webbläsaren",
   "2190c31b0b96c36c": "Ändra storlek på webbläsaren",
   "6fff72c8354ef289": "Stäng webbläsarpanelen",
   "2796ae52ee6ca9c3": ["Öppna webbläsaren för ", ["title"]],
-  "8d0cdbedc69d3b52": "Stoppa dikteringen innan du spelar in.",
   "717be59adf445bd4": "Det gick inte att starta. Tillåt åtkomst till skärm och mikrofon och försök igen.",
   "413024450f2870d2": "Transkriberingen misslyckades. Kontrollera röstinställningarna eller försök igen.",
   "8ba2fd771b72ca04": "Kunde inte förbereda en bild.",
@@ -26391,5 +26389,7 @@
   "d37d7e4031dbb270": "Valda bilder",
   "547a04026e556bbb": "Transkription",
   "c4c332a3962c9c33": "Korta texten eller ta bort en bild innan du skickar.",
-  "af7d2df954c0840a": "Starta inspelning"
+  "af7d2df954c0840a": "Starta inspelning",
+  "5aaa6c59c4297ce3": "Avsluta röstsamtalet eller stoppa dikteringen innan du spelar in.",
+  "544815e88e1e2c5d": "Klick markeras inte."
 }

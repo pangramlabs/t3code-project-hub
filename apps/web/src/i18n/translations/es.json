@@ -26529,13 +26529,11 @@
   "8da2cb2319c96a81": "Descartar",
   "3c1b66a2c683daa3": "Enviar",
   "93578cfe5d20a3bc": "Enviar a",
-  "e961ea303d2bf87c": "Solo mensaje",
   "2b025572d068a099": "Abrir el navegador del hilo en el Hub",
   "1f4b6d3f5d320942": "Abrir navegador",
   "2190c31b0b96c36c": "Cambiar tamaño del navegador",
   "6fff72c8354ef289": "Cerrar panel del navegador",
   "2796ae52ee6ca9c3": ["Abrir navegador para ", ["title"]],
-  "8d0cdbedc69d3b52": "Detén el dictado antes de grabar.",
   "717be59adf445bd4": "No se pudo iniciar. Permite el acceso a la pantalla y al micrófono y vuelve a intentarlo.",
   "413024450f2870d2": "Falló la transcripción. Revisa los ajustes de voz o vuelve a intentarlo.",
   "8ba2fd771b72ca04": "No se pudo preparar un fotograma.",
@@ -26568,5 +26566,7 @@
   "d37d7e4031dbb270": "Fotogramas seleccionados",
   "547a04026e556bbb": "Transcripción",
   "c4c332a3962c9c33": "Acorta el texto o elimina un fotograma antes de enviar.",
-  "af7d2df954c0840a": "Iniciar grabación"
+  "af7d2df954c0840a": "Iniciar grabación",
+  "5aaa6c59c4297ce3": "Finaliza la llamada de voz o detén el dictado antes de grabar.",
+  "544815e88e1e2c5d": "No se están marcando los clics."
 }

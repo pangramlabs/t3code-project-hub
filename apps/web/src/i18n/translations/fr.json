@@ -26632,13 +26632,11 @@
   "8da2cb2319c96a81": "Abandonner",
   "3c1b66a2c683daa3": "Envoyer",
   "93578cfe5d20a3bc": "Envoyer à",
-  "e961ea303d2bf87c": "Message uniquement",
   "2b025572d068a099": "Ouvrir le navigateur du fil dans le Hub",
   "1f4b6d3f5d320942": "Ouvrir le navigateur",
   "2190c31b0b96c36c": "Redimensionner le navigateur",
   "6fff72c8354ef289": "Fermer le volet du navigateur",
   "2796ae52ee6ca9c3": ["Ouvrir le navigateur pour ", ["title"]],
-  "8d0cdbedc69d3b52": "Arrêtez la dictée avant d’enregistrer.",
   "717be59adf445bd4": "Démarrage impossible. Autorisez l’accès à l’écran et au micro puis réessayez.",
   "413024450f2870d2": "Échec de la transcription. Vérifiez les réglages vocaux ou réessayez.",
   "8ba2fd771b72ca04": "Impossible de préparer une image.",
@@ -26671,5 +26669,7 @@
   "d37d7e4031dbb270": "Images choisies",
   "547a04026e556bbb": "Transcription",
   "c4c332a3962c9c33": "Raccourcissez le texte ou retirez une image avant l’envoi.",
-  "af7d2df954c0840a": "Enregistrer"
+  "af7d2df954c0840a": "Enregistrer",
+  "5aaa6c59c4297ce3": "Terminez l’appel vocal ou arrêtez la dictée avant d’enregistrer.",
+  "544815e88e1e2c5d": "Les clics ne sont pas marqués."
 }

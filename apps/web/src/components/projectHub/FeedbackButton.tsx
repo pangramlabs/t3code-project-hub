@@ -1,3 +1,4 @@
+import { reserveRecorder } from "../../speech/recordingOwner";
 import { flushSync } from "react-dom";
 import { useEffectEvent, useImperativeHandle, type Ref } from "react";
 import { transcribeCloudPcm, transcribeEnvironmentPcm } from "@t3tools/client-runtime/voice-input";
@@ -82,11 +83,13 @@ export function MainFeedbackHost({ children }: { children: ReactNode }) {
 }
 
 function useFeedbackEnabled(target: Props | null) {
+  const view = useOwnerWindow();
   const permitted = useAtomValue(
     serverEnvironment.projectHubFeedback.permissionAtom(target?.environmentId ?? null),
   );
   const { hubs } = useHubDiscovery();
   return (
+    view === window &&
     permitted &&
     target &&
     hubs.some(
@@ -103,12 +106,13 @@ export function FeedbackHost({ target, children }: { target: Props | null; child
   const control = useRef<Control>(null);
   const open = (destination: Props, shortcut = false) => {
     const current = control.current;
-    if (current) {
+    if (current && !current.sent) {
       current.toggle();
       return;
     }
+    if (current) flushSync(() => setReview(null));
     flushSync(() => setReview(destination));
-    if (shortcut) (control.current as Control | null)?.quickStart();
+    if (shortcut || current) (control.current as Control | null)?.quickStart();
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register once per window, independent of the number of composers.
   useEffect(() => {
@@ -117,7 +121,7 @@ export function FeedbackHost({ target, children }: { target: Props | null; child
       {
         "chat.recordFeedback": (event) => {
           event.preventDefault();
-          if (!event.repeat && (review || target)) open((review ?? target)!, true);
+          if (!event.repeat && (review || target)) open((target ?? review)!, true);
         },
       },
       { view },
@@ -159,21 +163,21 @@ function point(event: PointerEvent<HTMLImageElement>) {
   };
 }
 
-function savedMode(key: string) {
+function savedPreference(key: string) {
   try {
     return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
-function rememberMode(key: string, auto: boolean) {
+function rememberPreference(key: string, value: string) {
   try {
-    localStorage.setItem(key, auto ? "auto" : "review");
+    localStorage.setItem(key, value);
   } catch {
     /* Private windows can disable persistence. */
   }
 }
-type Control = { toggle: () => void; quickStart: () => void };
+type Control = { sent: boolean; toggle: () => void; quickStart: () => void };
 type Phase = DeliveryState | { phase: "setup" | "starting" | "recording" | "processing" | "sent" };
 type Result = Awaited<ReturnType<Awaited<ReturnType<typeof capture>>>>;
 type Frame = Sample & { url: string };
@@ -210,7 +214,7 @@ function Recorder({
     environmentId +
     ":" +
     (cloud && choice && choice !== "off" ? choice.id : "local");
-  const [auto, setAuto] = useState(() => savedMode(key) === "auto");
+  const [auto, setAuto] = useState(() => savedPreference(key) === "auto");
   const [state, set] = useState<Phase>({ phase: "setup" });
   const [id] = useState(randomUUID);
   const [meter, show] = useState<Meter>();
@@ -221,11 +225,12 @@ function Recorder({
   const [limited, limit] = useState(false);
   const [mask, paint] = useState(false);
   const [encoding, busy] = useState(false);
-  const [globalClicks, enableClicks] = useState(false);
+  const clicksKey = "feedback:clicks:" + environmentId;
+  const [globalClicks, enableClicks] = useState(() => savedPreference(clicksKey) === "on");
   const [status, statusChanged] =
     useState<Awaited<ReturnType<NonNullable<ReturnType<typeof clickBridge>>["status"]>>>();
   const [abort] = useState(() => new AbortController());
-  const [media] = useState(() => new AbortController());
+  const media = useRef<AbortController | null>(null);
   const mounted = useRef(false);
   const [urls] = useState(() => new Set<string>());
   const finish = useRef<Awaited<ReturnType<typeof capture>> | null>(null);
@@ -262,7 +267,7 @@ function Recorder({
       .then(statusChanged, () => {});
     function release() {
       abort.abort();
-      media.abort();
+      media.current?.abort();
       urls.forEach((url) => URL.revokeObjectURL(url));
     }
     window.addEventListener("pagehide", release);
@@ -273,10 +278,10 @@ function Recorder({
         if (!mounted.current) release();
       });
     };
-  }, [abort, media, urls]);
+  }, [abort, urls]);
   function discard() {
     abort.abort();
-    media.abort();
+    media.current?.abort();
     close();
   }
   function preview(f: Sample) {
@@ -360,33 +365,39 @@ function Recorder({
   }
   async function begin() {
     if (!recipient || !supported || !allowed || state.phase !== "setup") return;
-    if (voiceBusy()) {
-      fail(gt`Stop dictation before recording.`);
+    const controller = new AbortController();
+    if (voiceBusy() || !reserveRecorder(controller.signal)) {
+      fail(gt`End the voice call or stop dictation before recording.`);
       return;
     }
+    media.current = controller;
+    fail("");
+    hold(false);
     freeze(identity);
     set({ phase: "starting" });
     try {
-      const stop = await capture(media, globalClicks, show, () => {
+      const stop = await capture(controller, globalClicks, show, () => {
         if (finish.current) void stopRecording(true);
-        else media.abort();
+        else controller.abort();
       });
       finish.current = stop;
-      rememberMode(key, auto);
+      rememberPreference(key, auto ? "auto" : "review");
       set({ phase: "recording" });
     } catch {
-      media.abort();
+      controller.abort();
+      freeze("");
       fail(gt`Could not start. Allow screen and microphone access, then try again.`);
-      set({ phase: "review" });
+      set({ phase: "setup" });
     }
   }
   useImperativeHandle(control, () => ({
+    sent: state.phase === "sent",
     toggle: () => {
       if (state.phase === "recording") void stopRecording(false);
-      if (state.phase === "sent") discard();
     },
     quickStart: () => {
-      if (savedMode(key) && recipient && feedbackImages(recipient.modelSelection)) void begin();
+      if (savedPreference(key) && recipient && feedbackImages(recipient.modelSelection))
+        void begin();
     },
   }));
   const brief: RecordingBrief | undefined =
@@ -421,7 +432,7 @@ function Recorder({
   );
   async function deliver() {
     if (!brief || !recipient || !ready) return;
-    set({ phase: "sending" });
+    set({ phase: "sending", fromReview: state.phase === "review" });
     const delivered = await deliverReviewedFeedback(
       { brief, images, threadId: recipient.id, projectId, deliveryId: id },
       async (input) => {
@@ -521,7 +532,7 @@ function Recorder({
   );
   const transcription = cloud ? cloud.provider + " via " + env?.label : env?.label;
   const dot = <span className="inline-block size-2.5 shrink-0 rounded-full bg-destructive" />;
-  if (state.phase !== "setup" && state.phase !== "review" && !sending)
+  if (state.phase !== "setup" && state.phase !== "review" && !(sending && state.fromReview))
     return (
       <div
         data-recorder=""
@@ -543,7 +554,9 @@ function Recorder({
                   ? gt`Display clicks`
                   : meter.mode === "viewport"
                     ? gt`T3 clicks`
-                    : gt`Record your full screen to mark clicks in other apps.`}
+                    : meter.mode === "unmarked"
+                      ? gt`Clicks are not being marked.`
+                      : gt`Record your full screen to mark clicks in other apps.`}
               </small>
               {meter.seconds >= 270 && <p>{gt`Recording stops at 5:00.`}</p>}
               {meter.limited && <p>{gt`Local video stopped.`}</p>}
@@ -564,6 +577,8 @@ function Recorder({
             <b>{gt`Sent`}</b>
             {saveButton}
           </>
+        ) : sending ? (
+          gt`Sending…`
         ) : state.phase === "starting" ? (
           gt`Choose a screen or window`
         ) : (
@@ -595,7 +610,10 @@ function Recorder({
                   <label className="flex gap-2">
                     <Checkbox
                       checked={globalClicks}
-                      onCheckedChange={(v) => enableClicks(v === true)}
+                      onCheckedChange={(v) => {
+                        enableClicks(v === true);
+                        rememberPreference(clicksKey, v ? "on" : "off");
+                      }}
                     />
                     {gt`Mark clicks on the selected display`}
                   </label>

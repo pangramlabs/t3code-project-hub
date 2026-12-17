@@ -28278,13 +28278,11 @@
   "8da2cb2319c96a81": "Odrzuć",
   "3c1b66a2c683daa3": "Wyślij",
   "93578cfe5d20a3bc": "Wyślij do",
-  "e961ea303d2bf87c": "Tylko wiadomość",
   "2b025572d068a099": "Otwórz przeglądarkę wątku w Hubie",
   "1f4b6d3f5d320942": "Otwórz przeglądarkę",
   "2190c31b0b96c36c": "Zmień rozmiar przeglądarki",
   "6fff72c8354ef289": "Zamknij panel przeglądarki",
   "2796ae52ee6ca9c3": ["Otwórz przeglądarkę dla ", ["title"]],
-  "8d0cdbedc69d3b52": "Zatrzymaj dyktowanie przed nagraniem.",
   "717be59adf445bd4": "Nie można rozpocząć. Zezwól na dostęp do ekranu i mikrofonu i spróbuj ponownie.",
   "413024450f2870d2": "Transkrypcja nie powiodła się. Sprawdź ustawienia głosu lub ponów próbę.",
   "8ba2fd771b72ca04": "Nie można przygotować klatki.",
@@ -28317,5 +28315,7 @@
   "d37d7e4031dbb270": "Wybrane klatki",
   "547a04026e556bbb": "Transkrypcja",
   "c4c332a3962c9c33": "Skróć tekst lub usuń klatkę przed wysłaniem.",
-  "af7d2df954c0840a": "Rozpocznij nagrywanie"
+  "af7d2df954c0840a": "Rozpocznij nagrywanie",
+  "5aaa6c59c4297ce3": "Przed nagrywaniem zakończ rozmowę głosową lub zatrzymaj dyktowanie.",
+  "544815e88e1e2c5d": "Kliknięcia nie są oznaczane."
 }

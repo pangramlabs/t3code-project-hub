@@ -1,6 +1,6 @@
-import { reserveRecorder } from "../../speech/recordingOwner";
 import worklet from "./recordingAudio.ts?worker&url";
 import {
+  addCandidate,
   stable,
   normalized,
   selectFrames,
@@ -19,7 +19,7 @@ type Track = MediaStreamTrack & { getCaptureHandle?: () => { handle: string } | 
 export type Meter = {
   seconds: number;
   level: number;
-  mode: "viewport" | "display" | "frames";
+  mode: "viewport" | "display" | "frames" | "unmarked";
   limited: boolean;
 };
 export async function capture(
@@ -30,7 +30,6 @@ export async function capture(
 ) {
   controller.signal.throwIfAborted();
   const { signal } = controller;
-  if (!reserveRecorder(signal)) throw new Error();
   const cleanup: Array<() => void> = [];
   signal.addEventListener(
     "abort",
@@ -145,20 +144,7 @@ export async function capture(
       { signal },
     );
     function add(frame: Sample) {
-      const index = candidates.findIndex((f) => f.at === frame.at);
-      if (index >= 0) {
-        if (frame.before) candidates[index] = frame;
-        return;
-      }
-      candidates.push(frame);
-      if (candidates.length > 24)
-        candidates.splice(
-          Math.max(
-            1,
-            candidates.findIndex((f, i) => i > 0 && !f.before && !f.after),
-          ),
-          1,
-        );
+      addCandidate(candidates, frame);
     }
     let sampling = false,
       at = 0;
@@ -295,7 +281,13 @@ export async function capture(
       update({
         seconds: Math.floor(elapsed() / 1000),
         level: Math.min(1, level),
-        mode: native ? "display" : viewport() ? "viewport" : "frames",
+        mode: native
+          ? "display"
+          : viewport()
+            ? "viewport"
+            : source?.displayId
+              ? "unmarked"
+              : "frames",
         limited,
       });
       level = 0;

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 import {
+  addCandidate,
   advance,
   listenDisplay,
   normalized,
@@ -20,12 +21,30 @@ it("requires a settled scene", () => expect(stable(frame(0), frame(100), 399)).t
 it("keeps a new stable scene", () => expect(stable(frame(0), frame(100), 400)).toBe(true));
 it("deduplicates unchanged scenes", () =>
   expect(selectFrames([frame(0), frame(1)])).toHaveLength(1));
-it("retains the click pair before unrelated scenes", () => {
-  const pair = [
-    { ...frame(70), before: 1 },
-    { ...frame(110), after: 1 },
-  ];
-  expect(selectFrames([frame(0), ...pair, frame(200)], 2)).toEqual(pair);
+it("spreads six click pairs across a minute while keeping both endpoints", () => {
+  const pairs = Array.from({ length: 6 }, (_, i) => [
+    { ...frame(5000 + i * 10000), before: i + 1 },
+    { ...frame(5500 + i * 10000), after: i + 1 },
+  ]).flat();
+  expect(selectFrames([frame(0), ...pairs, frame(60000)]).map((f) => f.at)).toEqual([
+    0, 5000, 5500, 25000, 25500, 55000, 55500, 60000,
+  ]);
+});
+it("covers two minutes of changing scenes without clicks", () => {
+  const pool: Sample[] = [];
+  for (let i = 0; i <= 40; i++) {
+    const f = frame(i * 3000);
+    f.pixels = new Uint8ClampedArray([
+      (i % 4) * 80,
+      (Math.floor(i / 4) % 4) * 80,
+      Math.floor(i / 16) * 80,
+      255,
+    ]);
+    addCandidate(pool, f);
+  }
+  const times = selectFrames(pool).map((f) => f.at);
+  expect(times).toHaveLength(8);
+  times.forEach((at, i) => expect(Math.abs(at - (i * 120000) / 7)).toBeLessThan(6000));
 });
 it("stops at the byte budget", () =>
   expect(selectFrames([frame(0), frame(100)], 8, 1)).toHaveLength(1));

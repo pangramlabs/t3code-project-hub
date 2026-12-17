@@ -26213,13 +26213,11 @@
   "8da2cb2319c96a81": "Discard",
   "3c1b66a2c683daa3": "Send",
   "93578cfe5d20a3bc": "Send to",
-  "e961ea303d2bf87c": "Message only",
   "2b025572d068a099": "Open thread browser in Hub",
   "1f4b6d3f5d320942": "Open browser",
   "2190c31b0b96c36c": "Resize browser",
   "6fff72c8354ef289": "Close browser pane",
   "2796ae52ee6ca9c3": ["Open browser for ", ["title"]],
-  "8d0cdbedc69d3b52": "Stop dictation before recording.",
   "717be59adf445bd4": "Could not start. Allow screen and microphone access, then try again.",
   "413024450f2870d2": "Transcription failed. Check Voice settings or retry.",
   "8ba2fd771b72ca04": "A frame could not be prepared.",
@@ -26252,5 +26250,7 @@
   "d37d7e4031dbb270": "Selected frames",
   "547a04026e556bbb": "Transcript",
   "c4c332a3962c9c33": "Shorten the transcript or remove a frame before sending.",
-  "af7d2df954c0840a": "Start recording"
+  "af7d2df954c0840a": "Start recording",
+  "5aaa6c59c4297ce3": "End the voice call or stop dictation before recording.",
+  "544815e88e1e2c5d": "Clicks are not being marked."
 }

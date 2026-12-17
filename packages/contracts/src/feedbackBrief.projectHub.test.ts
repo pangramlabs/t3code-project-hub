@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { feedbackImages, feedbackMarkdown } from "./feedbackBrief.ts";
+import { feedbackImages, feedbackMarkdown, recordingMarkdown } from "./feedbackBrief.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 it("keeps transport references and source paths out of saved Markdown", () => {
@@ -40,4 +40,20 @@ it("does not infer vision for a text-only model on a mixed provider", () => {
   expect(
     feedbackImages({ instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.3-codex-spark" }),
   ).toBe(false);
+});
+it("keeps narration and evidence in one chronological fence even without images", () => {
+  const text = recordingMarkdown(
+    {
+      version: 2,
+      duration: 3000,
+      modelSelection: { instanceId: ProviderInstanceId.make("devReplay"), model: "showcase" },
+      phrases: [{ start: 1000, end: 2000, text: "look\n```" }],
+      clicks: [{ at: 1500, x: 0.2, y: 0.5 }],
+      frames: [{ at: 0, width: 100, height: 100, sizeBytes: 100 }],
+    },
+    false,
+  );
+  expect(text).toContain("Images omitted");
+  expect(text.split("\n````")).toHaveLength(3);
+  expect(text).toMatch(/F01 .*\n.*quote 1 .*look.*\n.*click 1/);
 });

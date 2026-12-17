@@ -1,5 +1,5 @@
 import { FeedbackContext, MainFeedbackHost } from "./projectHub/FeedbackButton";
-import { GlobeIcon, ImagePlusIcon, ScreenShareIcon } from "lucide-react";
+import { GlobeIcon, ScreenShareIcon } from "lucide-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";

@@ -26595,13 +26595,11 @@
   "8da2cb2319c96a81": "Verwerfen",
   "3c1b66a2c683daa3": "Senden",
   "93578cfe5d20a3bc": "Senden an",
-  "e961ea303d2bf87c": "Nur Nachricht",
   "2b025572d068a099": "Thread-Browser im Hub öffnen",
   "1f4b6d3f5d320942": "Browser öffnen",
   "2190c31b0b96c36c": "Browsergröße ändern",
   "6fff72c8354ef289": "Browserbereich schließen",
   "2796ae52ee6ca9c3": ["Browser für ", ["title"], " öffnen"],
-  "8d0cdbedc69d3b52": "Diktat vor der Aufnahme stoppen.",
   "717be59adf445bd4": "Start fehlgeschlagen. Bildschirm und Mikrofon freigeben und erneut versuchen.",
   "413024450f2870d2": "Transkription fehlgeschlagen. Spracheinstellungen prüfen oder erneut versuchen.",
   "8ba2fd771b72ca04": "Ein Bild konnte nicht vorbereitet werden.",
@@ -26634,5 +26632,7 @@
   "d37d7e4031dbb270": "Ausgewählte Bilder",
   "547a04026e556bbb": "Transkript",
   "c4c332a3962c9c33": "Vor dem Senden Text kürzen oder ein Bild entfernen.",
-  "af7d2df954c0840a": "Aufnahme starten"
+  "af7d2df954c0840a": "Aufnahme starten",
+  "5aaa6c59c4297ce3": "Beende den Sprachanruf oder das Diktat vor der Aufnahme.",
+  "544815e88e1e2c5d": "Klicks werden nicht markiert."
 }

@@ -23,27 +23,60 @@ export function changed(a: Uint8ClampedArray, b: Uint8ClampedArray) {
 export function stable(previous: Sample | undefined, current: Sample, at: number) {
   return at - current.at >= 300 && (!previous || changed(previous.pixels, current.pixels));
 }
+export function addCandidate(candidates: Sample[], frame: Sample) {
+  const index = candidates.findIndex((f) => f.at === frame.at);
+  if (index >= 0) {
+    if (frame.before) candidates[index] = frame;
+    return;
+  }
+  candidates.push(frame);
+  if (candidates.length <= 24) return;
+  let closest = 1;
+  const span = (i: number) => candidates[i + 1]!.at - candidates[i - 1]!.at;
+  for (let i = 2; i < candidates.length - 1; i++) {
+    if (span(i) < span(closest)) closest = i;
+  }
+  candidates.splice(closest, 1);
+}
+
 export function selectFrames(candidates: Sample[], limit = 8, bytes = 2097152) {
   const picked: Sample[] = [];
-  function take(f: Sample | undefined) {
-    if (
-      !f ||
-      picked.length >= limit ||
-      f.file.size > bytes ||
-      picked.some((p) => p.at === f.at || (!f.before && !f.after && !changed(f.pixels, p.pixels)))
-    )
-      return;
+  function take(f: Sample) {
+    if (picked.includes(f) || picked.length >= limit || f.file.size > bytes) return;
     picked.push(f);
     bytes -= f.file.size;
   }
-  for (const f of candidates)
-    if (f.before) {
-      take(f);
-      take(candidates.find((r) => r.after === f.before));
-    }
-  take(candidates[0]);
-  take(candidates.at(-1));
-  for (const f of candidates.toReversed()) take(f);
+  const first = candidates[0],
+    last = candidates.at(-1);
+  if (!first || !last) return picked;
+  take(first);
+  if (candidates.length > 2 || last.before || last.after || changed(first.pixels, last.pixels))
+    take(last);
+
+  const pairs = candidates.filter((f) => f.before && candidates.some((r) => r.after === f.before));
+  function nearest(pool: Sample[], at: number) {
+    return pool.reduce((a, b) => (Math.abs(a.at - at) <= Math.abs(b.at - at) ? a : b));
+  }
+  const count = Math.min(pairs.length, Math.floor((limit - picked.length) / 2));
+  const start = pairs[0]?.at ?? 0,
+    end = pairs.at(-1)?.at ?? 0;
+  for (let i = 0; i < count; i++) {
+    const before = nearest(pairs, start + (end - start) * (count === 1 ? 0.5 : i / (count - 1)));
+    pairs.splice(pairs.indexOf(before), 1);
+    take(before);
+    take(candidates.find((f) => f.after === before.before)!);
+  }
+  const slots = limit - picked.length;
+  for (let i = 1; i <= slots; i++) {
+    const available = candidates.filter(
+      (f) =>
+        !picked.includes(f) &&
+        f.file.size <= bytes &&
+        (f.before || f.after || picked.every((p) => changed(f.pixels, p.pixels))),
+    );
+    if (!available.length) break;
+    take(nearest(available, first.at + ((last.at - first.at) * i) / (slots + 1)));
+  }
   return picked.sort((a, b) => a.at - b.at);
 }
 export function normalized(x: number, y: number, width: number, height: number) {
@@ -100,7 +133,7 @@ export async function listenDisplay(
 export type DeliveryState =
   | { phase: "review" }
   | { phase: "countdown"; seconds: number }
-  | { phase: "sending" };
+  | { phase: "sending"; fromReview?: boolean };
 export function advance(seconds: number, safe: boolean): DeliveryState {
   return !safe
     ? { phase: "review" }
