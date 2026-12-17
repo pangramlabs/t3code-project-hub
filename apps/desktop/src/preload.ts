@@ -1,3 +1,8 @@
+import {
+  channels,
+  type RecordingClicksBridge,
+  type RecordingClick,
+} from "./recordingClicks/bridge.ts";
 import type {
   DesktopBridge,
   DesktopPreviewAnnotationVoiceEvent,
@@ -109,6 +114,19 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 let cachedLocalEnvironmentEnabled: boolean | undefined;
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  recordingClicks: {
+    status: () => ipcRenderer.invoke(channels.status),
+    requestPermission: () => ipcRenderer.invoke(channels.request),
+    start: (input) => ipcRenderer.invoke(channels.start, input),
+    stop: (id) => ipcRenderer.invoke(channels.stop, id),
+    onClick(cb) {
+      const listener = (_: Electron.IpcRendererEvent, event: RecordingClick) => cb(event);
+      ipcRenderer.on(channels.click, listener);
+      return () => {
+        ipcRenderer.off(channels.click, listener);
+      };
+    },
+  },
   connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
   isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
   restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
@@ -607,4 +625,4 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         ipcRenderer.removeListener(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
     },
   },
-} satisfies DesktopBridge);
+} satisfies DesktopBridge & { recordingClicks: RecordingClicksBridge });

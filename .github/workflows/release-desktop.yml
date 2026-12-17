@@ -510,12 +510,16 @@ jobs:
           # The archive is already gzip or zip; deflating it again saves under 2%.
           compression-level: 0
 
+      - name: Ensure Go for the Windows click helper
+        if: inputs.platform == 'win' && runner.os == 'Linux'
+        run: command -v go || { sudo apt-get update && sudo apt-get install -y golang-go; }
+
       - name: Install Linux desktop build libraries
         if: inputs.platform == 'linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+          sudo apt-get install -y libxtst-dev libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
           if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
               sudo apt-get install -y imagemagick
           fi

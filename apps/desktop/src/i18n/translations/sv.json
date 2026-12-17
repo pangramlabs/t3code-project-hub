@@ -244,5 +244,8 @@
   "4188ef53a7b02ef1": "Bilder",
   "c38ec1ad5100c82e": "Manuell uppdatering krävs",
   "50423d47fe8e463f": "Den här kopian kan inte installera uppdateringar. Kör AppImage-filen direkt eller installera .deb-paketet på Ubuntu eller Debian.",
-  "9836bb67559ddebc": "Öppna nedladdningssidan"
+  "9836bb67559ddebc": "Öppna nedladdningssidan",
+  "455de3540c3ca359": "Klickregistrering är inte tillgänglig på den här enheten.",
+  "6a2cd7adc979423f": "Tillåt T3 Code i Systeminställningar → Integritet och säkerhet → Inmatningsövervakning och öppna sedan T3 Code igen.",
+  "853de4bf559739f9": "Wayland tillåter inte appar att registrera klick i andra fönster."
 }

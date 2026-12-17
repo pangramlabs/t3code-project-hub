@@ -240,5 +240,8 @@
   "4188ef53a7b02ef1": "Obrazy",
   "c38ec1ad5100c82e": "Wymagana ręczna aktualizacja",
   "50423d47fe8e463f": "Ta kopia nie może instalować aktualizacji. Uruchom plik AppImage bezpośrednio lub zainstaluj pakiet .deb w Ubuntu lub Debianie.",
-  "9836bb67559ddebc": "Otwórz stronę pobierania"
+  "9836bb67559ddebc": "Otwórz stronę pobierania",
+  "455de3540c3ca359": "Na tym urządzeniu nie można rejestrować kliknięć.",
+  "6a2cd7adc979423f": "Zezwól na dostęp T3 Code w Ustawieniach systemowych → Prywatność i ochrona → Monitorowanie wprowadzania, a następnie ponownie otwórz T3 Code.",
+  "853de4bf559739f9": "Wayland nie pozwala aplikacjom wykrywać kliknięć w innych oknach."
 }

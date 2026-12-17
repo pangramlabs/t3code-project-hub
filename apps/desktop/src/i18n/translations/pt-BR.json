@@ -243,5 +243,8 @@
   "4188ef53a7b02ef1": "Imagens",
   "c38ec1ad5100c82e": "Atualização manual necessária",
   "50423d47fe8e463f": "Esta cópia não pode instalar atualizações. Execute o AppImage diretamente ou instale o pacote .deb no Ubuntu ou Debian.",
-  "9836bb67559ddebc": "Abrir página de downloads"
+  "9836bb67559ddebc": "Abrir página de downloads",
+  "455de3540c3ca359": "A captura de cliques não está disponível neste dispositivo.",
+  "6a2cd7adc979423f": "Permita o T3 Code em Ajustes do Sistema → Privacidade e Segurança → Monitoramento de Entrada e abra o T3 Code novamente.",
+  "853de4bf559739f9": "O Wayland não permite que apps detectem cliques em outras janelas."
 }

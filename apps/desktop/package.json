@@ -6,6 +6,7 @@
   "main": "dist-electron/boot.cjs",
   "scripts": {
     "ensure:electron": "node scripts/ensure-electron-runtime.mjs",
+    "build:recording-clicks": "node scripts/build-recording-clicks.ts",
     "start": "node scripts/start-electron.mjs",
     "test": "vp test run --passWithNoTests",
     "i18n:generate": "gt generate"

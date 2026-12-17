@@ -1017,6 +1017,7 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/browser-secret",
   "!apps/desktop/prod-resources/browser-secret/**/*",
+  "!apps/desktop/prod-resources/recording-clicks{,/**}",
   "!apps/desktop/prod-resources/apple-speech",
   "!apps/desktop/prod-resources/apple-speech/**/*",
   "!apps/desktop/prod-resources/windows-server",
@@ -3038,6 +3039,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
+      { from: "apps/desktop/prod-resources/recording-clicks", to: "recording-clicks" },
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
@@ -3087,6 +3089,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           "T3 Code captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
           "T3 Code lets commands run by terminals and coding agents use the camera.",
+        NSInputMonitoringUsageDescription:
+          "T3 Code marks mouse clicks on the display you record for your agent.",
         NSMicrophoneUsageDescription:
           "T3 Code lets commands run by terminals and coding agents use the microphone.",
         NSAppleEventsUsageDescription:
@@ -4199,6 +4203,22 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     arch: options.arch,
     verbose: options.verbose,
   });
+  yield* runCommand(
+    ChildProcess.make(
+      "node",
+      [
+        path.join(repoRoot, "apps/desktop/scripts/build-recording-clicks.ts"),
+        "--platform",
+        options.platform,
+        "--arch",
+        options.arch,
+        "--output",
+        path.join(stageResourcesDir, "recording-clicks"),
+      ],
+      { cwd: repoRoot },
+    ),
+    { label: "build recording clicks helper", verbose: options.verbose },
+  );
   yield* stageAppleSpeech({
     repoRoot,
     stageResourcesDir,

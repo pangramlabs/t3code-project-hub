@@ -247,5 +247,8 @@
   "4188ef53a7b02ef1": "Images",
   "c38ec1ad5100c82e": "Mise à jour manuelle requise",
   "50423d47fe8e463f": "Cette copie ne peut pas installer les mises à jour. Lancez directement l’AppImage ou installez le paquet .deb sous Ubuntu ou Debian.",
-  "9836bb67559ddebc": "Voir les téléchargements"
+  "9836bb67559ddebc": "Voir les téléchargements",
+  "455de3540c3ca359": "La capture des clics est indisponible sur cet appareil.",
+  "6a2cd7adc979423f": "Autorisez T3 Code dans Réglages Système → Confidentialité et sécurité → Surveillance de l’entrée, puis rouvrez T3 Code.",
+  "853de4bf559739f9": "Wayland empêche les applications de détecter les clics dans les autres fenêtres."
 }

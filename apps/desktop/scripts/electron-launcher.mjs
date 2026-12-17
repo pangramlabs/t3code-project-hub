@@ -442,6 +442,22 @@ function resolveElectronPath() {
 }
 
 export function resolveElectronLaunchCommand(args = []) {
+  // Dev can run without a native toolchain.
+  NodeChildProcess.spawnSync(
+    process.execPath,
+    [
+      NodePath.join(desktopDir, "scripts/build-recording-clicks.ts"),
+      "--platform",
+      { darwin: "mac", win32: "win" }[hostPlatform] ?? hostPlatform,
+      "--arch",
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher script has no Effect runtime.
+      NodeOS.arch(),
+      "--output",
+      NodePath.join(desktopDir, "node_modules/.cache/recording-clicks"),
+    ],
+    { stdio: "inherit" },
+  );
+
   const electronPath = resolveElectronPath();
   return {
     electronPath,
