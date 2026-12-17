@@ -488,7 +488,22 @@ export const runVoiceMediaSocket = Effect.fn("projectHub.voice.runMediaSocket")(
             yield* voiceSession
               .say({
                 trusted: true,
-                ...(snapshot ? { realtimeStatus: snapshot.realtimeStatus } : {}),
+                ...(snapshot
+                  ? {
+                      realtimeStatus: snapshot.realtimeStatus,
+                      advanceStatusGeneration: () => {
+                        if (
+                          floorState.kind !== "answering" ||
+                          floorState.generation !== effect.generation ||
+                          effect.generation <= cancelledGeneration
+                        )
+                          return;
+                        const generation = floorState.nextGeneration;
+                        floorState = { ...floorState, generation, nextGeneration: generation + 1 };
+                        return generation;
+                      },
+                    }
+                  : {}),
                 turnId: effect.turnId,
                 speaker: effect.speaker,
                 generation: effect.generation,

@@ -1,4 +1,5 @@
 import { it, expect } from "@effect/vitest";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -384,5 +385,193 @@ it.effect("retires an unreported interruption at zero before the next turn", () 
     expect(s.sent.filter((m) => m.type === "conversation.item.truncate")).toMatchObject([
       { audio_end_ms: 0 },
     ]);
+  }).pipe(Effect.scoped),
+);
+
+const streamingSay = { ...say, trusted: true, realtimeStatus: "Atlas, 3 ready." };
+const audioDelta = {
+  type: "response.output_audio.delta",
+  response_id: "1",
+  item_id: "1",
+  delta: Buffer.alloc(9600).toString("base64"),
+};
+const transcriptDelta = (delta: string) => ({
+  ...audioDelta,
+  type: "response.output_audio_transcript.delta",
+  delta,
+});
+const statusItem = {
+  id: "1",
+  type: "message",
+  content: [{ type: "output_audio", transcript: "Atlas, three ready." }],
+};
+const done = (status = "completed", output = [statusItem]) => ({
+  type: "response.done",
+  response: { id: "1", status, output, usage },
+});
+const streaming = Effect.fnUntraced(function* () {
+  const s = yield* setup({ hold: true });
+  yield* s.session.say(streamingSay);
+  expect(yield* s.waitForAudio()).toMatchObject({ generation: 1, isClauseEnd: true });
+  return s;
+});
+it.effect("plays a complete segment before done and accepts the stream", () =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    yield* s.session.playoutDrained("one", 1, 1);
+    s.receive(done());
+    expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({ reason: "done" });
+    expect(s.synthesized).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+it.effect("preserves a status drained before response.done on the next turn", () =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    yield* s.session.playoutDrained("one", 1, 1);
+    s.receive(done());
+    yield* s.waitForEvent((e) => e.type === "turn.ended");
+    yield* s.session.say({ ...say, turnId: "two", generation: 2, trusted: true });
+    expect(s.sent.some((m) => m.type === "conversation.item.truncate")).toBe(false);
+  }).pipe(Effect.scoped),
+);
+it.effect("keeps a trailing number pending across word and keyword splits", () =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    for (const delta of ["Atlas, th", "ree", " rea", "dy."]) s.receive(transcriptDelta(delta));
+    s.receive(audioDelta);
+    expect(yield* s.waitForAudio()).toMatchObject({ generation: 1, clauseSeq: 2 });
+    s.receive(done());
+    yield* s.session.playoutDrained("one", 1, 2);
+    expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({ reason: "done" });
+  }).pipe(Effect.scoped),
+);
+it.effect("cuts on a divergent prefix before done and fences late vendor audio", () =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    s.receive(transcriptDelta("Atlas, nine"));
+    expect(s.budget.reason).toBeUndefined();
+    s.receive(transcriptDelta(" ready"));
+    expect(s.sent.at(-1)).toMatchObject({ type: "response.cancel", response_id: "1" });
+    s.receive(audioDelta);
+    expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({
+      generation: 1,
+      reason: "interrupted",
+    });
+    expect(yield* s.waitForAudio()).toMatchObject({
+      turnId: "one",
+      generation: 2,
+      audio: new Uint8Array([1]),
+    });
+    yield* s.session.playoutDrained("one", 2, 1);
+    expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({
+      generation: 2,
+      reason: "done",
+    });
+  }).pipe(Effect.scoped),
+);
+it.effect.each([
+  ["vendor", done("incomplete")],
+  ["vendor", done("completed", [statusItem, statusItem])],
+  ["quota", { type: "error", error: { code: "insufficient_quota" } }],
+  ["output-limit", { ...audioDelta, delta: Buffer.alloc(960000).toString("base64") }],
+  ["metering", null],
+] as const)("replays trusted speech after %s rejection", ([reason, event]) =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    if (event) s.receive(event);
+    else yield* TestClock.adjust("20 seconds");
+    yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === reason);
+    expect(yield* s.waitForAudio()).toMatchObject({
+      turnId: "one",
+      generation: 2,
+      audio: new Uint8Array([1]),
+    });
+    expect(s.synthesized).toEqual(["One task ready."]);
+  }).pipe(Effect.scoped),
+);
+it.effect("keeps the status turn alive when reservation exceeds budget", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ usd: 0.01 });
+    yield* s.session.say(streamingSay);
+    yield* s.waitForEvent((e) => e.type === "capture" && e.fallbackReason === "budget");
+    expect(yield* s.waitForAudio()).toMatchObject({
+      turnId: "one",
+      generation: 1,
+      audio: new Uint8Array([1]),
+    });
+  }).pipe(Effect.scoped),
+);
+it.effect("requires propose as the only action tool and accepts its exact call", () =>
+  Effect.gen(function* () {
+    const s = yield* setup();
+    yield* s.session.feed(frame);
+    expect(yield* s.session.approveProposal!("1")).toBe(true);
+    expect(s.sent.at(-1)).toMatchObject({
+      response: {
+        tool_choice: "required",
+        tools: [
+          {
+            type: "function",
+            name: "propose",
+            parameters: { required: ["utteranceId", "text"], additionalProperties: false },
+          },
+        ],
+      },
+    });
+  }).pipe(Effect.scoped),
+);
+it.effect("blocks a text-only action even when it echoes the expected JSON", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ hold: true });
+    yield* s.session.feed(frame);
+    const pending = yield* Effect.forkChild(s.session.approveProposal!("1"));
+    yield* Effect.promise(() => s.started);
+    s.receive({
+      type: "response.done",
+      response: {
+        id: "1",
+        status: "completed",
+        usage,
+        output: [
+          {
+            type: "message",
+            id: "1",
+            content: [
+              {
+                type: "output_text",
+                text: JSON.stringify({ utteranceId: "1", text: "send a note" }),
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(yield* Fiber.join(pending)).toBe(false);
+  }).pipe(Effect.scoped),
+);
+it.effect("checks the final transcript even after the streamed prefix matched", () =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    s.receive(transcriptDelta("Atlas, three ready."));
+    s.receive(
+      done("completed", [
+        {
+          ...statusItem,
+          content: [{ type: "output_audio", transcript: "Atlas, three ready. Extra." }],
+        },
+      ]),
+    );
+    expect(yield* s.waitForAudio()).toMatchObject({ generation: 2, audio: new Uint8Array([1]) });
+    expect(s.budget.reason).toBe("fidelity");
+  }).pipe(Effect.scoped),
+);
+it.effect("truncates a user-interrupted status at the cumulative vendor position", () =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    s.receive(audioDelta);
+    yield* s.waitForAudio();
+    yield* s.session.cancel(1, 37, 2);
+    expect(s.sent.at(-1)).toMatchObject({ type: "conversation.item.truncate", audio_end_ms: 237 });
+    expect(s.synthesized).toEqual([]);
   }).pipe(Effect.scoped),
 );

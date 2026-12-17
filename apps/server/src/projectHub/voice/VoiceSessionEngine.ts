@@ -71,6 +71,7 @@ export interface VoiceDownlinkAudioChunk {
 export interface VoiceSayRequest {
   readonly trusted?: boolean;
   readonly realtimeStatus?: string;
+  readonly advanceStatusGeneration?: () => number | undefined;
   readonly turnId: string;
   readonly speaker: ProjectHubVoiceHubRef;
   readonly generation: number;

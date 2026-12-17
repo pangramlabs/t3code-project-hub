@@ -1436,7 +1436,8 @@ export function makeServerSpeechEngine(
       }
     });
 
-    const say = Effect.fn("ServerSpeechEngine.say")(function* (
+    type Say = VoiceSessionEngine.VoiceSession["say"];
+    const say: Say = Effect.fn("ServerSpeechEngine.say")(function* (
       request: VoiceSessionEngine.VoiceSayRequest,
     ) {
       if (disposed) {
@@ -1493,7 +1494,7 @@ export function makeServerSpeechEngine(
         speaker: request.speaker,
       });
 
-      const speakClause = Effect.fnUntraced(function* (clause: string, verifiedPcm?: Uint8Array) {
+      const speakClause = Effect.fnUntraced(function* (clause: string, statusPcm?: Uint8Array) {
         if (!isGenerationCurrent()) return;
         const trimmed = clause.trim();
         if (trimmed.length === 0) return;
@@ -1528,13 +1529,14 @@ export function makeServerSpeechEngine(
         nextClauseSeq += 1;
         const clauseSeq = nextClauseSeq;
 
-        yield* emitEvent({
-          type: "turn.text",
-          turnId: request.turnId,
-          generation: request.generation,
-          text: trimmed,
-          clauseSeq,
-        });
+        if (!statusPcm || clauseSeq === 1)
+          yield* emitEvent({
+            type: "turn.text",
+            turnId: request.turnId,
+            generation: request.generation,
+            text: trimmed,
+            clauseSeq,
+          });
 
         // Stream audio chunks as synthesis produces them, deferring consumer-slot release until
         // the last chunk is pulled and client-gate release until playoutDrained acks this clauseSeq.
@@ -1574,7 +1576,7 @@ export function makeServerSpeechEngine(
         });
 
         const pcm =
-          verifiedPcm ??
+          statusPcm ??
           (realtime?.active && !request.trusted
             ? yield* realtime.speak(trimmed, request.generation, clauseSeq)
             : undefined);
@@ -1638,9 +1640,33 @@ export function makeServerSpeechEngine(
       const replyStream = Stream.unwrap(
         Effect.gen(function* () {
           if (request.realtimeStatus && realtime?.active && isGenerationCurrent()) {
-            const pcm = yield* realtime.speak(request.realtimeStatus, request.generation, 1);
-            if (pcm) {
-              yield* speakClause(request.realtimeStatus, pcm);
+            const status = request.realtimeStatus;
+            const accepted = yield* realtime.streamStatus(status, request.generation, (pcm) =>
+              speakClause(status, pcm),
+            );
+            if (!isGenerationCurrent()) return Stream.empty;
+            if (accepted) {
+              // The final segment can drain before response.done retains the vendor item.
+              realtime.drain(turnState.ackedClauseSeq);
+              return Stream.empty;
+            }
+            if (nextClauseSeq > 0) {
+              // Interrupted generations are permanently fenced by every client. Keep the
+              // floor and turn ID, but restart playout with a fresh generation.
+              const generation = request.advanceStatusGeneration
+                ? request.advanceStatusGeneration()
+                : request.generation + 1;
+              if (generation === undefined) return Stream.empty;
+              highestCancelledGeneration = Math.max(highestCancelledGeneration, request.generation);
+              yield* Queue.clear(audioQueue);
+              yield* finishSpeakingTurn(turnState, "interrupted");
+              yield* say({
+                turnId: request.turnId,
+                speaker: request.speaker,
+                generation,
+                trusted: true,
+                textStream: request.textStream,
+              });
               return Stream.empty;
             }
           }
