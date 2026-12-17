@@ -580,7 +580,11 @@ function Recorder({
         ) : sending ? (
           gt`Sending…`
         ) : state.phase === "starting" ? (
-          gt`Choose a screen or window`
+          window.desktopBridge ? (
+            gt`Starting…`
+          ) : (
+            gt`Choose a screen or window`
+          )
         ) : (
           gt`Transcribing on ${{ host: transcription ?? "" }}…`
         )}

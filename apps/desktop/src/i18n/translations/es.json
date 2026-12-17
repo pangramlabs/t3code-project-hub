@@ -247,10 +247,5 @@
   "9836bb67559ddebc": "Abrir descargas",
   "455de3540c3ca359": "La captura de clics no está disponible en este dispositivo.",
   "6a2cd7adc979423f": "Permite T3 Code en Ajustes del Sistema → Privacidad y seguridad → Monitorización de entrada y vuelve a abrir T3 Code.",
-  "853de4bf559739f9": "Wayland no permite que las aplicaciones detecten clics en otras ventanas.",
-  "a872ff0287ffcf2e": "Grabar para el agente",
-  "9f00853d0f0350fa": "Elige qué compartir",
-  "3720b8dbcafc2ea8": "Elige una pantalla completa para marcar clics en otras aplicaciones.",
-  "cc963d30d5ef657d": "Vista de T3",
-  "9d8975e6c5dac228": "Más…"
+  "853de4bf559739f9": "Wayland no permite que las aplicaciones detecten clics en otras ventanas."
 }

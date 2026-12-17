@@ -247,10 +247,5 @@
   "9836bb67559ddebc": "Öppna nedladdningssidan",
   "455de3540c3ca359": "Klickregistrering är inte tillgänglig på den här enheten.",
   "6a2cd7adc979423f": "Tillåt T3 Code i Systeminställningar → Integritet och säkerhet → Inmatningsövervakning och öppna sedan T3 Code igen.",
-  "853de4bf559739f9": "Wayland tillåter inte appar att registrera klick i andra fönster.",
-  "a872ff0287ffcf2e": "Spela in för agenten",
-  "9f00853d0f0350fa": "Välj vad du vill dela",
-  "3720b8dbcafc2ea8": "Välj en hel skärm för att markera klick i andra appar.",
-  "cc963d30d5ef657d": "T3-vy",
-  "9d8975e6c5dac228": "Mer…"
+  "853de4bf559739f9": "Wayland tillåter inte appar att registrera klick i andra fönster."
 }

@@ -1,9 +1,8 @@
-import { msg } from "gt-i18n";
-import { m } from "../i18n/messages.ts";
 import {
+  BrowserWindow,
   desktopCapturer,
-  dialog,
-  type BrowserWindow,
+  screen,
+  webContents,
   type Session,
   type WebContents,
 } from "electron";
@@ -25,7 +24,7 @@ export function installRecordingDisplay(window: BrowserWindow, trusted: () => bo
   }
 }
 
-import { webContents } from "electron";
+// Records the whole display the requesting window is on, with no chooser.
 export const requestRecordingDisplay: Handler = (request, callback) => {
   const frame = request.frame;
   const wc = frame && webContents.fromFrame(frame);
@@ -41,47 +40,20 @@ export const requestRecordingDisplay: Handler = (request, callback) => {
     return;
   }
   sources.delete(wc);
-  const choose = async () => {
-    const choices = await desktopCapturer.getSources({
-      types: ["screen", "window"],
+  const pick = async () => {
+    const screens = await desktopCapturer.getSources({
+      types: ["screen"],
       thumbnailSize: { width: 0, height: 0 },
     });
-    let page = 0;
-    while (true) {
-      const rows = choices.slice(page, page + 5);
-      const more = choices.length > 5;
-      const { response } = await dialog.showMessageBox({
-        title: m(msg("Record for agent")),
-        message: m(msg("Choose what to share")),
-        detail: m(msg("Choose a full display to mark clicks in other apps.")),
-        buttons: [
-          m(msg("T3 viewport")),
-          ...rows.map((s) => s.name.slice(0, 72)),
-          ...(more ? [m(msg("More…"))] : []),
-          m(msg("Cancel")),
-        ],
-        defaultId: 0,
-        cancelId: rows.length + (more ? 2 : 1),
-        noLink: true,
-      });
-      if (wc.isDestroyed() || wc.mainFrame !== frame || !owners.get(wc)?.()) return {};
-      if (response === 0) {
-        sources.set(wc, { viewport: true });
-        return { video: frame };
-      }
-      const source = rows[response - 1];
-      if (source) {
-        sources.set(
-          wc,
-          source.id.startsWith("screen:") && source.display_id
-            ? { displayId: source.display_id }
-            : {},
-        );
-        return { video: source };
-      }
-      if (!more || response !== rows.length + 1) return {};
-      page = page + 5 >= choices.length ? 0 : page + 5;
-    }
+    if (wc.isDestroyed() || wc.mainFrame !== frame || !owners.get(wc)?.()) return {};
+    const window = BrowserWindow.fromWebContents(wc);
+    const display = String(
+      (window ? screen.getDisplayMatching(window.getBounds()) : screen.getPrimaryDisplay()).id,
+    );
+    const source = screens.find((s) => s.display_id === display) ?? screens[0];
+    if (!source) return {};
+    sources.set(wc, source.display_id ? { displayId: source.display_id } : {});
+    return { video: source };
   };
-  void choose().then(callback, () => callback({}));
+  void pick().then(callback, () => callback({}));
 };
