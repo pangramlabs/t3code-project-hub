@@ -1,3 +1,4 @@
+import { HubBrowserLayout, HubBrowserButton } from "./HubBrowser";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -359,6 +360,7 @@ function InspectedWorkerHeader({
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        <HubBrowserButton threadId={threadId} />
         <Button
           size="icon-xs"
           variant="ghost"
@@ -798,7 +800,7 @@ export function ProjectHubSplitWorkspace({
         ? activeArtifactContext.authorThreadId
         : null;
 
-  return (
+  const workspace = (
     <div
       ref={observeSplitRow}
       data-expanded-artifact-stage={isArtifactExpanded ? "true" : "false"}
@@ -962,6 +964,7 @@ export function ProjectHubSplitWorkspace({
                 <ZapIcon className="size-3.5" />
               </Button>
             ) : null}
+            {activeChatThreadId ? <HubBrowserButton threadId={activeChatThreadId} /> : null}
             {activeChatThreadId ? (
               <Button
                 size="icon-sm"
@@ -1244,6 +1247,14 @@ export function ProjectHubSplitWorkspace({
         onNavigateTab={handleNavigateTab}
       />
     </div>
+  );
+  return (
+    <HubBrowserLayout
+      threads={projectThreads}
+      currentThreadId={inspectedThreadId ?? activeChatThreadId}
+    >
+      {workspace}
+    </HubBrowserLayout>
   );
 }
 

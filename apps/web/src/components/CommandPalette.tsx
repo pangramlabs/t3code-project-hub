@@ -1,5 +1,5 @@
 import { FeedbackContext, MainFeedbackHost } from "./projectHub/FeedbackButton";
-import { ImagePlusIcon } from "lucide-react";
+import { GlobeIcon, ImagePlusIcon } from "lucide-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -2269,6 +2269,18 @@ function OpenCommandPaletteDialog(props: {
       ),
     );
     const hubEnabled = contextualHubSummary?.enabled === true;
+    if (hubEnabled && projectHubRouteRef) {
+      actionItems.push({
+        kind: "action",
+        value: "action:hub-browser",
+        title: gt`Open thread browser in Hub`,
+        searchTerms: ["preview", "browser"],
+        icon: <GlobeIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          window.dispatchEvent(new Event("t3:hub-open-browser"));
+        },
+      });
+    }
     if (
       hubEnabled &&
       canSendFeedback &&

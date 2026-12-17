@@ -1,3 +1,4 @@
+import { HubBrowserButton } from "./HubBrowser";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -199,6 +200,7 @@ function ThreadRow({
               </SharedTooltipTrigger>
             </div>
           ) : null}
+          <HubBrowserButton threadId={thread.id} />
           <Button
             size="icon-xs"
             variant="ghost"
