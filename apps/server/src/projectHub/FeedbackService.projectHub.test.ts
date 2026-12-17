@@ -67,7 +67,7 @@ const setup = Effect.gen(function* () {
       "unused",
     );
   const threads = yield* ThreadManagementService;
-  return { deliver, read: threads.getThreadRecords(threadId, ["messages"]) };
+  return { thread, deliver, read: threads.getThreadRecords(threadId, ["messages"]) };
 });
 it.effect("reconciles a lost acknowledgement before a retry", () =>
   Effect.gen(function* () {
@@ -96,5 +96,33 @@ it.effect("sends captions without attachments to text recipients", () =>
       text: expect.stringContaining("Blue button"),
       attachments: [],
     });
+  }).pipe(Effect.provide(runtime)),
+);
+
+it.effect("queues concurrent recording retries only once", () =>
+  Effect.gen(function* () {
+    const { thread, read } = yield* setup;
+    const send = deliverFeedback(
+      {
+        threadId: thread.id,
+        projectId: thread.projectId,
+        action: "send",
+        deliveryId: "7f2c9644-feb5-409e-ad33-da686e322503",
+        images: false,
+        brief: {
+          version: 2,
+          modelSelection: thread.modelSelection,
+          duration: 1000,
+          phrases: [{ start: 0, end: 1000, text: "Please keep this row still." }],
+          frames: [],
+          clicks: [],
+        },
+      },
+      { isEnabled: () => Effect.succeed(true) },
+      "session",
+      "unused",
+    );
+    yield* Effect.all([send, send], { concurrency: 2 });
+    expect((yield* read).messages).toHaveLength(1);
   }).pipe(Effect.provide(runtime)),
 );

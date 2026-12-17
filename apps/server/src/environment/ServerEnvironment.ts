@@ -335,6 +335,7 @@ export const make = Effect.gen(function* () {
       htmlPreviewTheme: true,
       agentFeedback: feedbackHasDestination,
       projectHub: true,
+      feedbackV2: true,
       projectHubFederation: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },

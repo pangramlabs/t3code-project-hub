@@ -1,5 +1,5 @@
 import { FeedbackContext, MainFeedbackHost } from "./projectHub/FeedbackButton";
-import { GlobeIcon, ImagePlusIcon } from "lucide-react";
+import { GlobeIcon, ImagePlusIcon, ScreenShareIcon } from "lucide-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -2293,8 +2293,8 @@ function OpenCommandPaletteDialog(props: {
         value: "action:hub-feedback",
         title: gt`Record for agent`,
         shortcutCommand: "chat.recordFeedback",
-        searchTerms: ["feedback", "screenshot"],
-        icon: <ImagePlusIcon className={ITEM_ICON_CLASS} />,
+        searchTerms: ["feedback", "screen", "record"],
+        icon: <ScreenShareIcon className={ITEM_ICON_CLASS} />,
         run: async () => {
           openFeedback({
             ...contextualProjectHubTarget,

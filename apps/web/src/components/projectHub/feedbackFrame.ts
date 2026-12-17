@@ -1,12 +1,20 @@
 import type { FeedbackBrief } from "@t3tools/contracts";
 export type Mark = FeedbackBrief["marks"][number];
 
-export async function prepareFrame({ source, marks }: { source: File; marks: readonly Mark[] }) {
+export async function prepareFrame({
+  source,
+  marks,
+  ring,
+}: {
+  source: File;
+  marks: readonly Mark[];
+  ring?: { x: number; y: number; number: number };
+}) {
   if (!/^image\/(png|jpeg|webp)$/.test(source.type) || source.size > 20 * 1024 * 1024)
     throw new Error();
   const bitmap = await createImageBitmap(source);
   const canvas = document.createElement("canvas");
-  const scale = Math.min(1, 2560 / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
   const width = (canvas.width = Math.max(1, Math.round(bitmap.width * scale)));
   const height = (canvas.height = Math.max(1, Math.round(bitmap.height * scale)));
   const ctx = canvas.getContext("2d", { alpha: false });
@@ -33,6 +41,25 @@ export async function prepareFrame({ source, marks }: { source: File; marks: rea
     if (m.kind === "pin") ctx.fill();
     else ctx.stroke();
   }
+  if (ring) {
+    const x = ring.x * width,
+      y = ring.y * height;
+    ctx.beginPath();
+    ctx.arc(x, y, 16, 0, 2 * Math.PI);
+    ctx.strokeStyle = "white";
+    ctx.lineWidth = 7;
+    ctx.stroke();
+    ctx.strokeStyle = "#e11d48";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.font = "bold 18px sans-serif";
+    ctx.strokeStyle = "white";
+    ctx.fillStyle = "#be123c";
+    const left = x + (x > width - 55 ? -45 : 20),
+      top = y + (y < 28 ? 28 : -10);
+    ctx.strokeText(String(ring.number), left, top);
+    ctx.fillText(String(ring.number), left, top);
+  }
   // Cover whole JPEG blocks so no source samples share a block with the masked area.
   ctx.fillStyle = "#000";
   for (const m of marks) {
@@ -46,9 +73,12 @@ export async function prepareFrame({ source, marks }: { source: File; marks: rea
       Math.ceil(((m.y + m.height) * height) / 16) * 16 - y,
     );
   }
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject()), "image/jpeg", 0.92),
-  );
-  if (blob.type !== "image/jpeg" || blob.size > 5 * 1024 * 1024) throw new Error();
-  return { file: new File([blob], "F01.jpg", { type: blob.type }), width, height };
+  for (const quality of [0.9, 0.75, 0.55, 0.35]) {
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject()), "image/jpeg", quality),
+    );
+    if (blob.type !== "image/jpeg" || blob.size > 409600) continue;
+    return { file: new File([blob], "F01.jpg", { type: blob.type }), width, height };
+  }
+  throw new Error();
 }

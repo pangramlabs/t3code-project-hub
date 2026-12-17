@@ -1,3 +1,14 @@
+import { flushSync } from "react-dom";
+import { useEffectEvent, useImperativeHandle, type Ref } from "react";
+import { transcribeCloudPcm, transcribeEnvironmentPcm } from "@t3tools/client-runtime/voice-input";
+import { bindAudioGrant, useAudioChoice } from "../../speech/voiceConsent";
+import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { voiceBusy } from "../../speech/voiceInputSession";
+import { readPreparedConnection } from "../../state/session";
+import { useEnvironment } from "../../state/environments";
+import { capture, type Meter } from "./recordingCapture";
+import { advance, clickBridge, type DeliveryState, type Sample } from "./recording";
+
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
@@ -7,10 +18,15 @@ import { Checkbox } from "../ui/checkbox";
 import { deliverReviewedFeedback } from "./feedbackDelivery";
 import { randomUUID } from "../../lib/utils";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId, ThreadId, FeedbackBrief } from "@t3tools/contracts";
-import { feedbackImages, feedbackMarkdown } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId, RecordingBrief } from "@t3tools/contracts";
+import {
+  feedbackImages,
+  recordingMarkdown,
+  recordingTime,
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { ImagePlusIcon } from "lucide-react";
+import { ScreenShareIcon } from "lucide-react";
 import {
   createContext,
   use,
@@ -33,15 +49,13 @@ import {
   DialogTitle,
   DialogFooter,
 } from "../ui/dialog";
-import { Input } from "../ui/input";
+
 import { Textarea } from "../ui/textarea";
 import { Select, SelectTrigger, SelectValue, SelectPopup, SelectItem } from "../ui/select";
 import { useHubDiscovery } from "./hubDiscovery";
-import { prepareFrame, type Mark } from "./feedbackFrame";
+import { prepareFrame } from "./feedbackFrame";
 
 type Props = { environmentId: EnvironmentId; projectId: ProjectId; threadId: ThreadId | null };
-type Flow = { phase: "idle" } | { phase: "editing" | "sending" | "sent" | "failed"; id: string };
-
 export const FeedbackContext = createContext<(target: Props) => void>(() => {});
 
 export function MainFeedbackHost({ children }: { children: ReactNode }) {
@@ -85,37 +99,34 @@ function useFeedbackEnabled(target: Props | null) {
 export function FeedbackHost({ target, children }: { target: Props | null; children: ReactNode }) {
   const view = useOwnerWindow();
   const enabled = useFeedbackEnabled(target);
-  const [review, setReview] = useState<{
-    target: Props;
-    flow: Exclude<Flow, { phase: "idle" }>;
-  } | null>(null);
-  const open = (destination: Props) => {
-    const id = randomUUID();
-    setReview((current) => current ?? { target: destination, flow: { phase: "editing", id } });
+  const [review, setReview] = useState<Props | null>(null);
+  const control = useRef<Control>(null);
+  const open = (destination: Props, shortcut = false) => {
+    const current = control.current;
+    if (current) {
+      current.toggle();
+      return;
+    }
+    flushSync(() => setReview(destination));
+    if (shortcut) (control.current as Control | null)?.quickStart();
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register once per window, independent of the number of composers.
   useEffect(() => {
-    if (!enabled || !target) return;
+    if ((!enabled || !target) && !review) return;
     return registerCommands(
       {
         "chat.recordFeedback": (event) => {
           event.preventDefault();
-          if (!event.repeat) open(target);
+          if (!event.repeat && (review || target)) open((review ?? target)!, true);
         },
       },
       { view },
     );
-  }, [enabled, target, view, open]);
+  }, [enabled, target, view, open, review]);
   return (
     <FeedbackContext value={open}>
       {children}
-      {review && (
-        <Review
-          {...review.target}
-          flow={review.flow}
-          set={(flow) => setReview(flow.phase === "idle" ? null : { ...review, flow })}
-        />
-      )}
+      {review && <Recorder {...review} control={control} close={() => setReview(null)} />}
     </FeedbackContext>
   );
 }
@@ -126,6 +137,7 @@ export function FeedbackButton(props: Props) {
   if (!useFeedbackEnabled(props)) return null;
   return (
     <Button
+      data-recorder=""
       type="button"
       size="icon-sm"
       variant="ghost"
@@ -133,7 +145,7 @@ export function FeedbackButton(props: Props) {
       aria-label={gt`Record for agent`}
       onClick={() => open(props)}
     >
-      <ImagePlusIcon />
+      <ScreenShareIcon />
     </Button>
   );
 }
@@ -147,337 +159,620 @@ function point(event: PointerEvent<HTMLImageElement>) {
   };
 }
 
-function Review({
+function savedMode(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function rememberMode(key: string, auto: boolean) {
+  try {
+    localStorage.setItem(key, auto ? "auto" : "review");
+  } catch {
+    /* Private windows can disable persistence. */
+  }
+}
+type Control = { toggle: () => void; quickStart: () => void };
+type Phase = DeliveryState | { phase: "setup" | "starting" | "recording" | "processing" | "sent" };
+type Result = Awaited<ReturnType<Awaited<ReturnType<typeof capture>>>>;
+type Frame = Sample & { url: string };
+function Recorder({
   environmentId,
   projectId,
   threadId,
-  flow,
-  set,
-}: Props & { flow: Exclude<Flow, { phase: "idle" }>; set: (s: Flow) => void }) {
+  control,
+  close,
+}: Props & { control: Ref<Control>; close: () => void }) {
   const gt = useGT();
+  const env = useEnvironment(environmentId);
+  const hub = useHubDiscovery().hubs.find(
+    (h) => h.project.id === projectId && h.project.environmentId === environmentId,
+  );
   const threads = useVisibleThreadShells().filter(
     (t) => t.environmentId === environmentId && t.projectId === projectId && !t.archivedAt,
   );
-  const [target, choose] = useState(threadId);
+  const [target, choose] = useState(threadId ?? hub?.summary.coordinatorThreadId ?? null);
   const recipient = threads.find((t) => t.id === target);
-  const [fields, edit] = useState({ change: "", notes: "", caption: "", expected: "" });
-  const [source, select] = useState<File>();
-  const [frame, show] = useState<Awaited<ReturnType<typeof prepareFrame>> & { url: string }>();
-  const [marks, mark] = useState<readonly Mark[]>([]);
-  const [kind, tool] = useState<Mark["kind"]>("mask");
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const [badImage, reject] = useState(false);
-  const [saving, saveState] = useState(false);
-  const [saved, savedAs] = useState("");
-  const [saveFailed, failSave] = useState(false);
+  const allowed = useFeedbackEnabled({ environmentId, projectId, threadId: target });
+  const supported = env?.serverConfig?.environment.capabilities.feedbackV2;
+  const activeChoice = useAudioChoice();
+  const [choice] = useState(activeChoice);
+  const cloud =
+    choice &&
+    choice !== "off" &&
+    choice.destination.kind === "cloud" &&
+    choice.destination.environmentId === environmentId
+      ? choice.destination
+      : null;
+  const key =
+    "feedback:mode:" +
+    environmentId +
+    ":" +
+    (cloud && choice && choice !== "off" ? choice.id : "local");
+  const [auto, setAuto] = useState(() => savedMode(key) === "auto");
+  const [state, set] = useState<Phase>({ phase: "setup" });
+  const [id] = useState(randomUUID);
+  const [meter, show] = useState<Meter>();
+  const [error, fail] = useState("");
+  const [frames, replace] = useState<Frame[]>([]);
+  const [phrases, edit] = useState<RecordingBrief["phrases"]>([]);
+  const [video, movie] = useState<Blob>();
+  const [limited, limit] = useState(false);
+  const [mask, paint] = useState(false);
+  const [encoding, busy] = useState(false);
+  const [globalClicks, enableClicks] = useState(false);
+  const [status, statusChanged] =
+    useState<Awaited<ReturnType<NonNullable<ReturnType<typeof clickBridge>>["status"]>>>();
+  const [abort] = useState(() => new AbortController());
+  const [media] = useState(() => new AbortController());
+  const mounted = useRef(false);
+  const [urls] = useState(() => new Set<string>());
+  const finish = useRef<Awaited<ReturnType<typeof capture>> | null>(null);
+  const [result, recorded] = useState<Result>();
+  const [frozen, freeze] = useState("");
+  const identity = JSON.stringify([
+    target,
+    recipient?.modelSelection,
+    key,
+    activeChoice,
+    allowed,
+    supported,
+  ]);
+  const [changed, hold] = useState(false);
+  if (frozen && frozen !== identity && !changed) hold(true);
+  const [retry, retrySpeech] = useState(false);
   const send = useAtomCommand(serverEnvironment.projectHubFeedback, { reportFailure: false });
-  const publish = useAtomCommand(serverEnvironment.projectHubArtifactPublish, {
-    reportFailure: false,
-  });
-  const busy = flow.phase === "sending" || saving;
-  const sent = flow.phase === "sent";
-  const [captionsOnly, setCaptionsOnly] = useState(false);
-  const canAttach = !!recipient && feedbackImages(recipient.modelSelection);
-  const images = canAttach && !captionsOnly;
-  const outline = useRef<HTMLDivElement>(null);
-  function update(file: File | undefined, next: readonly Mark[]) {
-    show(undefined);
-    select(file);
-    mark(next);
-    reject(false);
-  }
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Revoke the object URL and ignore stale canvas encodes on edit or discard.
+  const images = !!recipient && feedbackImages(recipient.modelSelection) && frames.length > 0;
+  const scope = env?.label + " / " + hub?.project.title;
+  const sending = state.phase === "sending";
+  const startPoint = useRef<ReturnType<typeof point> | null>(null);
+  const [outline, draw] = useState<{
+    index: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }>();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own stream lifetime and release all review URLs on window close.
   useEffect(() => {
-    if (!source) return;
-    let disposed = false,
-      url = "";
-    void prepareFrame({ source, marks }).then(
-      (result) => {
-        if (disposed) return;
-        url = URL.createObjectURL(result.file);
-        show({ ...result, url });
-      },
-      () => {
-        if (!disposed) reject(true);
-      },
-    );
+    mounted.current = true;
+    void clickBridge()
+      ?.status()
+      .then(statusChanged, () => {});
+    function release() {
+      abort.abort();
+      media.abort();
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    }
+    window.addEventListener("pagehide", release);
     return () => {
-      disposed = true;
-      if (url) URL.revokeObjectURL(url);
+      window.removeEventListener("pagehide", release);
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (!mounted.current) release();
+      });
     };
-  }, [source, marks]);
-  function finish(event: PointerEvent<HTMLImageElement>) {
-    if (outline.current) outline.current.hidden = true;
-    const a = start.current,
-      b = point(event);
-    start.current = null;
-    if (busy || sent || !a || marks.length >= 64) return;
-    const width = Math.abs(a.x - b.x),
-      height = Math.abs(a.y - b.y);
-    if (kind !== "pin" && (!width || !height)) return;
-    update(source, [
-      ...marks,
-      kind === "pin"
-        ? { kind, ...a, width: 0, height: 0 }
-        : { kind, x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width, height },
-    ]);
+  }, [abort, media, urls]);
+  function discard() {
+    abort.abort();
+    media.abort();
+    close();
   }
-  const brief: FeedbackBrief | undefined = frame && {
-    ...fields,
-    width: frame.width,
-    height: frame.height,
-    marks,
-  };
-  const markdown = brief ? feedbackMarkdown(brief, images ? "image" : "caption") : "";
-  const artifact = brief ? feedbackMarkdown(brief) : "";
-  const ready = !!frame && Object.values(fields).every((t) => t.trim());
+  function preview(f: Sample) {
+    const url = URL.createObjectURL(f.file);
+    urls.add(url);
+    return { ...f, url };
+  }
+  async function transcribe(r: Result, review: boolean) {
+    set({ phase: "processing" });
+    fail("");
+    retrySpeech(false);
+    const quotes: RecordingBrief["phrases"][number][] = [];
+    const options = { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechRemoveFillerWords: false };
+    const prepared = readPreparedConnection(environmentId);
+    const consent =
+      cloud && choice && choice !== "off" ? bindAudioGrant(choice.id) : () => !abort.signal.aborted;
+    if (!prepared) {
+      retrySpeech(true);
+      fail(gt`Transcription failed. Check Voice settings or retry.`);
+      set({ phase: "review" });
+      return;
+    }
+    try {
+      for (const { start, end, s16le } of r.segments) {
+        abort.signal.throwIfAborted();
+        const { text } = await runEnvironmentSpeech(
+          cloud
+            ? transcribeCloudPcm(
+                prepared,
+                cloud.provider,
+                { s16le },
+                options,
+                consent,
+                cloud.provider === "openrouter" ? cloud.model : undefined,
+              )
+            : transcribeEnvironmentPcm(prepared, { s16le }, options, consent),
+          { signal: abort.signal },
+        );
+        if (text.trim()) quotes.push({ start, end, text });
+        else review = true;
+      }
+      r.segments.length = 0;
+    } catch {
+      review = true;
+      retrySpeech(true);
+      fail(gt`Transcription failed. Check Voice settings or retry.`);
+    }
+    if (!quotes.length) review = true;
+    edit(quotes.length ? quotes : [{ start: 0, end: r.duration, text: "" }]);
+    set(advance(5, auto && !review && !r.failed));
+  }
+  async function stopRecording(review: boolean) {
+    const stop = finish.current;
+    if (!stop) return;
+    finish.current = null;
+    set({ phase: "processing" });
+    const r = await stop();
+    if (abort.signal.aborted) return;
+    movie(r.video);
+    limit(r.limited);
+    const list: Frame[] = [];
+    for (const f of r.frames) {
+      const c = f.before && r.clicks[f.before - 1];
+      try {
+        const prepared =
+          c && f.before
+            ? await prepareFrame({ source: f.file, marks: [], ring: { ...c, number: f.before } })
+            : {};
+        if (abort.signal.aborted) return;
+        list.push(preview({ ...f, ...prepared }));
+      } catch {
+        review = true;
+        fail(gt`A frame could not be prepared.`);
+      }
+    }
+    r.frames.length = 0;
+    r.video = undefined;
+    replace(list);
+    recorded(r);
+    await transcribe(r, review);
+  }
+  async function begin() {
+    if (!recipient || !supported || !allowed || state.phase !== "setup") return;
+    if (voiceBusy()) {
+      fail(gt`Stop dictation before recording.`);
+      return;
+    }
+    freeze(identity);
+    set({ phase: "starting" });
+    try {
+      const stop = await capture(media, globalClicks, show, () => {
+        if (finish.current) void stopRecording(true);
+        else media.abort();
+      });
+      finish.current = stop;
+      rememberMode(key, auto);
+      set({ phase: "recording" });
+    } catch {
+      media.abort();
+      fail(gt`Could not start. Allow screen and microphone access, then try again.`);
+      set({ phase: "review" });
+    }
+  }
+  useImperativeHandle(control, () => ({
+    toggle: () => {
+      if (state.phase === "recording") void stopRecording(false);
+      if (state.phase === "sent") discard();
+    },
+    quickStart: () => {
+      if (savedMode(key) && recipient && feedbackImages(recipient.modelSelection)) void begin();
+    },
+  }));
+  const brief: RecordingBrief | undefined =
+    result && recipient
+      ? {
+          version: 2,
+          duration: result.duration,
+          modelSelection: recipient.modelSelection,
+          phrases,
+          clicks: result.clicks,
+          frames: frames.map(({ at, width, height, file, before, after }) => ({
+            at,
+            width,
+            height,
+            sizeBytes: file.size,
+            ...(before ? { before } : {}),
+            ...(after ? { after } : {}),
+          })),
+        }
+      : undefined;
+  const over =
+    !!brief &&
+    (new TextEncoder().encode(recordingMarkdown(brief, images)).length > 16384 ||
+      brief.frames.reduce((n, f) => n + f.sizeBytes, 0) > 2097152);
+  const ready = !!(
+    allowed &&
+    supported &&
+    brief &&
+    !over &&
+    !encoding &&
+    phrases.some((p) => p.text.trim())
+  );
   async function deliver() {
-    if (!brief || !frame || !recipient || busy || sent) return;
-    const input = { brief, projectId, threadId: recipient.id, images, deliveryId: flow.id };
-    set({ ...flow, phase: "sending" });
-    set(
-      await deliverReviewedFeedback(
-        input,
-        async (payload) => {
-          const result = await send({ environmentId, input: payload });
-          if (result._tag !== "Success") throw new Error();
-          return result.value;
-        },
-        async () => ({
-          attachmentId: await uploadFeedbackFrame(environmentId, frame.file, flow.id),
-          sizeBytes: frame.file.size,
-        }),
-      ),
-    );
-  }
-  async function save() {
-    saveState(true);
-    const result = await publish({
-      environmentId,
-      input: {
-        projectId,
-        slug: "feedback-" + flow.id,
-        title: gt`Feedback brief`,
-        kind: "markdown",
-        content: artifact,
+    if (!brief || !recipient || !ready) return;
+    set({ phase: "sending" });
+    const delivered = await deliverReviewedFeedback(
+      { brief, images, threadId: recipient.id, projectId, deliveryId: id },
+      async (input) => {
+        const response = await send({ environmentId, input }, { signal: abort.signal });
+        if (response._tag !== "Success") throw new Error();
+        return response.value;
       },
-    });
-    saveState(false);
-    failSave(result._tag !== "Success");
-    if (result._tag === "Success") savedAs(artifact);
+      async () => {
+        const uploaded = [];
+        for (const [i, f] of frames.entries()) {
+          abort.signal.throwIfAborted();
+          uploaded.push({
+            ...brief.frames[i]!,
+            attachmentId: await uploadFeedbackFrame(
+              environmentId,
+              new File([f.file], "F0" + (i + 1) + ".jpg", { type: "image/jpeg" }),
+              id,
+            ),
+          });
+        }
+        return { brief: { ...brief, frames: uploaded } };
+      },
+    );
+    if (delivered.phase === "sent") {
+      set({ phase: "sent" });
+      replace([]);
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      recorded(undefined);
+      edit([]);
+    } else {
+      fail(gt`Check the destination and try again. We’ll check for delivery first.`);
+      set({ phase: "review" });
+    }
   }
+  if (state.phase === "countdown" && (changed || !ready)) set({ phase: "review" });
+  const sendAtExpiry = useEffectEvent(deliver);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel the pending send whenever the destination or eligibility changes.
+  useEffect(() => {
+    if (state.phase !== "countdown") return;
+    if (changed || !ready) return;
+    const timer = setTimeout(() => {
+      const next = advance(state.seconds - 1, true);
+      if (next.phase === "sending") void sendAtExpiry();
+      else set(next);
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [state, changed, ready]);
+  function save() {
+    if (!video) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(video);
+    a.download = "recording.webm";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    movie(undefined);
+  }
+  const saveButton = video && <Button variant="outline" onClick={save}>{gt`Save video`}</Button>;
+  const cancel = (
+    <Button variant="ghost" disabled={sending} onClick={discard}>
+      {state.phase === "sent"
+        ? gt`Close`
+        : state.phase === "countdown" || state.phase === "processing"
+          ? gt`Cancel`
+          : gt`Discard`}
+    </Button>
+  );
+  const reviewButton = (
+    <Button
+      variant="outline"
+      onClick={() =>
+        state.phase === "recording" ? void stopRecording(true) : set({ phase: "review" })
+      }
+    >{gt`Review`}</Button>
+  );
+  const mode = auto ? gt`Send on stop` : gt`Review first`;
+  const destination = (
+    <Select
+      value={target}
+      onValueChange={choose}
+      items={threads.map((t) => ({ value: t.id, label: t.title }))}
+      disabled={sending}
+    >
+      <SelectTrigger aria-label={gt`Send to`}>
+        <SelectValue placeholder={gt`Destination thread`} />
+      </SelectTrigger>
+      <SelectPopup>
+        {threads.map((t) => (
+          <SelectItem key={t.id} value={t.id}>
+            {t.title}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+  const omitted = recipient && !feedbackImages(recipient.modelSelection) && (
+    <p>{gt`Images omitted for this model.`}</p>
+  );
+  const transcription = cloud ? cloud.provider + " via " + env?.label : env?.label;
+  const dot = <span className="inline-block size-2.5 shrink-0 rounded-full bg-destructive" />;
+  if (state.phase !== "setup" && state.phase !== "review" && !sending)
+    return (
+      <div
+        data-recorder=""
+        className="fixed top-10 left-1/2 z-[100] flex max-w-[96vw] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border bg-popover px-4 py-3 text-sm text-popover-foreground shadow-xl"
+      >
+        {state.phase === "recording" && meter ? (
+          <>
+            {dot}
+            <time className="font-mono">{recordingTime(meter.seconds * 1000)}</time>
+            <meter max={1} value={meter.level} className="w-12" />
+            <div className="max-w-60">
+              <b className="block truncate">→ {recipient?.title}</b>
+              <small>
+                {scope} · {mode}
+              </small>
+              <br />
+              <small>
+                {meter.mode === "display"
+                  ? gt`Display clicks`
+                  : meter.mode === "viewport"
+                    ? gt`T3 clicks`
+                    : gt`Record your full screen to mark clicks in other apps.`}
+              </small>
+              {meter.seconds >= 270 && <p>{gt`Recording stops at 5:00.`}</p>}
+              {meter.limited && <p>{gt`Local video stopped.`}</p>}
+            </div>
+            <Button
+              variant="destructive"
+              onClick={() => void stopRecording(false)}
+            >{gt`Stop`}</Button>
+            {reviewButton}
+          </>
+        ) : state.phase === "countdown" ? (
+          <>
+            <b>{gt`Sending to ${{ thread: recipient?.title ?? "" }} in ${{ seconds: state.seconds }}…`}</b>
+            {reviewButton}
+          </>
+        ) : state.phase === "sent" ? (
+          <>
+            <b>{gt`Sent`}</b>
+            {saveButton}
+          </>
+        ) : state.phase === "starting" ? (
+          gt`Choose a screen or window`
+        ) : (
+          gt`Transcribing on ${{ host: transcription ?? "" }}…`
+        )}
+        {cancel}
+      </div>
+    );
+  const setup = state.phase === "setup";
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) set({ phase: "idle" });
+        if (!open && !sending) discard();
       }}
     >
-      <DialogPopup
-        className="sm:max-w-3xl"
-        onPaste={(e) => {
-          const file = e.clipboardData.files[0];
-          if (file && !busy && !sent) {
-            e.preventDefault();
-            e.stopPropagation();
-            update(file, []);
-          }
-        }}
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!busy && !sent) update(e.dataTransfer.files[0], []);
-        }}
-      >
+      <DialogPopup className={setup ? "sm:max-w-lg" : "sm:max-w-4xl"}>
         <DialogHeader>
-          <DialogTitle>{gt`Record for agent`}</DialogTitle>
+          <DialogTitle>{setup ? gt`Record for agent` : gt`Review recording`}</DialogTitle>
         </DialogHeader>
         <DialogPanel>
-          <fieldset disabled={busy || sent} className="grid gap-3 text-sm">
-            <label className="grid gap-1">
-              {gt`Send to`}
-              <Select
-                value={target}
-                onValueChange={choose}
-                items={threads.map((t) => ({ value: t.id, label: t.title }))}
-                disabled={busy || sent}
-              >
-                <SelectTrigger aria-label={gt`Send to`}>
-                  <SelectValue placeholder={gt`Destination thread`} />
-                </SelectTrigger>
-                <SelectPopup>
-                  {threads.map((t) => (
-                    <SelectItem key={t.id} value={t.id}>
-                      {t.title}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="grid content-start gap-2">
-                {!source || badImage ? (
-                  <label className="grid gap-3 rounded-lg border border-dashed p-5">
-                    {gt`Paste, drop or choose a screenshot`}
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={(e) => update(e.target.files?.[0], [])}
+          <div className="grid gap-3 text-sm">
+            {setup ? (
+              <>
+                {!supported && <p>{gt`Update this environment to record for agent.`}</p>}
+                <p>{gt`After you stop, mic audio goes to ${{ host: transcription ?? "" }} for transcription. The agent gets timed words and selected frames. Video stays here. Anything visible or spoken may be included.`}</p>
+                <p>{gt`T3 clicks are marked on verified tabs. Record a full display with desktop click access to mark clicks in other apps. Otherwise only frames are captured.`}</p>
+                {status?.kind === "available" && (
+                  <label className="flex gap-2">
+                    <Checkbox
+                      checked={globalClicks}
+                      onCheckedChange={(v) => enableClicks(v === true)}
                     />
+                    {gt`Mark clicks on the selected display`}
                   </label>
-                ) : null}
-                {badImage && <p role="alert">{gt`Choose a smaller PNG, JPEG or WebP image.`}</p>}
-                {frame && (
-                  <>
-                    <div className="flex flex-wrap gap-1">
-                      {(["mask", "pin", "circle"] as const).map((k) => (
-                        <Button
-                          key={k}
-                          type="button"
-                          size="xs"
-                          variant={kind === k ? "default" : "outline"}
-                          onClick={() => tool(k)}
-                        >
-                          {k === "mask" ? gt`Mask` : k === "pin" ? gt`Pin` : gt`Circle`}
-                        </Button>
-                      ))}
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={!marks.length}
-                        onClick={() => update(source, marks.slice(0, -1))}
-                      >{gt`Undo`}</Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => update(undefined, [])}
-                      >{gt`Remove`}</Button>
-                    </div>
-                    <div className="relative mx-auto w-fit max-w-full">
-                      <img
-                        src={frame.url}
-                        draggable={false}
-                        alt={gt`Reviewed screenshot`}
-                        className="mx-auto max-h-80 max-w-full touch-none cursor-crosshair"
-                        onPointerDown={(e) => {
-                          if (!busy && !sent) {
-                            e.currentTarget.setPointerCapture(e.pointerId);
-                            start.current = point(e);
-                          }
-                        }}
-                        onPointerMove={(e) => {
-                          const a = start.current,
-                            box = outline.current;
-                          if (!a || !box || kind === "pin") return;
-                          const b = point(e);
-                          box.hidden = false;
-                          Object.assign(box.style, {
-                            left: Math.min(a.x, b.x) * 100 + "%",
-                            top: Math.min(a.y, b.y) * 100 + "%",
-                            width: Math.abs(a.x - b.x) * 100 + "%",
-                            height: Math.abs(a.y - b.y) * 100 + "%",
-                          });
-                        }}
-                        onPointerUp={finish}
-                        onPointerCancel={() => {
-                          if (outline.current) outline.current.hidden = true;
-                          start.current = null;
-                        }}
-                      />
-                      <div
-                        hidden
-                        ref={outline}
-                        className={
-                          kind === "mask"
-                            ? "pointer-events-none absolute bg-black"
-                            : "pointer-events-none absolute rounded-full border-2 border-destructive"
-                        }
-                      />
-                    </div>
-                    <p className="text-xs text-muted-foreground">{gt`Click to pin. Drag to circle or hide sensitive details.`}</p>
-                  </>
                 )}
-              </div>
-              <div className="grid content-start gap-2">
-                {(["change", "notes", "caption", "expected"] as const).map((k) => {
-                  const Field = k === "notes" ? Textarea : Input;
-                  const label = {
-                    change: gt`Requested change`,
-                    notes: gt`Notes`,
-                    caption: gt`Screenshot caption`,
-                    expected: gt`Expected check`,
-                  }[k];
-                  return (
-                    <label key={k} className="grid gap-1">
-                      {label}
-                      <Field
-                        maxLength={4000}
-                        value={fields[k]}
-                        onChange={(e) => edit({ ...fields, [k]: e.target.value })}
-                      />
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          </fieldset>
-          {markdown && (
-            <>
-              {canAttach && (
-                <label className="mt-2 flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={captionsOnly}
-                    disabled={busy || sent}
-                    onCheckedChange={(checked) => setCaptionsOnly(checked === true)}
-                  />
-                  {gt`Message only, with caption`}
-                </label>
-              )}
-              <p className="mt-3 text-sm font-medium">
-                {images ? gt`Message and reviewed JPEG` : gt`Message only`}
-              </p>
-              <pre className="my-2 max-h-48 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">
-                {markdown}
-              </pre>
-            </>
-          )}
-          <p className="text-xs text-muted-foreground">{gt`Sending starts work in the selected thread. Saving keeps only the text in Hub history.`}</p>
-        </DialogPanel>
-        <DialogFooter>
-          <div className="mr-auto min-w-0 self-center text-sm sm:flex-1">
-            <div role="status">
-              {saved && saved === artifact && <p>{gt`Saved to Hub`}</p>}
-              {sent && <p>{gt`Sent`}</p>}
-            </div>
-            {saveFailed && <p role="alert">{gt`Could not save the brief.`}</p>}
-            {flow.phase === "failed" && (
-              <p role="alert">{gt`Check the destination and try again. We’ll check for delivery first.`}</p>
+                {status?.kind === "needs-permission" && (
+                  <Button
+                    variant="outline"
+                    onClick={() => void clickBridge()?.requestPermission().then(statusChanged)}
+                  >{gt`Allow display clicks`}</Button>
+                )}
+                <div>
+                  {scope}
+                  {destination}
+                </div>
+                {omitted}
+                {[true, false].map((v) => (
+                  <label key={String(v)} className="flex gap-3 rounded-lg border p-3">
+                    <input type="radio" checked={auto === v} onChange={() => setAuto(v)} />
+                    <span>
+                      <b>{v ? gt`Send on stop` : gt`Review first`}</b>
+                      <br />
+                      {v
+                        ? gt`You have 5 seconds to review or cancel.`
+                        : gt`Check frames and words before sending.`}
+                    </span>
+                  </label>
+                ))}
+                <p>{gt`Sending starts work in this thread. 5 min max.`}</p>
+              </>
+            ) : (
+              <>
+                {limited && <p>{gt`Local video stopped.`}</p>}
+                <p>{gt`Masks apply only to the selected frame. The local video is unedited.`}</p>
+                <div className="grid gap-5 sm:grid-cols-[3fr_2fr]">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <b>
+                        {gt`Selected frames`} · {frames.length}
+                      </b>
+                      <Button size="xs" variant="outline" onClick={() => paint(!mask)}>
+                        {mask ? gt`Done` : gt`Mask`}
+                      </Button>
+                    </div>
+                    <div className="mt-2 grid max-h-[50vh] grid-cols-2 gap-2 overflow-auto">
+                      {frames.map((f, i) => (
+                        <div key={f.url}>
+                          <div className="relative">
+                            <img
+                              draggable={false}
+                              alt={"F0" + (i + 1)}
+                              src={f.url}
+                              className={mask ? "touch-none cursor-crosshair" : ""}
+                              onPointerDown={(e) => {
+                                if (mask && !encoding && !sending) {
+                                  e.currentTarget.setPointerCapture(e.pointerId);
+                                  startPoint.current = point(e);
+                                }
+                              }}
+                              onPointerMove={(e) => {
+                                const a = startPoint.current;
+                                if (!a) return;
+                                const b = point(e);
+                                draw({
+                                  index: i,
+                                  x: Math.min(a.x, b.x),
+                                  y: Math.min(a.y, b.y),
+                                  width: Math.abs(a.x - b.x),
+                                  height: Math.abs(a.y - b.y),
+                                });
+                              }}
+                              onPointerCancel={() => {
+                                startPoint.current = null;
+                                draw(undefined);
+                              }}
+                              onPointerUp={async () => {
+                                if (!startPoint.current || sending) return;
+                                startPoint.current = null;
+                                draw(undefined);
+                                if (!outline || outline.index !== i) return;
+                                busy(true);
+                                try {
+                                  const next = await prepareFrame({
+                                    source: f.file,
+                                    marks: [{ kind: "mask", ...outline }],
+                                  });
+                                  if (!abort.signal.aborted) {
+                                    URL.revokeObjectURL(f.url);
+                                    replace(
+                                      frames.map((x) => (x === f ? preview({ ...f, ...next }) : x)),
+                                    );
+                                  }
+                                } catch {
+                                  fail(gt`A frame could not be prepared.`);
+                                }
+                                busy(false);
+                              }}
+                            />
+                            {outline?.index === i && (
+                              <span
+                                className="pointer-events-none absolute bg-black"
+                                style={{
+                                  left: outline.x * 100 + "%",
+                                  top: outline.y * 100 + "%",
+                                  width: outline.width * 100 + "%",
+                                  height: outline.height * 100 + "%",
+                                }}
+                              />
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between text-xs">
+                            F0{i + 1} · {recordingTime(f.at)}
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              aria-label={gt`Remove`}
+                              disabled={encoding || sending}
+                              onClick={() => {
+                                URL.revokeObjectURL(f.url);
+                                replace(frames.filter((x) => x !== f));
+                              }}
+                            >
+                              ×
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid max-h-[50vh] content-start gap-2 overflow-auto">
+                    <b>{gt`Transcript`}</b>
+                    {phrases.map((p, i) => (
+                      <label key={p.start} className="text-xs text-muted-foreground">
+                        {recordingTime(p.start)}–{recordingTime(p.end)}
+                        <Textarea
+                          disabled={sending}
+                          value={p.text}
+                          onChange={(e) =>
+                            edit(
+                              phrases.map((q, j) => (i === j ? { ...q, text: e.target.value } : q)),
+                            )
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                {omitted}
+                <div>
+                  {scope}
+                  {destination}
+                </div>
+              </>
+            )}
+            {over && <p>{gt`Shorten the transcript or remove a frame before sending.`}</p>}
+            {error && <p role="alert">{error}</p>}
+            {retry && result && (
+              <Button
+                variant="outline"
+                disabled={sending}
+                onClick={() => void transcribe(result, true)}
+              >{gt`Retry transcription`}</Button>
             )}
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => set({ phase: "idle" })}
-          >
-            {sent ? gt`Close` : gt`Discard`}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={!ready || busy || saved === artifact}
-            onClick={() => void save()}
-          >{gt`Save to Hub`}</Button>
-          <Button
-            type="button"
-            disabled={!ready || busy || sent || !recipient}
-            onClick={() => void deliver()}
-          >
-            {flow.phase === "sending" ? gt`Sending…` : gt`Send`}
-          </Button>
+        </DialogPanel>
+        <DialogFooter>
+          {saveButton}
+          {cancel}
+          {setup ? (
+            <Button disabled={!recipient || !supported || !allowed} onClick={() => void begin()}>
+              {dot}
+              {gt`Start recording`}
+            </Button>
+          ) : (
+            <Button disabled={!ready || sending} onClick={() => void deliver()}>
+              {sending ? gt`Sending…` : gt`Send`}
+            </Button>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>

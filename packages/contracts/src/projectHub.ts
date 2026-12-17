@@ -3855,11 +3855,63 @@ export const FeedbackBrief = Schema.Struct({
   ).check(Schema.isMaxLength(64)),
 });
 export type FeedbackBrief = typeof FeedbackBrief.Type;
+const RecordingTime = NonNegativeInt.check(Schema.isLessThanOrEqualTo(300000));
+const RecordingDimension = PositiveInt.check(Schema.isLessThanOrEqualTo(1600));
+export const RecordingBrief = Schema.Struct({
+  version: Schema.Literal(2),
+  duration: RecordingTime,
+  modelSelection: ModelSelection,
+  phrases: Schema.Array(
+    Schema.Struct({
+      start: RecordingTime,
+      end: RecordingTime,
+      text: Schema.String.check(Schema.isMaxLength(16384)),
+    }),
+  ).check(Schema.isMaxLength(80)),
+  clicks: Schema.Array(Schema.Struct({ at: RecordingTime, x: Fraction, y: Fraction })).check(
+    Schema.isMaxLength(40),
+  ),
+  frames: Schema.Array(
+    Schema.Struct({
+      at: RecordingTime,
+      width: RecordingDimension,
+      height: RecordingDimension,
+      sizeBytes: PositiveInt.check(Schema.isLessThanOrEqualTo(409600)),
+      attachmentId: Schema.optionalKey(FeedbackAttachmentId),
+      before: Schema.optionalKey(PositiveInt),
+      after: Schema.optionalKey(PositiveInt),
+    }),
+  ).check(Schema.isMaxLength(8)),
+}).check(
+  Schema.makeFilter((b) => {
+    const ids = b.frames.flatMap((f) => (f.attachmentId ? [f.attachmentId] : []));
+    return (
+      new Set(ids).size === ids.length &&
+      b.phrases.reduce((n, p) => n + homeEncoder.encode(p.text).length, 0) <= 16384 &&
+      b.frames.reduce((sum, f) => sum + f.sizeBytes, 0) <= 2097152 &&
+      b.phrases.some((p) => p.text.trim()) &&
+      b.phrases.every(
+        (p, i) =>
+          p.start >= (b.phrases[i - 1]?.end ?? 0) && p.end >= p.start && p.end <= b.duration,
+      ) &&
+      b.clicks.every((c, i) => c.at >= (b.clicks[i - 1]?.at ?? 0) && c.at <= b.duration) &&
+      b.frames.every(
+        (f, i) =>
+          f.at > (b.frames[i - 1]?.at ?? -1) &&
+          f.at <= b.duration &&
+          !(f.before && f.after) &&
+          (!f.before || f.at <= (b.clicks[f.before - 1]?.at ?? -1)) &&
+          (!f.after || f.at >= (b.clicks[f.after - 1]?.at ?? Infinity)),
+      )
+    );
+  }),
+);
+export type RecordingBrief = typeof RecordingBrief.Type;
 export const ProjectHubFeedbackInput = Schema.Struct({
   projectId: ProjectId,
   threadId: ThreadId,
   deliveryId: Schema.String.check(Schema.isUUID()),
-  brief: FeedbackBrief,
+  brief: Schema.Union([FeedbackBrief, RecordingBrief]),
   action: Schema.Literals(["check", "send"]),
   images: Schema.Boolean,
   attachmentId: Schema.optional(FeedbackAttachmentId),

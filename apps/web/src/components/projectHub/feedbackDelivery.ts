@@ -3,7 +3,9 @@ import type { ProjectHubFeedbackInput } from "@t3tools/contracts";
 export async function deliverReviewedFeedback(
   input: Omit<ProjectHubFeedbackInput, "action" | "attachmentId" | "sizeBytes">,
   request: (input: ProjectHubFeedbackInput) => Promise<boolean>,
-  upload: () => Promise<{ attachmentId: string; sizeBytes: number }>,
+  upload: () => Promise<
+    Pick<ProjectHubFeedbackInput, "brief"> | { attachmentId: string; sizeBytes: number }
+  >,
 ) {
   const id = input.deliveryId;
   try {

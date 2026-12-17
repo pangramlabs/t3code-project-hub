@@ -76,9 +76,11 @@ function makeFakeBrowserWindow() {
   const webContentsListeners = new Map<string, (...args: readonly unknown[]) => void>();
   let zoomLevel = 0;
   const webContents = {
+    ipc: { handle: vi.fn() },
     id: 1,
     session: {
       setPermissionRequestHandler: vi.fn(),
+      setDisplayMediaRequestHandler: vi.fn(),
       availableSpellCheckerLanguages: ["en-GB", "en-US"],
       getSpellCheckerLanguages: vi.fn(() => ["en-US"]),
       setSpellCheckerLanguages: vi.fn(),

@@ -1,3 +1,4 @@
+import { reserveCall, releaseCall } from "../recordingOwner";
 import type { ProjectHubVoiceSuspendReason } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -421,6 +422,7 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
   };
 
   const dispose = async () => {
+    releaseCall(options);
     if (disposed) return;
     disposed = true;
     await resetPipeline();
@@ -463,7 +465,7 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
   };
 
   const start = async (startMuted = false) => {
-    if (disposed) {
+    if (disposed || !reserveCall(options)) {
       throw new HubCallCaptureError({ code: "mic_unavailable" });
     }
     muted = startMuted;
@@ -531,6 +533,7 @@ export function createHubCallCapture(options: HubCallCaptureOptions): HubCallCap
         stopMediaStream(acquired);
       }
       await resetPipeline();
+      releaseCall(options);
       throw isHubCallCaptureError(error)
         ? error
         : new HubCallCaptureError({ code: "audio_worklet_failed", cause: error });

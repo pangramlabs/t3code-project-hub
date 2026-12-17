@@ -1,3 +1,4 @@
+import { installRecordingDisplay } from "./RecordingDisplay.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -906,6 +907,12 @@ export const make = Effect.gen(function* () {
         },
       };
     });
+    installRecordingDisplay(window, () =>
+      isSameOriginRendererNavigation({
+        applicationUrl,
+        navigationUrl: window.webContents.getURL(),
+      }),
+    );
     window.webContents.session.setPermissionRequestHandler(
       (_contents, permission, callback, details) =>
         handleMainSessionPermissionRequest(environment.platform, permission, callback, details),

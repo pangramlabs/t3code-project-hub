@@ -1,3 +1,4 @@
+import { requestRecordingDisplay } from "../window/RecordingDisplay.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem.copyFile cannot request an exclusive copy.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeZlib from "node:zlib";
@@ -3536,7 +3537,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     session.setDisplayMediaRequestHandler((request, callback) => {
       const armed = pendingRecording;
       if (!armed) {
-        callback({});
+        requestRecordingDisplay(request, callback);
         return;
       }
       if (armed.webContents.isDestroyed()) {

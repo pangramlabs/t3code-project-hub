@@ -1,3 +1,4 @@
+import { recordingActive } from "./recordingOwner";
 import {
   postProcessEnvironmentTranscript,
   VoiceInputController,
@@ -245,7 +246,8 @@ export class VoiceInputSession {
       resolve: m,
       retryFailedRecording: true,
       recorder: platform.recorder,
-      canStart: () => !this.target?.attachRecording || readRawAudioChoice() === true,
+      canStart: () =>
+        !recordingActive() && (!this.target?.attachRecording || readRawAudioChoice() === true),
       getRecordingHandler: () => {
         const target = this.target;
         const attach = target?.attachRecording;
@@ -423,6 +425,9 @@ export class VoiceInputSession {
 }
 
 const sessions = new Map<VoiceInputSession, number>();
+export function voiceBusy() {
+  return Array.from(sessions.keys()).some((s) => s.state.phase === "recording");
+}
 const registryListeners = new Set<() => void>();
 
 export function hasActiveVoiceInput(ownerKey: string): boolean {
