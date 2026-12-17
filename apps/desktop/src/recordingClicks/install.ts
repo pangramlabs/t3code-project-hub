@@ -74,9 +74,10 @@ export const installRecordingClicks = Effect.fn("desktop.installRecordingClicks"
         [request ? "request" : "status"],
         { windowsHide: true, timeout: request ? 60000 : 3000 },
         (error, output) => {
-          if (!error && output.trim() === "available") return resolve({ kind: "available" });
-          if (!error && platform === "darwin" && output.trim() === "permission") {
-            if (request)
+          const result = output.trim();
+          if (!error && result === "available") return resolve({ kind: "available" });
+          if (!error && platform === "darwin" && (result === "permission" || result === "denied")) {
+            if (request && result === "denied")
               void Electron.shell
                 .openExternal(
                   "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",

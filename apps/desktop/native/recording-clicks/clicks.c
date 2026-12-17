@@ -19,8 +19,15 @@ static void *watch_parent(void *unused) {
 
 #ifdef __APPLE__
 #include <ApplicationServices/ApplicationServices.h>
+#include <IOKit/hidsystem/IOHIDLib.h>
+
+static CFMachPortRef tap;
 
 static CGEventRef clicked(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *data) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        CGEventTapEnable(tap, true);
+        return event;
+    }
     const char *button;
     if (type == kCGEventLeftMouseDown) button = "left";
     else if (type == kCGEventRightMouseDown) button = "right";
@@ -29,12 +36,17 @@ static CGEventRef clicked(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
     else return event;
     CGPoint p = CGEventGetLocation(event);
     long long age = (long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - CGEventGetTimestamp(event));
+    if (age < 0 || age > 1000000000LL) age = 0;
     printf("%lld %.6f %.6f %s\n", now() - age / 1000000, p.x, p.y, button);
     return event;
 }
 
 static int run(const char *mode) {
-    if (!strcmp(mode, "request")) CGRequestListenEventAccess();
+    if (!strcmp(mode, "request") && !CGPreflightListenEventAccess()) {
+        if (IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeDenied)
+            return puts("denied") < 0;
+        CGRequestListenEventAccess();
+    }
     if (!CGPreflightListenEventAccess()) {
         puts("permission");
         return 0;
@@ -42,7 +54,7 @@ static int run(const char *mode) {
     if (strcmp(mode, "start")) return puts("available") < 0;
     CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) |
                        CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);
-    CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap,
+    tap = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap,
         kCGEventTapOptionListenOnly, mask, clicked, NULL);
     if (!tap) return 1;
     CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);

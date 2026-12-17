@@ -441,23 +441,43 @@ function resolveElectronPath() {
   return buildMacLauncher(electronBinaryPath);
 }
 
-export function resolveElectronLaunchCommand(args = []) {
+function ensureRecordingClicks() {
+  const output = NodePath.join(desktopDir, "node_modules/.cache/recording-clicks");
+  const windows = hostPlatform === "win32";
+  const binary = NodePath.join(output, windows ? "t3-recording-clicks.exe" : "t3-recording-clicks");
+  const source = NodePath.join(
+    desktopDir,
+    "native/recording-clicks",
+    windows ? "clicks_windows.go" : "clicks.c",
+  );
+  const script = NodePath.join(desktopDir, "scripts/build-recording-clicks.ts");
+  const cached = NodeFS.statSync(binary, { throwIfNoEntry: false });
+  if (
+    cached &&
+    cached.mtimeMs > NodeFS.statSync(source).mtimeMs &&
+    cached.mtimeMs > NodeFS.statSync(script).mtimeMs
+  )
+    return;
+
   // Dev can run without a native toolchain.
   NodeChildProcess.spawnSync(
     process.execPath,
     [
-      NodePath.join(desktopDir, "scripts/build-recording-clicks.ts"),
+      script,
       "--platform",
       { darwin: "mac", win32: "win" }[hostPlatform] ?? hostPlatform,
       "--arch",
       // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher script has no Effect runtime.
       NodeOS.arch(),
       "--output",
-      NodePath.join(desktopDir, "node_modules/.cache/recording-clicks"),
+      output,
     ],
     { stdio: "inherit" },
   );
+}
 
+export function resolveElectronLaunchCommand(args = []) {
+  ensureRecordingClicks();
   const electronPath = resolveElectronPath();
   return {
     electronPath,

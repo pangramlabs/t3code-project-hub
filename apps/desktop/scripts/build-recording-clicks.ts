@@ -54,7 +54,7 @@ export const buildRecordingClicks = Command.make(
               "-o",
               binary,
               ...(platform === "mac"
-                ? [...macArch, "-framework", "ApplicationServices"]
+                ? [...macArch, "-framework", "ApplicationServices", "-framework", "IOKit"]
                 : ["-pthread", "-lXtst", "-lX11"]),
             ],
             options,
