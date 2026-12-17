@@ -1,5 +1,5 @@
 import { nowEpochMs } from "../projectHubUtils.ts";
-import { WebSocket } from "undici";
+import { loadUndici } from "../../outboundHttp.ts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
@@ -22,6 +22,7 @@ export type Connect = (
   failed: () => void,
 ) => SocketPort;
 const connect: Connect = (key, open, message, failed) => {
+  const { WebSocket } = loadUndici();
   const socket = new WebSocket("wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1", {
     headers: { Authorization: "Bearer " + key },
   });
