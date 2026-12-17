@@ -1653,9 +1653,7 @@ export function makeServerSpeechEngine(
             if (nextClauseSeq > 0) {
               // Interrupted generations are permanently fenced by every client. Keep the
               // floor and turn ID, but restart playout with a fresh generation.
-              const generation = request.advanceStatusGeneration
-                ? request.advanceStatusGeneration()
-                : request.generation + 1;
+              const generation = request.advanceStatusGeneration();
               if (generation === undefined) return Stream.empty;
               highestCancelledGeneration = Math.max(highestCancelledGeneration, request.generation);
               yield* Queue.clear(audioQueue);

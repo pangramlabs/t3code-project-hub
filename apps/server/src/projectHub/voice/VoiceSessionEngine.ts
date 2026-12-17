@@ -68,15 +68,16 @@ export interface VoiceDownlinkAudioChunk {
   readonly isClauseEnd?: boolean | undefined;
 }
 
-export interface VoiceSayRequest {
+export type VoiceSayRequest = {
   readonly trusted?: boolean;
-  readonly realtimeStatus?: string;
-  readonly advanceStatusGeneration?: () => number | undefined;
   readonly turnId: string;
   readonly speaker: ProjectHubVoiceHubRef;
   readonly generation: number;
   readonly textStream: Stream.Stream<string, VoiceSessionEngineError>;
-}
+} & (
+  | { readonly realtimeStatus?: never; readonly advanceStatusGeneration?: never }
+  | { readonly realtimeStatus: string; readonly advanceStatusGeneration: () => number | undefined }
+);
 
 export interface VoiceSession {
   readonly approveProposal?: (utteranceId: string) => Effect.Effect<boolean>;

@@ -249,6 +249,7 @@ it.effect("uses a fresh roster snapshot without disclosing task titles", () =>
       ...say,
       textStream: Stream.succeed(status!.text),
       trusted: true,
+      advanceStatusGeneration: () => 2,
       realtimeStatus: status!.realtimeStatus,
     });
     expect((yield* s.waitForAudio()).audio.byteLength).toBeGreaterThan(1);
@@ -269,6 +270,7 @@ it.effect("speaks the trusted cascade reply on the same turn after a wrong count
     yield* s.session.say({
       ...say,
       trusted: true,
+      advanceStatusGeneration: () => 2,
       realtimeStatus: status!.realtimeStatus,
       textStream: Stream.succeed(status!.text),
     });
@@ -388,7 +390,12 @@ it.effect("retires an unreported interruption at zero before the next turn", () 
   }).pipe(Effect.scoped),
 );
 
-const streamingSay = { ...say, trusted: true, realtimeStatus: "Atlas, 3 ready." };
+const streamingSay = {
+  ...say,
+  advanceStatusGeneration: () => 2,
+  trusted: true,
+  realtimeStatus: "Atlas, 3 ready.",
+};
 const audioDelta = {
   type: "response.output_audio.delta",
   response_id: "1",
@@ -439,8 +446,8 @@ it.effect("keeps a trailing number pending across word and keyword splits", () =
     const s = yield* streaming();
     for (const delta of ["Atlas, th", "ree", " rea", "dy."]) s.receive(transcriptDelta(delta));
     s.receive(audioDelta);
-    expect(yield* s.waitForAudio()).toMatchObject({ generation: 1, clauseSeq: 2 });
     s.receive(done());
+    expect(yield* s.waitForAudio()).toMatchObject({ generation: 1, clauseSeq: 2 });
     yield* s.session.playoutDrained("one", 1, 2);
     expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({ reason: "done" });
   }).pipe(Effect.scoped),
@@ -568,10 +575,42 @@ it.effect("checks the final transcript even after the streamed prefix matched", 
 it.effect("truncates a user-interrupted status at the cumulative vendor position", () =>
   Effect.gen(function* () {
     const s = yield* streaming();
-    s.receive(audioDelta);
+    for (let i = 0; i < 3; i++) s.receive(audioDelta);
     yield* s.waitForAudio();
     yield* s.session.cancel(1, 37, 2);
     expect(s.sent.at(-1)).toMatchObject({ type: "conversation.item.truncate", audio_end_ms: 237 });
     expect(s.synthesized).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("batches small deltas and truncates within the third playable segment", () =>
+  Effect.gen(function* () {
+    const s = yield* streaming();
+    for (let i = 0; i < 4; i++) s.receive(audioDelta);
+    expect(yield* s.waitForAudio()).toMatchObject({ clauseSeq: 2, isClauseEnd: true });
+    yield* s.session.playoutDrained("one", 1, 1);
+    for (let i = 0; i < 3; i++) s.receive(audioDelta);
+    expect(yield* s.waitForAudio()).toMatchObject({ clauseSeq: 3 });
+    yield* s.session.cancel(1, 37, 3);
+    expect(s.sent.at(-1)).toMatchObject({ type: "conversation.item.truncate", audio_end_ms: 1037 });
+  }).pipe(Effect.scoped),
+);
+it.effect("accepts a spoken one second ago across transcript deltas", () =>
+  Effect.gen(function* () {
+    const s = yield* setup({ hold: true });
+    yield* s.session.say({ ...streamingSay, realtimeStatus: "Atlas, 1 second ago." });
+    yield* s.waitForAudio();
+    for (const delta of ["Atlas, one sec", "ond ago."]) s.receive(transcriptDelta(delta));
+    s.receive(
+      done("completed", [
+        {
+          ...statusItem,
+          content: [{ type: "output_audio", transcript: "Atlas, one second ago." }],
+        },
+      ]),
+    );
+    yield* s.session.playoutDrained("one", 1, 1);
+    expect(yield* s.waitForEvent((e) => e.type === "turn.ended")).toMatchObject({ reason: "done" });
+    expect(s.budget.reason).toBeUndefined();
   }).pipe(Effect.scoped),
 );

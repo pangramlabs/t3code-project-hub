@@ -131,7 +131,7 @@ const numberWords =
 const normalized = (s: string) =>
   s
     .toLowerCase()
-    .replace(/\b[a-z]+(?= (?:seconds ago|in progress|ready|unread)\b)/gu, (word) => {
+    .replace(/\b[a-z]+(?= (?:seconds? ago|in progress|ready|unread)\b)/gu, (word) => {
       const value = numberWords.indexOf(word);
       return value < 0 ? word : String(value);
     })
@@ -139,14 +139,20 @@ const normalized = (s: string) =>
     .trim();
 
 type Status =
-  | { kind: "streaming"; expected: string; transcript: string; audio: Queue.Queue<Buffer | null> }
-  | { kind: "accepted" | "cut" };
+  | {
+      kind: "streaming";
+      expected: string;
+      transcript: string;
+      segmentEnds: number[];
+      audio: Queue.Queue<Buffer | null>;
+    }
+  | { kind: "cut" };
 
 function matchesPrefix(transcript: string, expected: string) {
   const prefix = normalized(transcript);
   if (expected.startsWith(prefix)) return true;
   // Deltas can split both the number and its qualifying phrase ("th" + "ree in pro").
-  for (const count of expected.matchAll(/\b\d+ (seconds ago|in progress|ready|unread)\b/gu)) {
+  for (const count of expected.matchAll(/\b\d+ (seconds? ago|in progress|ready|unread)\b/gu)) {
     if (!prefix.startsWith(expected.slice(0, count.index))) continue;
     const suffix = prefix.slice(count.index);
     const space = suffix.indexOf(" ");
@@ -435,7 +441,6 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       }
       if (status?.kind === "streaming") {
         if (!bytes.length || bytes.length % 2) return fallback("vendor");
-        (pending.segmentEnds ??= []).push(pending.bytes / 48);
         Queue.offerUnsafe(status.audio, bytes);
       } else pending.pcm.push(bytes);
     }
@@ -612,6 +617,7 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       clauseSeq,
       request: String(++serial),
       pcm: [],
+      ...(status?.kind === "streaming" ? { segmentEnds: status.segmentEnds } : {}),
       bytes: 0,
       settle,
       result: Promise.withResolvers<Item | undefined>(),
@@ -689,7 +695,8 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       fallback("fidelity");
       return;
     }
-    retained.set(reply.segmentEnds?.length ?? clauseSeq, reply);
+    // Keep streaming items cancellable but out of reach of early clause acknowledgments.
+    retained.set(reply.segmentEnds ? 0 : clauseSeq, reply);
     return reply;
   });
   const streamStatus = Effect.fnUntraced(function* <E>(
@@ -698,12 +705,31 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
     play: (pcm: Buffer) => Effect.Effect<void, E>,
   ) {
     const audio = yield* Queue.unbounded<Buffer | null>();
-    status = { kind: "streaming", expected: normalized(text), transcript: "", audio };
+    const segmentEnds: number[] = [];
+    status = { kind: "streaming", expected: normalized(text), transcript: "", audio, segmentEnds };
     const consume = Effect.gen(function* () {
+      let playedBytes = 0;
+      let parts: Buffer[] = [];
+      let bytes = 0;
       while (true) {
-        const pcm = yield* Queue.take(audio);
-        if (!pcm || status?.kind === "cut") return;
-        yield* play(pcm);
+        // Start immediately, then amortize MP3 padding over at least half a second of PCM.
+        const first = playedBytes === 0;
+        const batch = first ? [yield* Queue.take(audio)] : yield* Queue.takeAll(audio);
+        if (status?.kind === "cut") return;
+        for (const part of batch) {
+          if (!part) break;
+          parts.push(part);
+          bytes += part.length;
+        }
+        const done = batch.at(-1) === null;
+        if (bytes && (first || done || bytes >= 24000)) {
+          playedBytes += bytes;
+          segmentEnds.push(playedBytes / 48);
+          yield* play(parts.length === 1 ? parts[0]! : Buffer.concat(parts, bytes));
+          parts = [];
+          bytes = 0;
+        }
+        if (done) return;
       }
     });
     const player = yield* Effect.forkChild(consume);
@@ -719,9 +745,10 @@ export const openRealtime = Effect.fn("OpenAIRealtime.open")(function* (
       yield* Fiber.interrupt(player);
       return false;
     }
-    status = { kind: "accepted" };
+    status = undefined;
     yield* Queue.offer(audio, null);
     yield* Fiber.join(player);
+    if (retained.delete(0)) retained.set(segmentEnds.length, reply);
     return true;
   });
   const speak = Effect.fnUntraced(function* (text: string, generation: number, clauseSeq: number) {
