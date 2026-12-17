@@ -401,9 +401,12 @@ function ProjectHubEnvironmentSwitcher({
     options.find((option) => option.environmentId === currentEnvironmentId) ??
     options[0]!;
 
-  const unnamed = options.filter((option) => option.environmentLabel === null);
-  const label = (option: ProjectHubEnvironmentOption) => option.environmentLabel ?? gt`Environment`;
-  const activeLabel = label(activeOption);
+  const activeLabel = activeOption.environmentLabel;
+  const shortLabel =
+    activeLabel === activeOption.environmentId ||
+    /^ip-(?:\d{1,3}-){3}\d{1,3}(?:\..*)?$/i.test(activeLabel)
+      ? gt`Environment`
+      : activeLabel;
   return (
     <Menu>
       <MenuTrigger
@@ -413,7 +416,7 @@ function ProjectHubEnvironmentSwitcher({
       >
         <ServerIcon aria-hidden="true" />
         <span className="max-w-28 truncate @max-[42rem]/hub:hidden @max-[34rem]/hub-top:hidden">
-          {activeLabel}
+          {shortLabel}
         </span>
         <ChevronDownIcon aria-hidden="true" />
       </MenuTrigger>
@@ -429,12 +432,7 @@ function ProjectHubEnvironmentSwitcher({
               }}
             >
               <CheckIcon aria-hidden="true" className={isCurrent ? "opacity-100" : "opacity-0"} />
-              <MenuItemLabel>
-                {label(option)}
-                {unnamed.length > 1 && unnamed.includes(option) ? (
-                  <span className="ms-1">{unnamed.indexOf(option) + 1}</span>
-                ) : null}
-              </MenuItemLabel>
+              <MenuItemLabel>{option.environmentLabel}</MenuItemLabel>
               <span className="ms-auto flex shrink-0 items-center ps-2">
                 {option.hubEnabled ? (
                   <Badge variant="success" size="sm">
@@ -762,6 +760,7 @@ export function ProjectHubSplitWorkspace({
 
   const isArtifactExpanded =
     artifactExpanded && activeTab === "artifacts" && inspectedThreadId === null;
+  const showTopBar = !splitFits && !isArtifactExpanded;
   const selectableExpandedWorkerThreadsById = resolveSelectableExpandedWorkerThreads(
     projectThreads,
     coordinatorThreadId,
@@ -809,7 +808,7 @@ export function ProjectHubSplitWorkspace({
         className={cn(
           "@container/hub-top shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5",
           COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-          splitFits || isArtifactExpanded ? "hidden" : "flex",
+          showTopBar ? "flex" : "hidden",
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -877,31 +876,36 @@ export function ProjectHubSplitWorkspace({
       >
         <WorkspacePageHeader electron={isElectron} className="@container/hub gap-1.5 border-b">
           <WorkspaceBreadcrumb ariaLabel={gt`Project Hub breadcrumb`} className="flex-1">
-            <WorkspaceBreadcrumbItem className="shrink">
-              {project ? (
-                <ProjectHubIdentityPopover
-                  project={project}
-                  projectName={projectName}
-                  fallbackProjects={fallbackProjects}
-                  projectSettingsKey={projectSettingsKey ?? null}
-                  projectSettingsCheckoutKey={projectSettingsCheckoutKey ?? null}
+            {!showTopBar ? (
+              <>
+                {" "}
+                <WorkspaceBreadcrumbItem className="shrink">
+                  {project ? (
+                    <ProjectHubIdentityPopover
+                      project={project}
+                      projectName={projectName}
+                      fallbackProjects={fallbackProjects}
+                      projectSettingsKey={projectSettingsKey ?? null}
+                      projectSettingsCheckoutKey={projectSettingsCheckoutKey ?? null}
+                    />
+                  ) : (
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <OrbitIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
+                    </span>
+                  )}
+                </WorkspaceBreadcrumbItem>
+                <WorkspaceBreadcrumbSeparator
+                  className={isArtifactExpanded ? "" : "@max-[42rem]/hub:hidden"}
                 />
-              ) : (
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <OrbitIcon
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                  <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
-                </span>
-              )}
-            </WorkspaceBreadcrumbItem>
-            <WorkspaceBreadcrumbSeparator
-              className={isArtifactExpanded ? "" : "@max-[42rem]/hub:hidden"}
-            />
+              </>
+            ) : null}
             <WorkspaceBreadcrumbItem
               current
-              className={isArtifactExpanded ? "" : "@max-[42rem]/hub:sr-only"}
+              className={showTopBar || isArtifactExpanded ? "" : "@max-[42rem]/hub:sr-only"}
             >
               {isArtifactExpanded ? (
                 <ExpandedArtifactThreadPicker

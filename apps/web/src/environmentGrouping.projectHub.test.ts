@@ -374,13 +374,13 @@ describe("environment grouping", () => {
       {
         environmentId: primaryEnvironmentId,
         projectId: localProject.id,
-        environmentLabel: null,
+        environmentLabel: "ip-10-80-13-80",
         hubEnabled: false,
       },
       {
         environmentId: remoteEnvironmentId,
         projectId: remoteRoot.id,
-        environmentLabel: "Devbox",
+        environmentLabel: "ip-10-80-13-81",
         hubEnabled: true,
       },
     ]);

@@ -285,7 +285,7 @@ export function buildSidebarProjectPickerEntries(input: {
 export interface ProjectHubEnvironmentOption {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
-  readonly environmentLabel: string | null;
+  readonly environmentLabel: string;
   readonly hubEnabled: boolean;
 }
 
@@ -334,14 +334,6 @@ export function resolveSidebarProjectHubTarget(input: {
   return { environmentId: target.environmentId, projectId: target.id };
 }
 
-function projectHubEnvironmentLabel(environmentId: EnvironmentId, value: string | null) {
-  const label = value?.trim();
-  if (!label || label === environmentId || /^ip-(?:\d{1,3}-){3}\d{1,3}(?:\..*)?$/i.test(label)) {
-    return null;
-  }
-  return label;
-}
-
 export function resolveProjectHubEnvironmentOptions(input: {
   readonly group: SidebarProjectSnapshot | null;
   readonly currentEnvironmentId: EnvironmentId;
@@ -379,12 +371,14 @@ export function resolveProjectHubEnvironmentOptions(input: {
       ) ??
       selectGroupDefaultProject(members) ??
       members[0]!;
+    const catalogLabel = input.resolveEnvironmentLabel(envId)?.trim();
     options.push({
       environmentId: chosen.environmentId,
       projectId: chosen.id,
       environmentLabel:
-        projectHubEnvironmentLabel(envId, input.resolveEnvironmentLabel(envId)) ??
-        projectHubEnvironmentLabel(envId, chosen.environmentLabel),
+        catalogLabel && catalogLabel !== envId
+          ? catalogLabel
+          : chosen.environmentLabel?.trim() || envId,
       hubEnabled: input.hasEnabledProjectHub({
         environmentId: chosen.environmentId,
         projectId: chosen.id,
