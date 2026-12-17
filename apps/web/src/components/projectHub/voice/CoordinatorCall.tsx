@@ -426,7 +426,7 @@ export function CoordinatorTalkButton({
 
   return (
     <Button
-      size="xs"
+      size="sm"
       variant={isThisHubActive ? "secondary" : "ghost"}
       onClick={handleClick}
       aria-label={gt`Talk to Coordinator`}
@@ -434,7 +434,7 @@ export function CoordinatorTalkButton({
       data-testid="project-hub-talk-button"
     >
       <PhoneIcon className="size-3.5" aria-hidden="true" />
-      <span>
+      <span className="@max-[32rem]/hub:sr-only">
         <T>Talk</T>
       </span>
     </Button>

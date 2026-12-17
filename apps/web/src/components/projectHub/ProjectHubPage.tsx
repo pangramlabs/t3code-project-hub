@@ -88,6 +88,7 @@ import {
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { collectAllowedProjectThreadIds } from "./artifactStudioBridge";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../../workspaceTitlebar";
 import { ProjectHubIdentityPopover } from "./ProjectHubIdentityPopover";
 import { ProjectHubArtifactsTab, type ActiveArtifactContext } from "./ProjectHubArtifactsTab";
 import {
@@ -400,14 +401,20 @@ function ProjectHubEnvironmentSwitcher({
     options.find((option) => option.environmentId === currentEnvironmentId) ??
     options[0]!;
 
+  const unnamed = options.filter((option) => option.environmentLabel === null);
+  const label = (option: ProjectHubEnvironmentOption) => option.environmentLabel ?? gt`Environment`;
+  const activeLabel = label(activeOption);
   return (
     <Menu>
       <MenuTrigger
-        aria-label={gt`Switch Project Hub environment (${{ environment: activeOption.environmentLabel }})`}
-        render={<Button size="xs" variant="outline" />}
+        title={activeLabel}
+        aria-label={gt`Switch Project Hub environment (${{ environment: activeLabel }})`}
+        render={<Button size="sm" variant="outline" />}
       >
         <ServerIcon aria-hidden="true" />
-        <span className="max-w-32 truncate">{activeOption.environmentLabel}</span>
+        <span className="max-w-28 truncate @max-[42rem]/hub:hidden @max-[34rem]/hub-top:hidden">
+          {activeLabel}
+        </span>
         <ChevronDownIcon aria-hidden="true" />
       </MenuTrigger>
       <MenuPopup align="start">
@@ -422,7 +429,12 @@ function ProjectHubEnvironmentSwitcher({
               }}
             >
               <CheckIcon aria-hidden="true" className={isCurrent ? "opacity-100" : "opacity-0"} />
-              <MenuItemLabel>{option.environmentLabel}</MenuItemLabel>
+              <MenuItemLabel>
+                {label(option)}
+                {unnamed.length > 1 && unnamed.includes(option) ? (
+                  <span className="ms-1">{unnamed.indexOf(option) + 1}</span>
+                ) : null}
+              </MenuItemLabel>
               <span className="ms-auto flex shrink-0 items-center ps-2">
                 {option.hubEnabled ? (
                   <Badge variant="success" size="sm">
@@ -795,7 +807,8 @@ export function ProjectHubSplitWorkspace({
     >
       <div
         className={cn(
-          "shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5",
+          "@container/hub-top shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5",
+          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
           splitFits || isArtifactExpanded ? "hidden" : "flex",
         )}
       >
@@ -862,9 +875,9 @@ export function ProjectHubSplitWorkspace({
               : "hidden",
         )}
       >
-        <WorkspacePageHeader electron={isElectron} className="border-b">
+        <WorkspacePageHeader electron={isElectron} className="@container/hub gap-1.5 border-b">
           <WorkspaceBreadcrumb ariaLabel={gt`Project Hub breadcrumb`} className="flex-1">
-            <WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbItem className="shrink">
               {project ? (
                 <ProjectHubIdentityPopover
                   project={project}
@@ -883,8 +896,13 @@ export function ProjectHubSplitWorkspace({
                 </span>
               )}
             </WorkspaceBreadcrumbItem>
-            <WorkspaceBreadcrumbSeparator />
-            <WorkspaceBreadcrumbItem current>
+            <WorkspaceBreadcrumbSeparator
+              className={isArtifactExpanded ? "" : "@max-[42rem]/hub:hidden"}
+            />
+            <WorkspaceBreadcrumbItem
+              current
+              className={isArtifactExpanded ? "" : "@max-[42rem]/hub:sr-only"}
+            >
               {isArtifactExpanded ? (
                 <ExpandedArtifactThreadPicker
                   projectThreads={projectThreads}
@@ -930,7 +948,7 @@ export function ProjectHubSplitWorkspace({
             ) : null}
             {!isShowingExpandedWorkerThread ? (
               <Button
-                size="icon-xs"
+                size="icon-sm"
                 variant="ghost"
                 disabled={waking}
                 onClick={() => void handleWake()}
@@ -942,7 +960,7 @@ export function ProjectHubSplitWorkspace({
             ) : null}
             {activeChatThreadId ? (
               <Button
-                size="icon-xs"
+                size="icon-sm"
                 variant="ghost"
                 aria-label={
                   isShowingExpandedWorkerThread
@@ -1367,9 +1385,9 @@ export function ProjectHubPage() {
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <WorkspacePageHeader electron={isElectron} className="border-b">
+        <WorkspacePageHeader electron={isElectron} className="@container/hub gap-1.5 border-b">
           <WorkspaceBreadcrumb ariaLabel={gt`Project Hub breadcrumb`} className="flex-1">
-            <WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbItem className="shrink">
               {project ? (
                 <ProjectHubIdentityPopover
                   key={`${environmentId}:${projectId}`}

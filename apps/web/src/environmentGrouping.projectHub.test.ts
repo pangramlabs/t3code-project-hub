@@ -342,7 +342,7 @@ describe("environment grouping", () => {
       settings: defaultGroupingSettings,
       primaryEnvironmentId,
       resolveEnvironmentLabel: (environmentId) =>
-        environmentId === remoteEnvironmentId ? "Devbox" : "MacBook",
+        environmentId === remoteEnvironmentId ? "Devbox" : "ip-10-80-13-80",
     });
 
     // Only one environment supports Project Hub -> switcher stays hidden (empty).
@@ -353,7 +353,8 @@ describe("environment grouping", () => {
         currentProjectId: localProject.id,
         hasProjectHubCapability: (envId) => envId === primaryEnvironmentId,
         hasEnabledProjectHub: () => false,
-        resolveEnvironmentLabel: (envId) => (envId === remoteEnvironmentId ? "Devbox" : "MacBook"),
+        resolveEnvironmentLabel: (envId) =>
+          envId === remoteEnvironmentId ? "ip-10-80-13-81" : primaryEnvironmentId,
       }),
     ).toEqual([]);
 
@@ -366,13 +367,14 @@ describe("environment grouping", () => {
         hasProjectHubCapability: () => true,
         hasEnabledProjectHub: (ref) =>
           ref.environmentId === remoteEnvironmentId && ref.projectId === remoteRoot.id,
-        resolveEnvironmentLabel: (envId) => (envId === remoteEnvironmentId ? "Devbox" : "MacBook"),
+        resolveEnvironmentLabel: (envId) =>
+          envId === remoteEnvironmentId ? "ip-10-80-13-81" : primaryEnvironmentId,
       }),
     ).toEqual([
       {
         environmentId: primaryEnvironmentId,
         projectId: localProject.id,
-        environmentLabel: "MacBook",
+        environmentLabel: null,
         hubEnabled: false,
       },
       {

@@ -146,20 +146,22 @@ export function ProjectHubIdentityPopover({
   return (
     <>
       <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-        <PopoverTrigger
-          aria-label={gt`Customize ${{ project: projectName }}`}
-          title={gt`Rename or change project icon`}
-          render={<Button size="xs" variant="ghost" />}
-        >
-          <ProjectFavicon
-            project={project}
-            {...(fallbackProjects ? { fallbackProjects } : {})}
-            monogramTitle={projectName}
-            className="size-4 shrink-0"
-          />
-          <span className="max-w-44 truncate">{projectName}</span>
-          <PencilIcon aria-hidden="true" className="size-3 shrink-0 opacity-50" />
-        </PopoverTrigger>
+        <div className="grid min-w-0 grid-cols-1">
+          <PopoverTrigger
+            aria-label={gt`Customize ${{ project: projectName }}`}
+            title={gt`Rename or change project icon`}
+            render={<Button size="xs" variant="ghost" />}
+          >
+            <ProjectFavicon
+              project={project}
+              {...(fallbackProjects ? { fallbackProjects } : {})}
+              monogramTitle={projectName}
+              className="size-4 shrink-0"
+            />
+            <span className="min-w-0 max-w-44 truncate">{projectName}</span>
+            <PencilIcon aria-hidden="true" className="size-3 shrink-0 opacity-50" />
+          </PopoverTrigger>
+        </div>
         <PopoverPopup align="start" width="sm">
           <ProjectHubIdentityPopoverBody
             project={project}
