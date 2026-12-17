@@ -26615,5 +26615,6 @@
   "2b025572d068a099": "Thread-Browser im Hub öffnen",
   "1f4b6d3f5d320942": "Browser öffnen",
   "2190c31b0b96c36c": "Browsergröße ändern",
-  "6fff72c8354ef289": "Browserbereich schließen"
+  "6fff72c8354ef289": "Browserbereich schließen",
+  "2796ae52ee6ca9c3": ["Browser für ", ["title"], " öffnen"]
 }

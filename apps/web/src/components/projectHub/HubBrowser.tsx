@@ -10,19 +10,36 @@ import { Button } from "../ui/button";
 const HubPreview = lazy(() => import("./HubPreview"));
 const OpenBrowser = createContext<((id: ThreadId) => void) | null>(null);
 
-export function HubBrowserButton({ threadId }: { threadId: ThreadId }) {
+export function HubBrowserButton({
+  threadId,
+  onOpen,
+  threadTitle,
+  size = "icon-xs",
+}: {
+  threadId: ThreadId;
+  onOpen?: () => void;
+  threadTitle?: string;
+  size?: "icon-xs" | "icon-sm";
+}) {
   const open = use(OpenBrowser);
   const gt = useGT();
   if (!open) return null;
   return (
     <Button
-      size="icon-xs"
+      size={size}
       variant="ghost"
       title={gt`Open browser`}
-      aria-label={gt`Open browser`}
-      onClick={() => open(threadId)}
+      aria-label={
+        threadTitle !== undefined
+          ? gt`Open browser for ${{ title: threadTitle }}`
+          : gt`Open browser`
+      }
+      onClick={() => {
+        onOpen?.();
+        open(threadId);
+      }}
     >
-      <GlobeIcon />
+      <GlobeIcon className={size === "icon-sm" ? "size-3.5" : undefined} />
     </Button>
   );
 }

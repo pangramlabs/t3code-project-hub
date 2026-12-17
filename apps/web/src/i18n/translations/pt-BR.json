@@ -26549,5 +26549,6 @@
   "2b025572d068a099": "Abrir navegador da conversa no Hub",
   "1f4b6d3f5d320942": "Abrir navegador",
   "2190c31b0b96c36c": "Redimensionar navegador",
-  "6fff72c8354ef289": "Fechar painel do navegador"
+  "6fff72c8354ef289": "Fechar painel do navegador",
+  "2796ae52ee6ca9c3": ["Abrir navegador para ", ["title"]]
 }

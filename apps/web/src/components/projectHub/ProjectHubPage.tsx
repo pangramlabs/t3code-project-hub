@@ -964,7 +964,13 @@ export function ProjectHubSplitWorkspace({
                 <ZapIcon className="size-3.5" />
               </Button>
             ) : null}
-            {activeChatThreadId ? <HubBrowserButton threadId={activeChatThreadId} /> : null}
+            {activeChatThreadId ? (
+              <HubBrowserButton
+                threadId={activeChatThreadId}
+                size="icon-sm"
+                onOpen={() => setMobilePane("coordinator")}
+              />
+            ) : null}
             {activeChatThreadId ? (
               <Button
                 size="icon-sm"

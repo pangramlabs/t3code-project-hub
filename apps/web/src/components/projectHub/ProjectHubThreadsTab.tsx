@@ -200,7 +200,9 @@ function ThreadRow({
               </SharedTooltipTrigger>
             </div>
           ) : null}
-          <HubBrowserButton threadId={thread.id} />
+          <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100">
+            <HubBrowserButton threadId={thread.id} threadTitle={thread.title} />
+          </span>
           <Button
             size="icon-xs"
             variant="ghost"

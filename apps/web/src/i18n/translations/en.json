@@ -26233,5 +26233,6 @@
   "2b025572d068a099": "Open thread browser in Hub",
   "1f4b6d3f5d320942": "Open browser",
   "2190c31b0b96c36c": "Resize browser",
-  "6fff72c8354ef289": "Close browser pane"
+  "6fff72c8354ef289": "Close browser pane",
+  "2796ae52ee6ca9c3": ["Open browser for ", ["title"]]
 }

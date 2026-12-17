@@ -26652,5 +26652,6 @@
   "2b025572d068a099": "Ouvrir le navigateur du fil dans le Hub",
   "1f4b6d3f5d320942": "Ouvrir le navigateur",
   "2190c31b0b96c36c": "Redimensionner le navigateur",
-  "6fff72c8354ef289": "Fermer le volet du navigateur"
+  "6fff72c8354ef289": "Fermer le volet du navigateur",
+  "2796ae52ee6ca9c3": ["Ouvrir le navigateur pour ", ["title"]]
 }

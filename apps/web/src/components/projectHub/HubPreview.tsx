@@ -1,11 +1,21 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { useGT } from "gt-react";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { setActivePreviewTab, useThreadPreviewState } from "~/previewStateStore";
+import { useProject, useQuietThreadShell } from "~/state/entities";
 import { PreviewPanel } from "../preview/PreviewPanel";
+import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { Button } from "../ui/button";
 
 export default function HubPreview(threadRef: ScopedThreadRef) {
   const gt = useGT();
+  const settings = useEnvironmentSettings(threadRef.environmentId);
+  const thread = useQuietThreadShell(threadRef);
+  const project = useProject(
+    thread ? scopeProjectRef(threadRef.environmentId, thread.projectId) : null,
+  );
   const state = useThreadPreviewState(threadRef);
   const tabs = Object.values(state.sessions);
   return (
@@ -30,7 +40,14 @@ export default function HubPreview(threadRef: ScopedThreadRef) {
           })}
         </div>
       ) : null}
-      <PreviewPanel mode="embedded" threadRef={threadRef} visible />
+      <PreviewPanel
+        mode="embedded"
+        threadRef={threadRef}
+        configuredUrls={getConfiguredPreviewUrls(
+          project ? resolveProjectScripts(settings, project) : undefined,
+        )}
+        visible
+      />
     </>
   );
 }

@@ -26372,5 +26372,6 @@
   "2b025572d068a099": "Öppna trådens webbläsare i Hubben",
   "1f4b6d3f5d320942": "Öppna webbläsaren",
   "2190c31b0b96c36c": "Ändra storlek på webbläsaren",
-  "6fff72c8354ef289": "Stäng webbläsarpanelen"
+  "6fff72c8354ef289": "Stäng webbläsarpanelen",
+  "2796ae52ee6ca9c3": ["Öppna webbläsaren för ", ["title"]]
 }

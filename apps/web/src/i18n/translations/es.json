@@ -26549,5 +26549,6 @@
   "2b025572d068a099": "Abrir el navegador del hilo en el Hub",
   "1f4b6d3f5d320942": "Abrir navegador",
   "2190c31b0b96c36c": "Cambiar tamaño del navegador",
-  "6fff72c8354ef289": "Cerrar panel del navegador"
+  "6fff72c8354ef289": "Cerrar panel del navegador",
+  "2796ae52ee6ca9c3": ["Abrir navegador para ", ["title"]]
 }

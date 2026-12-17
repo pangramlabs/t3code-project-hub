@@ -28298,5 +28298,6 @@
   "2b025572d068a099": "Otwórz przeglądarkę wątku w Hubie",
   "1f4b6d3f5d320942": "Otwórz przeglądarkę",
   "2190c31b0b96c36c": "Zmień rozmiar przeglądarki",
-  "6fff72c8354ef289": "Zamknij panel przeglądarki"
+  "6fff72c8354ef289": "Zamknij panel przeglądarki",
+  "2796ae52ee6ca9c3": ["Otwórz przeglądarkę dla ", ["title"]]
 }
