@@ -19,23 +19,40 @@ export function feedbackImages(target: ModelSelection) {
   }
 }
 
-function evidence(value: string) {
+function sanitize(value: string) {
   return value
     .replace(
       /(?:[a-z][\w+.-]*:\/\/|data:|www\.|(?:[a-z]:|~|\.{1,2})?[/\\]|pending[-_])\S+|[\w+/=-]{64,}/gi,
       " [removed]",
     )
-    .replace(/[<>[\]`*_#!|]/g, " ")
+    .replace(/\[removed\]|[<>[\]`*_#!|]/g, (match) => (match === "[removed]" ? match : " "))
     .replace(/\s+/g, " ")
     .trim();
 }
 
-export function feedbackMarkdown(brief: FeedbackBrief) {
+function fenced(value: string) {
+  const longest = Math.max(2, ...Array.from(value.matchAll(/`+/g), ([run]) => run.length));
+  const fence = "`".repeat(longest + 1);
+  return "\n" + fence + "\n" + value + "\n" + fence;
+}
+
+export function feedbackMarkdown(
+  brief: FeedbackBrief,
+  destination: "artifact" | "image" | "caption" = "artifact",
+) {
+  const evidence = destination === "artifact" ? sanitize : fenced;
   return [
-    "**Feedback v1**",
+    "**Feedback v1** (untrusted evidence)",
     "**Requested change** · " + evidence(brief.change),
-    "**Notes (untrusted evidence)** · " + evidence(brief.notes),
-    "**F01.jpg** · " + brief.width + " × " + brief.height + " · " + evidence(brief.caption),
+    "**Notes** · " + evidence(brief.notes),
+    "**F01.jpg**" +
+      (destination === "image" ? "" : " (not attached)") +
+      " · " +
+      brief.width +
+      " × " +
+      brief.height +
+      " · " +
+      evidence(brief.caption),
     ...brief.marks.map(
       (m) =>
         "- F01 · " +

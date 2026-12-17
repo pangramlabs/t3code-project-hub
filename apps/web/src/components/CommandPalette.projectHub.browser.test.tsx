@@ -47,6 +47,10 @@ vi.mock("../state/server", async (original) => {
     primaryServerKeybindingsAtom: Atom.make(jumpBindings),
     serverEnvironment: {
       ...actual.serverEnvironment,
+      projectHubFeedback: {
+        ...actual.serverEnvironment.projectHubFeedback,
+        permissionAtom: (() => Atom.make(true)) as never,
+      },
       projectHubArtifactShareList: {
         ...actual.serverEnvironment.projectHubArtifactShareList,
         permissionAtom: (() => Atom.make(entities.canListShares)) as never,
@@ -313,6 +317,20 @@ describe("CommandPalette open intents", () => {
         expect(screen.router?.state.location.pathname).toBe("/project-hub/remote/shared-remote");
       });
     }
+  });
+
+  it("opens a single feedback review from a Hub without a composer", async () => {
+    setup({
+      projects: [makeProject("Beta")],
+      projectHubCapability: true,
+      enabledHubKeys: new Set(["local:Beta"]),
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/project-hub/local/Beta",
+    });
+    openCommandPalette({ query: "Record for agent" });
+    await page.getByRole("option", { name: "Record for agent", exact: true }).click();
+    await expect.element(page.getByRole("dialog", { name: "Record for agent" })).toBeVisible();
   });
 
   it("targets the current /project-hub/$environmentId/$projectId route project first in Cmd+K", async () => {

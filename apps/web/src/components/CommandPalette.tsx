@@ -1,4 +1,4 @@
-import { useOwnerWindow } from "../lib/ownerWindow";
+import { FeedbackContext, MainFeedbackHost } from "./projectHub/FeedbackButton";
 import { ImagePlusIcon } from "lucide-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -397,37 +397,39 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
 
   return (
-    <ComposerHandleContext value={composerHandleRef}>
-      <ThreadContextDragGhost />
-      <CommandDialog
-        open={state.open}
-        onOpenChange={(open, eventDetails) => {
-          // Held Escape emits repeat keydowns; only a fresh press should step back or close.
-          if (!open && eventDetails.reason === "escape-key" && eventDetails.event.repeat) {
-            eventDetails.cancel();
-            return;
-          }
-          if (!open && eventDetails.reason === "escape-key" && state.mode !== "command") {
-            eventDetails.cancel();
-            dispatchCommandPalette({ _tag: "BackToCommand" });
-            return;
-          }
-          setOpen(open);
-        }}
-      >
-        <div className="contents" inert={state.open}>
-          {children}
-        </div>
-        <CommandPaletteDialog
-          mode={state.mode}
-          session={state.session}
-          openIntent={state.openIntent}
-          setOpen={setOpen}
-          openChildSearch={openChildSearch}
-          initialContext={state.restoredSearch}
-        />
-      </CommandDialog>
-    </ComposerHandleContext>
+    <MainFeedbackHost>
+      <ComposerHandleContext value={composerHandleRef}>
+        <ThreadContextDragGhost />
+        <CommandDialog
+          open={state.open}
+          onOpenChange={(open, eventDetails) => {
+            // Held Escape emits repeat keydowns; only a fresh press should step back or close.
+            if (!open && eventDetails.reason === "escape-key" && eventDetails.event.repeat) {
+              eventDetails.cancel();
+              return;
+            }
+            if (!open && eventDetails.reason === "escape-key" && state.mode !== "command") {
+              eventDetails.cancel();
+              dispatchCommandPalette({ _tag: "BackToCommand" });
+              return;
+            }
+            setOpen(open);
+          }}
+        >
+          <div className="contents" inert={state.open}>
+            {children}
+          </div>
+          <CommandPaletteDialog
+            mode={state.mode}
+            session={state.session}
+            openIntent={state.openIntent}
+            setOpen={setOpen}
+            openChildSearch={openChildSearch}
+            initialContext={state.restoredSearch}
+          />
+        </CommandDialog>
+      </ComposerHandleContext>
+    </MainFeedbackHost>
   );
 }
 
@@ -510,7 +512,7 @@ function OpenCommandPaletteDialog(props: {
   const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const feedbackWindow = useOwnerWindow();
+  const openFeedback = useContext(FeedbackContext);
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
   const setEnvironmentPinned = useSetEnvironmentPinned();
@@ -2278,11 +2280,14 @@ function OpenCommandPaletteDialog(props: {
         kind: "action",
         value: "action:hub-feedback",
         title: gt`Record for agent`,
-        description: "Ctrl/⌘ + Alt + Shift + F",
+        shortcutCommand: "chat.recordFeedback",
         searchTerms: ["feedback", "screenshot"],
         icon: <ImagePlusIcon className={ITEM_ICON_CLASS} />,
         run: async () => {
-          feedbackWindow.dispatchEvent(new Event("hub-feedback"));
+          openFeedback({
+            ...contextualProjectHubTarget,
+            threadId: projectHubRouteRef ? null : (activeThread?.id ?? null),
+          });
         },
       });
     actionItems.push({

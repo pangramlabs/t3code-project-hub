@@ -1,3 +1,4 @@
+import { FeedbackHost } from "./projectHub/FeedbackButton";
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { KeybindingCommand, ScopedThreadRef } from "@t3tools/contracts";
@@ -157,11 +158,13 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
             <ConfirmDialogHost />
             <SharedTooltipProvider>
               <ComposerHandleContext value={null}>
-                <ChatView
-                  environmentId={threadRef.environmentId}
-                  threadId={threadRef.threadId}
-                  routeKind="server"
-                />
+                <FeedbackHost target={shell && { ...threadRef, projectId: shell.projectId }}>
+                  <ChatView
+                    environmentId={threadRef.environmentId}
+                    threadId={threadRef.threadId}
+                    routeKind="server"
+                  />
+                </FeedbackHost>
               </ComposerHandleContext>
             </SharedTooltipProvider>
           </PortalContainerContext>

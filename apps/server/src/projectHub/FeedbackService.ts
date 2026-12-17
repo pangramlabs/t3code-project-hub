@@ -82,7 +82,7 @@ export const deliverFeedback = Effect.fn("FeedbackService.deliver")(function* (
     commandId,
     messageId,
     attachments,
-    text: feedbackMarkdown(brief),
+    text: feedbackMarkdown(brief, attachments.length ? "image" : "caption"),
     mode: "queue",
     createdBy: "user",
     creationSource: "web",

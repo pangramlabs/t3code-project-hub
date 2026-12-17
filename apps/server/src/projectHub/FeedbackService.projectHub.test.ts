@@ -90,7 +90,9 @@ it.effect("sends captions without attachments to text recipients", () =>
   Effect.gen(function* () {
     const { deliver, read } = yield* setup;
     yield* deliver("send");
-    expect((yield* read).messages[0]).toMatchObject({
+    const message = (yield* read).messages[0];
+    expect(message?.text).toContain("(not attached)");
+    expect(message).toMatchObject({
       text: expect.stringContaining("Blue button"),
       attachments: [],
     });

@@ -14,6 +14,22 @@ it("keeps transport references and source paths out of saved Markdown", () => {
   });
   expect(manifest).not.toMatch(/secret|private|pending|https|home|base64/);
   expect(manifest).toContain("Blue button");
+  expect(manifest).toContain("[removed]");
+});
+
+it("fences the original text even when the notes include a code block", () => {
+  const notes =
+    "Fix the header on /settings/general and/or the sidebar\n```\n1/2 snake_case #315 `x`";
+  const brief = {
+    notes,
+    change: "/settings",
+    caption: "A",
+    expected: "B",
+    width: 80,
+    height: 60,
+    marks: [],
+  };
+  expect(feedbackMarkdown(brief, "image")).toContain("\n````\n" + notes + "\n````");
 });
 it("uses caption-only review for an unknown provider", () => {
   expect(feedbackImages({ instanceId: ProviderInstanceId.make("custom"), model: "local" })).toBe(

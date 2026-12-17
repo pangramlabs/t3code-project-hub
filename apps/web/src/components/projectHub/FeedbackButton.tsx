@@ -1,5 +1,8 @@
 import { useOwnerWindow } from "../../lib/ownerWindow";
-import { useStableCallback } from "../../hooks/useStableCallback";
+import { registerCommands } from "../../shortcuts/dispatcher";
+import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { useProjectHubRouteRef } from "../../hooks/useProjectHubRouteKey";
 import { Checkbox } from "../ui/checkbox";
 import { deliverReviewedFeedback } from "./feedbackDelivery";
 import { randomUUID } from "../../lib/utils";
@@ -8,9 +11,17 @@ import type { EnvironmentId, ProjectId, ThreadId, FeedbackBrief } from "@t3tools
 import { feedbackImages, feedbackMarkdown } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ImagePlusIcon } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  createContext,
+  use,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
 import { uploadFeedbackFrame } from "../../lib/attachmentUploadQueue";
-import { useVisibleThreadShells } from "../../state/entities";
+import { useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -31,59 +42,99 @@ import { prepareFrame, type Mark } from "./feedbackFrame";
 type Props = { environmentId: EnvironmentId; projectId: ProjectId; threadId: ThreadId | null };
 type Flow = { phase: "idle" } | { phase: "editing" | "sending" | "sent" | "failed"; id: string };
 
-export function FeedbackButton(props: Props) {
-  const gt = useGT();
-  const [flow, set] = useState<Flow>({ phase: "idle" });
-  const permitted = useAtomValue(
-    serverEnvironment.projectHubFeedback.permissionAtom(props.environmentId),
+export const FeedbackContext = createContext<(target: Props) => void>(() => {});
+
+export function MainFeedbackHost({ children }: { children: ReactNode }) {
+  const hub = useProjectHubRouteRef();
+  const route = useThreadRouteTarget();
+  const activeThread = useQuietThreadShell(route?.kind === "server" ? route.threadRef : null);
+  const activeDraftThread = useComposerDraftStore((store) =>
+    route?.kind === "draft" ? store.getDraftSession(route.draftId) : null,
   );
-  const enabled = useHubEnabled(props) && permitted;
-  const view = useOwnerWindow();
-  const open = useStableCallback(() => {
-    set({ phase: "editing", id: randomUUID() });
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen for the palette and keyboard while the composer is available.
-  useEffect(() => {
-    if (!enabled || flow.phase !== "idle") return;
-    function key(event: KeyboardEvent) {
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        event.shiftKey &&
-        event.code === "KeyF" &&
-        event.altKey &&
-        !event.repeat
-      ) {
-        event.preventDefault();
-        open();
-      }
-    }
-    view.addEventListener("keydown", key);
-    view.addEventListener("hub-feedback", open);
-    return () => {
-      view.removeEventListener("keydown", key);
-      view.removeEventListener("hub-feedback", open);
-    };
-  }, [enabled, flow.phase, open, view]);
-  if (!enabled) return null;
+  const project = hub ?? activeThread ?? activeDraftThread;
   return (
-    <>
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        title={gt`Record for agent`}
-        aria-label={gt`Record for agent`}
-        onClick={open}
-      >
-        <ImagePlusIcon />
-      </Button>
-      {flow.phase !== "idle" && <Review {...props} flow={flow} set={set} />}
-    </>
+    <FeedbackHost
+      target={
+        project && {
+          environmentId: project.environmentId,
+          projectId: project.projectId,
+          threadId: hub ? null : (activeThread?.id ?? null),
+        }
+      }
+    >
+      {children}
+    </FeedbackHost>
   );
 }
-function useHubEnabled({ environmentId, projectId }: Props) {
-  return useHubDiscovery().hubs.some(
-    ({ project }) => project.id === projectId && project.environmentId === environmentId,
+
+function useFeedbackEnabled(target: Props | null) {
+  const permitted = useAtomValue(
+    serverEnvironment.projectHubFeedback.permissionAtom(target?.environmentId ?? null),
+  );
+  const { hubs } = useHubDiscovery();
+  return (
+    permitted &&
+    target &&
+    hubs.some(
+      ({ project }) =>
+        project.id === target.projectId && project.environmentId === target.environmentId,
+    )
+  );
+}
+
+export function FeedbackHost({ target, children }: { target: Props | null; children: ReactNode }) {
+  const view = useOwnerWindow();
+  const enabled = useFeedbackEnabled(target);
+  const [review, setReview] = useState<{
+    target: Props;
+    flow: Exclude<Flow, { phase: "idle" }>;
+  } | null>(null);
+  const open = (destination: Props) => {
+    const id = randomUUID();
+    setReview((current) => current ?? { target: destination, flow: { phase: "editing", id } });
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register once per window, independent of the number of composers.
+  useEffect(() => {
+    if (!enabled || !target) return;
+    return registerCommands(
+      {
+        "chat.recordFeedback": (event) => {
+          event.preventDefault();
+          if (!event.repeat) open(target);
+        },
+      },
+      { view },
+    );
+  }, [enabled, target, view, open]);
+  return (
+    <FeedbackContext value={open}>
+      {children}
+      {review && (
+        <Review
+          {...review.target}
+          flow={review.flow}
+          set={(flow) => setReview(flow.phase === "idle" ? null : { ...review, flow })}
+        />
+      )}
+    </FeedbackContext>
+  );
+}
+
+export function FeedbackButton(props: Props) {
+  const gt = useGT();
+  const open = use(FeedbackContext);
+  if (!useFeedbackEnabled(props)) return null;
+  return (
+    <Button
+      type="button"
+      size="icon-sm"
+      variant="ghost"
+      title={gt`Record for agent`}
+      aria-label={gt`Record for agent`}
+      onClick={() => open(props)}
+    >
+      <ImagePlusIcon />
+    </Button>
   );
 }
 
@@ -177,7 +228,8 @@ function Review({
     height: frame.height,
     marks,
   };
-  const markdown = brief ? feedbackMarkdown(brief) : "";
+  const markdown = brief ? feedbackMarkdown(brief, images ? "image" : "caption") : "";
+  const artifact = brief ? feedbackMarkdown(brief) : "";
   const ready = !!frame && Object.values(fields).every((t) => t.trim());
   async function deliver() {
     if (!brief || !frame || !recipient || busy || sent) return;
@@ -207,12 +259,12 @@ function Review({
         slug: "feedback-" + flow.id,
         title: gt`Feedback brief`,
         kind: "markdown",
-        content: markdown,
+        content: artifact,
       },
     });
     saveState(false);
     failSave(result._tag !== "Success");
-    if (result._tag === "Success") savedAs(markdown);
+    if (result._tag === "Success") savedAs(artifact);
   }
   return (
     <Dialog
@@ -243,23 +295,26 @@ function Review({
         </DialogHeader>
         <DialogPanel>
           <fieldset disabled={busy || sent} className="grid gap-3 text-sm">
-            <Select
-              value={target}
-              onValueChange={choose}
-              items={threads.map((t) => ({ value: t.id, label: t.title }))}
-              disabled={busy || sent}
-            >
-              <SelectTrigger aria-label={gt`Destination thread`}>
-                <SelectValue placeholder={gt`Destination thread`} />
-              </SelectTrigger>
-              <SelectPopup>
-                {threads.map((t) => (
-                  <SelectItem key={t.id} value={t.id}>
-                    {t.title}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+            <label className="grid gap-1">
+              {gt`Send to`}
+              <Select
+                value={target}
+                onValueChange={choose}
+                items={threads.map((t) => ({ value: t.id, label: t.title }))}
+                disabled={busy || sent}
+              >
+                <SelectTrigger aria-label={gt`Send to`}>
+                  <SelectValue placeholder={gt`Destination thread`} />
+                </SelectTrigger>
+                <SelectPopup>
+                  {threads.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.title}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </label>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid content-start gap-2">
                 {!source || badImage ? (
@@ -356,14 +411,14 @@ function Review({
                     expected: gt`Expected check`,
                   }[k];
                   return (
-                    <Field
-                      key={k}
-                      maxLength={4000}
-                      aria-label={label}
-                      placeholder={label}
-                      value={fields[k]}
-                      onChange={(e) => edit({ ...fields, [k]: e.target.value })}
-                    />
+                    <label key={k} className="grid gap-1">
+                      {label}
+                      <Field
+                        maxLength={4000}
+                        value={fields[k]}
+                        onChange={(e) => edit({ ...fields, [k]: e.target.value })}
+                      />
+                    </label>
                   );
                 })}
               </div>
@@ -382,8 +437,7 @@ function Review({
                 </label>
               )}
               <p className="mt-3 text-sm font-medium">
-                {recipient?.modelSelection.instanceId} · {recipient?.modelSelection.model} ·{" "}
-                {images ? gt`Message and reviewed JPEG` : gt`Message only, with caption`}
+                {images ? gt`Message and reviewed JPEG` : gt`Message only`}
               </p>
               <pre className="my-2 max-h-48 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap wrap-anywhere">
                 {markdown}
@@ -391,14 +445,18 @@ function Review({
             </>
           )}
           <p className="text-xs text-muted-foreground">{gt`Sending starts work in the selected thread. Saving keeps only the text in Hub history.`}</p>
-          <div role="status">
-            {saved && saved === markdown && <p>{gt`Saved to Hub`}</p>}{" "}
-            {saveFailed && gt`Could not save the brief.`} {sent && <p>{gt`Sent`}</p>}{" "}
-            {flow.phase === "failed" &&
-              gt`Check the destination and try again. We’ll check for delivery first.`}
-          </div>
         </DialogPanel>
         <DialogFooter>
+          <div className="mr-auto min-w-0 self-center text-sm sm:flex-1">
+            <div role="status">
+              {saved && saved === artifact && <p>{gt`Saved to Hub`}</p>}
+              {sent && <p>{gt`Sent`}</p>}
+            </div>
+            {saveFailed && <p role="alert">{gt`Could not save the brief.`}</p>}
+            {flow.phase === "failed" && (
+              <p role="alert">{gt`Check the destination and try again. We’ll check for delivery first.`}</p>
+            )}
+          </div>
           <Button
             type="button"
             variant="ghost"
@@ -410,7 +468,7 @@ function Review({
           <Button
             type="button"
             variant="outline"
-            disabled={!ready || busy || saved === markdown}
+            disabled={!ready || busy || saved === artifact}
             onClick={() => void save()}
           >{gt`Save to Hub`}</Button>
           <Button
