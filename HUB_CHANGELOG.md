@@ -12,6 +12,10 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+### Improved
+
+- Record for agent on desktop now records your whole screen right away, with no screen or window picker first.
+
 ## v0.1.16-nightly.20261217.49 — 2026-12-17
 
 Record for agent: one narrated screen recording becomes a single timed brief for the agent, with clicks marked in any app on desktop. Plus a thread's browser beside the Project Hub, opt-in OpenAI Realtime voice calls, multi-Hub Standup, and voice auto-run.
