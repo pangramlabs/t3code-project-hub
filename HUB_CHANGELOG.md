@@ -12,6 +12,10 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.16-nightly.20261218.50 — 2026-12-18
+
+Record for agent on desktop skips the screen picker and records your whole screen.
+
 ### Improved
 
 - Record for agent on desktop now records your whole screen right away, with no screen or window picker first.
