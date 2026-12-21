@@ -5256,6 +5256,7 @@ export const layerWsRpc = (
                     title: project.title,
                     workspaceRoot: project.workspaceRoot,
                     createWorkspaceRootIfMissing: true,
+                    requireUniqueWorkspace: true,
                   })
                   .pipe(
                     Effect.asVoid,

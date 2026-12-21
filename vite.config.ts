@@ -278,6 +278,7 @@ const EFFECT_RULES = {
 export const lintIgnorePatterns = [
   ".repos",
   ".repos/**",
+  "brand/files/**",
   "infra/task-cache/vendor/**",
   "dist",
   "dist-electron",
