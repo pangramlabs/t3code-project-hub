@@ -124,7 +124,7 @@ export function CheckoutRepositories({
     change: { readonly track: ProjectTrackedFolder } | { readonly untrack: string },
     failureTitle: string,
   ) => {
-    if (checkProjectAccess([member], failureTitle)) return false;
+    if (checkProjectAccess([member], failureTitle, m)) return false;
     setIsSaving(true);
     const result = await updateProject({
       environmentId,
@@ -137,7 +137,7 @@ export function CheckoutRepositories({
     });
     setIsSaving(false);
     if (result._tag === "Failure") {
-      reportProjectFailure(failureTitle, result);
+      reportProjectFailure(failureTitle, result, m);
       return false;
     }
     listQuery.refresh();

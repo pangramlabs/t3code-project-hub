@@ -5,6 +5,7 @@ import {
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
 import { CLI_RELEASE_REPOSITORY, CLI_RELEASES_ON_NPM } from "@t3tools/shared/cliRelease";
+import { findVoiceDecoder } from "@t3tools/shared/m4a";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { MAX_SOCKET_ACK_WINDOW } from "@t3tools/shared/socketFrameParts";
 import * as Context from "effect/Context";
@@ -32,6 +33,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { telemetryDestinationConfigured } from "../telemetry/AnalyticsService.ts";
+import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
 
@@ -225,6 +227,7 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopTelemetryControlFd !== undefined;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
+  const windowsDrivePaths = yield* opensWindowsDrivePaths();
   const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
     serverVersion: packageJson.version,
@@ -300,6 +303,7 @@ export const make = Effect.gen(function* () {
       projectOrganization: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,
+      windowsDrivePaths,
       triage: true,
       oneTimeSchedules: true,
       freshContext: true,
@@ -310,6 +314,7 @@ export const make = Effect.gen(function* () {
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,
       voicePcm16: true,
+      voiceM4a: (yield* findVoiceDecoder) ? "decode" : "passthrough",
       ...(serverSelfUpdate === null ? {} : { serverSelfUpdate }),
       ...(serverInstallation === null ? {} : { serverInstallation }),
       ...(serverSelfUpdate === "boot-service" || desktopAppUpdate
@@ -319,6 +324,7 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       peerLinks: true,
+      threadHandoffBlocked: true,
       threadGroups: true,
       mcpModeLimitHeader: true,
       linkFence: true,

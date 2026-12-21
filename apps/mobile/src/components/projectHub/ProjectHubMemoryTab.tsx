@@ -149,14 +149,14 @@ export function ProjectHubMemoryTab(props: {
         setLoadError(null);
       } else {
         setLoadedFile(null);
-        setLoadError(formatEnvironmentQueryError(result.cause));
+        setLoadError(formatEnvironmentQueryError(result.cause, resolveMessage));
       }
       setResolvedFileNonce(expectedNonce);
     })();
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedPath, fileRequestNonce]);
+  }, [resolveMessage, registry, environmentId, projectId, selectedPath, fileRequestNonce]);
 
   const handleSelectFile = (relPath: string) => {
     setLoadError(null);

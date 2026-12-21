@@ -7,7 +7,7 @@
 // per-workflow disabled state is what stops them. Fork workflows are named hub-*.yml and stay
 // enabled. Run it after every `sync-upstream --push`: a workflow upstream added arrives enabled.
 //
-//   node scripts/projectHub/workflow-lockdown.ts [--repo owner/name] [--ref main] [--apply]
+//   node scripts/projectHub/workflow-lockdown.ts [--repo owner/name] [--ref main] [--check | --apply]
 //
 // Without --apply it changes nothing and exits 1 while any upstream workflow is enabled.
 import * as NodeChildProcess from "node:child_process";
@@ -72,6 +72,7 @@ function parseArgs(
   let apply = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === "--check") continue;
     if (arg === "--apply") apply = true;
     else if (arg === "--repo" || arg === "--ref") {
       const value = argv[index + 1];
@@ -83,6 +84,7 @@ function parseArgs(
   }
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repo))
     return { error: `--repo must be owner/name, got ${repo}.` };
+  if (apply && argv.includes("--check")) return { error: "Choose either --check or --apply." };
   return { repo, ref, apply };
 }
 

@@ -1,3 +1,4 @@
+import { m as resolveHubMessage } from "../../i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isShareableArtifactKind,
@@ -191,7 +192,9 @@ function ArtifactSharePopoverInner({
   );
   const handleShareLoadError = useStableCallback(
     (cause: Parameters<typeof formatEnvironmentQueryError>[0]) => {
-      setActionError(formatEnvironmentQueryError(cause) || gt`Failed to load share status.`);
+      setActionError(
+        formatEnvironmentQueryError(cause, resolveHubMessage) || gt`Failed to load share status.`,
+      );
     },
   );
 
@@ -346,7 +349,10 @@ function ArtifactSharePopoverInner({
     });
     setBusy(false);
     if (result._tag !== "Success") {
-      setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to create share link.`);
+      setActionError(
+        formatEnvironmentQueryError(result.cause, resolveHubMessage) ||
+          gt`Failed to create share link.`,
+      );
       return;
     }
     if (result.value.status === "secret_warning") {
@@ -386,7 +392,9 @@ function ArtifactSharePopoverInner({
     });
     setBusy(false);
     if (result._tag !== "Success") {
-      setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to update share.`);
+      setActionError(
+        formatEnvironmentQueryError(result.cause, resolveHubMessage) || gt`Failed to update share.`,
+      );
       return;
     }
     if (result.value.status === "secret_warning") {
@@ -416,7 +424,10 @@ function ArtifactSharePopoverInner({
     });
     setBusy(false);
     if (result._tag !== "Success") {
-      setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to rotate share link.`);
+      setActionError(
+        formatEnvironmentQueryError(result.cause, resolveHubMessage) ||
+          gt`Failed to rotate share link.`,
+      );
       return;
     }
     onShareChanged(artifact.id, result.value.share);
@@ -435,7 +446,10 @@ function ArtifactSharePopoverInner({
     });
     setBusy(false);
     if (result._tag !== "Success") {
-      setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to revoke share link.`);
+      setActionError(
+        formatEnvironmentQueryError(result.cause, resolveHubMessage) ||
+          gt`Failed to revoke share link.`,
+      );
       return;
     }
     resetDraft();

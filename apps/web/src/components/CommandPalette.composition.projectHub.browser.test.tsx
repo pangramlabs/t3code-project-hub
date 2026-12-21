@@ -141,6 +141,7 @@ vi.mock("../state/environments", async (original) => ({
 }));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
+  useProjectOrganizationEnvironmentIds: () => new Set(),
   useProjects: () => scopes.projects,
   useThreadShells: () => [],
   useVisibleThreadShells: () => [],

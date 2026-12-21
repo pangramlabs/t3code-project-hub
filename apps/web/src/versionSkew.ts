@@ -8,11 +8,11 @@ import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import { CLI_RELEASE_REPOSITORY, foreignCliReleaseRepository } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
 import { APP_VERSION } from "./branding";
 import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
-import { m, type MessageResolver } from "./i18n/messages";
+import type { MessageResolver } from "./i18n/messages";
 
 export interface VersionMismatch {
   readonly clientVersion: string;
@@ -50,7 +50,7 @@ function versionCore(version: string): string {
 export function resolveVersionMismatch(
   serverVersion: string | null | undefined,
   clientVersion: string = APP_VERSION,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): VersionMismatch | null {
   const normalizedClientVersion = normalizeVersion(clientVersion);
   const normalizedServerVersion = normalizeVersion(serverVersion);
@@ -90,7 +90,7 @@ export function resolveVersionMismatch(
 /** Null for a server on another release repository: this app's version is not published for it. */
 export function resolveServerConfigVersionMismatch(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): VersionMismatch | null {
   if (
     serverConfig != null &&

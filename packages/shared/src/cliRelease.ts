@@ -183,8 +183,9 @@ export const CLI_RELEASE_INDEX_PAGE_SIZE = 100;
 export function cliReleaseIndexPageUrl(
   page: number,
   repository: string = CLI_RELEASE_REPOSITORY,
+  pageSize = CLI_RELEASE_INDEX_PAGE_SIZE,
 ): string {
-  return `https://api.github.com/repos/${repository}/releases?per_page=${CLI_RELEASE_INDEX_PAGE_SIZE}&page=${page}`;
+  return `https://api.github.com/repos/${repository}/releases?per_page=${pageSize}&page=${page}`;
 }
 
 /** Draft assets are not publicly downloadable; include them only when authenticated. Highest, not first: a backfilled older release lists first. */

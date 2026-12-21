@@ -303,11 +303,12 @@ export function ProjectHubMemoryTab({
       } else {
         setPromotedConflictFile(null);
         setLoadedFile(null);
-        setLoadError(formatEnvironmentQueryError(result.cause));
+        setLoadError(formatEnvironmentQueryError(result.cause, resolveMessage));
       }
       setLoadingFile(false);
     })();
   }, [
+    resolveMessage,
     registry,
     environmentId,
     projectId,

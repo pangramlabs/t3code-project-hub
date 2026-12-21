@@ -196,6 +196,18 @@ vi.mock(import("../../state/session"), async (original) => {
   };
 });
 
+vi.mock(import("../../state/threads"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const shell = Atom.make({ title: "Fix markdown worker", projectId: "board-project" });
+  return {
+    ...actual,
+    environmentThreadShells: {
+      ...actual.environmentThreadShells,
+      quietThreadShellAtom: () => shell as never,
+    },
+  };
+});
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => [],

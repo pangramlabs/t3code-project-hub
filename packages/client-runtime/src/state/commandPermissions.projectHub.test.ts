@@ -1,3 +1,4 @@
+import * as EnvironmentServers from "./environmentServers.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Option from "effect/Option";
@@ -120,7 +121,8 @@ it.effect(
         } as unknown as EnvironmentSupervisor["Service"];
 
         const serverRuntime = Atom.runtime(
-          Layer.merge(
+          Layer.mergeAll(
+            Layer.mock(EnvironmentServers.EnvironmentServers)({ subscription: {} }),
             Layer.succeed(EnvironmentRegistry, {
               run: (_id: EnvironmentId, effect: Effect.Effect<unknown>) =>
                 Effect.provideService(effect, EnvironmentSupervisor, supervisor),

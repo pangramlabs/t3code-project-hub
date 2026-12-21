@@ -1,3 +1,4 @@
+import * as EnvironmentServers from "./environmentServers.ts";
 import {
   EnvironmentId,
   ProjectId,
@@ -192,6 +193,7 @@ describe("accepted server update recovery", () => {
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
       const runtime = Atom.runtime(
         Layer.mergeAll(
+          Layer.mock(EnvironmentServers.EnvironmentServers)({ subscription: {} }),
           Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
           Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
           Layer.succeed(Persistence.EnvironmentCacheStore, {
@@ -318,7 +320,8 @@ describe("projectHubLive capability transitions", () => {
         Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     } as EnvironmentRegistry.EnvironmentRegistry["Service"]);
     const runtime = Atom.runtime(
-      Layer.merge(
+      Layer.mergeAll(
+        Layer.mock(EnvironmentServers.EnvironmentServers)({ subscription: {} }),
         Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
         Layer.succeed(Persistence.EnvironmentCacheStore, {
           loadServerConfig: () => Effect.succeedNone,
@@ -752,6 +755,7 @@ const runGuardedUpdate = Effect.fnUntraced(function* (input: {
   } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
   const runtime = Atom.runtime(
     Layer.mergeAll(
+      Layer.mock(EnvironmentServers.EnvironmentServers)({ subscription: {} }),
       Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
       Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
       Layer.succeed(Persistence.EnvironmentCacheStore, {

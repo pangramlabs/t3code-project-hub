@@ -455,7 +455,7 @@ export function ProjectHubBoardTab(props: {
           settleScopedBoardHistoryError({
             requestKey,
             scopeKey,
-            error: formatEnvironmentQueryError(result.cause),
+            error: formatEnvironmentQueryError(result.cause, resolveMessage),
           }),
         );
       }
@@ -465,6 +465,7 @@ export function ProjectHubBoardTab(props: {
       cancelled = true;
     };
   }, [
+    resolveMessage,
     registry,
     environmentId,
     projectId,

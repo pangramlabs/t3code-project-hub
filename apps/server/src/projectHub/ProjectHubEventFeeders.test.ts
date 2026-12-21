@@ -39,7 +39,7 @@ import type * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -3810,17 +3810,16 @@ it.effect(
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
         const modelSelection = { instanceId, model: "test-model" };
-        const providerEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-        const startedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
-        const secondTurnStarted =
-          yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+        const providerEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+        const startedTurns: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
+        const secondTurnStarted = yield* Deferred.make<ProviderAdapter.ProviderAdapterTurnInput>();
         const interruptReceived =
-          yield* Deferred.make<ProviderAdapter.ProviderAdapterV2InterruptInput>();
+          yield* Deferred.make<ProviderAdapter.ProviderAdapterInterruptInput>();
 
-        const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+        const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
           instanceId,
           driver,
-          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
           openSession: (input) =>
             Effect.gen(function* () {
@@ -3836,7 +3835,7 @@ it.effect(
                   status: "ready",
                   cwd,
                   model: modelSelection.model,
-                  capabilities: CodexProviderCapabilitiesV2,
+                  capabilities: CodexProviderCapabilities,
                   createdAt: now,
                   updatedAt: now,
                   lastError: null,

@@ -152,6 +152,7 @@ function layerTest(input?: {
           reconcileOrigin: () => Effect.succeed("ready"),
           prepareDeprovision: input?.prepareDeprovision ?? (() => Effect.succeed(null)),
           deprovision: input?.deprovision ?? (() => Effect.succeed(true)),
+          releaseWithOutcome: () => Effect.succeed("deleted" as const),
           release: () => Effect.succeed(true),
           provision:
             input?.provision ??

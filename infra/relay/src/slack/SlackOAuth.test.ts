@@ -626,6 +626,7 @@ describe("SlackOAuth", () => {
                 Layer.succeed(ManagedEndpointProvider.ManagedEndpointProvider, {
                   provision: () => Effect.die("unused"),
                   reconcileOrigin: () => Effect.die("unused"),
+                  releaseWithOutcome: () => Effect.succeed("deleted" as const),
                   release: () => Effect.succeed(true),
                   prepareDeprovision: () => Effect.succeed(null),
                   deprovision: () => Effect.succeed(true),

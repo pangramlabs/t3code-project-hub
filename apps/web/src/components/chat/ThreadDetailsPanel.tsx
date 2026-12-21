@@ -43,12 +43,14 @@ import {
 } from "./threadDetailsItems";
 import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
 import { useClientSettings } from "../../hooks/useSettings";
-import { useProject, useServerConfigs } from "../../state/entities";
 import { useConnectedEnvironmentIds } from "../../state/environments";
+import { useProject } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { ThreadDetailsThreadIssueRows } from "./ThreadDetailsIssueRows";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
+import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
 import { OrbitIcon, SlidersHorizontalIcon } from "lucide-react";
 import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "../projectHub/projectHubUtils";
@@ -84,6 +86,7 @@ interface ThreadDetailsPanelProps extends Pick<
   /** False when no worktree can come from this folder, so it offers no workspace modes. */
   offersWorkspaceModes: boolean;
   envLocked: boolean;
+  machineLocked?: boolean;
   availableEnvironments: readonly EnvironmentOption[];
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
@@ -116,7 +119,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   );
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
-  const serverConfig = useServerConfigs().get(props.environmentId);
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
   // A worktree thread reaches tracked repositories only through its own task folder.
   const taskFolderQuery = useEnvironmentQuery(
@@ -133,6 +135,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const folderIsRepo = props.isGitRepo && taskFolder?.projectIsWorktree !== false;
   // A No project thread's folder sits inside the shared scratch root, so it must never get git.
   // Until the config and project load, a No project thread looks like any other folder.
+  const serverConfig =
+    useAtomValue(serverEnvironment.configValueAtom(props.environmentId)) ?? undefined;
   const isScratch =
     serverConfig !== undefined &&
     project !== null &&
@@ -170,8 +174,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       ? { onActiveThreadBranchOverrideChange: props.onActiveThreadBranchOverrideChange }
       : {}),
     envLocked: props.envLocked,
+    machineLocked: props.machineLocked ?? props.envLocked,
     forceNewWorktree: props.forceNewWorktree ?? false,
     onComposerFocusRequest: props.onComposerFocusRequest,
+    composerTarget: props.composerDraftTarget,
     ...(props.onCheckoutPullRequestRequest
       ? { onCheckoutPullRequestRequest: props.onCheckoutPullRequestRequest }
       : {}),
@@ -251,7 +257,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           ) : null,
           openIn: show.openIn ? (
             <OpenInPicker
-              keybindings={props.keybindings}
+              openFavoriteEditorShortcutLabel={shortcutLabelForCommand(
+                props.keybindings,
+                "editor.openFavorite",
+              )}
               environmentId={props.environmentId}
               availableEditors={props.availableEditors}
               openInCwd={props.gitCwd}
@@ -367,7 +376,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
           usage: visible.usage ? (
-            <ThreadDetailsUsage {...props.usage} environmentId={props.environmentId} />
+            <ThreadDetailsUsage
+              {...props.usage}
+              environmentId={props.environmentId}
+              cwd={props.gitCwd}
+            />
           ) : null,
           context:
             visible.context && props.usage.contextWindow ? (

@@ -23,7 +23,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
-import { cli } from "../binCli.ts";
+import { makeCli } from "../binCli.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
@@ -2198,7 +2198,10 @@ it.effect(
           NetService.layer,
         );
         const runCli = (args: ReadonlyArray<string>) =>
-          Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(cliRuntimeLayer));
+          makeCli({ args }).pipe(
+            Effect.flatMap((cli) => Command.runWith(cli, { version: "0.0.0" })(args)),
+            Effect.provide(cliRuntimeLayer),
+          );
 
         // 1. Export from Mac (read-only) and list (read-only).
         yield* runCli(["project-hub", "list", "--base-dir", macHome, "--json"]);

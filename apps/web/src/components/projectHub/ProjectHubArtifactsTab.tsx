@@ -440,7 +440,7 @@ export function ProjectHubArtifactsTab({
         setArchivedArtifacts(sortArtifacts(result.value.artifacts));
         setArchivedError(null);
       } else {
-        setArchivedError(formatEnvironmentQueryError(result.cause));
+        setArchivedError(formatEnvironmentQueryError(result.cause, resolveMessage));
       }
       setLoadingArchived(false);
     })();
@@ -448,6 +448,7 @@ export function ProjectHubArtifactsTab({
       cancelled = true;
     };
   }, [
+    resolveMessage,
     registry,
     environmentId,
     projectId,
@@ -615,7 +616,7 @@ export function ProjectHubArtifactsTab({
         });
       } else {
         setLoaded(null);
-        setLoadError(formatEnvironmentQueryError(contentRes.cause));
+        setLoadError(formatEnvironmentQueryError(contentRes.cause, resolveMessage));
       }
       if (historyRes._tag === "Success") {
         setVersions(historyRes.value.versions);
@@ -626,6 +627,7 @@ export function ProjectHubArtifactsTab({
       cancelled = true;
     };
   }, [
+    resolveMessage,
     registry,
     environmentId,
     projectId,

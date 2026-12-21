@@ -5,7 +5,7 @@ import {
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
 } from "@t3tools/contracts";
-import { mFallback, msg, part, plural, type M, type Msg } from "gt-i18n";
+import { mSource, msg, part, plural, type M, type Msg } from "gt-i18n";
 
 export type AutomationScheduleMode = "fixed_time" | "interval" | "once";
 export type AutomationIntervalUnit = "minutes" | "hours" | "days";
@@ -417,7 +417,7 @@ export function planAutomationSave(args: {
 
 export function formatAutomationScheduleError(
   error: AutomationScheduleValidationError,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   switch (error) {
     case "invalid_time_of_day":
@@ -478,7 +478,7 @@ export function formatAutomationScheduleSummary(
   schedule: ProjectHubTimerSchedule,
   options?: AutomationTimeFormat & { readonly resolve?: M | undefined },
 ): string {
-  const resolve = options?.resolve ?? mFallback;
+  const resolve = options?.resolve ?? mSource;
   const locale = options?.locale;
 
   if (schedule.type === "once") {
@@ -559,7 +559,7 @@ export function formatAutomationScheduleSummary(
 export function formatNextFireRelative(
   iso: string | null | undefined,
   nowMs: number = Date.now(),
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   if (!iso) return "";
   const targetMs = Date.parse(iso);

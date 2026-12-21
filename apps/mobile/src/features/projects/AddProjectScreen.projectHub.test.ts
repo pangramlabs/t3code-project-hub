@@ -50,6 +50,7 @@ vi.mock("../../components/ui/Button", () => ({ Button: "Button" }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: "ScrollView" }));
 vi.mock("../settings/components/SettingsScreen", () => ({ SettingsScreen: "SettingsScreen" }));
 vi.mock("../../components/ui/ThemedSwitch", () => ({ ThemedSwitch: "Switch" }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: state.alert, prompt: state.prompt }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   ActivityIndicator: "ActivityIndicator",
@@ -295,11 +296,9 @@ describe("local project navigation", () => {
       // Choosing "Add another" prompts for a title and creates a second project for the same folder.
       buttons?.find((button) => button.text === "Add another")?.onPress?.();
       expect(state.prompt).toHaveBeenCalledTimes(1);
-      const promptButtons = state.prompt.mock.calls[0]?.[2] as
-        | Array<{ text: string; onPress?: (value?: string) => void }>
-        | undefined;
+      const prompt = state.prompt.mock.calls[0]?.[0] as { onConfirm: (value: string) => void };
       await act(async () => {
-        promptButtons?.find((button) => button.text === "Add")?.onPress?.("Bike Verify");
+        prompt.onConfirm("Bike Verify");
         await Promise.resolve();
       });
       expect(state.createdProjects).toEqual([
@@ -353,13 +352,11 @@ describe("local project navigation", () => {
         | Array<{ text: string; onPress?: () => void }>
         | undefined;
       alertButtons?.find((button) => button.text === "Add another")?.onPress?.();
-      const promptButtons = state.prompt.mock.calls[0]?.[2] as
-        | Array<{ text: string; onPress?: (value?: string) => void }>
-        | undefined;
+      const prompt = state.prompt.mock.calls[0]?.[0] as { onConfirm: (value: string) => void };
 
       // Blank/whitespace title is refused without creating a project.
       await act(async () => {
-        promptButtons?.find((button) => button.text === "Add")?.onPress?.("   ");
+        prompt.onConfirm("   ");
         await Promise.resolve();
       });
       expect(state.createdProjects).toEqual([]);
@@ -367,7 +364,7 @@ describe("local project navigation", () => {
 
       // A valid title that fails on the server surfaces the error banner and clears pending state.
       await act(async () => {
-        promptButtons?.find((button) => button.text === "Add")?.onPress?.("Bike QA");
+        prompt.onConfirm("Bike QA");
         await Promise.resolve();
       });
       expect(state.createdProjects).toEqual([

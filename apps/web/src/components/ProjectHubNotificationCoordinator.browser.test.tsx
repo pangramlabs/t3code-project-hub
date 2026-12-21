@@ -709,7 +709,7 @@ it("closes active notifications and toasts when a saved environment transitions 
   expect(state.closeToast).toHaveBeenCalledWith("toast-saved");
 });
 
-it("routes urgent notifications through the real TanStack Router, closes inspected workers, and resets to Threads on browser Back to a no-tab Hub URL", async () => {
+it("routes urgent notifications through the real TanStack Router, closes inspected workers, and resets to Inbox on browser Back to a no-tab Hub URL", async () => {
   using stack = new DisposableStack();
   TestNotification.sent = [];
   state.mode = "notifications";
@@ -825,14 +825,16 @@ it("routes urgent notifications through the real TanStack Router, closes inspect
   });
   stack.defer(startProjectHubNotifications(registry, router as unknown as AnyRouter));
 
-  // (a) Start on a no-tab Hub URL -> defaults to Threads tab.
+  // (a) Start on a no-tab Hub URL -> defaults to Inbox in the workspace.
   await using _screen = await render(
     <RegistryContext.Provider value={registry}>
       <RouterProvider router={router} />
     </RegistryContext.Provider>,
     { router: false },
   );
-  await expect.element(page.getByTestId("hub-tab-threads")).toBeVisible();
+  if (page.getByRole("button", { name: "Workspace", exact: true }).query())
+    await userEvent.click(page.getByRole("button", { name: "Workspace", exact: true }));
+  await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
   expect(router.state.location.search.tab).toBeUndefined();
 
   // (b) Urgent notification arrives and is clicked -> navigates to ?tab=overview and shows Overview.
@@ -861,12 +863,14 @@ it("routes urgent notifications through the real TanStack Router, closes inspect
   await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
   expect(router.state.location.search.tab).toBe("inbox");
 
-  // (d) Browser Back to the original no-tab URL resets the active tab from Overview back to Threads.
+  // (d) Browser Back to the original no-tab URL resets the active tab to Inbox.
   await act(async () => {
     history.back();
     await router.load();
   });
-  await expect.element(page.getByTestId("hub-tab-threads")).toBeVisible();
+  if (page.getByRole("button", { name: "Workspace", exact: true }).query())
+    await userEvent.click(page.getByRole("button", { name: "Workspace", exact: true }));
+  await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
   expect(router.state.location.search.tab).toBeUndefined();
 
   // (c) Switch to Board, switch to Threads & inspect worker, then click a second urgent notification

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { buildHomeProjectScopes } from "./homeThreadList";
 import { makeThreadShellFixture } from "../../test-fixtures";
-import { buildThreadListV2Items } from "../threads/threadListV2";
+import { buildThreadListItems } from "../threads/threadList";
 
 function makeProject(
   input: Partial<EnvironmentProject> & Pick<EnvironmentProject, "environmentId" | "id" | "title">,
@@ -109,7 +109,7 @@ describe("home project scopes", () => {
       { environmentId: remoteEnvironmentId, projectId: remoteSecondary.id },
     ]);
 
-    const secondaryThreads = buildThreadListV2Items({
+    const secondaryThreads = buildThreadListItems({
       threads,
       environmentId: null,
       projectRefs: secondaryScope.projectRefs,

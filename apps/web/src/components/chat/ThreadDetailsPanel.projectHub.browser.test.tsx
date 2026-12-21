@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   folder: "",
   pullRequests: [] as unknown[],
   configLoaded: true,
+  configAtom: null as unknown,
   environmentConnected: true,
   projectHubCapability: false,
   projectHubEnabled: false,
@@ -118,25 +119,16 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
     useProjects: (() => []) as never,
     useQuietThreadShell: threadShell as never,
     readThreadShell: threadShell as never,
-    useServerConfigs: (() =>
-      new Map(
-        state.configLoaded
-          ? [
-              [
-                EnvironmentId.make("environment"),
-                {
-                  scratchWorkspaceRoot: SCRATCH_ROOT,
-                  environment: {
-                    capabilities: {
-                      pullRequests: true,
-                      ...(state.projectHubCapability ? { projectHub: true } : {}),
-                    },
-                  },
-                },
-              ],
-            ]
-          : [],
-      )) as never,
+  };
+});
+vi.mock(import("~/state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => state.configAtom) as never,
+    },
   };
 });
 vi.mock(import("~/state/session"), async (importOriginal) => {
@@ -228,6 +220,16 @@ function setup(input: {
   state.configLoaded = input.configLoaded ?? true;
   state.environmentConnected = input.environmentConnected ?? true;
   state.projectHubCapability = input.projectHubCapability ?? false;
+  state.configAtom = Atom.make(
+    state.configLoaded
+      ? {
+          scratchWorkspaceRoot: SCRATCH_ROOT,
+          environment: {
+            capabilities: { pullRequests: true, projectHub: state.projectHubCapability },
+          },
+        }
+      : undefined,
+  );
   state.projectHubEnabled = input.projectHubEnabled ?? false;
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;

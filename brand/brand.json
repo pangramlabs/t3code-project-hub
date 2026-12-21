@@ -190,9 +190,9 @@
       "replace": "make it available through\n                    {{connectName}}."
     },
     {
-      "file": "apps/web/src/components/GitHubStarPrompt.tsx",
-      "find": "const REPOSITORY = \"pingdotgg/t3code\";",
-      "replace": "const REPOSITORY = \"{{releaseRepository}}\";"
+      "file": "packages/client-runtime/src/githubStarPrompt.ts",
+      "find": "const GITHUB_STAR_PROMPT_REPOSITORY = \"pingdotgg/t3code\";",
+      "replace": "const GITHUB_STAR_PROMPT_REPOSITORY = \"{{releaseRepository}}\";"
     },
     {
       "file": "apps/web/src/components/sidebar/SidebarChrome.tsx",

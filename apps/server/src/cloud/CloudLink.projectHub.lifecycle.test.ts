@@ -45,6 +45,7 @@ const storeFailure = (tag: "AlreadyExists" | "PermissionDenied") =>
 const unusedSecretStoreOperation = () => Effect.die("unused secret-store operation");
 
 const idleAwarenessRelay = AgentAwarenessRelay.AgentAwarenessRelay.of({
+  forgetLink: Effect.void,
   publishThread: () => Effect.void,
   publishState: () => Effect.void,
   releaseState: () => Effect.succeed(false),
@@ -119,6 +120,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
         Effect.provideService(
           ConnectReachability.ConnectReachability,
           ConnectReachability.ConnectReachability.of({
+            tunnelChanges: Stream.empty,
             check: Effect.die("unused"),
             latest: harness.latestReachability ?? (() => Effect.succeedNone),
           }),

@@ -1,3 +1,4 @@
+import * as DesktopState from "./DesktopState.ts";
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- Hosted handoff test uses a real localhost listener without an OpenAI account.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -131,6 +132,7 @@ const layerDesktopClerk = (
   } as unknown as ElectronApp.ElectronApp["Service"];
 
   return DesktopClerk.layer.pipe(
+    Layer.provide(DesktopState.layer),
     Layer.provide(
       Layer.mergeAll(
         NodePathLayer.layerPosix,
@@ -388,6 +390,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
         ),
         Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
         Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
+        Effect.provide(DesktopState.layer),
       );
     }),
 );
@@ -454,6 +457,7 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
         }),
       ),
       Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
+      Effect.provide(DesktopState.layer),
     );
   }),
 );
@@ -593,6 +597,7 @@ it.effect.each([
           }),
         ),
         Effect.provideService(ElectronDialog.ElectronDialog, ignoreDialog),
+        Effect.provide(DesktopState.layer),
       );
     }),
 );
@@ -660,6 +665,7 @@ it("fails closed before opening Clerk storage when coexistence baseDir or userda
       } as unknown as ElectronApp.ElectronApp["Service"];
 
       const layer = DesktopClerk.layer.pipe(
+        Layer.provide(DesktopState.layer),
         Layer.provide(
           Layer.mergeAll(
             NodePathLayer.layerPosix,

@@ -115,6 +115,7 @@ function makeHarness(options: {
         configLayer,
         StateOwnership.layerCopiedFrom(options.copiedFrom ?? null),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           list: options.listPullRequests ?? (() => Effect.succeed(listResult)),
           ...(options.subscribeRefreshes !== undefined
             ? { subscribeRefreshes: options.subscribeRefreshes }
@@ -835,6 +836,7 @@ it.effect(
         configLayer,
         StateOwnership.layerCopiedFrom(null),
         Layer.mock(PullRequestService.PullRequestService)({
+          pollsChecks: () => false,
           list: () =>
             Effect.gen(function* () {
               listCalls++;
@@ -1092,6 +1094,7 @@ it.effect(
           configLayer,
           StateOwnership.layerCopiedFrom(null),
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
             list: () => Effect.succeed(listResult),
           }),
           Layer.mock(TextGeneration.TextGeneration)({

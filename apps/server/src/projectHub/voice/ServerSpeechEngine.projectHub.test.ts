@@ -798,12 +798,13 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
           ttsInstalled: false,
         });
         const missingCloud = {
-          configured: Effect.succeed({
-            openai: false,
-            xai: false,
-            openrouter: false,
-            elevenlabs: false,
-          }),
+          configured: () =>
+            Effect.succeed({
+              openai: false,
+              xai: false,
+              openrouter: false,
+              elevenlabs: false,
+            }),
         } as unknown as CloudSpeech.CloudSpeech["Service"];
 
         const unconfiguredEngine = ServerSpeechEngine.makeServerSpeechEngine({
@@ -1146,12 +1147,13 @@ describe("ServerSpeechEngine capability gating and readiness validation", () => 
         // 2. Cloud TTS + captions
         const cloudSynthesizedTexts: Array<string> = [];
         const cloudSpeech = {
-          configured: Effect.succeed({
-            openai: false,
-            xai: true,
-            openrouter: false,
-            elevenlabs: false,
-          }),
+          configured: () =>
+            Effect.succeed({
+              openai: false,
+              xai: true,
+              openrouter: false,
+              elevenlabs: false,
+            }),
           stream: (_provider: string, request: { readonly text: string }) => {
             cloudSynthesizedTexts.push(request.text);
             return Stream.succeed(new TextEncoder().encode(`cloud-mp3:${request.text}`));

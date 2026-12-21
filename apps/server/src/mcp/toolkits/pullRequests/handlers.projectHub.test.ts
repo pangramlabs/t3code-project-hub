@@ -1,0 +1,802 @@
+import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ServerCommand as OrchestrationCommand,
+  PullRequestOperationError,
+  PullRequestUnavailableError,
+  type OrchestrationProjectShell,
+  type PullRequestActivity,
+  type PullRequestDetail,
+  type PullRequestRef,
+  type PullRequestReviewGuideResult,
+  type ThreadPullRequestLink,
+  SourceControlProviderKind,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "@effect/vitest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import { Tool } from "effect/ai";
+
+import * as GitManager from "../../../git/GitManager.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  type PullRequestTestThread,
+  v2PullRequestThread,
+} from "../../../../testkit/PullRequestFixtures.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
+import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import * as PullRequestsHandlers from "./handlers.ts";
+import { PullRequestsToolkit } from "./tools.ts";
+
+const PROJECT_ID = ProjectId.make("project-1");
+const THREAD_ID = ThreadId.make("thread-1");
+
+const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
+
+const invocation = (
+  capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("environment-1"),
+  requestNamespace: "provider-session-1",
+  thread: {
+    threadId: THREAD_ID,
+    providerSessionId: "provider-session-1",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  capabilities: new Set(capabilities),
+  issuedAt: 1,
+});
+
+function makeProject(
+  repositoryIdentity: OrchestrationProjectShell["repositoryIdentity"] = {
+    canonicalKey: "github.com/t3tools/t3code",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "git@github.com:T3Tools/T3Code.git",
+    },
+    provider: SourceControlProviderKind.make("github"),
+    displayName: "T3Tools/T3Code",
+    owner: "T3Tools",
+    name: "T3Code",
+  },
+): OrchestrationProjectShell {
+  return {
+    id: PROJECT_ID,
+    title: "Project",
+    workspaceRoot: "/workspace/project",
+    defaultModelSelection: null,
+    scripts: [],
+    repositoryIdentity,
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-01T00:00:00.000Z",
+  };
+}
+
+function makeThread(pullRequests: ReadonlyArray<ThreadPullRequestLink>): PullRequestTestThread {
+  return {
+    id: THREAD_ID,
+    projectId: PROJECT_ID,
+    title: "Thread",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    pullRequests,
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-20T00:00:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    latestUserMessageAt: "2026-08-20T00:00:00.000Z",
+  };
+}
+
+interface HarnessOptions {
+  readonly thread?: PullRequestTestThread | null;
+  readonly project?: OrchestrationProjectShell | null;
+  readonly reject?: (command: OrchestrationCommand) => string | null;
+  readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
+  readonly generate?: (
+    input: PullRequestRef,
+  ) => Effect.Effect<
+    PullRequestReviewGuideResult & { started: boolean },
+    PullRequestOperationError
+  >;
+  readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
+  readonly git?: Partial<GitManager.GitManager["Service"]>;
+  readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+}
+
+const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
+
+const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
+  options: HarnessOptions = {},
+) {
+  const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
+  const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
+  const thread = options.thread === undefined ? makeThread([]) : options.thread;
+  const project = options.project === undefined ? makeProject() : options.project;
+  const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) =>
+    Effect.gen(function* () {
+      const rejection = options.reject?.(command) ?? null;
+      if (rejection !== null)
+        return yield* new Orchestrator.OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: rejection,
+        });
+      yield* Ref.update(commands, (recorded) => [...recorded, command]);
+      return { sequence: 1, storedEvents: [] };
+    });
+  const layerDependencies = Layer.mergeAll(
+    Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
+    Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+    Layer.mock(ProjectService.ProjectService)({
+      getShell: () => Effect.succeed(Option.fromNullishOr(project)),
+      listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
+    }),
+    Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({
+      get: () => Effect.succeed(NO_GUIDE),
+      generate: (input) =>
+        Ref.update(guideRequests, (recorded) => [...recorded, input]).pipe(
+          Effect.andThen(
+            options.generate?.(input) ??
+              Effect.succeed({
+                ...NO_GUIDE,
+                run: {
+                  _tag: "Running" as const,
+                  headSha: "head-1",
+                  startedAt: "2026-10-11T00:00:00.000Z",
+                },
+                started: true,
+              }),
+          ),
+        ),
+    }),
+    Layer.mock(Orchestrator.OrchestratorV2)({
+      getThreadShell: (id) =>
+        Effect.succeed(id === thread?.id ? v2PullRequestThread(thread) : null),
+      dispatch,
+    }),
+    Layer.mock(PullRequestService.PullRequestService)({
+      pollsChecks: () => false,
+      linkStack: () => Effect.succeed(null),
+      addressedProject: () => Effect.succeed(project ?? undefined),
+      ...options.pullRequests,
+    }),
+    Layer.mock(GitManager.GitManager)({
+      pullRequestDetail: ({ reference }) =>
+        options.pullRequests?.detail?.({ ...reference, allowStale: false }) ??
+        Effect.die("pullRequests.detail is not mocked"),
+      pullRequestRead: ({ reference, diff }) =>
+        Effect.gen(function* () {
+          const detail = yield* (
+            options.pullRequests?.detail?.({
+              ...reference,
+              allowStale: false,
+            }) ?? Effect.die("pullRequests.detail is not mocked")
+          );
+          const activity = yield* (
+            options.pullRequests?.activity?.(reference, "conversation") ??
+            Effect.die("pullRequests.activity is not mocked")
+          );
+          const diffResult =
+            diff === undefined
+              ? Option.none()
+              : Option.some(
+                  yield* (
+                    options.pullRequests?.diff?.({
+                      ...reference,
+                      ...(diff.cursor === undefined ? {} : { cursor: diff.cursor }),
+                    }) ?? Effect.die("pullRequests.diff is not mocked")
+                  ),
+                );
+          return { detail, activity, diff: diffResult };
+        }),
+      ...options.git,
+    }),
+    Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+      forThread: () =>
+        Effect.succeed({
+          folders: (project?.trackedFolders ?? []).map((folder) => ({
+            name: folder.name,
+            path: folder.path,
+            isGitRepository: true,
+          })),
+          extraRoots: [],
+        }),
+    }),
+    Layer.succeed(SecureRandom.SecureRandom, testCrypto),
+    NodeServices.layer,
+    ServerSettings.layerTest({}, options.managedPolicy),
+    McpToolAccessTestkit.liveThreadsLayer,
+  );
+  const toolkit = yield* PullRequestsToolkit.pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
+        Layer.provide(layerDependencies),
+      ),
+    ),
+  );
+  const call = <Name extends keyof typeof PullRequestsToolkit.tools>(
+    name: Name,
+    params: Parameters<typeof toolkit.handle<Name>>[1],
+    capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = ["pull-requests"],
+  ) =>
+    toolkit.handle(name, params).pipe(
+      Stream.unwrap,
+      Stream.runCollect,
+      Effect.map(
+        (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
+      ),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provide(layerDependencies),
+    );
+  return { commands, guideRequests, call };
+});
+
+describe("source control tools", () => {
+  const branchThread = {
+    ...makeThread([]),
+    worktreePath: "/workspace/worktree",
+    branchPullRequest: {
+      projectId: PROJECT_ID,
+      repository: "t3tools/t3code",
+      number: 42,
+      url: "https://github.com/t3tools/t3code/pull/42",
+    },
+  };
+  const detail = {
+    title: "Add tools",
+    body: "Adds tools.",
+    state: "open",
+    isDraft: false,
+    visibility: "private",
+    author: null,
+    headBranch: "tools",
+    baseBranch: "main",
+    headSha: "abc123",
+    mergeability: "mergeable",
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    labels: [],
+    reviewers: [],
+    checks: [
+      { name: "CI", status: "success", description: null, url: null },
+      { name: "Lint", status: "failure", description: null, url: null },
+      { name: "E2E", status: "cancelled", description: null, url: null },
+      { name: "Deploy", status: "pending", description: null, url: null },
+      {
+        name: "Approval",
+        status: "action-required",
+        description: null,
+        url: null,
+        placeholder: true,
+      },
+      { name: "Docs", status: "skipped", description: null, url: null },
+    ],
+  } as unknown as PullRequestDetail;
+  const reviewThread = (id: string, isResolved: boolean) => ({
+    id,
+    path: "a.ts",
+    line: 1,
+    side: "right" as const,
+    isResolved,
+    isOutdated: false,
+    comments: [],
+  });
+  const activity: PullRequestActivity = {
+    comments: [],
+    commentCount: 0,
+    commentsTruncated: false,
+    reviewThreads: [reviewThread("open-thread", false), reviewThread("done-thread", true)],
+    commits: [],
+  };
+
+  it.effect(
+    "reads non-empty top-level PR review bodies via include=['reviews'], filters empty approvals, and pages cleanly",
+    () =>
+      Effect.gen(function* () {
+        const longBody = "Out-of-diff finding: " + "x".repeat(20_000);
+        const reviewActivity: PullRequestActivity = {
+          comments: [
+            {
+              id: "issue-1",
+              kind: "issue-comment",
+              author: { login: "alice", name: null, avatarUrl: null },
+              body: "Ordinary PR comment",
+              createdAt: "2026-12-04T01:00:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#issuecomment-1",
+              path: null,
+              reviewState: null,
+            },
+            {
+              id: "PRR_empty",
+              kind: "review",
+              author: { login: "lgtm-user", name: null, avatarUrl: null },
+              body: "   ",
+              createdAt: "2026-12-04T02:00:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-10",
+              path: null,
+              reviewState: "APPROVED",
+              commitId: "sha-empty",
+            },
+            {
+              id: "PRR_findings_1",
+              kind: "review",
+              author: { login: "macroscope", name: null, avatarUrl: null },
+              body: longBody,
+              createdAt: "2026-12-04T03:00:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-11",
+              path: null,
+              reviewState: "COMMENTED",
+              commitId: "sha-111",
+            },
+            {
+              id: "inline-1",
+              kind: "review-comment",
+              author: { login: "macroscope", name: null, avatarUrl: null },
+              body: "Inline diff remark",
+              createdAt: "2026-12-04T03:01:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#discussion_r1",
+              path: "a.ts",
+              reviewState: null,
+            },
+            {
+              id: "PRR_findings_2",
+              kind: "review",
+              author: { login: "reviewer", name: null, avatarUrl: null },
+              body: "Second review summary: " + "y".repeat(20_000),
+              createdAt: "2026-12-04T03:45:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-12",
+              path: null,
+              reviewState: "CHANGES_REQUESTED",
+            },
+          ],
+          commentCount: 5,
+          commentsTruncated: false,
+          reviewThreads: [reviewThread("open-thread", false)],
+          commits: [],
+        };
+        let commentsTruncated = false;
+        let reviewsTruncated = false;
+        let reviewThreadsTruncated = false;
+        let currentComments = [...reviewActivity.comments];
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            detail: () => Effect.succeed(detail),
+            activity: () =>
+              Effect.sync(() => ({
+                ...reviewActivity,
+                comments: currentComments,
+                commentsTruncated,
+                reviewsTruncated,
+                reviewThreadsTruncated,
+              })),
+          },
+        });
+
+        const first = yield* harness.call("pull_request_read", { include: ["reviews"] });
+        expect(first.conversation?.reviewThreads).toBeUndefined();
+        expect(first.conversation?.comments).toBeUndefined();
+        expect(first.conversation?.truncated).toBe(false);
+        expect(first.conversation?.reviews).toEqual([
+          {
+            id: "PRR_findings_1",
+            author: "macroscope",
+            body: longBody,
+            state: "COMMENTED",
+            submittedAt: "2026-12-04T03:00:00Z",
+            commitId: "sha-111",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-11",
+          },
+        ]);
+        expect(first.conversation?.nextCursor).toEqual(expect.any(String));
+
+        // Clearing an earlier review's body between pages must not shift indices and skip unread reviews.
+        currentComments = currentComments.map((comment) =>
+          comment.id === "PRR_findings_1" ? { ...comment, body: "" } : comment,
+        );
+        // Same-timestamp review tie-breaks cleanly by id after PRR_findings_2.
+        currentComments.push({
+          id: "PRR_findings_3",
+          kind: "review",
+          author: { login: "reviewer2", name: null, avatarUrl: null },
+          body: "Third review same timestamp: " + "z".repeat(20_000),
+          createdAt: "2026-12-04T03:45:00Z",
+          url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-13",
+          path: null,
+          reviewState: "COMMENTED",
+        });
+
+        const second = yield* harness.call("pull_request_read", {
+          cursor: first.conversation!.nextCursor!,
+        });
+        expect(second.conversation?.reviewThreads).toBeUndefined();
+        expect(second.conversation?.comments).toBeUndefined();
+        expect(second.conversation?.reviews).toEqual([
+          {
+            id: "PRR_findings_2",
+            author: "reviewer",
+            body: "Second review summary: " + "y".repeat(20_000),
+            state: "CHANGES_REQUESTED",
+            submittedAt: "2026-12-04T03:45:00Z",
+            commitId: null,
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-12",
+          },
+        ]);
+        expect(second.conversation?.nextCursor).toEqual(expect.any(String));
+
+        const third = yield* harness.call("pull_request_read", {
+          cursor: second.conversation!.nextCursor!,
+        });
+        expect(third.conversation?.reviews).toEqual([
+          {
+            id: "PRR_findings_3",
+            author: "reviewer2",
+            body: "Third review same timestamp: " + "z".repeat(20_000),
+            state: "COMMENTED",
+            submittedAt: "2026-12-04T03:45:00Z",
+            commitId: null,
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-13",
+          },
+        ]);
+        expect(third.conversation?.nextCursor).toBeNull();
+
+        // Legacy cursors without `reviews` or with numeric review offset remain backward-compatible.
+        const legacyCommentCursor = Base64Url.encode(
+          JSON.stringify({ threads: null, comments: 0, includeResolved: false }),
+        );
+        const legacyCommentPage = yield* harness.call("pull_request_read", {
+          cursor: legacyCommentCursor,
+        });
+        expect(legacyCommentPage.conversation?.reviews).toBeUndefined();
+        expect(legacyCommentPage.conversation?.comments?.length).toBeGreaterThan(0);
+
+        // Legacy numeric review cursors keep provider order across pages even when same-timestamp
+        // reviews have IDs that sort differently from provider order (never skipping or repeating).
+        currentComments = [
+          {
+            id: "PRR_z_first_in_provider",
+            kind: "review",
+            author: { login: "bot-z", name: null, avatarUrl: null },
+            body: "Provider first same timestamp: " + "a".repeat(20_000),
+            createdAt: "2026-12-04T04:00:00Z",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-20",
+            path: null,
+            reviewState: "COMMENTED",
+          },
+          {
+            id: "PRR_a_second_in_provider",
+            kind: "review",
+            author: { login: "bot-a", name: null, avatarUrl: null },
+            body: "Provider second same timestamp: " + "b".repeat(20_000),
+            createdAt: "2026-12-04T04:00:00Z",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-21",
+            path: null,
+            reviewState: "COMMENTED",
+          },
+          {
+            id: "PRR_m_third_in_provider",
+            kind: "review",
+            author: { login: "bot-m", name: null, avatarUrl: null },
+            body: "Provider third later timestamp: " + "c".repeat(20_000),
+            createdAt: "2026-12-04T04:05:00Z",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-22",
+            path: null,
+            reviewState: "CHANGES_REQUESTED",
+          },
+        ];
+        const legacyNumericCursor = Base64Url.encode(
+          JSON.stringify({ threads: null, reviews: 1, comments: null, includeResolved: false }),
+        );
+        const legacyReviewPage2 = yield* harness.call("pull_request_read", {
+          cursor: legacyNumericCursor,
+        });
+        expect(legacyReviewPage2.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_a_second_in_provider",
+        ]);
+        expect(legacyReviewPage2.conversation?.nextCursor).toEqual(expect.any(String));
+        const legacyReviewPage3 = yield* harness.call("pull_request_read", {
+          cursor: legacyReviewPage2.conversation!.nextCursor!,
+        });
+        expect(legacyReviewPage3.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_m_third_in_provider",
+        ]);
+        expect(legacyReviewPage3.conversation?.nextCursor).toBeNull();
+
+        // Fresh reads still start keyset pagination sorted by (createdAt, id).
+        const freshSortedPage1 = yield* harness.call("pull_request_read", {
+          include: ["reviews"],
+        });
+        expect(freshSortedPage1.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_a_second_in_provider",
+        ]);
+        const freshSortedPage2 = yield* harness.call("pull_request_read", {
+          cursor: freshSortedPage1.conversation!.nextCursor!,
+        });
+        expect(freshSortedPage2.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_z_first_in_provider",
+        ]);
+        const freshSortedPage3 = yield* harness.call("pull_request_read", {
+          cursor: freshSortedPage2.conversation!.nextCursor!,
+        });
+        expect(freshSortedPage3.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_m_third_in_provider",
+        ]);
+        expect(freshSortedPage3.conversation?.nextCursor).toBeNull();
+
+        // Issue-comment or inline-thread truncation must not falsely mark a reviews-only read truncated,
+        // while preserving unresolvedThreads / unresolvedThreadsTruncated accurately.
+        commentsTruncated = true;
+        reviewThreadsTruncated = true;
+        reviewsTruncated = false;
+        const commentsOnlyTruncated = yield* harness.call("pull_request_read", {
+          include: ["reviews"],
+        });
+        expect(commentsOnlyTruncated.conversation?.truncated).toBe(false);
+        expect(commentsOnlyTruncated.unresolvedThreads).toBe(1);
+        expect(commentsOnlyTruncated.unresolvedThreadsTruncated).toBe(true);
+
+        reviewsTruncated = true;
+        const reviewsTruncatedRead = yield* harness.call("pull_request_read", {
+          include: ["reviews"],
+        });
+        expect(reviewsTruncatedRead.conversation?.truncated).toBe(true);
+      }),
+  );
+
+  it.effect("returns empty reviews cleanly when no non-empty top-level reviews exist", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () => Effect.succeed(detail),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", { include: ["reviews"] });
+      expect(result.conversation).toEqual({
+        reviews: [],
+        truncated: false,
+        nextCursor: null,
+      });
+    }),
+  );
+
+  it.effect(
+    "surfaces actionable errors on pull_request_read, pull_request_create, and pull_request_update without leaking credentials",
+    () =>
+      Effect.gen(function* () {
+        let nextDetailError: PullRequestUnavailableError | PullRequestOperationError =
+          new PullRequestUnavailableError({
+            reason: "cli-unauthenticated",
+            provider: SourceControlProviderKind.make("github"),
+            cause: { detail: "HTTP 401 Authorization: Bearer ghp_SECRET_DETAIL_TOKEN_999" },
+          });
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            detail: () => Effect.fail(nextDetailError),
+            update: () => Effect.void,
+            setLabels: () =>
+              Effect.fail(
+                new PullRequestOperationError({
+                  operation: "setLabels",
+                  detail:
+                    "403 Resource not accessible by integration (token ghp_OP_DETAIL_SECRET_555)",
+                  cause: new Error("upstream body Bearer ghp_OP_CAUSE_SECRET_666"),
+                }),
+              ),
+          },
+          git: {
+            createPullRequest: (input) =>
+              Effect.succeed({
+                status: "created" as const,
+                url: "https://github.com/t3tools/t3code/pull/99",
+                number: 99,
+                baseBranch: "main",
+                headBranch: "tools",
+                title: input.title,
+              }),
+          },
+        });
+
+        // repository without number is rejected clearly rather than silently ignored.
+        const repoOnly = yield* harness
+          .call("pull_request_read", { repository: "t3tools/t3code" })
+          .pipe(Effect.flip);
+        expect(repoOnly._tag).toBe("PullRequestForgeError");
+        expect(repoOnly.message).toContain("repository");
+        expect(repoOnly.message).toContain("number");
+
+        // Auth diagnostics return safe provider-specific remediation and NEVER echo raw cause.detail/message.
+        const ghAuthError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(ghAuthError._tag).toBe("PullRequestForgeError");
+        expect(ghAuthError.message).toContain("gh auth login");
+        expect(ghAuthError.message).not.toContain("ghp_SECRET_DETAIL_TOKEN_999");
+
+        nextDetailError = new PullRequestUnavailableError({
+          reason: "cli-unauthenticated",
+          provider: SourceControlProviderKind.make("gitcafe"),
+          cause: new Error("HTTP 401 Bearer cafe_SECRET_MSG_TOKEN_888"),
+        });
+        const gitCafeAuthError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(gitCafeAuthError._tag).toBe("PullRequestForgeError");
+        expect(gitCafeAuthError.message).toContain("cafe auth login");
+        expect(gitCafeAuthError.message).not.toContain("cafe_SECRET_MSG_TOKEN_888");
+
+        nextDetailError = new PullRequestUnavailableError({
+          reason: "cli-unauthenticated",
+          cause: {
+            detail: "Bearer SECRET_GENERIC_DETAIL_111",
+            message: "Bearer SECRET_GENERIC_MSG_222",
+          },
+        });
+        const genericAuthError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(genericAuthError._tag).toBe("PullRequestForgeError");
+        expect(genericAuthError.message).toContain("credentials");
+        expect(genericAuthError.message).not.toContain("SECRET_GENERIC_DETAIL_111");
+        expect(genericAuthError.message).not.toContain("SECRET_GENERIC_MSG_222");
+
+        // PullRequestOperationError NEVER echoes raw upstream response text or nested causes.
+        nextDetailError = new PullRequestOperationError({
+          operation: "detail",
+          detail: "HTTP 500 echoed Authorization: Bearer cafe_SECRET_OP_DETAIL_777",
+          cause: { detail: "Bearer cafe_SECRET_OP_CAUSE_888" },
+        });
+        const opFailure = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(opFailure._tag).toBe("PullRequestForgeError");
+        expect(opFailure.message).toContain('Pull request operation "detail" failed on the forge');
+        expect(opFailure.message).not.toContain("cafe_SECRET_OP_DETAIL_777");
+        expect(opFailure.message).not.toContain("cafe_SECRET_OP_CAUSE_888");
+
+        nextDetailError = new PullRequestOperationError({
+          operation: "detail",
+          reason: "not-found",
+          detail: "HTTP 404 echoed token cafe_SECRET_NOTFOUND_999",
+          cause: new Error("nested cafe_SECRET_NOTFOUND_CAUSE_000"),
+        });
+        const notFoundFailure = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(notFoundFailure._tag).toBe("PullRequestForgeError");
+        expect(notFoundFailure.message).toContain(
+          "Pull request or repository was not found on the forge.",
+        );
+        expect(notFoundFailure.message).not.toContain("cafe_SECRET_NOTFOUND_999");
+        expect(notFoundFailure.message).not.toContain("cafe_SECRET_NOTFOUND_CAUSE_000");
+
+        // pull_request_create accepts omitted body (defaults to empty string).
+        const created = yield* harness.call("pull_request_create", { title: "Quick fix" });
+        expect(created).toMatchObject({ number: 99, created: true });
+
+        // pull_request_update reports already-applied fields when a later mutation fails,
+        // using server-authored error text without echoing raw upstream operation detail.
+        const partial = yield* harness
+          .call("pull_request_update", { title: "Updated", addLabels: ["bug"] })
+          .pipe(Effect.flip);
+        expect(partial._tag).toBe("PullRequestForgeError");
+        expect(partial.message).toContain("Updated title");
+        expect(partial.message).toContain("addLabels");
+        expect(partial.message).toContain('Pull request operation "setLabels" failed on the forge');
+        expect(partial.message).not.toContain("ghp_OP_DETAIL_SECRET_555");
+        expect(partial.message).not.toContain("ghp_OP_CAUSE_SECRET_666");
+
+        // First-step failure still names the failed step, and multi-label removeLabels warns about partial batch removals.
+        const multiRemove = yield* harness
+          .call("pull_request_update", { removeLabels: ["wip", "needs-triage"] })
+          .pipe(Effect.flip);
+        expect(multiRemove._tag).toBe("PullRequestForgeError");
+        expect(multiRemove.message).toContain("removeLabels");
+        expect(multiRemove.message).toContain("re-read PR labels");
+        expect(multiRemove.message).toContain(
+          'Pull request operation "setLabels" failed on the forge',
+        );
+        expect(multiRemove.message).not.toContain("ghp_OP_DETAIL_SECRET_555");
+
+        const singleRemove = yield* harness
+          .call("pull_request_update", { removeLabels: ["wip"] })
+          .pipe(Effect.flip);
+        expect(singleRemove._tag).toBe("PullRequestForgeError");
+        expect(singleRemove.message).toContain("removeLabels");
+        expect(singleRemove.message).not.toContain("re-read PR labels");
+
+        // Missing project remote tells the caller to configure a git remote rather than recommending an impossible retry,
+        // including on default reads with no number and no branch PR.
+        const noRemote = yield* makeHarness({
+          project: { ...makeProject(), repositoryIdentity: null },
+        });
+        const missingRemoteDefault = yield* noRemote
+          .call("pull_request_read", {})
+          .pipe(Effect.flip);
+        expect(missingRemoteDefault._tag).toBe("PullRequestForgeError");
+        expect(missingRemoteDefault.message).toContain("Configure a supported git remote");
+
+        const missingRemote = yield* noRemote
+          .call("pull_request_read", { number: 42 })
+          .pipe(Effect.flip);
+        expect(missingRemote._tag).toBe("PullRequestForgeError");
+        expect(missingRemote.message).toContain("Configure a supported git remote");
+        expect(missingRemote.message).not.toContain("repository");
+        expect(missingRemote.message).not.toContain("url");
+
+        const missingRemoteWithRepo = yield* noRemote
+          .call("pull_request_read", { repository: "t3tools/t3code", number: 42 })
+          .pipe(Effect.flip);
+        expect(missingRemoteWithRepo._tag).toBe("PullRequestForgeError");
+        expect(missingRemoteWithRepo.message).toContain("Configure a supported git remote");
+
+        // Unsupported host on default read reports unsupported provider rather than asking for a PR number.
+        const unsupportedHost = yield* makeHarness({
+          project: {
+            ...makeProject(),
+            repositoryIdentity: {
+              canonicalKey: "git.example.com/acme/repo",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://git.example.com/acme/repo.git",
+              },
+              provider: SourceControlProviderKind.make("unknown"),
+            },
+          },
+        });
+        const unsupportedDefault = yield* unsupportedHost
+          .call("pull_request_read", {})
+          .pipe(Effect.flip);
+        expect(unsupportedDefault._tag).toBe("PullRequestForgeError");
+        expect(unsupportedDefault.message).toContain("without a supported pull request provider");
+
+        // Known host without a default repository slug recommends passing repository + number.
+        const hostOnly = yield* makeHarness({
+          project: {
+            ...makeProject(),
+            repositoryIdentity: {
+              canonicalKey: "github.com",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/",
+              },
+              provider: SourceControlProviderKind.make("github"),
+            },
+          },
+        });
+        const missingRepoOnKnownHost = yield* hostOnly
+          .call("pull_request_read", { number: 42 })
+          .pipe(Effect.flip);
+        expect(missingRepoOnKnownHost._tag).toBe("PullRequestForgeError");
+        expect(missingRepoOnKnownHost.message).toContain("repository");
+        expect(missingRepoOnKnownHost.message).toContain("number");
+      }),
+  );
+
+  it("documents the reviews section in pull_request_read schema", () => {
+    const schema = Tool.getJsonSchema(PullRequestsToolkit.tools.pull_request_read) as {
+      readonly description?: string;
+      readonly properties: Readonly<Record<string, { readonly description?: string }>>;
+    };
+    expect(JSON.stringify(schema)).toContain("reviews");
+    expect(schema.properties).toHaveProperty("number");
+  });
+});

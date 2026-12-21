@@ -126,6 +126,7 @@ const makeConnectReachabilityLayer = (
   Layer.succeed(
     ConnectReachability.ConnectReachability,
     ConnectReachability.ConnectReachability.of({
+      tunnelChanges: Stream.empty,
       latest: () => Ref.get(reachabilityRef),
       check:
         onCheck ??

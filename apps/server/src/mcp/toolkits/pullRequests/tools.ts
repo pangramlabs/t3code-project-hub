@@ -87,10 +87,14 @@ export type PullRequestTargetInput = typeof PullRequestTargetInput.Type;
 
 export class PullRequestThreadRequiredError extends Schema.TaggedError<PullRequestThreadRequiredError>()(
   "PullRequestThreadRequiredError",
-  {},
+  {
+    acceptsThreadId: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
-    return "Pass threadId: this MCP client is not running inside a T3 thread.";
+    return this.acceptsThreadId === false
+      ? "This tool requires a T3 thread: this MCP client is not running inside one."
+      : "Pass threadId: this MCP client is not running inside a T3 thread.";
   }
 }
 
@@ -197,6 +201,7 @@ const LOCAL_FAILURE_CODES = {
   host_key_unverified: "PullRequestGitHostKeyUnverified",
   not_a_repository: "PullRequestGitNotARepository",
   path_already_exists: "PullRequestGitPathAlreadyExists",
+  push_hook_failed: "PullRequestGitPushHookFailed",
   push_rejected_by_remote: "PullRequestGitPushRejectedByRemote",
   push_rejected_non_fast_forward: "PullRequestGitPushRejectedNonFastForward",
   ref_name_conflict: "PullRequestGitRefNameConflict",
@@ -550,7 +555,7 @@ export type ReadPullRequestGuideResult = typeof ReadPullRequestGuideResult.Type;
 
 const WritePullRequestGuidesTool = Tool.make("write_pull_request_guides", {
   description:
-    "Write review guides for up to 20 PRs (PR Guide tab). Returns when runs start; each takes minutes in a temp checkout and joins any run for the same head. Read with `read_pull_request_guide`. Fails when guides are off.",
+    "Start PR Guide tours for up to 20 PRs. Joins runs for the same head. Runs take minutes in temp checkouts. Use `read_pull_request_guide`. Fails if guides are off.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     pullRequests: Schema.Array(GuideTarget).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
@@ -566,8 +571,7 @@ const WritePullRequestGuidesTool = Tool.make("write_pull_request_guides", {
   .annotate(Tool.OpenWorld, true);
 
 const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
-  description:
-    "Read a PR's stored review guide and run state (`guide` null if none). Never starts a run.",
+  description: "Read the stored PR guide (null if absent) and run state. Never starts a run.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...GuideTarget.fields,
@@ -584,10 +588,8 @@ const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
 
 export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
-  number: Schema.optional(PositiveInt).annotate({ description: "Default: branch PR." }),
-  repository: Schema.optional(TrimmedNonEmptyString).annotate({
-    description: "owner/repo; needs number.",
-  }),
+  number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
+  repository: Schema.optional(TrimmedNonEmptyString),
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
 
@@ -598,8 +600,11 @@ export const PullRequestReadSection = Schema.Literals([
   "reviews",
   "comments",
   "diff",
+  "artifacts",
 ]);
 export type PullRequestReadSection = typeof PullRequestReadSection.Type;
+
+export const PullRequestArtifactSelector = Schema.Union([PositiveInt, TrimmedNonEmptyString]);
 
 const ReadComment = Schema.Struct({
   author: Schema.NullOr(Schema.String),
@@ -625,6 +630,8 @@ export const ReadPullRequestResult = Schema.Struct({
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),
   checks: Schema.Struct({
     passed: Schema.Int,
+    skipped: Schema.optional(Schema.Int),
+    neutral: Schema.optional(Schema.Int),
     pending: Schema.Int,
     failed: Schema.Array(Schema.String),
     incomplete: Schema.optional(Schema.Literal(true)).annotate({
@@ -637,6 +644,22 @@ export const ReadPullRequestResult = Schema.Struct({
   }),
   body: Schema.optional(Schema.String),
   checkRuns: Schema.optional(Schema.Array(PullRequestCheck)),
+  artifacts: Schema.optional(
+    Schema.Struct({
+      items: Schema.Array(
+        Schema.Struct({
+          number: PositiveInt,
+          name: Schema.String,
+          type: Schema.String,
+          commitSha: Schema.NullOr(Schema.String),
+          updatedAt: Schema.String,
+          body: Schema.optional(Schema.String),
+          truncated: Schema.optional(Schema.Literal(true)),
+        }),
+      ),
+      nextCursor: Schema.NullOr(Schema.String),
+    }),
+  ),
   conversation: Schema.optional(
     Schema.Struct({
       reviewThreads: Schema.optional(
@@ -717,6 +740,14 @@ export const CreatePullRequestResult = Schema.Struct({
   created: Schema.Boolean.annotate({
     description: "False when the branch already had an open PR.",
   }),
+  stack: Schema.optional(
+    Schema.Struct({
+      number: Schema.Int,
+      url: Schema.String,
+      /** Bottom to top. */
+      numbers: Schema.Array(Schema.Int),
+    }),
+  ),
   note: Schema.optional(Schema.String),
   next: Schema.optional(Schema.String),
 });
@@ -740,14 +771,21 @@ export const MergePullRequestResult = Schema.Struct({
 export type MergePullRequestResult = typeof MergePullRequestResult.Type;
 
 const ReadPullRequestTool = Tool.make("pull_request_read", {
-  description: "Read a PR's state and check counts. `include` adds detail.",
+  description: "PR state and check counts.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
-    include: Schema.optional(Schema.Array(PullRequestReadSection)).annotate({
-      description:
-        "threads: unresolved; reviews: non-empty review bodies; comments; body; checks; diff.",
-    }),
+    include: Schema.optional(
+      Schema.Array(PullRequestReadSection).annotate({
+        description:
+          "threads: unresolved. reviews: non-empty review bodies. artifacts: GitHub metadata.",
+      }),
+    ),
     includeResolved: Schema.optional(Schema.Boolean),
+    artifact: Schema.optional(
+      PullRequestArtifactSelector.annotate({
+        description: "Body by number or first exact name. Follow artifacts.nextCursor.",
+      }),
+    ),
     cursor: Schema.optional(TrimmedNonEmptyString),
   }),
   success: ReadPullRequestResult,
@@ -801,6 +839,9 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
       description: "Writers only; branch stays off origin. Fails without private PR support.",
     }),
     labels: Schema.optional(UpdateNames),
+    stack: Schema.optional(Schema.Boolean).annotate({
+      description: "false: don't join the base PR's stack.",
+    }),
   }),
   success: CreatePullRequestResult,
   failure: PullRequestToolError,

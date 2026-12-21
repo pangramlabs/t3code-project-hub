@@ -317,7 +317,7 @@ export function ProjectHubArtifactsTab(props: {
         setArchivedArtifacts(sortArtifacts(result.value.artifacts));
         setArchivedError(null);
       } else {
-        setArchivedError(formatEnvironmentQueryError(result.cause));
+        setArchivedError(formatEnvironmentQueryError(result.cause, resolveMessage));
       }
       setLoadingArchived(false);
     })();
@@ -325,6 +325,7 @@ export function ProjectHubArtifactsTab(props: {
       cancelled = true;
     };
   }, [
+    resolveMessage,
     registry,
     environmentId,
     projectId,
@@ -453,7 +454,7 @@ export function ProjectHubArtifactsTab(props: {
         setLoadError(null);
       } else {
         setLoaded(null);
-        setLoadError(formatEnvironmentQueryError(contentResult.cause));
+        setLoadError(formatEnvironmentQueryError(contentResult.cause, resolveMessage));
       }
       if (historyResult._tag === "Success") {
         setVersions(historyResult.value.versions);
@@ -463,7 +464,15 @@ export function ProjectHubArtifactsTab(props: {
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion, requestNonce]);
+  }, [
+    resolveMessage,
+    registry,
+    environmentId,
+    projectId,
+    selectedArtifactId,
+    effectiveVersion,
+    requestNonce,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and refreshes inline and document artifact comments (including owner-visible hidden external comments) when an artifact is open or hub revision updates.
   useEffect(() => {

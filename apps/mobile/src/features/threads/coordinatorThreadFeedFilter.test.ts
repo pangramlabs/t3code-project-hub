@@ -1,4 +1,5 @@
 import {
+  TurnItemId,
   MessageId,
   NodeId,
   RunId,
@@ -468,6 +469,7 @@ describe("coordinatorThreadFeedFilter", () => {
       {
         type: "sent-message",
         id: "sent-msg-1",
+        itemId: TurnItemId.make("sent-msg-1"),
         createdAt: "2026-12-04T12:04:02Z",
         runId: sentWakeRunId,
         text: "Release notes draft ready.",
@@ -526,6 +528,7 @@ describe("coordinatorThreadFeedFilter", () => {
       {
         type: "sent-message",
         id: "sent-digest-1",
+        itemId: TurnItemId.make("sent-digest-1"),
         createdAt: "2026-12-04T12:00:02Z",
         runId: sentRunId,
         text: "Morning digest ready.",

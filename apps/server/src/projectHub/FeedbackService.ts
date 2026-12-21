@@ -15,7 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import { isPendingUploadOwnedBy } from "../assets/AttachmentUpload.ts";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import { sendToThread } from "../orchestration-v2/ThreadMessageIntake.ts";
+import { makeAttachmentSender } from "../orchestration-v2/ThreadMessageIntake.ts";
 import type { ProjectHubService } from "./ProjectHubService.ts";
 
 const invalid = () =>
@@ -98,7 +98,9 @@ export const deliverFeedback = Effect.fn("FeedbackService.deliver")(
         sizeBytes,
       });
     }
+    const sendToThread = yield* makeAttachmentSender;
     yield* sendToThread({
+      retryable: false,
       projectId,
       threadId,
       commandId,

@@ -1,6 +1,6 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, type ProjectHubSummary } from "@t3tools/contracts";
-import { mFallback } from "gt-react-native";
+import { mSource } from "gt-react-native";
 import { legacyHubMessages } from "../../i18n/legacyHubMessages";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -166,7 +166,7 @@ it("shows every Hub with its goal, actionable count and active selection", async
     ]);
     expect(container.textContent).toContain("Ship Home");
     for (const retired of legacyHubMessages(0, 0, 0, 5, "Alpha")) {
-      expect(container.textContent).not.toContain(mFallback(retired));
+      expect(container.textContent).not.toContain(mSource(retired));
     }
     const alphaRow = container.querySelector<HTMLButtonElement>(
       '[aria-label="Open Project Hub for Alpha"]',

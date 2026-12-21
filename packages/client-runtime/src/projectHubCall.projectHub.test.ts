@@ -1,6 +1,6 @@
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 import { it } from "@effect/vitest";
 import {
   ProjectHubVoiceFallbackReason,
@@ -602,5 +602,5 @@ it("keeps the grant fallback reason when the media socket becomes ready", () => 
     seq: 1,
     capabilities: CAPABILITIES,
   });
-  expect(callEngineDetail(live.state, mFallback)).toContain(voiceFallbackCopy["missing-key"]);
+  expect(callEngineDetail(live.state, mSource)).toContain(voiceFallbackCopy["missing-key"]);
 });

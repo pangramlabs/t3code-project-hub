@@ -478,7 +478,7 @@ it("defaults expanded Artifact split view to Coordinator, swaps to producing/wor
   const commentSelectButton = commentCard!.querySelector<HTMLButtonElement>("button");
   expect(commentSelectButton).not.toBeNull();
   await userEvent.click(commentSelectButton!);
-  await expect.element(commentCard!).toHaveClass(/ring-warning/);
+  await expect.element(commentCard!).toHaveClass(/bg-accent/);
 
   const scrollViewport = screen.container.querySelector<HTMLElement>(
     '[data-expanded-artifact-stage="true"] aside [data-slot="scroll-area-viewport"]',
@@ -531,7 +531,7 @@ it("defaults expanded Artifact split view to Coordinator, swaps to producing/wor
     .element(screen.getByRole("heading", { level: 2, name: "Architecture Spec" }))
     .toBeVisible();
   expect(scrollViewport!.scrollTop).toBe(savedScrollTop);
-  await expect.element(commentCard!).toHaveClass(/ring-warning/);
+  await expect.element(commentCard!).toHaveClass(/bg-accent/);
 
   // Switch to another active project worker thread.
   await userEvent.click(

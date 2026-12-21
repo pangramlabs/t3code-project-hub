@@ -1,3 +1,4 @@
+import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import {
   MAX_ARTIFACT_SHARE_COMMENTS_PER_SHARE,
   MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER,
@@ -997,6 +998,7 @@ describe("ArtifactShares service & URL redaction", () => {
           HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.artifactShares)).pipe(
             Layer.provide(
               layerArtifactSharesApi.pipe(
+                Layer.provide(IdentityProvider.layerClerk),
                 Layer.provide(Layer.mergeAll(mockConfig, mockShares, limiterLayer)),
               ),
             ),
@@ -2432,6 +2434,7 @@ describe("ArtifactShares service & URL redaction", () => {
           HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.artifactShares)).pipe(
             Layer.provide(
               layerArtifactSharesApi.pipe(
+                Layer.provide(IdentityProvider.layerClerk),
                 Layer.provide(Layer.mergeAll(mockConfig, mockShares, limiterLayer)),
               ),
             ),

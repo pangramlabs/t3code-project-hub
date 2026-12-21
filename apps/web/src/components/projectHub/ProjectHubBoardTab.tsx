@@ -643,7 +643,7 @@ export function ProjectHubBoardTab({
           nextCursor: null,
           hasMore: false,
           totalCount: null,
-          error: formatEnvironmentQueryError(result.cause),
+          error: formatEnvironmentQueryError(result.cause, resolveMessage),
         });
       }
     })();
@@ -652,6 +652,7 @@ export function ProjectHubBoardTab({
       controller.abort();
     };
   }, [
+    resolveMessage,
     registry,
     environmentId,
     projectId,

@@ -254,6 +254,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
     streamStoredEvents: Stream.empty,
     streamStoredEventsFrom: () => Stream.empty,
     streamDomainEvents: options.domainEvents ?? Stream.empty,
+    hasAcceptedReceipt: unused,
+    streamReactorEvents: () => Stream.empty,
     streamDomainEventsFrom: () => Stream.empty,
   });
   const publications: Array<{
@@ -307,9 +309,8 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
-    Effect.provideService(ServerEnvironment.ServerEnvironment, {
+    Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("relay-environment")),
-      getDescriptor: unused(),
     }),
     Effect.provideService(ProjectService.ProjectService, {
       create: unused,

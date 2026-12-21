@@ -759,7 +759,14 @@ it.effect(
         expect(narrowedText).toContain("capability_denied");
         expect(yield* hub.inbox.countPending(targetProjectId)).toBe(1);
       }),
-    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+    ).pipe(
+      Effect.provide(
+        authLayer.pipe(
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provideMerge(ManagedPolicy.layerTest()),
+        ),
+      ),
+    );
   },
 );
 
@@ -957,7 +964,14 @@ it.effect(
         const proxyText = yield* proxyRes.text;
         expect(proxyText).toContain("not permitted for this session");
       }),
-    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+    ).pipe(
+      Effect.provide(
+        authLayer.pipe(
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provideMerge(ManagedPolicy.layerTest()),
+        ),
+      ),
+    );
   },
 );
 
@@ -1301,6 +1315,13 @@ it.effect(
         // Auth hot path must use the narrow getThreadMcpAuthInfo query, never full getThreadShell.
         expect(projectionShellLookups).toBe(0);
       }),
-    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+    ).pipe(
+      Effect.provide(
+        authLayer.pipe(
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provideMerge(ManagedPolicy.layerTest()),
+        ),
+      ),
+    );
   },
 );

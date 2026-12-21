@@ -15,10 +15,10 @@ const permissionAction = (rules: Rules, permission: string): string | undefined 
   return matched;
 };
 
-describe("OpenCodeAdapterV2 Project Hub dream read-only policy", () => {
+describe("OpenCodeAdapter Project Hub dream read-only policy", () => {
   it("allows only read and scoped project_memory MCP tool in dream readOnly never-approval mode", () => {
     const dreamReadOnly = openCodePermissionRules(
-      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: "/workspace",

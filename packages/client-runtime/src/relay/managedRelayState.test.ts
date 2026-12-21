@@ -1,7 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import {
-  DEFAULT_MANAGED_TUNNEL_LIMIT,
-  T3CHAT_PLAN_TUNNEL_LIMITS,
+  type RelayHostRequest,
   type RelayClientDeviceRecord,
   type RelayClientEnvironmentRecord,
 } from "@t3tools/contracts/relay";
@@ -12,13 +11,13 @@ import * as TestClock from "effect/testing/TestClock";
 import { AtomRegistry } from "effect/reactivity";
 import { afterEach, vi } from "vite-plus/test";
 
+import { hostRequestNotice, hostRequestPollMs } from "./hostRequestNotice.ts";
 import * as ManagedRelay from "./managedRelay.ts";
 import {
   createManagedRelaySession,
   deregisterManagedRelayEnvironment,
   ManagedRelaySessionError,
   managedRelaySessionAtom,
-  resolveManagedTunnelLimit,
   setManagedRelaySession,
 } from "./managedRelayState.ts";
 
@@ -102,6 +101,60 @@ function clerkToken(expiresAtSeconds: number): string {
     btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
   return `${encode({ alg: "RS256" })}.${encode({ exp: expiresAtSeconds })}.c2lnbmF0dXJl`;
 }
+
+describe("hostRequestNotice", () => {
+  const first: RelayHostRequest = {
+    requestId: "hr_1234567890abcdef",
+    environmentId: environment.environmentId,
+    environmentPublicKey: "YWJj",
+    hostKeyThumbprint: "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0",
+    reported: { hostName: "studio", platform: "linux", arch: "x64", version: "1" },
+    status: "pending",
+    managedTunnelsEnabled: true,
+    observed: null,
+    createdAt: environment.linkedAt,
+    lastSeenAt: environment.linkedAt,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+    decidedAt: null,
+  };
+  const newer = {
+    ...first,
+    requestId: "hr_1234567890abcdef2",
+    environmentId: EnvironmentId.make("environment-2"),
+    hostKeyThumbprint: "mismatch",
+  };
+
+  const now = Date.parse(first.createdAt);
+  const state = { mutedUntil: 0, review: null, approval: null };
+
+  it("pins approval to the reviewed key and snapshot until withdrawn", () => {
+    const reviewing = { ...state, review: first };
+    const notice = hostRequestNotice(reviewing, [newer, { ...first }], now);
+    expect(notice?.request).toBe(first);
+    expect(notice).toMatchObject({
+      kind: "review",
+      code: expect.stringMatching(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/u),
+    });
+    expect(hostRequestPollMs(reviewing, notice, now)).toBe(10_000);
+    expect(hostRequestNotice(reviewing, [newer], now)).toEqual({ kind: "toast", request: newer });
+    expect(
+      hostRequestNotice(reviewing, [{ ...first, environmentPublicKey: "YWJk" }], now)?.kind,
+    ).toBe("toast");
+    expect(hostRequestNotice({ ...state, review: newer }, [newer], now)).toMatchObject({
+      kind: "review",
+      code: null,
+    });
+  });
+
+  it("skips a stale approval and requests filed during a mute even after it ends", () => {
+    const approved = { ...state, approval: { requestId: first.requestId, at: now } };
+    const next = hostRequestNotice(approved, [first, newer], now);
+    expect(next).toEqual({ kind: "toast", request: newer });
+    expect(hostRequestPollMs(approved, next, now)).toBe(10_000);
+    expect(hostRequestPollMs(approved, next, now + 4 * 60_000)).toBe(60_000);
+    expect(hostRequestNotice({ ...state, mutedUntil: now + 1 }, [first], now + 2)).toBeNull();
+  });
+});
 
 describe("createManagedRelayQueryManager", () => {
   afterEach(resetRegistry);
@@ -196,44 +249,4 @@ describe("createManagedRelayQueryManager", () => {
       expect(secondRead).toHaveBeenCalledTimes(1);
     }),
   );
-});
-
-describe("resolveManagedTunnelLimit", () => {
-  it("reflects manual overrides and linked relay plan caps instead of hardcoding the default", () => {
-    expect(resolveManagedTunnelLimit({ available: false, link: null })).toBe(
-      DEFAULT_MANAGED_TUNNEL_LIMIT,
-    );
-    expect(
-      resolveManagedTunnelLimit({
-        available: true,
-        link: { email: "a@example.com", plan: "free" },
-      }),
-    ).toBe(DEFAULT_MANAGED_TUNNEL_LIMIT);
-    expect(
-      resolveManagedTunnelLimit({
-        available: true,
-        link: { email: "a@example.com", plan: "pro" },
-      }),
-    ).toBe(T3CHAT_PLAN_TUNNEL_LIMITS.pro);
-    expect(
-      resolveManagedTunnelLimit({
-        available: true,
-        link: { email: "a@example.com", plan: "premier" },
-      }),
-    ).toBe(T3CHAT_PLAN_TUNNEL_LIMITS.premier);
-    expect(
-      resolveManagedTunnelLimit({
-        available: true,
-        link: { email: "a@example.com", plan: "premier" },
-        maxTunnelsOverride: 25,
-      }),
-    ).toBe(25);
-    expect(
-      resolveManagedTunnelLimit({
-        available: false,
-        link: null,
-        maxTunnelsOverride: 12,
-      }),
-    ).toBe(12);
-  });
 });

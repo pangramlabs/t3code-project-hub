@@ -29,6 +29,7 @@ import {
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import { feedbackCommand } from "./feedback.ts";
+import { ThreadToolSessionConnector } from "./thread.ts";
 
 vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
@@ -55,12 +56,12 @@ const listedPaths = (command: Command.Command.Any, path: string): ReadonlyArray<
   ),
 ];
 
-it("feedback subjects name every listed t3 command", () => {
-  expect([...T3_CLI_COMMANDS].sort()).toEqual(
-    [...listedPaths(makeCli({ cloudEnabled: true }), "t3")].sort(),
-  );
-});
-
+it.effect("feedback subjects name every listed t3 command", () =>
+  Effect.gen(function* () {
+    const cli = yield* makeCli({ cloudEnabled: true });
+    expect([...T3_CLI_COMMANDS].sort()).toEqual([...listedPaths(cli, "t3")].sort());
+  }),
+);
 const hidden = (tool: string) =>
   new McpBridge.AcpMcpBridgeError({
     message: "T3 Code MCP tools/call failed.",
@@ -146,11 +147,10 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       yield* settings === undefined
         ? fs.remove(settingsPath, { force: true })
         : fs.writeFileString(settingsPath, JSON.stringify(settings));
-      using _session = vi
-        .spyOn(McpBridge, "mcpToolSession")
-        .mockReturnValue(Effect.succeed({ call: call ?? (() => Effect.die("no call expected")) }));
-
       yield* expectOneLine(args, baseDir, stderr).pipe(
+        Effect.provideService(ThreadToolSessionConnector, () =>
+          Effect.succeed({ call: call ?? (() => Effect.die("no call expected")) }),
+        ),
         destination
           ? Effect.provide(
               ConfigProvider.layer(

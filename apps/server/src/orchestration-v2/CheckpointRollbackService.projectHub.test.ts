@@ -221,11 +221,10 @@ it.effect.each([
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
+            getLiveSessionCwds: () => Effect.succeed(new Map()),
             getCheckpointScopeCwds: () => Effect.succeed(new Map()),
-            getShellSnapshot: () =>
+            getRestoreIsolationThreads: () =>
               Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
                 threads: shared
                   ? [
                       {
@@ -237,7 +236,7 @@ it.effect.each([
                       },
                     ]
                   : [],
-                archivedThreads: [],
+                peers: [],
               } as never),
             getCheckpointContext: () => Effect.succeed({ checkpointScopes: [] } as never),
             getThreadProviderContext: () => Effect.succeed({ providerSessions: [] } as never),
@@ -456,13 +455,12 @@ it.effect.each([
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
+              getLiveSessionCwds: () => Effect.succeed(new Map()),
               getCheckpointScopeCwds: () => Effect.succeed(new Map()),
-              getShellSnapshot: () =>
+              getRestoreIsolationThreads: () =>
                 Effect.succeed({
-                  schemaVersion: 1,
-                  snapshotSequence: 0,
                   threads: [],
-                  archivedThreads: [],
+                  peers: [],
                 }),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({

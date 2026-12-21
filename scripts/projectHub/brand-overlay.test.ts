@@ -442,7 +442,9 @@ describe("brand/brand.json", () => {
 
     const starPrompt = "apps/web/src/components/GitHubStarPrompt.tsx";
     const starPromptOverlaid = substituteText(patched(starPrompt), starPrompt, manifest).text;
-    expect(starPromptOverlaid).toContain(`const REPOSITORY = "${manifest.releaseRepository}";`);
+    expect(patched("packages/client-runtime/src/githubStarPrompt.ts")).toContain(
+      `const GITHUB_STAR_PROMPT_REPOSITORY = "${manifest.releaseRepository}";`,
+    );
     expect(starPromptOverlaid).not.toContain("pingdotgg/t3code");
     expect(starPromptOverlaid).toContain(`Enjoying ${manifest.displayName}?`);
     expect(starPromptOverlaid).toContain(`It really helps ${manifest.displayName} grow.`);

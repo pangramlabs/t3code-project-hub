@@ -1,3 +1,4 @@
+import { m as resolveHubMessage } from "../../i18n/messages";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -247,7 +248,7 @@ async function fetchUncachedStudioJsonArtifacts(input: {
         sharedArtifactStudioJsonCache.set(key, {
           byteSize: 0,
           data: null,
-          parseError: formatEnvironmentQueryError(result.cause),
+          parseError: formatEnvironmentQueryError(result.cause, resolveHubMessage),
           truncated: false,
         });
       }

@@ -7,7 +7,7 @@ import type {
   ScheduledTaskId,
 } from "@t3tools/contracts";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import { mFallback, msg, part, plural, type M } from "gt-i18n";
+import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import { resolveUserMessagePresentation } from "./userMessage.ts";
 
@@ -1400,7 +1400,7 @@ export function collapseCoordinatorBackgroundRows<Row, GroupRow>(input: {
 function formatInboxEventCategoryCount(
   category: CoordinatorInboxEventCategory,
   count: number,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   switch (category) {
     case "outbox_answer":
@@ -1489,7 +1489,7 @@ function formatInboxEventCategoryCount(
 
 function formatCoordinatorBackgroundBreakdownItem(
   entry: CoordinatorBackgroundBreakdownEntry,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const { count } = entry;
   switch (entry.category) {
@@ -1542,7 +1542,7 @@ function formatCoordinatorBackgroundBreakdownItem(
 
 export function formatCoordinatorBackgroundGroupLabel(
   turnCount: number,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   return resolve(
     msg`${plural(
@@ -1557,7 +1557,7 @@ export function formatCoordinatorBackgroundGroupLabel(
 
 export function formatCoordinatorBackgroundGroupBreakdown(
   breakdown: ReadonlyArray<CoordinatorBackgroundBreakdownEntry>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const nonOther = breakdown.filter((entry) => entry.category !== "other");
   const visible = (nonOther.length > 0 ? nonOther : breakdown).slice(0, 3);
@@ -1568,7 +1568,7 @@ export function formatCoordinatorBackgroundGroupBreakdown(
 
 export function formatCoordinatorPromptCardLabel(
   parsed: ParsedCoordinatorAutomatedPrompt,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   switch (parsed.kind) {
     case "inbox_batch":
@@ -1586,7 +1586,7 @@ export function formatCoordinatorPromptCardLabel(
 
 export function formatCoordinatorPromptCardSummary(
   parsed: ParsedCoordinatorAutomatedPrompt,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   if (parsed.kind === "inbox_batch") {
     if (parsed.events.length === 1 && parsed.omittedCount === 0) {

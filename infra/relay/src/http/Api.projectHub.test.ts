@@ -1,3 +1,4 @@
+import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import * as HttpServer from "effect/http/HttpServer";
 import {
   RelayAdmissionUnavailableError,
@@ -414,6 +415,7 @@ describe("relay user allowlist", () => {
       (effect) => runMiddleware(effect, "Bearer session-token"),
       Effect.provide(
         RelayHttpApi.layerClientAuth.pipe(
+          Layer.provide(IdentityProvider.layerClerk),
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
@@ -615,6 +617,7 @@ describe("relay user allowlist", () => {
     let proofsConsumed = 0;
     const settings = allowlistSettings("user_allowed");
     const handlers = RelayHttpApi.layerTokenApi.pipe(
+      Layer.provide(IdentityProvider.layerClerk),
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
@@ -850,6 +853,7 @@ describe("relay user allowlist routes", () => {
       ),
       Layer.provideMerge(
         RelayHttpApi.layerClientAuth.pipe(
+          Layer.provide(IdentityProvider.layerClerk),
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
@@ -1538,6 +1542,7 @@ function layerRelayUnlinkTest(input?: {
         reconcileOrigin: input?.reconcileOrigin ?? (() => Effect.succeed("ready")),
         prepareDeprovision: input?.prepareDeprovision ?? (() => Effect.succeed(null)),
         deprovision: input?.deprovision ?? (() => Effect.succeed(true)),
+        releaseWithOutcome: () => Effect.succeed("deleted" as const),
         release: input?.release ?? (() => Effect.die("unused release")),
       }),
     ),
@@ -1843,6 +1848,7 @@ describe("environment link cap and relay rate limits", () => {
         allowShareCommentShare: () => Effect.succeed(false),
       });
       const tokenHandlers = RelayHttpApi.layerTokenApi.pipe(
+        Layer.provide(IdentityProvider.layerClerk),
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),

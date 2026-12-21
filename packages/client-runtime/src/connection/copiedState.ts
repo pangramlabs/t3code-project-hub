@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export interface CopiedStateNotice {
@@ -14,7 +14,7 @@ export interface CopiedStateNotice {
 export function copiedStateNotice(
   hostLabel: string,
   copiedFrom: EnvironmentId | undefined,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): CopiedStateNotice | null {
   if (copiedFrom === undefined) return null;
   return {

@@ -1,3 +1,6 @@
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -41,7 +44,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CheckpointRollbackService from "../orchestration-v2/CheckpointRollbackService.ts";
 import * as BackgroundCompactionService from "../orchestration-v2/BackgroundCompactionService.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
@@ -354,12 +357,12 @@ const makeServerTopologyHarness = (input: {
         status: "ready",
         cwd: input.workspaceRoot,
         model: null,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: projection.updatedAt,
         updatedAt: projection.updatedAt,
         lastError: null,
       };
-      const startTurn = vi.fn((turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+      const startTurn = vi.fn((turn: ProviderAdapter.ProviderAdapterTurnInput) =>
         Effect.sync(() => {
           capturedTurns.push({
             threadId: projection.thread.id,
@@ -509,6 +512,8 @@ const makeServerTopologyHarness = (input: {
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getEnvironmentId: Effect.succeed(hubEnvId),
         }),
+        DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+        Layer.mock(ProjectStore.ProjectStoreV2)({ get: () => Effect.succeedNone }),
         StateOwnership.layerOwned,
         ServerSettings.layerTest(),
         Layer.mock(ServerConfig.ServerConfig)({

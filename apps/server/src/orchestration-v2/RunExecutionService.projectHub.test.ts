@@ -1,3 +1,6 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -96,6 +99,8 @@ it.effect("ingests new member threads of an owned child after the root turn term
     const layerTest = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+          NodeServices.layer,
           Layer.succeed(ProviderUsageAnalytics.ProviderTurnAnalytics, {
             runStarted: (input) =>
               Ref.update(requests, (current) => [...current, `started:${input.runId}`]),
@@ -162,7 +167,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
         ),
       ),
     );
-    const events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = [
+    const events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> = [
       {
         type: "app_thread.created",
         driver,
@@ -174,7 +179,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
             rootThreadId: threadId,
           },
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "provider_thread.updated",
         driver,
@@ -182,7 +187,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           id: childProviderThreadId,
           appThreadId: childThreadId,
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "subagent.updated",
         driver,
@@ -213,7 +218,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           runAttemptId: null,
           status: "running",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "turn.terminal",
         driver,
@@ -235,7 +240,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
             rootThreadId: threadId,
           },
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "message.updated",
         driver,
@@ -248,7 +253,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           text: "Hello.",
           streaming: false,
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "provider_turn.updated",
         driver,
@@ -260,7 +265,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           runAttemptId: null,
           status: "completed",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
       {
         type: "subagent.updated",
         driver,
@@ -270,7 +275,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
           runId,
           status: "completed",
         },
-      } as ProviderAdapter.ProviderAdapterV2Event,
+      } as ProviderAdapter.ProviderAdapterEvent,
     ];
 
     yield* Effect.gen(function* () {
@@ -282,7 +287,7 @@ it.effect("ingests new member threads of an owned child after the root turn term
         session: {
           events: Stream.fromIterable(events),
           startTurn: () => Effect.void,
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: runId,
           threadId,
@@ -455,6 +460,8 @@ it.effect(
       const layerTest = RunExecutionService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+            NodeServices.layer,
             Layer.mock(ProjectHubConfigService.ProjectHubConfigService)({
               findEnabledProjectByCoordinatorThreadSync: (threadId) =>
                 threadId === coordId ? ProjectId.make("project-hub-1") : null,
@@ -524,7 +531,7 @@ it.effect(
             `provider-thread:${input.key}:native`,
           );
           const childProviderTurnId = ProviderTurnId.make(`provider-turn:${input.key}:native`);
-          const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [
+          const events: Array<ProviderAdapter.ProviderAdapterEvent> = [
             {
               type: "provider_turn.updated",
               driver,
@@ -536,7 +543,7 @@ it.effect(
                 runAttemptId: attemptId,
                 status: "completed",
               },
-            } as ProviderAdapter.ProviderAdapterV2Event,
+            } as ProviderAdapter.ProviderAdapterEvent,
             ...(input.includeNativeChild === true
               ? [
                   {
@@ -550,7 +557,7 @@ it.effect(
                         rootThreadId: input.appThread.lineage.rootThreadId,
                       },
                     },
-                  } as ProviderAdapter.ProviderAdapterV2Event,
+                  } as ProviderAdapter.ProviderAdapterEvent,
                   {
                     type: "provider_thread.updated",
                     driver,
@@ -558,7 +565,7 @@ it.effect(
                       id: childProviderThreadId,
                       appThreadId: childThreadId,
                     },
-                  } as ProviderAdapter.ProviderAdapterV2Event,
+                  } as ProviderAdapter.ProviderAdapterEvent,
                   {
                     type: "provider_turn.updated",
                     driver,
@@ -570,7 +577,7 @@ it.effect(
                       runAttemptId: null,
                       status: "completed",
                     },
-                  } as ProviderAdapter.ProviderAdapterV2Event,
+                  } as ProviderAdapter.ProviderAdapterEvent,
                 ]
               : []),
             {
@@ -591,7 +598,7 @@ it.effect(
             session: {
               events: Stream.fromIterable(events),
               startTurn: () => Effect.void,
-            } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+            } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
             run: {
               id: runId,
               threadId: input.appThread.id,

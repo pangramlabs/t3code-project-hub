@@ -121,8 +121,11 @@ vi.mock("@legendapp/list/react-native", () => ({
   },
 }));
 
+vi.mock("../../state/presentation", () => ({
+  environmentPresentations: { serverConfigsAtom: "configs" },
+}));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => false,
+  useAtomValue: (atom: unknown) => (atom === "configs" ? new Map() : false),
 }));
 
 vi.mock("../cloud/publicConfig", () => ({
@@ -214,7 +217,9 @@ vi.mock("../../state/entities", () => ({
   useProjects: () => [],
   useServerConfigs: () => new Map(),
   useThreadShell: () => null,
+  useQuietThreadShell: () => null,
   useVisibleThreadShells: () => [],
+  usePaletteThreadShells: () => [],
 }));
 
 vi.mock("../../state/preferences", () => ({
@@ -250,6 +255,7 @@ vi.mock("../../state/workspace", () => ({
 
 vi.mock("../../state/active-new-task", () => ({
   useActiveNewTask: () => null,
+  useActiveNewTaskEnvironmentId: () => null,
 }));
 
 vi.mock("../threads/useCanShareWithGuest", () => ({
@@ -326,7 +332,13 @@ vi.mock("./components/SettingsRow", () => ({
 
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
-    selectedTargets: mocks.selectedTargets,
+    selectedTargets: mocks.selectedTargets.map((target) => ({
+      ...target,
+      serverConfig: {
+        environment: { capabilities: {} },
+        settings: { mcpServers: {}, disabledAgentMcpServers: [], mcpGatewayEnabled: false },
+      },
+    })),
     projectGroups: [],
     selectedProjectKey: null,
   }),

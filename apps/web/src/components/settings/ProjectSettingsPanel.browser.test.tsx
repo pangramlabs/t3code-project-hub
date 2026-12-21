@@ -52,9 +52,7 @@ const state = vi.hoisted(() => ({
   releaseUploads: vi.fn(),
   clearDraft: vi.fn(),
   toast: vi.fn(),
-  projectHubCapability: false,
-  enabledHubKeys: new Set<string>(),
-  connectedEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
+  refreshFavicon: vi.fn(),
 }));
 
 // Session grants come from the server; each test drives them through these atoms.
@@ -70,42 +68,33 @@ vi.mock(import("@t3tools/client-runtime/state/session"), async (original) => {
     })) as typeof actual.createEnvironmentSessionAtoms,
   };
 });
-vi.mock(import("../projectHub/projectHubUtils"), async (original) => {
-  const actual = await original();
-  return {
-    ...actual,
-    projectHubSummariesAcrossAtom: ((key: string) => {
-      const envIds = new Set(JSON.parse(key) as string[]);
-      const map = new Map<string, { readonly enabled: boolean }>();
-      for (const hubKey of state.enabledHubKeys) {
-        const [envId] = hubKey.split(":");
-        if (envId && envIds.has(envId)) {
-          map.set(hubKey, { enabled: true });
-        }
-      }
-      return Atom.make(map);
-    }) as never,
-  };
-});
-
+vi.mock(import("../../state/assets"), async (original) => ({
+  ...(await original()),
+  refreshProjectFaviconUrl: state.refreshFavicon,
+}));
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
-  useConnectedEnvironmentIds: () => state.connectedEnvironmentIds ?? [primaryId, remoteId],
-  useEnvironments: (() => ({ environments: buildEnvironments() })) as never,
+  useEnvironments: (() => ({ environments })) as never,
   readEnvironment: ((id: EnvironmentId) =>
-    buildEnvironments().find((environment) => environment.environmentId === id) ?? null) as never,
+    environments.find((environment) => environment.environmentId === id) ?? null) as never,
   usePrimaryEnvironmentId: () => primaryId,
 }));
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: (() => state.projects) as never,
-  useThreadShells: () => [],
+  readThreadShells: () => [],
   useServerConfigs: (() =>
     new Map(
-      buildEnvironments().map((environment) => [
-        environment.environmentId,
-        environment.serverConfig,
-      ]),
+      environments.map((environment) => [environment.environmentId, environment.serverConfig]),
+    )) as never,
+  useProjectOrganizationEnvironmentIds: (() =>
+    new Set(
+      environments
+        .filter(
+          (environment) =>
+            environment.serverConfig?.environment.capabilities.projectOrganization === true,
+        )
+        .map((environment) => environment.environmentId),
     )) as never,
   waitForProjectRemoval: async () => true,
 }));
@@ -170,23 +159,16 @@ import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScop
 const primaryId = EnvironmentId.make("primary");
 const remoteId = EnvironmentId.make("remote");
 const instanceId = ProviderInstanceId.make("codex");
-const buildEnvironments = () =>
-  [primaryId, remoteId].map((environmentId) => ({
-    environmentId,
-    label: environmentId,
-    connection: { phase: "connected" },
-    serverConfig: {
-      keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
-      settings: DEFAULT_SERVER_SETTINGS,
-      environment: {
-        platform: { machine: "server" },
-        capabilities: {
-          projectOrganization: true,
-          ...(state.projectHubCapability ? { projectHub: true } : {}),
-        },
-      },
-    },
-  }));
+const environments = [primaryId, remoteId].map((environmentId) => ({
+  environmentId,
+  label: environmentId,
+  connection: { phase: "connected" },
+  serverConfig: {
+    keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
+    settings: DEFAULT_SERVER_SETTINGS,
+    environment: { platform: { machine: "server" }, capabilities: { projectOrganization: true } },
+  },
+}));
 const session = (scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSessionState => ({
   authenticated: true,
   scopes,
@@ -210,9 +192,6 @@ function deferred<T>() {
 
 function setup() {
   vi.clearAllMocks();
-  state.projectHubCapability = false;
-  state.enabledHubKeys = new Set();
-  state.connectedEnvironmentIds = [primaryId, remoteId];
   state.sessions.clear();
   for (const id of [primaryId, remoteId])
     state.sessions.set(id, Atom.make<SessionResult>(writable()).pipe(Atom.keepAlive));
@@ -613,57 +592,4 @@ describe("project settings scope", () => {
       expect(screen.router.state.location.search).toEqual({ project: key, machine: primaryId }),
     );
   });
-});
-
-it("shows Enable Project Hub / Open Project Hub in Project Settings when capabilities.projectHub is true", async () => {
-  // Hidden when capability is absent.
-  {
-    setup();
-    await using _screen = await mountPanel();
-    await expect.element(page.getByText("Project Hub", { exact: true })).not.toBeInTheDocument();
-  }
-
-  // Shows Enable Project Hub linking to the project's Hub route when capability is present.
-  {
-    setup();
-    state.projectHubCapability = true;
-    await using _screen = await mountPanel();
-    const link = page.getByRole("link", { name: "Enable Project Hub" });
-    await expect.element(link).toBeVisible();
-    expect(link.element().getAttribute("href")).toBe("/project-hub/primary/project-primary");
-  }
-
-  // Prefers an enabled Hub checkout and shows Open Project Hub.
-  {
-    setup();
-    state.projectHubCapability = true;
-    state.enabledHubKeys = new Set(["remote:project-remote"]);
-    await using _screen = await mountPanel();
-    const link = page.getByRole("link", { name: "Open Project Hub" });
-    await expect.element(link).toBeVisible();
-    expect(link.element().getAttribute("href")).toBe("/project-hub/remote/project-remote");
-  }
-
-  // Skips a disconnected checkout (even with cached capabilities.projectHub and enabled summary)
-  // in favor of a connected checkout.
-  {
-    setup();
-    state.projectHubCapability = true;
-    state.connectedEnvironmentIds = [remoteId];
-    state.enabledHubKeys = new Set(["primary:project-primary"]);
-    await using _screen = await mountPanel();
-    const link = page.getByRole("link", { name: "Enable Project Hub" });
-    await expect.element(link).toBeVisible();
-    expect(link.element().getAttribute("href")).toBe("/project-hub/remote/project-remote");
-  }
-
-  // Hides Project Hub when every checkout in the group is disconnected.
-  {
-    setup();
-    state.projectHubCapability = true;
-    state.connectedEnvironmentIds = [];
-    state.enabledHubKeys = new Set(["primary:project-primary", "remote:project-remote"]);
-    await using _screen = await mountPanel();
-    await expect.element(page.getByText("Project Hub", { exact: true })).not.toBeInTheDocument();
-  }
 });

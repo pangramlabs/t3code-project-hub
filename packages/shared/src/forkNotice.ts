@@ -1,7 +1,7 @@
 // B3 Project Hub (fork) copy. The brand overlay leaves `**/forkNotice.*` alone, so these keep
 // naming the upstream project and company even in a rebranded build.
 import type { ExecutionEnvironmentDescriptor, ServerAuthDescriptor } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
@@ -111,14 +111,14 @@ const FORK_NOTICE = msg`An unofficial fork based on the ${{ upstream: FORK_UPSTR
 
 const CONNECT_RELAY_NOTICE = msg`Uses the ${{ relay: FORK_UPSTREAM_CONNECT_NAME }} relay run by ${{ company: FORK_UPSTREAM_COMPANY }}. ${{ product: FORK_PRODUCT_NAME }} is not affiliated with ${{ shortCompany: FORK_CONNECT_RELAY_COMPANY }}.`;
 
-export function forkNoticeText(resolve: M = mFallback): string {
+export function forkNoticeText(resolve: M = mSource): string {
   return resolve(FORK_NOTICE);
 }
 
 /** The relay line for a build's configured relay origin; `null` when it has none. */
 export function relayNoticeText(
   relayUrl: string | null | undefined,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string | null {
   if (!relayUrl) return null;
   if (isT3RelayUrl(relayUrl)) return resolve(CONNECT_RELAY_NOTICE);

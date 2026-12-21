@@ -557,7 +557,7 @@ export function ProjectHubOverviewTab({
           nextCursor: null,
           hasMore: false,
           totalCount: null,
-          error: formatEnvironmentQueryError(result.cause),
+          error: formatEnvironmentQueryError(result.cause, resolveMessage),
         });
       }
     })();
@@ -568,7 +568,15 @@ export function ProjectHubOverviewTab({
         fetchedOutboxRequestKeyRef.current = null;
       }
     };
-  }, [listOutbox, environmentId, projectId, outboxFilter, outboxScopeKey, activeOutboxRequestKey]);
+  }, [
+    resolveMessage,
+    listOutbox,
+    environmentId,
+    projectId,
+    outboxFilter,
+    outboxScopeKey,
+    activeOutboxRequestKey,
+  ]);
 
   const outboxLoadedCount = mergedPagedOutbox?.messages.length ?? 0;
   const outboxLoadedPages = matchingPagedOutbox?.loadedPages ?? 1;

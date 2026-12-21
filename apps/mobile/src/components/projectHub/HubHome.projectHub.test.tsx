@@ -1,3 +1,13 @@
+vi.mock("expo-device", () => ({ isDevice: false }));
+vi.mock("react-native-svg", () => ({
+  default: "svg",
+  Svg: "svg",
+  Path: "path",
+  Circle: "circle",
+  G: "g",
+  Rect: "rect",
+}));
+vi.mock("expo-image", () => ({ Image: "img" }));
 import { RegistryContext } from "@effect/atom-react";
 import { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
 import { EnvironmentId, ProjectId, ThreadId, type ProjectHubHomePage } from "@t3tools/contracts";
@@ -67,6 +77,10 @@ vi.mock("expo", () => ({
   requireNativeView: () => "scroll-edge-bleed",
 }));
 vi.mock("react-native-screens", () => ({
+  Screen: "div",
+  ScreenStackHeaderConfig: "div",
+  ScreenStack: "div",
+  ScreenStackItem: "div",
   ScrollViewMarker: ({ children }: { children: ReactNode }) => <div data-marker>{children}</div>,
 }));
 vi.mock("../../native/native-layout-metrics", () => ({

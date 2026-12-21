@@ -895,7 +895,7 @@ export function makeServerSpeechEngine(
         });
       }
       if (deps.cloudSpeech.configured !== undefined) {
-        const keys = yield* deps.cloudSpeech.configured.pipe(
+        const keys = yield* deps.cloudSpeech.configured().pipe(
           Effect.mapError(
             (cause) =>
               new VoiceSessionEngine.VoiceSessionEngineError({
@@ -955,7 +955,7 @@ export function makeServerSpeechEngine(
         });
       }
       if (deps.cloudSpeech.configured !== undefined) {
-        const keys = yield* deps.cloudSpeech.configured.pipe(
+        const keys = yield* deps.cloudSpeech.configured().pipe(
           Effect.mapError(
             (cause) =>
               new VoiceSessionEngine.VoiceSessionEngineError({

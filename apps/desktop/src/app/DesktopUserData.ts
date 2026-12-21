@@ -367,6 +367,7 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
   function* (input: {
     readonly appDataDirectory: string;
     readonly homeDirectory?: string | undefined;
+    readonly userDataDirectoryOverride?: string | undefined;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
     readonly userDataDirOverride?: Option.Option<string> | undefined;
@@ -451,6 +452,9 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
 
     if (validatedBakedPath !== undefined) {
       return validatedBakedPath;
+    }
+    if (input.isDevelopment && input.userDataDirectoryOverride !== undefined) {
+      return path.resolve(input.userDataDirectoryOverride);
     }
     const names = input.isDevelopment
       ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }

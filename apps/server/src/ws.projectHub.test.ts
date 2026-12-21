@@ -1,3 +1,6 @@
+import * as ServerEnvironmentIdentity from "./environment/ServerEnvironment.ts";
+import * as HomeWidgetService from "./homeWidgets.ts";
+import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -140,6 +143,10 @@ import { layerWsRpc, readClientAnalyticsProps } from "./ws.ts";
 
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedConfigRpcServices = Layer.mergeAll(
+  Layer.mock(CheckpointStore.CheckpointStore)({}),
+  Layer.mock(HomeWidgetService.HomeWidgetService)({}),
+  Layer.mock(ServerEnvironmentIdentity.ServerEnvironmentIdentity)({}),
+
   Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
   StateOwnership.layerOwned,
   Layer.mock(DocumentText.DocumentText)({}),
@@ -198,7 +205,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
   Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-  Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
   Layer.mock(IssueService.IssueService)({}),
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),
@@ -208,7 +215,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
-  Workflows.layerDisabled,
+  Layer.mock(Workflows.Workflows)({}),
   ProjectHubService.layerDisabled,
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),

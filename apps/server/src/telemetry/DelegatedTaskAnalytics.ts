@@ -85,7 +85,7 @@ const make = Effect.gen(function* () {
   );
 
   yield* forkParked(
-    Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
+    Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
       event.type === "subagent.updated" ? onSubagent(event) : Effect.void,
     ),
   );

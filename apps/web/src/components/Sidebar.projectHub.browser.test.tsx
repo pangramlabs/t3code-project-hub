@@ -9,7 +9,7 @@ import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
-import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
+import { useProjects, useQuietThreadShells } from "../state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
@@ -29,6 +29,18 @@ vi.mock("../state/session", { spy: true });
 vi.mock("../state/use-orchestration-command", { spy: true });
 vi.mock("../localApi", { spy: true });
 vi.mock("../state/terminalSessions", { spy: true });
+const configs = vi.hoisted(() => new Map<EnvironmentId, EnvironmentServerConfig>());
+vi.mock(import("../state/presentation"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      serverConfigsAtom: Atom.make(configs),
+    },
+  };
+});
 vi.mock(import("../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
@@ -106,22 +118,12 @@ describe("sidebar project folder new thread", () => {
     vi.mocked(usePrimaryEnvironmentId).mockReturnValue(primary);
     vi.mocked(useConnectedEnvironmentIds).mockReturnValue([primary, dev1]);
     vi.mocked(useProjects).mockReturnValue([primaryCopy, staleDev1Duplicate, canonicalDev1Copy]);
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [
-          primary,
-          {
-            environment: { capabilities: {} },
-          } as unknown as EnvironmentServerConfig,
-        ],
-        [
-          dev1,
-          {
-            environment: { capabilities: { projectHub: true } },
-          } as unknown as EnvironmentServerConfig,
-        ],
-      ]),
-    );
+    configs.set(primary, {
+      environment: { capabilities: {} },
+    } as unknown as EnvironmentServerConfig);
+    configs.set(dev1, {
+      environment: { capabilities: { projectHub: true } },
+    } as unknown as EnvironmentServerConfig);
     const primaryThread = makeThreadFixture({
       environmentId: primary,
       id: ThreadId.make("primary-thread"),

@@ -3,7 +3,7 @@ import { Plural, T, Var, useGT, useMessages } from "gt-react";
 import { CircleDotIcon, LayersIcon, XIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
-import { formatRelativeTime } from "~/timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Badge } from "../ui/badge";
 
 interface PrStackDeckCardProps {
@@ -19,7 +19,7 @@ export function PrStackDeckCard({ stack, selected, onSelect }: PrStackDeckCardPr
   if (!tip) return null;
 
   const layers = Math.min(3, Math.max(0, stack.size - 1));
-  const relative = formatRelativeTime(stack.updatedAt, undefined, resolveMessages);
+  const relative = formatRelativeTimeLabel(stack.updatedAt, resolveMessages);
 
   const actionable = stack.needsRestack
     ? ({ variant: "warning", label: gt`Needs restack` } as const)
@@ -111,9 +111,7 @@ export function PrStackDeckCard({ stack, selected, onSelect }: PrStackDeckCardPr
             ) : null}
           </div>
           {relative ? (
-            <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-              {relative.value}
-            </span>
+            <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{relative}</span>
           ) : null}
         </div>
       </div>
