@@ -67,6 +67,21 @@ export function extractLeadingChannelTagId(text: string | null): string | null {
   return match?.[1] ?? null;
 }
 
+/** Checks whether Slack message text explicitly mentions `<@USER_ID>` (or `<@USER_ID|label>`). */
+export function mentionsUserId(text: string | null, userId: string): boolean {
+  if (text === null || userId.length === 0) return false;
+  const prefix = `<@${userId}`;
+  let index = text.indexOf(prefix);
+  while (index !== -1) {
+    const nextChar = text[index + prefix.length];
+    if (nextChar === ">" || nextChar === "|") {
+      return true;
+    }
+    index = text.indexOf(prefix, index + prefix.length);
+  }
+  return false;
+}
+
 export function isSlackWebhookPath(url: string): boolean {
   const queryIndex = url.search(/[?#]/);
   const withoutQuery = queryIndex === -1 ? url : url.slice(0, queryIndex);
@@ -215,7 +230,7 @@ interface ActiveInstallationTarget {
   readonly environmentPublicKey: string;
   readonly dmChannelId: string | null;
   readonly botUserId: string;
-  readonly hasEnabledHubs: boolean;
+  readonly hasEnabledHubs: boolean | null;
 }
 
 interface ActiveThreadRouteTarget extends ActiveInstallationTarget {
@@ -360,6 +375,48 @@ const make = Effect.gen(function* () {
       .limit(1)
       .pipe(Effect.map((rows): ActiveThreadRouteTarget | null => rows[0] ?? null));
 
+  const lookupActiveByThreadRouteMessage = (
+    teamId: string,
+    channelId: string,
+    threadTs: string,
+    messageTs: string,
+    nowIso: string,
+  ) =>
+    db
+      .select({
+        installationId: relaySlackInstallations.installationId,
+        ownerUserId: relaySlackInstallations.ownerUserId,
+        environmentId: relaySlackInstallations.environmentId,
+        environmentPublicKey: relaySlackInstallations.environmentPublicKey,
+        dmChannelId: relaySlackInstallations.dmChannelId,
+        botUserId: relaySlackWorkspaces.botUserId,
+        hasEnabledHubs: relaySlackInstallations.hasEnabledHubs,
+        confirmedAt: relaySlackThreadRoutes.confirmedAt,
+        lastInboundAt: relaySlackThreadRoutes.lastInboundAt,
+      })
+      .from(relaySlackThreadRoutes)
+      .innerJoin(
+        relaySlackInstallations,
+        eq(relaySlackThreadRoutes.installationId, relaySlackInstallations.installationId),
+      )
+      .innerJoin(
+        relaySlackWorkspaces,
+        eq(relaySlackInstallations.teamId, relaySlackWorkspaces.teamId),
+      )
+      .where(
+        and(
+          eq(relaySlackThreadRoutes.teamId, teamId),
+          eq(relaySlackThreadRoutes.channelId, channelId),
+          eq(relaySlackThreadRoutes.threadTs, threadTs),
+          gt(relaySlackThreadRoutes.expiresAt, nowIso),
+          sql`${relaySlackThreadRoutes.authorizedMessageTsJson} @> jsonb_build_array(${messageTs}::text)`,
+          eq(relaySlackInstallations.status, "active"),
+          eq(relaySlackWorkspaces.status, "active"),
+        ),
+      )
+      .limit(1)
+      .pipe(Effect.map((rows): ActiveThreadRouteTarget | null => rows[0] ?? null));
+
   const lookupActiveByChannelRoute = (teamId: string, channelId: string) =>
     db
       .select({
@@ -386,6 +443,10 @@ const make = Effect.gen(function* () {
           eq(relaySlackChannelRoutes.channelId, channelId),
           eq(relaySlackInstallations.status, "active"),
           eq(relaySlackWorkspaces.status, "active"),
+          or(
+            isNull(relaySlackInstallations.hasEnabledHubs),
+            eq(relaySlackInstallations.hasEnabledHubs, true),
+          ),
         ),
       )
       .limit(1)
@@ -421,6 +482,10 @@ const make = Effect.gen(function* () {
               inArray(relaySlackAliasRoutes.aliasKey, [...subteamIds]),
               eq(relaySlackInstallations.status, "active"),
               eq(relaySlackWorkspaces.status, "active"),
+              or(
+                isNull(relaySlackInstallations.hasEnabledHubs),
+                eq(relaySlackInstallations.hasEnabledHubs, true),
+              ),
             ),
           )
           .pipe(
@@ -1003,6 +1068,26 @@ const make = Effect.gen(function* () {
             .where(eq(relaySlackInstallations.installationId, target.installationId));
         }
       } else {
+        // Defer bot-addressed channel `message` events to Slack's paired `app_mention` event
+        // so cross-owner tags (e.g. `@B3 Hub #growth` inside A's confirmed thread) and bot
+        // mentions never dual-deliver to both A and B.
+        if (eventType === "message" && eventText !== null && eventText.includes("<@")) {
+          const workspaces = yield* db
+            .select({ botUserId: relaySlackWorkspaces.botUserId })
+            .from(relaySlackWorkspaces)
+            .where(
+              and(
+                eq(relaySlackWorkspaces.teamId, teamId),
+                eq(relaySlackWorkspaces.status, "active"),
+              ),
+            )
+            .limit(1);
+          const workspaceBotUserId = workspaces[0]?.botUserId;
+          if (workspaceBotUserId !== undefined && mentionsUserId(eventText, workspaceBotUserId)) {
+            return HttpServerResponse.empty({ status: 200 });
+          }
+        }
+
         // 2. Explicit <!subteam^S...> alias mention (in message or app_mention).
         if (subteamIds.length > 0) {
           const aliasTarget = yield* lookupActiveBySubteamAliases(teamId, subteamIds);
@@ -1104,9 +1189,9 @@ const make = Effect.gen(function* () {
                 });
               }
             } else {
-              // 7. app_mention from an active installation owner with has_enabled_hubs = true.
+              // 7. app_mention from an active installation owner unless explicitly 0-Hub (has_enabled_hubs = false).
               const owner = yield* lookupActiveByTeamAndUser(teamId, userId);
-              if (owner !== null && owner.hasEnabledHubs && owner.botUserId !== userId) {
+              if (owner !== null && owner.hasEnabledHubs !== false && owner.botUserId !== userId) {
                 target = yield* claimOrTakeOverForMention({
                   teamId,
                   channelId,
@@ -1223,6 +1308,15 @@ const make = Effect.gen(function* () {
     if (teamId === null || channelId === null || userId === null || messageTs === null) {
       return HttpServerResponse.empty({ status: 200 });
     }
+    const userTeamId = readNonEmptyString(user?.team_id);
+    if (
+      (userTeamId !== null && userTeamId !== teamId) ||
+      user?.is_stranger === true ||
+      user?.is_bot === true ||
+      user?.deleted === true
+    ) {
+      return HttpServerResponse.empty({ status: 200 });
+    }
 
     if (!(yield* rateLimiter.allowWebhookTeam(`slack-team:${teamId}`))) {
       return HttpServerResponse.jsonUnsafe(
@@ -1246,8 +1340,19 @@ const make = Effect.gen(function* () {
 
       let target: ActiveInstallationTarget | null = null;
       let matchedThreadTs = primaryThreadTs;
-      if (!isDm) {
-        // Cross-owner cards posted via a thread grant route back to the grant owner first.
+      if (isDm) {
+        const dmTarget = yield* lookupActiveByTeamAndUser(teamId, userId);
+        if (
+          dmTarget !== null &&
+          dmTarget.dmChannelId === channelId &&
+          dmTarget.botUserId !== userId
+        ) {
+          target = dmTarget;
+        }
+      } else {
+        // Channel interactive callbacks require positive messageTs ownership in either an active
+        // thread grant or an active thread route (never fall back to the thread owner or authorize
+        // an unowned messageTs).
         const grantTarget = yield* lookupActiveByThreadGrantMessage(
           teamId,
           channelId,
@@ -1256,47 +1361,50 @@ const make = Effect.gen(function* () {
           nowIso,
         );
         if (grantTarget !== null) {
-          target = grantTarget;
-          yield* upsertThreadGrant({
-            teamId,
-            channelId,
-            threadTs: primaryThreadTs,
-            messageTs,
-            installationId: grantTarget.installationId,
-            nowIso,
-            expiresAt,
-          });
-        }
-      }
-      if (target === null) {
-        let routeTarget = yield* lookupActiveByThreadRoute(
-          teamId,
-          channelId,
-          primaryThreadTs,
-          nowIso,
-        );
-        if (routeTarget === null && explicitThreadTs !== null && explicitThreadTs !== messageTs) {
-          routeTarget = yield* lookupActiveByThreadRoute(teamId, channelId, messageTs, nowIso);
-          if (routeTarget !== null) {
-            matchedThreadTs = messageTs;
+          if (grantTarget.botUserId !== userId) {
+            target = grantTarget;
+            yield* upsertThreadGrant({
+              teamId,
+              channelId,
+              threadTs: primaryThreadTs,
+              messageTs,
+              installationId: grantTarget.installationId,
+              nowIso,
+              expiresAt,
+            });
           }
-        }
-        if (routeTarget !== null) {
-          target = routeTarget;
-          yield* touchThreadRoute({
+        } else {
+          let routeTarget = yield* lookupActiveByThreadRouteMessage(
             teamId,
             channelId,
-            threadTs: matchedThreadTs,
+            primaryThreadTs,
             messageTs,
-            installationId: routeTarget.installationId,
-            environmentId: routeTarget.environmentId,
             nowIso,
-            expiresAt,
-          });
-        } else if (isDm) {
-          const dmTarget = yield* lookupActiveByTeamAndUser(teamId, userId);
-          if (dmTarget !== null && dmTarget.dmChannelId === channelId) {
-            target = dmTarget;
+          );
+          if (routeTarget === null && explicitThreadTs !== null && explicitThreadTs !== messageTs) {
+            routeTarget = yield* lookupActiveByThreadRouteMessage(
+              teamId,
+              channelId,
+              messageTs,
+              messageTs,
+              nowIso,
+            );
+            if (routeTarget !== null) {
+              matchedThreadTs = messageTs;
+            }
+          }
+          if (routeTarget !== null && routeTarget.botUserId !== userId) {
+            target = routeTarget;
+            yield* touchThreadRoute({
+              teamId,
+              channelId,
+              threadTs: matchedThreadTs,
+              messageTs,
+              installationId: routeTarget.installationId,
+              environmentId: routeTarget.environmentId,
+              nowIso,
+              expiresAt,
+            });
           }
         }
       }

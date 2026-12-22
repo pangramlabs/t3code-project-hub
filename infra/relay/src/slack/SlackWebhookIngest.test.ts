@@ -336,7 +336,13 @@ describe("SlackWebhookIngest", () => {
           expect(queued).toHaveLength(3);
           expect(queued[2]?.environmentId).toBe("env-ben");
 
-          // 4. Interaction button click in Ben's bound thread routes to env-ben.
+          // 4. Interaction button click on Ben's owned card in Ben's bound thread routes to env-ben.
+          yield* db
+            .update(relaySlackThreadRoutes)
+            .set({
+              authorizedMessageTsJson: ["1800000000.0100", "1800000000.0200", "1800000000.0150"],
+            })
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.0100"));
           const interactionPayload = JSON.stringify({
             type: "block_actions",
             api_app_id: TEST_SLACK_APP_ID,
@@ -1340,6 +1346,350 @@ describe("SlackWebhookIngest", () => {
             body: { channel: "C_ENG", ts: "1800000000.1000", limit: 50 },
           });
           expect(expiredReplies.status).toBe(403);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces interactive messageTs ownership (P1-3), single delivery on bot-addressed threaded messages (P1-4), 0-Hub lookup exclusion + legacy null routing (P1-5, P1-6), and interactive identity isolation (P1-7)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_SECONDS * 1_000);
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+
+          const testLayer = Layer.mergeAll(SlackWebhookIngest.layer, SlackApiProxy.layer).pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(
+              makeMockHttpClientLayer(
+                () =>
+                  new Response(JSON.stringify({ ok: true }), {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  }),
+              ),
+            ),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_R1",
+            installationId: "inst-elyas",
+            slackUserId: "U_ELYAS",
+            ownerUserId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+            hasEnabledHubs: true,
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_R1",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            hasEnabledHubs: true,
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_R1",
+            installationId: "inst-zero",
+            slackUserId: "U_ZERO",
+            ownerUserId: "user_zero",
+            environmentId: "env-zero",
+            environmentPublicKey: "pub-zero",
+            hasEnabledHubs: false,
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_R1",
+            installationId: "inst-legacy",
+            slackUserId: "U_LEGACY",
+            ownerUserId: "user_legacy",
+            environmentId: "env-legacy",
+            environmentPublicKey: "pub-legacy",
+            hasEnabledHubs: null,
+          }).pipe(Effect.provide(testLayer));
+
+          yield* db.insert(relaySlackChannelRoutes).values([
+            {
+              teamId: "T_R1",
+              channelId: "C0GROWTH1",
+              installationId: "inst-ben",
+              environmentId: "env-ben",
+              updatedAt: "2026-12-22T19:00:00.000Z",
+            },
+            {
+              teamId: "T_R1",
+              channelId: "C0ZEROCH1",
+              installationId: "inst-zero",
+              environmentId: "env-zero",
+              updatedAt: "2026-12-22T19:00:00.000Z",
+            },
+          ]);
+          yield* db.insert(relaySlackAliasRoutes).values([
+            {
+              teamId: "T_R1",
+              aliasType: "subteam",
+              aliasKey: "S0GROWTH1",
+              installationId: "inst-ben",
+              environmentId: "env-ben",
+              projectId: "proj-growth",
+              updatedAt: "2026-12-22T19:00:00.000Z",
+            },
+            {
+              teamId: "T_R1",
+              aliasType: "subteam",
+              aliasKey: "S0ZEROAL1",
+              installationId: "inst-zero",
+              environmentId: "env-zero",
+              projectId: "proj-zero",
+              updatedAt: "2026-12-22T19:00:00.000Z",
+            },
+          ]);
+          // Elyas owns confirmed thread 1800000000.2000 in C_ENG.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_R1",
+            channelId: "C_ENG",
+            threadTs: "1800000000.2000",
+            installationId: "inst-elyas",
+            environmentId: "env-elyas",
+            authorizedMessageTsJson: ["1800000000.2000"],
+            confirmedAt: "2026-12-22T18:55:00.000Z",
+            lastInboundAt: "2026-12-22T18:55:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-02-15T00:00:00.000Z",
+          });
+          // Ben previously posted card 1800000000.2050 via a grant that has now expired.
+          yield* db.insert(relaySlackThreadGrants).values({
+            teamId: "T_R1",
+            channelId: "C_ENG",
+            threadTs: "1800000000.2000",
+            installationId: "inst-ben",
+            authorizedMessageTsJson: ["1800000000.2050"],
+            lastInboundAt: "2026-12-22T18:00:00.000Z",
+            expiresAt: "2026-12-22T18:30:00.000Z",
+          });
+
+          const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(testLayer),
+          );
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+
+          // P1-3: Clicking Ben's expired grant card inside Elyas's confirmed thread drops cleanly (200),
+          // delivers 0 events to Elyas, and does NOT authorize Elyas for chat.update on Ben's card.
+          const expiredCardClick = yield* makeSignedSlackRequest({
+            path: "/v1/slack/interactions",
+            contentType: "application/x-www-form-urlencoded",
+            rawBody: new URLSearchParams({
+              payload: JSON.stringify({
+                type: "block_actions",
+                api_app_id: TEST_SLACK_APP_ID,
+                team: { id: "T_R1" },
+                user: { id: "U_ELYAS", team_id: "T_R1" },
+                channel: { id: "C_ENG" },
+                message: { ts: "1800000000.2050", thread_ts: "1800000000.2000" },
+                actions: [{ action_id: "b3_outbox_opt:0" }],
+              }),
+            }).toString(),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleInteractions(expiredCardClick)).status).toBe(200);
+          expect(queued).toHaveLength(0);
+
+          const elyasUpdateRes = yield* proxy.proxy({
+            caller: { environmentId: "env-elyas", environmentPublicKey: "pub-elyas" },
+            method: "chat.update",
+            body: { channel: "C_ENG", ts: "1800000000.2050", text: "hijacked" },
+          });
+          expect(elyasUpdateRes.status).toBe(403);
+
+          // P1-7: Foreign user.team_id, is_stranger, is_bot, and deleted interactions drop cleanly
+          // without delivering or mutating Elyas's route lastInboundAt.
+          const [routeBeforeInvalidClicks] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.2000"));
+          for (const badUser of [
+            { id: "U_EXT", team_id: "T_OTHER" },
+            { id: "U_STR", team_id: "T_R1", is_stranger: true },
+            { id: "U_BOTX", team_id: "T_R1", is_bot: true },
+            { id: "U_GONE", team_id: "T_R1", deleted: true },
+          ]) {
+            const badInteraction = yield* makeSignedSlackRequest({
+              path: "/v1/slack/interactions",
+              contentType: "application/x-www-form-urlencoded",
+              rawBody: new URLSearchParams({
+                payload: JSON.stringify({
+                  type: "block_actions",
+                  api_app_id: TEST_SLACK_APP_ID,
+                  team: { id: "T_R1" },
+                  user: badUser,
+                  channel: { id: "C_ENG" },
+                  message: { ts: "1800000000.2000", thread_ts: "1800000000.2000" },
+                  actions: [{ action_id: "b3_outbox_opt:0" }],
+                }),
+              }).toString(),
+            }).pipe(Effect.provide(testLayer));
+            expect((yield* ingest.handleInteractions(badInteraction)).status).toBe(200);
+          }
+          expect(queued).toHaveLength(0);
+          const [routeAfterInvalidClicks] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.2000"));
+          expect(routeAfterInvalidClicks?.lastInboundAt).toBe(
+            routeBeforeInvalidClicks?.lastInboundAt,
+          );
+
+          // P1-4: `@B3 Hub #growth` inside Elyas's confirmed thread emits BOTH `message` and
+          // `app_mention` from Slack — ONLY Ben receives 1 event; Elyas receives 0!
+          const threadedBotMsg = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_R1",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_ELYAS",
+                channel: "C_ENG",
+                ts: "1800000000.2100",
+                thread_ts: "1800000000.2000",
+                text: "<@U_BOT_1> <#C0GROWTH1|growth> weigh in",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          const pairedAppMention = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_R1",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_ELYAS",
+                channel: "C_ENG",
+                ts: "1800000000.2100",
+                thread_ts: "1800000000.2000",
+                text: "<@U_BOT_1> <#C0GROWTH1|growth> weigh in",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(threadedBotMsg)).status).toBe(200);
+          expect((yield* ingest.handleEvents(pairedAppMention)).status).toBe(200);
+          expect(queued).toHaveLength(1);
+          expect(queued[0]?.environmentId).toBe("env-ben");
+
+          // Combined `<@U_BOT_1> <!subteam^S0GROWTH1>` (`message` + `app_mention`) also delivers ONCE to Ben.
+          const bothMsg = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_R1",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_ELYAS",
+                channel: "C_ENG",
+                ts: "1800000000.2110",
+                text: "<@U_BOT_1> <!subteam^S0GROWTH1|@hub-growth> ping",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          const bothMention = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_R1",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_ELYAS",
+                channel: "C_ENG",
+                ts: "1800000000.2110",
+                text: "<@U_BOT_1> <!subteam^S0GROWTH1|@hub-growth> ping",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(bothMsg)).status).toBe(200);
+          expect((yield* ingest.handleEvents(bothMention)).status).toBe(200);
+          expect(queued).toHaveLength(2);
+          expect(queued[1]?.environmentId).toBe("env-ben");
+
+          // P1-5: Installations with has_enabled_hubs = false are excluded across alias, channel, and sender lookups.
+          for (const zeroEvent of [
+            {
+              type: "message",
+              user: "U_UNLINKED",
+              channel: "C_ENG",
+              ts: "1800000000.2200",
+              text: "<!subteam^S0ZEROAL1|@zero-hub> hi",
+            },
+            {
+              type: "app_mention",
+              user: "U_UNLINKED",
+              channel: "C0ZEROCH1",
+              ts: "1800000000.2201",
+              text: "<@U_BOT_1> hi",
+            },
+            {
+              type: "app_mention",
+              user: "U_ZERO",
+              channel: "C_GENERAL",
+              ts: "1800000000.2202",
+              text: "<@U_BOT_1> hi",
+            },
+          ]) {
+            const req = yield* makeSignedSlackRequest({
+              path: "/v1/slack/events",
+              rawBody: JSON.stringify({
+                type: "event_callback",
+                team_id: "T_R1",
+                api_app_id: TEST_SLACK_APP_ID,
+                event: zeroEvent,
+              }),
+            }).pipe(Effect.provide(testLayer));
+            expect((yield* ingest.handleEvents(req)).status).toBe(200);
+          }
+          expect(queued).toHaveLength(2);
+
+          // P1-6: Legacy .44-.50 install (has_enabled_hubs = NULL) still routes first @B3 Hub mention provisionally.
+          const legacyMention = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_R1",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_LEGACY",
+                channel: "C_GENERAL",
+                ts: "1800000000.2300",
+                text: "<@U_BOT_1> legacy first mention",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(legacyMention)).status).toBe(200);
+          expect(queued).toHaveLength(3);
+          expect(queued[2]?.environmentId).toBe("env-legacy");
+          const [legacyRoute] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.2300"));
+          expect(legacyRoute?.installationId).toBe("inst-legacy");
+          expect(legacyRoute?.confirmedAt).toBeNull();
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -118,7 +118,9 @@ describe("EnvironmentLinks", () => {
         if (table === relaySlackInstallations) {
           return {
             set: () => ({
-              where: () => Effect.void,
+              where: () => ({
+                returning: () => Effect.succeed([]),
+              }),
             }),
           };
         }

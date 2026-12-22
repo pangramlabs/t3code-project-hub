@@ -1200,4 +1200,262 @@ describe("SlackOAuth", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "blocks thread-route bypass for private channels in /routing, clears claims on hasEnabledHubs=false, supports 3-state legacy /channels, and releases revoked claims (P1-2, P1-5, P1-6, P2-1)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/users.conversations")) {
+              const userParam = url.searchParams.get("user");
+              const typesParam = url.searchParams.get("types") ?? "";
+              if (userParam === "U_BEN") {
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "C0PRIVONLY", name: "ben-private-c", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              if (userParam === "U_ELYAS") {
+                return new Response(JSON.stringify({ ok: true, channels: [] }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                });
+              }
+              const botChannels = [
+                ...(typesParam.includes("public_channel")
+                  ? [{ id: "C0SHARED01", name: "shared-hub", is_private: false }]
+                  : []),
+                ...(typesParam.includes("private_channel")
+                  ? [{ id: "C0PRIVONLY", name: "ben-private-c", is_private: true }]
+                  : []),
+              ];
+              return new Response(JSON.stringify({ ok: true, channels: botChannels }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          });
+
+          const testLayer = Layer.mergeAll(SlackOAuth.layer, EnvironmentLinks.layer).pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_legacy",
+            environmentId: "env-legacy",
+            environmentPublicKey: "pub-legacy",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_SEC",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            hasEnabledHubs: true,
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_SEC",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-elyas",
+            slackUserId: "U_ELYAS",
+            ownerUserId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+            hasEnabledHubs: true,
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_LEGACY_CH",
+            scopes: SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(","),
+            installationId: "inst-legacy",
+            slackUserId: "U_LEGACY",
+            ownerUserId: "user_legacy",
+            environmentId: "env-legacy",
+            environmentPublicKey: "pub-legacy",
+            hasEnabledHubs: null,
+          }).pipe(Effect.provide(testLayer));
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const envLinks = yield* EnvironmentLinks.EnvironmentLinks.pipe(Effect.provide(testLayer));
+          const benCaller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+          const elyasCaller = { environmentId: "env-elyas", environmentPublicKey: "pub-elyas" };
+          const legacyCaller = { environmentId: "env-legacy", environmentPublicKey: "pub-legacy" };
+
+          // P1-2: Even with a routed thread row in private C0PRIVONLY (e.g. from an alias mention),
+          // Elyas (NOT a member of C0PRIVONLY) CANNOT claim C0PRIVONLY in /routing.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_SEC",
+            channelId: "C0PRIVONLY",
+            threadTs: "1800000000.0100",
+            installationId: "inst-elyas",
+            environmentId: "env-elyas",
+            authorizedMessageTsJson: ["1800000000.0100"],
+            confirmedAt: null,
+            lastInboundAt: "2026-12-22T18:59:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+          const bypassAttempt = yield* Effect.flip(
+            oauth.syncRouting({
+              caller: elyasCaller,
+              hasEnabledHubs: true,
+              homeChannelIds: [],
+              sharedChannelIds: ["C0PRIVONLY"],
+              subteamAliases: [],
+            }),
+          );
+          expect(bypassAttempt._tag).toBe("SlackOAuthForbiddenError");
+
+          // P1-2: Without groups:read, private channel claiming fails closed even with thread-route history.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_LEGACY_CH",
+            channelId: "G0NOGROUP1",
+            threadTs: "1800000000.0101",
+            installationId: "inst-legacy",
+            environmentId: "env-legacy",
+            authorizedMessageTsJson: ["1800000000.0101"],
+            confirmedAt: "2026-12-22T18:59:00.000Z",
+            lastInboundAt: "2026-12-22T18:59:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+          const noGroupsReadErr = yield* Effect.flip(
+            oauth.syncRouting({
+              caller: legacyCaller,
+              hasEnabledHubs: true,
+              homeChannelIds: [],
+              sharedChannelIds: ["G0NOGROUP1"],
+              subteamAliases: [],
+            }),
+          );
+          expect(noGroupsReadErr._tag).toBe("SlackOAuthForbiddenError");
+
+          // P1-5: Ben claims shared channel + alias, then syncRouting(hasEnabledHubs: false) clears
+          // all claims even if the request still includes channel/alias entries.
+          const benClaimed = yield* oauth.syncRouting({
+            caller: benCaller,
+            hasEnabledHubs: true,
+            homeChannelIds: ["C0SHARED01"],
+            sharedChannelIds: ["C0SHARED01"],
+            subteamAliases: [{ subteamId: "S0SHARED01" }],
+          });
+          expect(benClaimed.sharedChannelIds).toEqual(["C0SHARED01"]);
+          expect(benClaimed.subteamAliases).toEqual([{ subteamId: "S0SHARED01" }]);
+
+          const benCleared = yield* oauth.syncRouting({
+            caller: benCaller,
+            hasEnabledHubs: false,
+            homeChannelIds: [],
+            sharedChannelIds: ["C0SHARED01"],
+            subteamAliases: [{ subteamId: "S0SHARED01" }],
+          });
+          expect(benCleared.hasEnabledHubs).toBe(false);
+          expect(benCleared.sharedChannelIds).toEqual([]);
+          expect(benCleared.subteamAliases).toEqual([]);
+          expect(yield* db.select().from(relaySlackChannelRoutes)).toHaveLength(0);
+          expect(yield* db.select().from(relaySlackAliasRoutes)).toHaveLength(0);
+
+          // P2-1 (a): Unlinking Ben's environment marks inst-ben reauth_required and deletes claims.
+          yield* oauth.syncRouting({
+            caller: benCaller,
+            hasEnabledHubs: true,
+            homeChannelIds: ["C0SHARED01"],
+            sharedChannelIds: ["C0SHARED01"],
+            subteamAliases: [{ subteamId: "S0SHARED01" }],
+          });
+          yield* envLinks.revokeForUser({ userId: "user_ben", environmentId: "env-ben" });
+          expect(yield* db.select().from(relaySlackChannelRoutes)).toHaveLength(0);
+          expect(yield* db.select().from(relaySlackAliasRoutes)).toHaveLength(0);
+
+          // P2-1 (b): Even if a stale non-active (reauth_required) claim row exists in DB, an active
+          // installation evicts it cleanly under the workspace lock with zero conflicts.
+          yield* db.insert(relaySlackChannelRoutes).values({
+            teamId: "T_SEC",
+            channelId: "C0SHARED01",
+            installationId: "inst-ben",
+            environmentId: "env-ben",
+            updatedAt: "2026-12-22T19:00:00.000Z",
+          });
+          yield* db.insert(relaySlackAliasRoutes).values({
+            teamId: "T_SEC",
+            aliasType: "subteam",
+            aliasKey: "S0SHARED01",
+            installationId: "inst-ben",
+            environmentId: "env-ben",
+            projectId: null,
+            updatedAt: "2026-12-22T19:00:00.000Z",
+          });
+          const elyasTakesOver = yield* oauth.syncRouting({
+            caller: elyasCaller,
+            hasEnabledHubs: true,
+            homeChannelIds: ["C0SHARED01"],
+            sharedChannelIds: ["C0SHARED01"],
+            subteamAliases: [{ subteamId: "S0SHARED01" }],
+          });
+          expect(elyasTakesOver.conflicts).toEqual([]);
+          expect(elyasTakesOver.sharedChannelIds).toEqual(["C0SHARED01"]);
+          expect(elyasTakesOver.subteamAliases).toEqual([{ subteamId: "S0SHARED01" }]);
+
+          // P1-6: Legacy /channels sets has_enabled_hubs = true when non-empty, and resets to NULL
+          // (not stuck true, not false) when subsequently cleared to empty.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_LEGACY_CH",
+            channelId: "C0LEGHOME1",
+            threadTs: "1800000000.0200",
+            installationId: "inst-legacy",
+            environmentId: "env-legacy",
+            authorizedMessageTsJson: ["1800000000.0200"],
+            confirmedAt: "2026-12-22T18:59:00.000Z",
+            lastInboundAt: "2026-12-22T18:59:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+          yield* oauth.syncHomeChannels({ caller: legacyCaller, channelIds: ["C0LEGHOME1"] });
+          const [legacyNonEmpty] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-legacy"));
+          expect(legacyNonEmpty?.hasEnabledHubs).toBe(true);
+
+          yield* oauth.syncHomeChannels({ caller: legacyCaller, channelIds: [] });
+          const [legacyEmpty] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-legacy"));
+          expect(legacyEmpty?.hasEnabledHubs).toBeNull();
+          const legacyStatus = yield* oauth.getStatus({ caller: legacyCaller });
+          expect(legacyStatus.installation?.hasEnabledHubs).toBeUndefined();
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

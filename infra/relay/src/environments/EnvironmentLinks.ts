@@ -10,13 +10,28 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { and, count, eq, gt, isNotNull, isNull, lt, ne, notExists, or, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import * as RelayDb from "../db.ts";
 import {
   relayEnvironmentLinks,
   relayManagedEndpointAllocations,
+  relaySlackAliasRoutes,
+  relaySlackChannelRoutes,
   relaySlackInstallations,
   relaySlackOAuthStates,
 } from "../persistence/schema.ts";
@@ -284,7 +299,7 @@ const make = Effect.gen(function* () {
           eq(relaySlackOAuthStates.environmentPublicKey, input.environmentPublicKey),
         ),
       );
-    yield* db
+    const revoked = yield* db
       .update(relaySlackInstallations)
       .set({
         status: "reauth_required",
@@ -297,7 +312,17 @@ const make = Effect.gen(function* () {
           eq(relaySlackInstallations.environmentPublicKey, input.environmentPublicKey),
           eq(relaySlackInstallations.status, "active"),
         ),
-      );
+      )
+      .returning({ installationId: relaySlackInstallations.installationId });
+    if (revoked.length > 0) {
+      const revokedIds = revoked.map((row) => row.installationId);
+      yield* db
+        .delete(relaySlackChannelRoutes)
+        .where(inArray(relaySlackChannelRoutes.installationId, revokedIds));
+      yield* db
+        .delete(relaySlackAliasRoutes)
+        .where(inArray(relaySlackAliasRoutes.installationId, revokedIds));
+    }
   });
 
   return EnvironmentLinks.of({

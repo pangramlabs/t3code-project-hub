@@ -430,9 +430,9 @@
         "name": "has_enabled_hubs",
         "type": "boolean",
         "typeSchema": null,
-        "notNull": true,
+        "notNull": false,
         "dimensions": 0,
-        "default": "false",
+        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"

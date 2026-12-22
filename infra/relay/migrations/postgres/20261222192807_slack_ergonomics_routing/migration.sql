@@ -29,7 +29,7 @@ CREATE TABLE "relay_slack_thread_grants" (
 	CONSTRAINT "relay_slack_thread_grants_pkey" PRIMARY KEY("team_id","channel_id","thread_ts","installation_id")
 );
 --> statement-breakpoint
-ALTER TABLE "relay_slack_installations" ADD COLUMN "has_enabled_hubs" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "relay_slack_installations" ADD COLUMN "has_enabled_hubs" boolean;--> statement-breakpoint
 ALTER TABLE "relay_slack_thread_routes" ADD COLUMN "confirmed_at" varchar(64);--> statement-breakpoint
 CREATE INDEX "idx_relay_slack_alias_routes_installation" ON "relay_slack_alias_routes" ("installation_id");--> statement-breakpoint
 CREATE INDEX "idx_relay_slack_channel_routes_installation" ON "relay_slack_channel_routes" ("installation_id");--> statement-breakpoint

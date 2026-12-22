@@ -60,6 +60,8 @@ const SLACK_HISTORY_INBOUND_WINDOW = Duration.minutes(5);
 const SLACK_THREAD_ROUTE_TTL = Duration.days(30);
 const SLACK_DIRECTORY_CACHE_TTL_MS = 5 * 60_000;
 const SLACK_DIRECTORY_REFRESH_COOLDOWN_MS = 60_000;
+export const SLACK_DIRECTORY_TEAM_CACHE_CAPACITY = 200;
+export const SLACK_DIRECTORY_USER_PRIVATE_CACHE_CAPACITY = 1_000;
 const SLACK_DIRECTORY_MAX_USERS_PAGES = 5;
 const SLACK_DIRECTORY_MAX_USERS = 1_000;
 const SLACK_DIRECTORY_MAX_CONVERSATIONS_PAGES = 3;
@@ -360,20 +362,53 @@ interface CachedUserPrivateChannels {
   readonly allowedPrivateIds: ReadonlySet<string>;
 }
 
+export interface SlackDirectoryCache {
+  readonly teamDirectory: Map<string, CachedTeamDirectory>;
+  readonly userPrivateChannels: Map<string, CachedUserPrivateChannels>;
+}
+
+export const makeSlackDirectoryCache = (): SlackDirectoryCache => ({
+  teamDirectory: new Map(),
+  userPrivateChannels: new Map(),
+});
+
+const defaultSlackDirectoryCache: SlackDirectoryCache = makeSlackDirectoryCache();
+
+export const clearSlackDirectoryCache = (
+  cache: SlackDirectoryCache = defaultSlackDirectoryCache,
+): void => {
+  cache.teamDirectory.clear();
+  cache.userPrivateChannels.clear();
+};
+
+const touchBoundedMap = <V>(map: Map<string, V>, key: string, value: V, capacity: number): void => {
+  map.delete(key);
+  if (map.size >= capacity) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+};
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 }
 
-const make = Effect.gen(function* () {
+// Layer constructor; spans belong on the service operations below, not construction.
+const makeWithCache = Effect.fnUntraced(function* (
+  cache: SlackDirectoryCache = defaultSlackDirectoryCache,
+) {
   const db = yield* RelayDb.RelayDb;
   const config = yield* RelayConfiguration.RelayConfiguration;
   const webCrypto = yield* WebCrypto.WebCrypto;
   const httpClient = yield* HttpClient.HttpClient;
   const deliveryService = yield* SlackDeliveryQueueConsumer.SlackDeliveryService;
-  const teamDirectoryCache = new Map<string, CachedTeamDirectory>();
-  const userPrivateChannelsCache = new Map<string, CachedUserPrivateChannels>();
+  const teamDirectoryCache = cache.teamDirectory;
+  const userPrivateChannelsCache = cache.userPrivateChannels;
 
   const loadCallerInstallation = (caller: SlackOAuth.SlackEnvironmentCaller) =>
     db
@@ -531,6 +566,16 @@ const make = Effect.gen(function* () {
             return { status: 500, body: { code: "internal_error", reason: "persistence_failed" } };
           }
           if (routesResult.success.length === 0) {
+            if (validated.method !== "conversations.replies") {
+              return {
+                status: 403,
+                body: {
+                  code: "slack_forbidden",
+                  reason:
+                    "Channel history requires an inbound event in this thread within 5 minutes.",
+                },
+              };
+            }
             const grantsResult = yield* db
               .select({ threadTs: relaySlackThreadGrants.threadTs })
               .from(relaySlackThreadGrants)
@@ -538,10 +583,8 @@ const make = Effect.gen(function* () {
                 and(
                   eq(relaySlackThreadGrants.teamId, row.teamId),
                   eq(relaySlackThreadGrants.channelId, targetChannel),
+                  eq(relaySlackThreadGrants.threadTs, validated.payload.ts),
                   eq(relaySlackThreadGrants.installationId, row.installationId),
-                  ...(validated.method === "conversations.replies"
-                    ? [eq(relaySlackThreadGrants.threadTs, validated.payload.ts)]
-                    : []),
                   gt(relaySlackThreadGrants.expiresAt, nowIso),
                   gte(relaySlackThreadGrants.lastInboundAt, minInboundIso),
                 ),
@@ -1102,9 +1145,19 @@ const make = Effect.gen(function* () {
     if (
       !input.forceRefresh &&
       cached !== undefined &&
+      input.nowMs >= cached.fetchedAtMs &&
       input.nowMs - cached.fetchedAtMs < SLACK_DIRECTORY_CACHE_TTL_MS
     ) {
+      touchBoundedMap(
+        userPrivateChannelsCache,
+        cacheKey,
+        cached,
+        SLACK_DIRECTORY_USER_PRIVATE_CACHE_CAPACITY,
+      );
       return cached.allowedPrivateIds;
+    }
+    if (cached !== undefined && input.nowMs - cached.fetchedAtMs >= SLACK_DIRECTORY_CACHE_TTL_MS) {
+      userPrivateChannelsCache.delete(cacheKey);
     }
     const allowed = new Set<string>();
     let cursor: string | undefined;
@@ -1142,10 +1195,15 @@ const make = Effect.gen(function* () {
       if (nextCursor === null) break;
       cursor = nextCursor;
     }
-    userPrivateChannelsCache.set(cacheKey, {
-      fetchedAtMs: input.nowMs,
-      allowedPrivateIds: allowed,
-    });
+    touchBoundedMap(
+      userPrivateChannelsCache,
+      cacheKey,
+      {
+        fetchedAtMs: input.nowMs,
+        allowedPrivateIds: allowed,
+      },
+      SLACK_DIRECTORY_USER_PRIVATE_CACHE_CAPACITY,
+    );
     return allowed;
   });
 
@@ -1187,11 +1245,13 @@ const make = Effect.gen(function* () {
     const cacheFresh =
       existingCache !== undefined &&
       existingCache.scopesKey === scopesKey &&
+      nowMs >= existingCache.fetchedAtMs &&
       nowMs - existingCache.fetchedAtMs < SLACK_DIRECTORY_CACHE_TTL_MS;
     const canBypassForRefresh =
       refresh === true &&
       (existingCache === undefined ||
         existingCache.lastRefreshBypassAtMs === null ||
+        nowMs < existingCache.lastRefreshBypassAtMs ||
         nowMs - existingCache.lastRefreshBypassAtMs >= SLACK_DIRECTORY_REFRESH_COOLDOWN_MS);
 
     let teamEntry: CachedTeamDirectory;
@@ -1218,6 +1278,12 @@ const make = Effect.gen(function* () {
     const apiBaseUrl = (slackConfig.apiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL).replace(/\/+$/u, "");
 
     if (cacheFresh && !canBypassForRefresh) {
+      touchBoundedMap(
+        teamDirectoryCache,
+        row.teamId,
+        existingCache,
+        SLACK_DIRECTORY_TEAM_CACHE_CAPACITY,
+      );
       teamEntry = existingCache;
     } else {
       const botToken = yield* ensureBotToken();
@@ -1429,7 +1495,12 @@ const make = Effect.gen(function* () {
         botPrivateChannels,
         truncated,
       };
-      teamDirectoryCache.set(row.teamId, teamEntry);
+      touchBoundedMap(
+        teamDirectoryCache,
+        row.teamId,
+        teamEntry,
+        SLACK_DIRECTORY_TEAM_CACHE_CAPACITY,
+      );
     }
 
     // Filter private channels to those where the calling installation's Slack user is also a member.
@@ -1442,7 +1513,7 @@ const make = Effect.gen(function* () {
         teamId: row.teamId,
         slackUserId: row.slackUserId,
         nowMs,
-        forceRefresh: canBypassForRefresh && cacheFresh,
+        forceRefresh: canBypassForRefresh,
       });
       visiblePrivateChannels = teamEntry.botPrivateChannels.filter((ch) =>
         allowedPrivateIds.has(ch.id),
@@ -1465,7 +1536,10 @@ const make = Effect.gen(function* () {
   return SlackApiProxy.of({ proxy, getDirectory });
 });
 
-export const layer = Layer.effect(SlackApiProxy, make);
+export const layerWithCache = (cache: SlackDirectoryCache) =>
+  Layer.effect(SlackApiProxy, makeWithCache(cache));
+
+export const layer = layerWithCache(defaultSlackDirectoryCache);
 
 const currentTraceId = Effect.currentParentSpan.pipe(
   Effect.map((span) => span.traceId),

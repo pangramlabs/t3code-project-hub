@@ -34,6 +34,8 @@ import { withoutRedirects } from "../environments/EnvironmentConnector.ts";
 import { TUNNEL_OFFLINE_STATUS } from "../hooks/upstream.ts";
 import {
   relayEnvironmentLinks,
+  relaySlackAliasRoutes,
+  relaySlackChannelRoutes,
   relaySlackInstallations,
   relaySlackThreadRoutes,
   relaySlackWorkspaces,
@@ -513,6 +515,14 @@ const make = Effect.gen(function* () {
               updatedAt: nowIso,
             })
             .where(eq(relaySlackWorkspaces.teamId, input.teamId));
+
+          yield* db
+            .delete(relaySlackChannelRoutes)
+            .where(eq(relaySlackChannelRoutes.teamId, input.teamId));
+
+          yield* db
+            .delete(relaySlackAliasRoutes)
+            .where(eq(relaySlackAliasRoutes.teamId, input.teamId));
 
           return yield* db
             .update(relaySlackInstallations)

@@ -9,6 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   relayEnvironmentLinks,
   relaySlackInstallations,
+  relaySlackThreadGrants,
   relaySlackThreadRoutes,
   relaySlackWorkspaces,
 } from "../persistence/schema.ts";
@@ -368,6 +369,7 @@ describe("SlackApiProxy", () => {
       Effect.scoped(
         Effect.gen(function* () {
           yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          SlackApiProxy.clearSlackDirectoryCache();
           const { db, dbLayer } = yield* makeSlackTestDb;
           const config = makeTestRelayConfig();
           const slackCalls: Array<{
@@ -559,6 +561,7 @@ describe("SlackApiProxy", () => {
       Effect.scoped(
         Effect.gen(function* () {
           yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          SlackApiProxy.clearSlackDirectoryCache();
           const { db, dbLayer } = yield* makeSlackTestDb;
           const config = makeTestRelayConfig();
           let usersListCalls = 0;
@@ -769,6 +772,230 @@ describe("SlackApiProxy", () => {
           yield* TestClock.adjust(Duration.minutes(6));
           yield* proxy.getDirectory({ caller: benCaller });
           expect(usersListCalls).toBe(4);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "thread grants only authorize conversations.replies on exact thread_ts and never conversations.history (P1-1)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+
+          const httpLayer = makeMockHttpClientLayer(
+            () =>
+              new Response(JSON.stringify({ ok: true, messages: [] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+          );
+
+          const testLayer = SlackApiProxy.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_GRANT_ACL",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          }).pipe(Effect.provide(testLayer));
+
+          yield* db.insert(relaySlackThreadGrants).values({
+            teamId: "T_GRANT_ACL",
+            channelId: "C_ENG",
+            threadTs: "1800000000.1000",
+            installationId: "inst-ben",
+            authorizedMessageTsJson: ["1800000000.1050"],
+            lastInboundAt: "2026-12-22T18:59:00.000Z",
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const benCaller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+
+          // Exact granted thread_ts succeeds for conversations.replies.
+          const allowedReplies = yield* proxy.proxy({
+            caller: benCaller,
+            method: "conversations.replies",
+            body: { channel: "C_ENG", ts: "1800000000.1000", limit: 20 },
+          });
+          expect(allowedReplies.status).toBe(200);
+
+          // Different thread_ts in the same channel is denied (403).
+          const otherThreadReplies = yield* proxy.proxy({
+            caller: benCaller,
+            method: "conversations.replies",
+            body: { channel: "C_ENG", ts: "1800000000.9999", limit: 20 },
+          });
+          expect(otherThreadReplies.status).toBe(403);
+
+          // Channel-wide conversations.history is NEVER authorized by a thread grant (403).
+          const channelHistory = yield* proxy.proxy({
+            caller: benCaller,
+            method: "conversations.history",
+            body: { channel: "C_ENG", limit: 20 },
+          });
+          expect(channelHistory.status).toBe(403);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "shares bounded worker-lifetime directory cache across separate layer instances while isolating private channels per caller (P2-2)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          SlackApiProxy.clearSlackDirectoryCache();
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          let usersListCalls = 0;
+          let benPrivateCalls = 0;
+          let elyasPrivateCalls = 0;
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/users.list")) {
+              usersListCalls += 1;
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  members: [
+                    {
+                      id: "U_BEN",
+                      team_id: "T_CACHE_LIFE",
+                      name: "ben",
+                      profile: { display_name: "Ben" },
+                    },
+                  ],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (url.pathname.endsWith("/usergroups.list")) {
+              return new Response(JSON.stringify({ ok: true, usergroups: [] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            if (url.pathname.endsWith("/users.conversations")) {
+              const userParam = url.searchParams.get("user");
+              if (userParam === "U_BEN") {
+                benPrivateCalls += 1;
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "G0BENPRIV9", name: "ben-secret", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              if (userParam === "U_ELYAS") {
+                elyasPrivateCalls += 1;
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "G0ELYASPR9", name: "elyas-secret", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  channels: [
+                    { id: "C0PUBCACHE", name: "general", is_private: false },
+                    { id: "G0BENPRIV9", name: "ben-secret", is_private: true },
+                    { id: "G0ELYASPR9", name: "elyas-secret", is_private: true },
+                  ],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ ok: false }), { status: 500 });
+          });
+
+          const buildPerRequestLayer = () =>
+            SlackApiProxy.layer.pipe(
+              Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+              Layer.provideMerge(
+                Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+              ),
+              Layer.provideMerge(httpLayer),
+              Layer.provideMerge(makeSignerLayer(config)),
+              Layer.provideMerge(dbLayer),
+            );
+
+          const layer1 = buildPerRequestLayer();
+          const layer2 = buildPerRequestLayer();
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_CACHE_LIFE",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          }).pipe(Effect.provide(layer1));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_CACHE_LIFE",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-elyas",
+            slackUserId: "U_ELYAS",
+            ownerUserId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          }).pipe(Effect.provide(layer1));
+
+          const benCaller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+          const elyasCaller = { environmentId: "env-elyas", environmentPublicKey: "pub-elyas" };
+
+          const proxy1 = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(layer1));
+          const benFirst = yield* proxy1.getDirectory({ caller: benCaller });
+          expect(benFirst.channels.map((c) => c.id)).toEqual(["G0BENPRIV9", "C0PUBCACHE"]);
+          expect(usersListCalls).toBe(1);
+          expect(benPrivateCalls).toBe(1);
+
+          // Second request constructs a fresh SlackApiProxy.layer instance and hits the shared cache.
+          const proxy2 = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(layer2));
+          const benSecond = yield* proxy2.getDirectory({ caller: benCaller });
+          expect(benSecond.channels.map((c) => c.id)).toEqual(["G0BENPRIV9", "C0PUBCACHE"]);
+          expect(usersListCalls).toBe(1);
+          expect(benPrivateCalls).toBe(1);
+
+          // Another caller on the fresh layer reuses the team cache while isolating private channels.
+          const elyasDir = yield* proxy2.getDirectory({ caller: elyasCaller });
+          expect(elyasDir.channels.map((c) => c.id)).toEqual(["G0ELYASPR9", "C0PUBCACHE"]);
+          expect(usersListCalls).toBe(1);
+          expect(elyasPrivateCalls).toBe(1);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

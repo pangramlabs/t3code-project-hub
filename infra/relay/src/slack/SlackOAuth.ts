@@ -1112,7 +1112,7 @@ const make = Effect.gen(function* () {
                     ? {
                         dmChannelId: null,
                         homeChannelsJson: [],
-                        hasEnabledHubs: false,
+                        hasEnabledHubs: null,
                         lastOfflineNoticeAt: null,
                       }
                     : {}),
@@ -1135,7 +1135,7 @@ const make = Effect.gen(function* () {
                 status: "active",
                 dmChannelId: null,
                 homeChannelsJson: [],
-                hasEnabledHubs: false,
+                hasEnabledHubs: null,
                 completedAttemptId: stateRow.clientAttemptId,
                 lastOfflineNoticeAt: null,
                 createdAt: nowIso,
@@ -1328,7 +1328,7 @@ const make = Effect.gen(function* () {
           grantedScopes,
           capabilities,
           needsScopeUpgrade,
-          hasEnabledHubs: row.hasEnabledHubs,
+          ...(row.hasEnabledHubs !== null ? { hasEnabledHubs: row.hasEnabledHubs } : {}),
           sharedChannelIds: channelRouteRows.map((entry) => entry.channelId),
           subteamAliases: aliasRouteRows.map((entry) => ({
             subteamId: entry.aliasKey,
@@ -1528,34 +1528,36 @@ const make = Effect.gen(function* () {
     }): Effect.fn.Return<void, SlackOAuthForbiddenError | SlackOAuthPersistenceError> {
       if (input.channelIds.length === 0) return;
 
-      const [observedThreadRows, ownedChannelRouteRows] = yield* Effect.all([
-        db
-          .select({ channelId: relaySlackThreadRoutes.channelId })
-          .from(relaySlackThreadRoutes)
-          .where(
-            and(
-              eq(relaySlackThreadRoutes.installationId, input.installationId),
-              eq(relaySlackThreadRoutes.teamId, input.teamId),
-              inArray(relaySlackThreadRoutes.channelId, [...input.channelIds]),
+      const verifiedSet = new Set<string>();
+      if (!input.allowConversationsFallback) {
+        const [observedThreadRows, ownedChannelRouteRows] = yield* Effect.all([
+          db
+            .select({ channelId: relaySlackThreadRoutes.channelId })
+            .from(relaySlackThreadRoutes)
+            .where(
+              and(
+                eq(relaySlackThreadRoutes.installationId, input.installationId),
+                eq(relaySlackThreadRoutes.teamId, input.teamId),
+                inArray(relaySlackThreadRoutes.channelId, [...input.channelIds]),
+              ),
             ),
-          ),
-        db
-          .select({ channelId: relaySlackChannelRoutes.channelId })
-          .from(relaySlackChannelRoutes)
-          .where(
-            and(
-              eq(relaySlackChannelRoutes.installationId, input.installationId),
-              eq(relaySlackChannelRoutes.teamId, input.teamId),
-              inArray(relaySlackChannelRoutes.channelId, [...input.channelIds]),
+          db
+            .select({ channelId: relaySlackChannelRoutes.channelId })
+            .from(relaySlackChannelRoutes)
+            .where(
+              and(
+                eq(relaySlackChannelRoutes.installationId, input.installationId),
+                eq(relaySlackChannelRoutes.teamId, input.teamId),
+                inArray(relaySlackChannelRoutes.channelId, [...input.channelIds]),
+              ),
             ),
-          ),
-      ]).pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+        ]).pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
 
-      const verifiedSet = new Set<string>([
-        ...input.existingHomeChannelIds,
-        ...observedThreadRows.map((row) => row.channelId),
-        ...ownedChannelRouteRows.map((row) => row.channelId),
-      ]);
+        for (const id of input.existingHomeChannelIds) verifiedSet.add(id);
+        for (const row of observedThreadRows) verifiedSet.add(row.channelId);
+        for (const row of ownedChannelRouteRows) verifiedSet.add(row.channelId);
+      }
+
       let unverified = input.channelIds.filter((channelId) => !verifiedSet.has(channelId));
       if (unverified.length === 0) return;
 
@@ -1590,7 +1592,11 @@ const make = Effect.gen(function* () {
             });
             const needsPrivateCheck = unverified.some((channelId) => {
               const meta = botChannels.get(channelId);
-              return meta !== undefined && !meta.isExtShared && meta.isPrivate;
+              return (
+                meta !== undefined &&
+                !meta.isExtShared &&
+                (meta.isPrivate || channelId.startsWith("G"))
+              );
             });
             const userPrivateChannels =
               needsPrivateCheck && grantedScopeSet.has("groups:read")
@@ -1604,7 +1610,11 @@ const make = Effect.gen(function* () {
             for (const channelId of unverified) {
               const meta = botChannels.get(channelId);
               if (meta === undefined || meta.isExtShared) continue;
-              if (!meta.isPrivate || userPrivateChannels.has(channelId)) {
+              const isPrivate = meta.isPrivate || channelId.startsWith("G");
+              if (
+                !isPrivate ||
+                (grantedScopeSet.has("groups:read") && userPrivateChannels.has(channelId))
+              ) {
                 verifiedSet.add(channelId);
               }
             }
@@ -1693,7 +1703,7 @@ const make = Effect.gen(function* () {
       .update(relaySlackInstallations)
       .set({
         homeChannelsJson: deduped,
-        ...(deduped.length > 0 ? { hasEnabledHubs: true } : {}),
+        hasEnabledHubs: deduped.length > 0 ? true : null,
         updatedAt: nowIso,
       })
       .where(eq(relaySlackInstallations.installationId, installation.installationId))
@@ -1783,7 +1793,9 @@ const make = Effect.gen(function* () {
       return yield* new SlackOAuthReauthRequiredError({ reason: "installation_reauth_required" });
     }
 
-    const allRequestedChannels = [...new Set([...dedupedHome, ...dedupedShared])];
+    const effectiveShared = hasEnabledHubs ? dedupedShared : [];
+    const effectiveAliases = hasEnabledHubs ? dedupedAliases : [];
+    const allRequestedChannels = [...new Set([...dedupedHome, ...effectiveShared])];
     yield* verifyInstallationChannels({
       installationId: installation.installationId,
       teamId: installation.teamId,
@@ -1818,8 +1830,8 @@ const make = Effect.gen(function* () {
           const nextShared: Array<string> = [];
           const nextAliases: Array<RelaySlackSubteamAlias> = [];
 
-          // Remove stale shared channel claims owned by this installation.
-          if (dedupedShared.length === 0) {
+          // Remove stale shared channel claims owned by this installation (or all when hasEnabledHubs is false).
+          if (effectiveShared.length === 0) {
             yield* db
               .delete(relaySlackChannelRoutes)
               .where(eq(relaySlackChannelRoutes.installationId, installation.installationId));
@@ -1829,34 +1841,53 @@ const make = Effect.gen(function* () {
               .where(
                 and(
                   eq(relaySlackChannelRoutes.installationId, installation.installationId),
-                  notInArray(relaySlackChannelRoutes.channelId, [...dedupedShared]),
+                  notInArray(relaySlackChannelRoutes.channelId, [...effectiveShared]),
                 ),
               );
             const existingChannelClaims = yield* db
               .select({
                 channelId: relaySlackChannelRoutes.channelId,
                 installationId: relaySlackChannelRoutes.installationId,
+                ownerStatus: relaySlackInstallations.status,
               })
               .from(relaySlackChannelRoutes)
+              .innerJoin(
+                relaySlackInstallations,
+                eq(relaySlackChannelRoutes.installationId, relaySlackInstallations.installationId),
+              )
               .where(
                 and(
                   eq(relaySlackChannelRoutes.teamId, installation.teamId),
-                  inArray(relaySlackChannelRoutes.channelId, [...dedupedShared]),
+                  inArray(relaySlackChannelRoutes.channelId, [...effectiveShared]),
                 ),
               );
             const claimOwnerByChannel = new Map(
-              existingChannelClaims.map((row) => [row.channelId, row.installationId]),
+              existingChannelClaims.map((row) => [row.channelId, row]),
             );
-            for (const channelId of dedupedShared) {
+            for (const channelId of effectiveShared) {
               const existingOwner = claimOwnerByChannel.get(channelId);
-              if (existingOwner !== undefined && existingOwner !== installation.installationId) {
-                nextConflicts.push({
-                  kind: "shared_channel",
-                  key: channelId,
-                  reason:
-                    "Channel is already claimed as a shared Hub channel by another installation.",
-                });
-                continue;
+              if (
+                existingOwner !== undefined &&
+                existingOwner.installationId !== installation.installationId
+              ) {
+                if (existingOwner.ownerStatus === "active") {
+                  nextConflicts.push({
+                    kind: "shared_channel",
+                    key: channelId,
+                    reason:
+                      "Channel is already claimed as a shared Hub channel by another installation.",
+                  });
+                  continue;
+                }
+                yield* db
+                  .delete(relaySlackChannelRoutes)
+                  .where(
+                    and(
+                      eq(relaySlackChannelRoutes.teamId, installation.teamId),
+                      eq(relaySlackChannelRoutes.channelId, channelId),
+                      eq(relaySlackChannelRoutes.installationId, existingOwner.installationId),
+                    ),
+                  );
               }
               yield* db
                 .insert(relaySlackChannelRoutes)
@@ -1879,8 +1910,8 @@ const make = Effect.gen(function* () {
             }
           }
 
-          // Remove stale subteam alias claims owned by this installation.
-          if (dedupedAliases.length === 0) {
+          // Remove stale subteam alias claims owned by this installation (or all when hasEnabledHubs is false).
+          if (effectiveAliases.length === 0) {
             yield* db
               .delete(relaySlackAliasRoutes)
               .where(
@@ -1890,7 +1921,7 @@ const make = Effect.gen(function* () {
                 ),
               );
           } else {
-            const requestedSubteamIds = dedupedAliases.map((entry) => entry.subteamId);
+            const requestedSubteamIds = effectiveAliases.map((entry) => entry.subteamId);
             yield* db
               .delete(relaySlackAliasRoutes)
               .where(
@@ -1904,8 +1935,13 @@ const make = Effect.gen(function* () {
               .select({
                 aliasKey: relaySlackAliasRoutes.aliasKey,
                 installationId: relaySlackAliasRoutes.installationId,
+                ownerStatus: relaySlackInstallations.status,
               })
               .from(relaySlackAliasRoutes)
+              .innerJoin(
+                relaySlackInstallations,
+                eq(relaySlackAliasRoutes.installationId, relaySlackInstallations.installationId),
+              )
               .where(
                 and(
                   eq(relaySlackAliasRoutes.teamId, installation.teamId),
@@ -1914,17 +1950,32 @@ const make = Effect.gen(function* () {
                 ),
               );
             const claimOwnerByAlias = new Map(
-              existingAliasClaims.map((row) => [row.aliasKey, row.installationId]),
+              existingAliasClaims.map((row) => [row.aliasKey, row]),
             );
-            for (const alias of dedupedAliases) {
+            for (const alias of effectiveAliases) {
               const existingOwner = claimOwnerByAlias.get(alias.subteamId);
-              if (existingOwner !== undefined && existingOwner !== installation.installationId) {
-                nextConflicts.push({
-                  kind: "subteam_alias",
-                  key: alias.subteamId,
-                  reason: "User group alias is already claimed by another installation.",
-                });
-                continue;
+              if (
+                existingOwner !== undefined &&
+                existingOwner.installationId !== installation.installationId
+              ) {
+                if (existingOwner.ownerStatus === "active") {
+                  nextConflicts.push({
+                    kind: "subteam_alias",
+                    key: alias.subteamId,
+                    reason: "User group alias is already claimed by another installation.",
+                  });
+                  continue;
+                }
+                yield* db
+                  .delete(relaySlackAliasRoutes)
+                  .where(
+                    and(
+                      eq(relaySlackAliasRoutes.teamId, installation.teamId),
+                      eq(relaySlackAliasRoutes.aliasType, "subteam"),
+                      eq(relaySlackAliasRoutes.aliasKey, alias.subteamId),
+                      eq(relaySlackAliasRoutes.installationId, existingOwner.installationId),
+                    ),
+                  );
               }
               yield* db
                 .insert(relaySlackAliasRoutes)

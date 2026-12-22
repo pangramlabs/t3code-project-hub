@@ -395,7 +395,7 @@ export const relaySlackInstallations = pgTable(
       .notNull()
       .default([])
       .$type<ReadonlyArray<string>>(),
-    hasEnabledHubs: boolean("has_enabled_hubs").notNull().default(false),
+    hasEnabledHubs: boolean("has_enabled_hubs"),
     completedAttemptId: varchar("completed_attempt_id", { length: 128 }),
     lastOfflineNoticeAt: varchar("last_offline_notice_at", { length: 64 }),
     createdAt: varchar("created_at", { length: 64 }).notNull(),
