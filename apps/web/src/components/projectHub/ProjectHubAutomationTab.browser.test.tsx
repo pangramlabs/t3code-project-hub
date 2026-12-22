@@ -361,7 +361,9 @@ it("resets a tripped circuit breaker from the banner while advanced settings sta
   await using screen = await renderTab(makeSnapshot());
 
   const breakerBanner = banner(screen, "circuit-breaker")!;
-  expect(breakerBanner.textContent).toContain("Tripped (Paused)");
+  expect(breakerBanner.textContent).toContain("Coordinator Loop Protection");
+  expect(breakerBanner.textContent).toContain("Paused");
+  expect(breakerBanner.textContent).toContain("prevent a runaway loop from burning usage");
   expect(breakerBanner.textContent).toContain("20 / 20");
   expect(section(screen, "circuit-breaker")).toBeNull();
 
@@ -373,7 +375,7 @@ it("resets a tripped circuit breaker from the banner while advanced settings sta
 
   // Configure opens Advanced settings and lands keyboard focus on the breaker card.
   await userEvent.click(screen.getByRole("button", { name: "Configure" }));
-  expect(section(screen, "circuit-breaker")!.textContent).toContain("Tripped (Paused)");
+  expect(section(screen, "circuit-breaker")!.textContent).toContain("Paused");
   expect(document.activeElement).toBe(section(screen, "circuit-breaker"));
 });
 
@@ -933,7 +935,7 @@ it("handles inherited dream model labels, expired breaker cooldowns, missing bef
 
   const breakerSection = section(screen, "circuit-breaker")!;
   expect(breakerSection.textContent).toContain("Healthy");
-  expect(breakerSection.textContent).not.toContain("Tripped (Paused)");
+  expect(breakerSection.textContent).not.toContain("prevent a runaway loop from burning usage");
 
   const tuningSection = section(screen, "dreaming-tuning")!;
   expect(tuningSection.textContent).toContain("Inherit Coordinator model (codex/gpt-5.4)");
@@ -1012,10 +1014,11 @@ it("edits maxWakesPerHour with validation and renders tight-loop/consecutive-fai
   const breakerSection = screen.container.querySelector<HTMLElement>(
     '[data-automation-section="circuit-breaker"]',
   )!;
-  expect(breakerSection.textContent).toContain("Tripped (Paused)");
-  expect(breakerSection.textContent).toContain("Tight-loop guard");
-  expect(breakerSection.textContent).toContain("5 rapid repeated wakes");
-  expect(breakerSection.textContent).toContain("Auto-resumes in");
+  expect(breakerSection.textContent).toContain("Paused");
+  expect(breakerSection.textContent).toContain("Rapid burst");
+  expect(breakerSection.textContent).toContain("5 rapid repeated wakeups in 3m");
+  expect(breakerSection.textContent).toContain("prevent a runaway loop from burning usage");
+  expect(breakerSection.textContent).toContain("auto-resumes in");
   expect(breakerSection.textContent).toContain("12 / 50");
 
   // Out-of-range maxWakesPerHour disables save and displays inline bounds hint.
@@ -1074,9 +1077,10 @@ it("renders consecutive wake failure trip reason and exact auto-resume ETA", asy
   const breakerSection = screen.container.querySelector<HTMLElement>(
     '[data-automation-section="circuit-breaker"]',
   )!;
-  expect(breakerSection.textContent).toContain("Consecutive failures");
-  expect(breakerSection.textContent).toContain("5 consecutive wake failures");
-  expect(breakerSection.textContent).toContain("Auto-resumes in");
+  expect(breakerSection.textContent).toContain("Repeated failures");
+  expect(breakerSection.textContent).toContain("5 consecutive wakeup failures");
+  expect(breakerSection.textContent).toContain("burning usage");
+  expect(breakerSection.textContent).toContain("auto-resumes in");
 });
 
 it("counts a tripped breaker's cooldown down live in the banner and never shows 0 rapid repeated wakes", async () => {
@@ -1123,14 +1127,14 @@ it("counts a tripped breaker's cooldown down live in the banner and never shows 
   );
 
   const breakerBanner = banner(screen, "circuit-breaker")!;
-  expect(breakerBanner.textContent).toContain("Tripped (Paused)");
-  expect(breakerBanner.textContent).toContain("5 rapid repeated wakes");
-  expect(breakerBanner.textContent).not.toContain("0 rapid repeated wakes");
-  expect(breakerBanner.textContent).toContain("Auto-resumes in 5m");
+  expect(breakerBanner.textContent).toContain("Paused");
+  expect(breakerBanner.textContent).toContain("5 rapid repeated wakeups in 3m");
+  expect(breakerBanner.textContent).not.toContain("0 rapid repeated wakeups");
+  expect(breakerBanner.textContent).toContain("auto-resumes in 5m");
   expect(breakerBanner.textContent).not.toContain("1h 5m");
 
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(breakerBanner.textContent).toContain("Auto-resumes in 4m");
+  expect(breakerBanner.textContent).toContain("auto-resumes in 4m");
 
   // Cooldown elapses and the banner goes away on its own.
   await vi.advanceTimersByTimeAsync(4 * 60_000);

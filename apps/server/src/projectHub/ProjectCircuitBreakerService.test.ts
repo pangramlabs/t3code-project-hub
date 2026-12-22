@@ -149,10 +149,12 @@ it.effect(
           const alerts = yield* outbox.list(projectId);
           const breakerAlert = alerts.find((m) => m.level === "urgent");
           expect(breakerAlert).toBeDefined();
-          expect(breakerAlert!.body).toContain("10 autonomous coordinator wakeups");
-          expect(breakerAlert!.body).toContain("Auto-resumes in");
+          expect(breakerAlert!.title).toBe("Coordinator paused (loop protection)");
+          expect(breakerAlert!.body).toContain("10 automatic wakeups in the last hour");
+          expect(breakerAlert!.body).toContain("prevent a runaway loop from burning usage");
+          expect(breakerAlert!.body).toContain("auto-resumes in");
           expect(breakerAlert!.body).toContain(trippedSnapshot.circuitBreaker.cooldownUntil!);
-          expect(breakerAlert!.body).toContain("Reset & Resume");
+          expect(breakerAlert!.body).toContain("Reset & Resume Now");
 
           // Reset circuit breaker WITHOUT advancing the 1-hour cooldown -> wakes sleeping drain loop immediately!
           const resetResult = yield* hub.resetCircuitBreaker({ projectId });
@@ -513,10 +515,12 @@ it.effect(
 
           const alertsAfterTightLoop = yield* outbox.list(projectId);
           const tightLoopAlert = alertsAfterTightLoop.find((msg) =>
-            msg.title.includes("tight-loop guard"),
+            msg.title.includes("loop protection"),
           );
           expect(tightLoopAlert).toBeDefined();
-          expect(tightLoopAlert!.body).toContain("Auto-resumes in");
+          expect(tightLoopAlert!.body).toContain("5 rapid repeated wakeups in 3m");
+          expect(tightLoopAlert!.body).toContain("prevent a runaway loop from burning usage");
+          expect(tightLoopAlert!.body).toContain("auto-resumes in");
           expect(tightLoopAlert!.body).toContain(tightLoopSnapshot.circuitBreaker.cooldownUntil!);
 
           // Auto-resumes cleanly once the 5-minute tight-loop cooldown elapses.
@@ -559,10 +563,11 @@ it.effect(
           expect(failureSnapshot.circuitBreaker.cooldownUntil).not.toBeNull();
 
           const failureAlert = (yield* outbox.list(projectId)).find((msg) =>
-            msg.title.includes("repeated wake failures"),
+            msg.title.includes("repeated wakeup failures"),
           );
           expect(failureAlert).toBeDefined();
-          expect(failureAlert!.body).toContain("5 consecutive coordinator wake failures");
+          expect(failureAlert!.body).toContain("5 consecutive wakeup failures");
+          expect(failureAlert!.body).toContain("burning usage");
           expect(failureAlert!.body).toContain(failureSnapshot.circuitBreaker.cooldownUntil!);
 
           // Reset clears consecutive failures immediately; raising maxWakesPerHour unblocks hourly trips.
@@ -881,10 +886,10 @@ it.effect(
           });
           expect(yield* runtime.drainProjectNow(projectId)).toBe(false);
           const alerts = yield* outbox.list(projectId);
-          const loopAlert = alerts.find((m) => m.title.includes("tight-loop guard"));
+          const loopAlert = alerts.find((m) => m.title.includes("loop protection"));
           expect(loopAlert).toBeDefined();
-          expect(loopAlert!.body).toContain("Detected 5 rapid repeated coordinator wakes");
-          expect(loopAlert!.body).not.toContain("Detected 0 rapid repeated coordinator wakes");
+          expect(loopAlert!.body).toContain("5 rapid repeated wakeups in 3m");
+          expect(loopAlert!.body).not.toContain("0 rapid repeated wakeups");
 
           // Clear trip and reset for included-only batch classification test.
           yield* hub.resetCircuitBreaker({ projectId });

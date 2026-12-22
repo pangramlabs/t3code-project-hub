@@ -18,6 +18,9 @@ export const FORK_UPSTREAM_NAME = "T3 Code";
 /** The remote-access feature's name in branded copy, and upstream's trademarked one it replaces. */
 export const FORK_CONNECT_NAME = "B3 Connect";
 export const FORK_UPSTREAM_CONNECT_NAME = "T3 Connect";
+/** The account label in branded copy, and upstream's label it replaces (without touching "T3 Chat"). */
+export const FORK_ACCOUNT_NAME = "B3 Account";
+export const FORK_UPSTREAM_ACCOUNT_NAME = "T3 Account";
 // No trailing period: the notices end their sentences after it.
 export const FORK_UPSTREAM_COMPANY = "T3 Tools, Inc";
 export const FORK_RELEASE_REPOSITORY = "pangramlabs/t3code-project-hub";

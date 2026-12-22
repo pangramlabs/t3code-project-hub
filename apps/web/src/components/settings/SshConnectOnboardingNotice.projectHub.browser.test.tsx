@@ -98,6 +98,11 @@ describe("SshConnectOnboardingAlert", () => {
       );
 
       await expect.element(screen.getByText(SSH_HOST_CONNECT_COMMAND)).toBeVisible();
+      await expect.element(screen.getByText(/to turn on T3 Connect/)).toBeVisible();
+      await expect.element(screen.getByText(/b3 connect/)).toBeVisible();
+      await expect
+        .element(screen.getByText(/It applies immediately without restarting\./))
+        .toBeVisible();
       await userEvent.click(page.getByRole("button", { name: "Copy" }));
       expect(writeText).toHaveBeenCalledWith(SSH_HOST_CONNECT_COMMAND);
       await expect.element(page.getByRole("button", { name: "Copied" })).toBeVisible();

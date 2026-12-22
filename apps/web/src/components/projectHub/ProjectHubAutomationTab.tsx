@@ -356,35 +356,51 @@ function CircuitBreakerTrippedNotice({
       {breaker.tripReason === "tight_loop" ? (
         breakerAutoResumeEta !== null ? (
           <T>
-            Paused by tight-loop guard (<Var>{displayedRapidWakes}</Var> rapid repeated wakes).
-            Auto-resumes in <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+            Too many updates messaged the Coordinator in a short burst (
+            <Var>{displayedRapidWakes}</Var> rapid repeated wakeups in 3m). Automatic loop
+            protection paused background wakeups to prevent a runaway loop from burning usage. If
+            this burst looks normal, click Reset &amp; Resume Now. Otherwise, it auto-resumes in{" "}
+            <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
             <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
           </T>
         ) : (
           <T>
-            Paused by tight-loop guard (<Var>{displayedRapidWakes}</Var> rapid repeated wakes).
+            Too many updates messaged the Coordinator in a short burst (
+            <Var>{displayedRapidWakes}</Var> rapid repeated wakeups in 3m). Automatic loop
+            protection paused background wakeups to prevent a runaway loop from burning usage. If
+            this burst looks normal, click Reset &amp; Resume Now.
           </T>
         )
       ) : breaker.tripReason === "consecutive_failures" ? (
         breakerAutoResumeEta !== null ? (
           <T>
-            Paused after <Var>{displayedConsecutiveFailures}</Var> consecutive wake failures.
-            Auto-resumes in <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+            Automatic loop protection paused the Coordinator after{" "}
+            <Var>{displayedConsecutiveFailures}</Var> consecutive wakeup failures so a failing run
+            does not keep retrying and burning usage. Click Reset &amp; Resume Now when ready, or it
+            auto-resumes in <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
             <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
           </T>
         ) : (
           <T>
-            Paused after <Var>{displayedConsecutiveFailures}</Var> consecutive wake failures.
+            Automatic loop protection paused the Coordinator after{" "}
+            <Var>{displayedConsecutiveFailures}</Var> consecutive wakeup failures so a failing run
+            does not keep retrying and burning usage.
           </T>
         )
       ) : breakerAutoResumeEta !== null ? (
         <T>
-          Autonomous wakeups are paused. Auto-resumes in{" "}
+          Too many updates messaged the Coordinator in the last hour. Automatic loop protection
+          paused background wakeups to prevent a runaway loop from burning usage. If this burst
+          looks normal, click Reset &amp; Resume Now. Otherwise, it auto-resumes in{" "}
           <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
           <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
         </T>
       ) : (
-        <T>Autonomous wakeups are paused until the hourly window cools down.</T>
+        <T>
+          Too many updates messaged the Coordinator in the last hour. Automatic loop protection
+          paused background wakeups to prevent a runaway loop from burning usage. If this burst
+          looks normal, click Reset &amp; Resume Now.
+        </T>
       )}
     </p>
   );
@@ -1170,13 +1186,13 @@ export function ProjectHubAutomationTab({
       toastManager.add({
         type: "success",
         title: result.value.resumedDrain
-          ? gt`Circuit breaker reset and inbox drain resumed`
-          : gt`Circuit breaker counters reset`,
+          ? gt`Coordinator resumed and inbox drain restarted`
+          : gt`Loop protection counters reset`,
       });
     } else {
       toastManager.add({
         type: "error",
-        title: gt`Failed to reset circuit breaker`,
+        title: gt`Failed to resume Coordinator`,
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -1196,12 +1212,12 @@ export function ProjectHubAutomationTab({
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: gt`Circuit breaker limit saved`,
+        title: gt`Loop protection limit saved`,
       });
     } else {
       toastManager.add({
         type: "error",
-        title: gt`Failed to save circuit breaker limit`,
+        title: gt`Failed to save loop protection limit`,
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -1589,19 +1605,19 @@ export function ProjectHubAutomationTab({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-sm font-semibold text-foreground">
-                    <T>Coordinator Circuit Breaker</T>
+                    <T>Coordinator Loop Protection</T>
                   </span>
                   <Badge variant="destructive" size="sm">
-                    <T>Tripped (Paused)</T>
+                    <T>Paused</T>
                   </Badge>
                   {breaker.tripReason === "tight_loop" ? (
                     <Badge variant="warning" size="sm">
-                      <T>Tight-loop guard</T>
+                      <T>Rapid burst</T>
                     </Badge>
                   ) : null}
                   {breaker.tripReason === "consecutive_failures" ? (
                     <Badge variant="warning" size="sm">
-                      <T>Consecutive failures</T>
+                      <T>Repeated failures</T>
                     </Badge>
                   ) : null}
                   <span className="font-mono text-xs tabular-nums text-muted-foreground">
@@ -2394,9 +2410,9 @@ export function ProjectHubAutomationTab({
               className="flex flex-col gap-5 border-t border-border/60 p-4"
             >
               <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-                {/* Coordinator Circuit Breaker Card */}
+                {/* Coordinator Loop Protection Card */}
                 <section
-                  aria-label={gt`Coordinator Circuit Breaker`}
+                  aria-label={gt`Coordinator Loop Protection`}
                   data-automation-section="circuit-breaker"
                   ref={breakerSectionRef}
                   tabIndex={-1}
@@ -2411,21 +2427,21 @@ export function ProjectHubAutomationTab({
                           <ShieldCheckIcon className="size-4 text-muted-foreground" />
                         )}
                         <h3 className="text-sm font-semibold text-foreground">
-                          <T>Coordinator Circuit Breaker</T>
+                          <T>Coordinator Loop Protection</T>
                         </h3>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant={breakerTripped ? "destructive" : "success"} size="sm">
-                          {breakerTripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
+                          {breakerTripped ? <T>Paused</T> : <T>Healthy</T>}
                         </Badge>
                         {breakerTripped && breaker.tripReason === "tight_loop" ? (
                           <Badge variant="warning" size="sm">
-                            <T>Tight-loop guard</T>
+                            <T>Rapid burst</T>
                           </Badge>
                         ) : null}
                         {breakerTripped && breaker.tripReason === "consecutive_failures" ? (
                           <Badge variant="warning" size="sm">
-                            <T>Consecutive failures</T>
+                            <T>Repeated failures</T>
                           </Badge>
                         ) : null}
                       </div>
@@ -2433,8 +2449,8 @@ export function ProjectHubAutomationTab({
 
                     <p className="text-xs text-muted-foreground">
                       <T>
-                        Caps autonomous coordinator wakeups per rolling hour to prevent runaway
-                        loops.
+                        Limits automatic Coordinator wakeups per rolling hour so a runaway loop
+                        cannot burn usage.
                       </T>
                     </p>
 

@@ -339,6 +339,31 @@
         font-size: 0.9rem;
         line-height: 1.5;
       }
+      .hub-card ul {
+        margin: 0.15rem 0 0;
+        padding-left: 1.1rem;
+        color: var(--muted);
+        font-size: 0.9rem;
+        line-height: 1.5;
+      }
+      .hub-card li {
+        margin-bottom: 0.35rem;
+      }
+      .hub-card li:last-child {
+        margin-bottom: 0;
+      }
+      .primer {
+        margin: 0 0 2.25rem;
+        padding: 1.75rem 0 2rem;
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        scroll-margin-top: 1.25rem;
+      }
+      .primer-lead {
+        margin: 0.4rem 0 1rem;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
       footer {
         margin-top: 3.25rem;
         border-top: 1px solid var(--line);
@@ -401,6 +426,9 @@
         <nav aria-label="Setup steps">
           <ul class="toc">
             <li>
+              <a href="#how-b3-works">How B3 works</a>
+            </li>
+            <li>
               <a href="#download"><span class="toc-num">1</span> Desktop app</a>
             </li>
             <li>
@@ -420,6 +448,53 @@
             </li>
           </ul>
         </nav>
+
+        <section class="primer" id="how-b3-works" aria-labelledby="how-b3-works-heading">
+          <h2 id="how-b3-works-heading">How B3 works (30-second mental model)</h2>
+          <p class="primer-lead">Four building blocks to know before you set things up:</p>
+          <div class="hub-grid">
+            <div class="hub-card">
+              <h3>Environment (Machine)</h3>
+              <p>
+                A computer running the B3 server where your repos and coding CLIs live—for example,
+                your MacBook or an always-on Linux devbox.
+              </p>
+            </div>
+            <div class="hub-card">
+              <h3>Project &amp; Standalone Threads</h3>
+              <p>
+                A repo or folder on an environment. Use regular threads for quick, one-off coding
+                chats.
+              </p>
+            </div>
+            <div class="hub-card">
+              <h3>Project Hub</h3>
+              <p>
+                Turns a Project into an always-on workspace with a
+                <strong>Coordinator</strong> (Chief of Staff agent) that owns durable
+                <strong>Memory</strong>, a <strong>Board</strong> of tasks, versioned
+                <strong>Artifacts</strong>, an <strong>Inbox</strong> (decisions for you), and
+                spawns isolated worktree workers across any model or provider (Claude, Codex,
+                Gemini/Neon).
+              </p>
+            </div>
+            <div class="hub-card">
+              <h3>Two practical rules of thumb</h3>
+              <ul>
+                <li>
+                  Run each Project Hub on <strong>one</strong> machine—ideally your always-on devbox
+                  so it keeps working while your laptop sleeps.
+                </li>
+                <li>
+                  <strong>Default models:</strong> Change regular thread defaults in
+                  <strong>Settings → Threads</strong>; change a Hub's Coordinator and worker models
+                  via the Hub's gear icon (<strong>Project Hub settings</strong>)—or just ask any
+                  agent to change settings for you via internal MCP.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
 
         <ol class="steps">
           <li class="step" id="download">
@@ -503,14 +578,31 @@
               run there.
             </p>
             <div class="callout">
-              <strong>Enable B3 Connect on the remote devbox itself:</strong> An SSH-only connection
-              uses a local desktop forward, so the devbox won't appear on your phone or offer
-              <strong>Copy MCP URL</strong> for Claude.ai until B3 Connect is enabled for that
-              remote machine too. After connecting over SSH, open
-              <strong>Settings → Sharing &amp; access</strong>, choose your remote devbox in
-              <strong>Showing access for</strong>, and turn on <strong>B3 Connect</strong> (if you
-              installed the Linux CLI archive directly on the devbox, you can also run
-              <code>t3 connect</code> there).
+              <strong>Enable B3 Connect on the remote devbox itself:</strong> SSH connects only your
+              Mac desktop app over a local forward, so the devbox won't appear on your phone, the
+              web app (<a href="https://app.b3hub.dev">app.b3hub.dev</a>), or offer
+              <strong>Copy MCP URL</strong> for Claude.ai until <strong>B3 Connect</strong> is
+              turned on for that devbox too.
+              <ul class="bullets">
+                <li>
+                  <strong>1-click setup (recommended):</strong> Right after adding the SSH devbox,
+                  click <strong>Turn on B3 Connect</strong> directly on the devbox row in
+                  <strong>Settings → Environments</strong> (or open
+                  <strong>Settings → Sharing &amp; access</strong>, choose your remote devbox under
+                  <strong>Showing access for</strong>, and turn on <strong>B3 Connect</strong>)—no
+                  SSH terminal commands or manual restart needed.
+                </li>
+                <li>
+                  <strong>CLI fallback:</strong> If you prefer the terminal on the devbox, the CLI
+                  command is <code>t3</code> (inherited from upstream T3 Code) and the B3 installer
+                  (<code>b3hub.dev/install.sh</code>) also creates a <code>b3</code> symlink (<code
+                    >~/.local/bin/b3</code
+                  >
+                  → <code>t3</code>), so either <code>b3 connect</code> or
+                  <code>t3 connect</code> works—and it live-applies immediately to a running
+                  SSH-launched server without requiring a manual restart.
+                </li>
+              </ul>
             </div>
             <div class="callout">
               <strong>Already running upstream <code>t3</code> on this devbox?</strong> B3 Project
@@ -553,8 +645,9 @@
             <ul class="bullets">
               <li>
                 Make sure <strong>B3 Connect</strong> is turned on for the machine you want to
-                connect—for an SSH-added remote devbox, select it in
-                <strong>Settings → Sharing &amp; access</strong> and turn on
+                connect—for an SSH-added remote devbox, click <strong>Turn on B3 Connect</strong> on
+                its row in <strong>Settings → Environments</strong> (or select it in
+                <strong>Settings → Sharing &amp; access</strong>) and turn on
                 <strong>B3 Connect</strong> on that remote devbox first. Then copy the
                 <strong>MCP URL</strong> for your local machine in
                 <strong>Settings → Sharing &amp; access</strong>, or open a remote devbox's menu in

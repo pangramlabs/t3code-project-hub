@@ -21681,14 +21681,6 @@
     },
     "."
   ],
-  "29d6b2ac04ab5a8b": [
-    "SSH łączy tylko tę aplikację desktopową. Uruchom to na ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ", aby klienci mobilni i webowi mogli się połączyć:"
-  ],
   "cabd8a3de13ec801": "Dowolne lokalne pliki",
   "4d6851557ad60082": "Niezacommitowane zmiany",
   "768b9a26068535b1": "Edytowane pliki śledzone",
@@ -26027,11 +26019,6 @@
   "652d47018014fd73": "Aktywne",
   "450526496bb89856": "Proaktywne aktualizacje z pełnymi podsumowaniami i powiadomieniami wymagającymi uwagi.",
   "3ffc6621ac443972": "Podaj prawidłową strefę czasową IANA (na przykład America/New_York lub UTC).",
-  "db1ce23d34a34c76": "Zresetowano bezpiecznik i wznowiono opróżnianie skrzynki odbiorczej",
-  "a8b4e5dc27eda700": "Zresetowano liczniki bezpiecznika",
-  "03acbacb11be7c1d": "Nie udało się zresetować bezpiecznika",
-  "dce3431668c7a0f4": "Zapisano limit bezpiecznika",
-  "1f8b7b1972828def": "Nie udało się zapisać limitu bezpiecznika",
   "8e007e5fab2ece6b": "Godziny ciszy włączone ponownie",
   "4f9930cd0293d154": "Nie przeszkadzać włączone ponownie",
   "38ad0abf7ecb0b77": "Nie udało się ponownie włączyć wyciszenia",
@@ -26044,7 +26031,6 @@
   "46820bacdde55d6a": "Konsolidacja dreaming nie powiodła się",
   "865bec3b2ce7ac23": "Cofnięto przebieg dreaming",
   "a504c425f8efccb2": "Nie udało się cofnąć przebiegu dreaming",
-  "dc43882444a31f59": "Bezpiecznik Koordynatora",
   "18cc25cba21b294e": "Godzinowe wybudzenia",
   "23ed15d5a80992b1": "Maks. wybudzeń na godzinę",
   "cdc272018ef736a4": "Zasady uwagi",
@@ -26108,82 +26094,7 @@
     ]
   ],
   "1cac1faef54406b3": "Inspektor skrzynki zdarzeń",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Autonomiczne wybudzenia są wstrzymane do czasu ochłodzenia okna godzinowego.",
-  "1c655004699d0451": "Bezpiecznik Koordynatora",
-  "dc58d6d4ae7532d5": "Zadziałał (wstrzymany)",
   "1032241751c37825": "Sprawny",
-  "2318c789571868d5": "Ochrona przed ciasną pętlą",
-  "8909311009492cdf": "Kolejne niepowodzenia",
-  "15d70f4bfe89fb2c": "Ogranicza liczbę autonomicznych wybudzeń Koordynatora na godzinę, aby zapobiec niekontrolowanym pętlom.",
   "822001435972ba6d": "Godzinowy limit wybudzeń",
   "7c553dce9be0be8e": [
     {
@@ -28854,5 +28765,104 @@
   "0c770dc8dbd5c12d": "Nagrywanie zostało zatrzymane, ponieważ bufor audio osiągnął limit pamięci.",
   "bc0d9c960c44543f": "Wideo podglądu wstrzymane, aby oszczędzać pamięć. Audio, klatki i kliknięcia nadal się nagrywają.",
   "3f3e7dd24c06c345": "Wysłanie rozpoczyna pracę w wątku.",
-  "a46fa5cd52a40121": "Lokalne wideo podglądu zatrzymano wcześniej, aby oszczędzać pamięć. Narracja, klatki i kliknięcia nadal się nagrywały."
+  "a46fa5cd52a40121": "Lokalne wideo podglądu zatrzymano wcześniej, aby oszczędzać pamięć. Narracja, klatki i kliknięcia nadal się nagrywały.",
+  "f97d4df05f97220a": "Wznowiono Koordynatora i ponownie uruchomiono przetwarzanie skrzynki",
+  "a1f8acd7a4c68be6": "Zresetowano liczniki ochrony przed pętlą",
+  "407a160674a7f033": "Nie udało się wznowić Koordynatora",
+  "148eaceafa7ba0a4": "Zapisano limit ochrony przed pętlą",
+  "1557d2c43c9c5bc9": "Nie udało się zapisać limitu ochrony przed pętlą",
+  "580e4f6dcf0aacce": "Ochrona przed pętlą Koordynatora",
+  "bccf6bc0e0f269bf": [
+    "Zbyt wiele aktualizacji trafiło do Koordynatora w krótkiej serii (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " szybkich powtarzających się wybudzeń w 3 min). Automatyczna ochrona przed pętlą wstrzymała wybudzenia w tle, aby niekontrolowana pętla nie zużywała limitu. Jeśli ta seria wygląda normalnie, kliknij Zresetuj i wznów teraz."
+  ],
+  "c025d883e0ee45d9": [
+    "Automatyczna ochrona przed pętlą wstrzymała Koordynatora po ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " kolejnych nieudanych wybudzeniach, aby błędne uruchomienie nie powtarzało się i nie zużywało limitu. Kliknij Zresetuj i wznów teraz, gdy wszystko będzie gotowe, albo wznowi się automatycznie za ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (o ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "33ac2a54d2525695": [
+    "Automatyczna ochrona przed pętlą wstrzymała Koordynatora po ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " kolejnych nieudanych wybudzeniach, aby błędne uruchomienie nie powtarzało się i nie zużywało limitu."
+  ],
+  "6fef6ee333680bbb": "W ciągu ostatniej godziny do Koordynatora trafiło zbyt wiele aktualizacji. Automatyczna ochrona przed pętlą wstrzymała wybudzenia w tle, aby niekontrolowana pętla nie zużywała limitu. Jeśli ta seria wygląda normalnie, kliknij Zresetuj i wznów teraz.",
+  "ee401d03f727a9a5": "Ochrona przed pętlą Koordynatora",
+  "be9b5050d6e25c5d": "Nagła seria",
+  "b012542f3b4aa38a": "Powtarzające się błędy",
+  "7095e712db2d4bb8": "Ogranicza automatyczne wybudzenia Koordynatora w kroczącym oknie godziny, aby niekontrolowana pętla nie zużywała limitu.",
+  "97e5cab18973d9db": [
+    "SSH łączy tylko tę aplikację desktopową. Uruchom to na ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", aby włączyć T3 Connect, dzięki czemu telefon i klienci webowi będą mogli się z nim połączyć:"
+  ],
+  "b39ec40017de17d1": [
+    "Polecenie CLI to ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "t3"
+    },
+    " (",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "b3 connect"
+    },
+    " działa też po instalacji przez instalator). Działa od razu bez ponownego uruchamiania."
+  ],
+  "dec1269b09a848c2": [
+    "Zbyt wiele aktualizacji trafiło do Koordynatora w krótkiej serii (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " szybkich powtarzających się wybudzeń w 3 min). Automatyczna ochrona przed pętlą wstrzymała wybudzenia w tle, aby niekontrolowana pętla nie zużywała limitu. Jeśli ta seria wygląda normalnie, kliknij Zresetuj i wznów teraz. W przeciwnym razie wznowi się automatycznie za ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (o ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "d795b160f62a5bac": [
+    "W ciągu ostatniej godziny do Koordynatora trafiło zbyt wiele aktualizacji. Automatyczna ochrona przed pętlą wstrzymała wybudzenia w tle, aby niekontrolowana pętla nie zużywała limitu. Jeśli ta seria wygląda normalnie, kliknij Zresetuj i wznów teraz. W przeciwnym razie wznowi się automatycznie za ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (o ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

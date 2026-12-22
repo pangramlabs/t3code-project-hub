@@ -8,8 +8,33 @@
   "localeVariants": {
     "de": [
       ["T3-Code", "{{displayNameHyphenated}}"],
-      ["T3-Connect", "{{connectNameHyphenated}}"]
-    ]
+      ["T3-Connect", "{{connectNameHyphenated}}"],
+      ["T3-Konto", "B3-Konto"]
+    ],
+    "es": [
+      ["Cuenta de T3", "Cuenta de B3"],
+      ["cuenta de T3 para", "cuenta de B3 para"]
+    ],
+    "fr": [
+      ["Compte T3", "Compte B3"],
+      ["compte T3 pour", "compte B3 pour"]
+    ],
+    "ja": [["T3 アカウント", "B3 アカウント"]],
+    "ko": [["T3 계정", "B3 계정"]],
+    "pl": [
+      ["Konto T3", "Konto B3"],
+      ["konta T3,", "konta B3,"]
+    ],
+    "pt-BR": [
+      ["Conta T3", "Conta B3"],
+      ["conta T3 para", "conta B3 para"]
+    ],
+    "ru": [
+      ["Аккаунт T3", "Аккаунт B3"],
+      ["аккаунт T3,", "аккаунт B3,"]
+    ],
+    "sv": [["T3-konto", "B3-konto"]],
+    "zh": [["T3 账户", "B3 账户"]]
   },
   "scopes": [
     "apps/web/src/**",

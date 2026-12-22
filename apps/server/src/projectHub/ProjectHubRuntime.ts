@@ -2146,16 +2146,16 @@ const formatCircuitBreakerAlert = (
     ProjectCircuitBreakerService.formatBreakerCooldownDuration(cooldownRemainingMs);
   const resumeSuffix =
     state.cooldownUntil !== null
-      ? `Auto-resumes in ${remainingLabel} (at ${state.cooldownUntil}), or click Reset & Resume in the Automation tab to resume immediately.`
-      : `Auto-resumes in ${remainingLabel}, or click Reset & Resume in the Automation tab to resume immediately.`;
+      ? `If this burst looks normal, open the Automation tab and click Reset & Resume Now (or message the Coordinator directly) to resume. Otherwise it auto-resumes in ${remainingLabel} (at ${state.cooldownUntil}).`
+      : `If this burst looks normal, open the Automation tab and click Reset & Resume Now (or message the Coordinator directly) to resume. Otherwise it auto-resumes in ${remainingLabel}.`;
   if (state.tripReason === "consecutive_failures") {
     const failures =
       state.consecutiveFailures !== undefined && state.consecutiveFailures > 0
         ? state.consecutiveFailures
         : ProjectCircuitBreakerService.CONSECUTIVE_FAILURE_THRESHOLD;
     return {
-      title: "Project Coordinator paused after repeated wake failures",
-      body: `Paused after ${failures} consecutive coordinator wake failures. ${resumeSuffix}`,
+      title: "Coordinator paused after repeated wakeup failures",
+      body: `Automatic loop protection paused the Coordinator after ${failures} consecutive wakeup failures so a failing run does not keep retrying and burning usage. ${resumeSuffix}`,
     };
   }
   if (state.tripReason === "tight_loop") {
@@ -2164,13 +2164,13 @@ const formatCircuitBreakerAlert = (
         ? state.rapidWakesInWindow
         : ProjectCircuitBreakerService.TIGHT_LOOP_THRESHOLD;
     return {
-      title: "Project Coordinator paused by tight-loop guard",
-      body: `Detected ${rapidCount} rapid repeated coordinator wakes within 3m. ${resumeSuffix}`,
+      title: "Coordinator paused (loop protection)",
+      body: `Too many updates messaged the Coordinator in a short burst (${rapidCount} rapid repeated wakeups in 3m, e.g. multiple worker or PR updates at once). Automatic loop protection paused background wakeups to prevent a runaway loop from burning usage. ${resumeSuffix}`,
     };
   }
   return {
-    title: "Project Coordinator paused by circuit breaker",
-    body: `Reached ${state.maxWakesPerHour} autonomous coordinator wakeups in the last hour. ${resumeSuffix}`,
+    title: "Coordinator paused (loop protection)",
+    body: `Too many updates messaged the Coordinator in a short period (reached ${state.maxWakesPerHour} automatic wakeups in the last hour, e.g. a burst of worker or PR updates). Automatic loop protection paused background wakeups to prevent a runaway loop from burning usage. ${resumeSuffix}`,
   };
 };
 

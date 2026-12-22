@@ -20257,14 +20257,6 @@
     },
     " erreichen können."
   ],
-  "29d6b2ac04ab5a8b": [
-    "SSH verbindet nur diese Desktop-App. Führe dies auf ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " aus, damit Telefon- und Web-Clients den Host erreichen können:"
-  ],
   "cabd8a3de13ec801": "Beliebige lokale Dateien",
   "4d6851557ad60082": "Nicht committete Änderungen",
   "768b9a26068535b1": "Bearbeitete versionierte Dateien",
@@ -24383,11 +24375,6 @@
   "652d47018014fd73": "Aktiv",
   "450526496bb89856": "Proaktive Updates mit vollständigen Zusammenfassungen und Hinweisen.",
   "3ffc6621ac443972": "Gültige IANA-Zeitzone eingeben (z. B. America/New_York oder UTC).",
-  "db1ce23d34a34c76": "Schutzschalter zurückgesetzt und Posteingangsverarbeitung fortgesetzt",
-  "a8b4e5dc27eda700": "Schutzschalter-Zähler zurückgesetzt",
-  "03acbacb11be7c1d": "Schutzschalter konnte nicht zurückgesetzt werden",
-  "dce3431668c7a0f4": "Circuit-Breaker-Limit gespeichert",
-  "1f8b7b1972828def": "Circuit-Breaker-Limit konnte nicht gespeichert werden",
   "8e007e5fab2ece6b": "Ruhezeiten wieder aktiviert",
   "4f9930cd0293d154": "Bitte nicht stören wieder aktiviert",
   "38ad0abf7ecb0b77": "Unterdrückung konnte nicht wieder aktiviert werden",
@@ -24400,7 +24387,6 @@
   "46820bacdde55d6a": "Dream-Konsolidierung fehlgeschlagen",
   "865bec3b2ce7ac23": "Dream-Lauf zurückgesetzt",
   "a504c425f8efccb2": "Dream-Lauf konnte nicht zurückgesetzt werden",
-  "dc43882444a31f59": "Koordinator-Schutzschalter",
   "18cc25cba21b294e": "Stündliche Weck-Nutzung",
   "23ed15d5a80992b1": "Max. Aufrufe pro Stunde",
   "cdc272018ef736a4": "Benachrichtigungsrichtlinie",
@@ -24464,82 +24450,7 @@
     ]
   ],
   "1cac1faef54406b3": "Ereignis-Posteingang",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Autonome Weckvorgänge sind pausiert, bis das Stundenfenster abkühlt.",
-  "1c655004699d0451": "Koordinator-Schutzschalter",
-  "dc58d6d4ae7532d5": "Ausgelöst (Pausiert)",
   "1032241751c37825": "Gesund",
-  "2318c789571868d5": "Endlosschleifenschutz",
-  "8909311009492cdf": "Aufeinanderfolgende Fehler",
-  "15d70f4bfe89fb2c": "Begrenzt autonome Koordinator-Weckvorgänge pro rollierender Stunde, um Endlosschleifen zu verhindern.",
   "822001435972ba6d": "Stündliches Weck-Budget",
   "7c553dce9be0be8e": [
     {
@@ -27140,5 +27051,104 @@
   "0c770dc8dbd5c12d": "Die Aufnahme wurde gestoppt, da der Audiopuffer sein Speicherlimit erreicht hat.",
   "bc0d9c960c44543f": "Vorschauvideo wurde pausiert, um Speicher zu sparen. Audio, Frames und Klicks werden weiter aufgenommen.",
   "3f3e7dd24c06c345": "Senden startet die Arbeit in diesem Thread.",
-  "a46fa5cd52a40121": "Das lokale Vorschauvideo wurde frühzeitig gestoppt, um Speicher zu sparen. Sprache, Frames und Klicks wurden weiter aufgenommen."
+  "a46fa5cd52a40121": "Das lokale Vorschauvideo wurde frühzeitig gestoppt, um Speicher zu sparen. Sprache, Frames und Klicks wurden weiter aufgenommen.",
+  "f97d4df05f97220a": "Koordinator fortgesetzt und Posteingangsverarbeitung neu gestartet",
+  "a1f8acd7a4c68be6": "Zähler des Schleifenschutzes zurückgesetzt",
+  "407a160674a7f033": "Koordinator konnte nicht fortgesetzt werden",
+  "148eaceafa7ba0a4": "Limit für den Schleifenschutz gespeichert",
+  "1557d2c43c9c5bc9": "Limit für den Schleifenschutz konnte nicht gespeichert werden",
+  "580e4f6dcf0aacce": "Koordinator-Schleifenschutz",
+  "bccf6bc0e0f269bf": [
+    "Zu viele Updates haben den Koordinator in kurzer Folge erreicht (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " schnelle wiederholte Aktivierungen in 3 Min.). Der automatische Schleifenschutz hat Hintergrundaktivierungen pausiert, damit keine Endlosschleife dein Kontingent verbraucht. Wenn dieser Schub normal ist, klicke auf „Jetzt zurücksetzen & fortsetzen“."
+  ],
+  "c025d883e0ee45d9": [
+    "Der automatische Schleifenschutz hat den Koordinator nach ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " aufeinanderfolgenden Aktivierungsfehlern pausiert, damit ein fehlerhafter Lauf nicht weiter wiederholt wird und Kontingent verbraucht. Klicke auf „Jetzt zurücksetzen & fortsetzen“, wenn du bereit bist, oder er startet automatisch in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (um ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ") neu."
+  ],
+  "33ac2a54d2525695": [
+    "Der automatische Schleifenschutz hat den Koordinator nach ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " aufeinanderfolgenden Aktivierungsfehlern pausiert, damit ein fehlerhafter Lauf nicht weiter wiederholt wird und Kontingent verbraucht."
+  ],
+  "6fef6ee333680bbb": "In der letzten Stunde haben zu viele Updates den Koordinator erreicht. Der automatische Schleifenschutz hat Hintergrundaktivierungen pausiert, damit keine Endlosschleife dein Kontingent verbraucht. Wenn dieser Schub normal ist, klicke auf „Jetzt zurücksetzen & fortsetzen“.",
+  "ee401d03f727a9a5": "Koordinator-Schleifenschutz",
+  "be9b5050d6e25c5d": "Schneller Schub",
+  "b012542f3b4aa38a": "Wiederholte Fehler",
+  "7095e712db2d4bb8": "Begrenzt automatische Koordinator-Aktivierungen pro gleitender Stunde, damit keine Endlosschleife dein Kontingent verbraucht.",
+  "97e5cab18973d9db": [
+    "SSH verbindet nur diese Desktop-App. Führe dies auf ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " aus, um T3 Connect zu aktivieren, damit dein Smartphone und Web-Clients darauf zugreifen können:"
+  ],
+  "b39ec40017de17d1": [
+    "Der CLI-Befehl lautet ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "t3"
+    },
+    " (",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "b3 connect"
+    },
+    " funktioniert ebenfalls bei Installation über das Installationsskript). Er wirkt sofort ohne Neustart."
+  ],
+  "dec1269b09a848c2": [
+    "Zu viele Updates haben den Koordinator in kurzer Folge erreicht (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " schnelle wiederholte Aktivierungen in 3 Min.). Der automatische Schleifenschutz hat Hintergrundaktivierungen pausiert, damit keine Endlosschleife dein Kontingent verbraucht. Wenn dieser Schub normal ist, klicke auf „Jetzt zurücksetzen & fortsetzen“. Andernfalls wird automatisch in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (um ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ") fortgesetzt."
+  ],
+  "d795b160f62a5bac": [
+    "In der letzten Stunde haben zu viele Updates den Koordinator erreicht. Der automatische Schleifenschutz hat Hintergrundaktivierungen pausiert, damit keine Endlosschleife dein Kontingent verbraucht. Wenn dieser Schub normal ist, klicke auf „Jetzt zurücksetzen & fortsetzen“. Andernfalls wird automatisch in ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (um ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ") fortgesetzt."
+  ]
 }

@@ -98,6 +98,31 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(startPage).not.toContain("/releases/latest");
   });
 
+  it("includes a 30-second mental model primer before Step 1", () => {
+    const beforeSteps = startPage.split('<ol class="steps">')[0] ?? "";
+    const primerMatch = beforeSteps.match(
+      /<section class="primer" id="how-b3-works"[\s\S]*?<\/section>/u,
+    );
+    expect(primerMatch).not.toBeNull();
+    const primer = plainText(primerMatch?.[0] ?? "");
+    expect(startPage).toContain('href="#how-b3-works"');
+    expect(primer).toContain("How B3 works (30-second mental model)");
+    expect(primer).toContain("Environment (Machine)");
+    expect(primer).toContain("Project & Standalone Threads");
+    expect(primer).toContain("Project Hub");
+    expect(primer).toContain("Coordinator");
+    expect(primer).toContain("Chief of Staff");
+    expect(primer).toContain("Memory");
+    expect(primer).toContain("Board");
+    expect(primer).toContain("Artifacts");
+    expect(primer).toContain("Inbox");
+    expect(primer).toContain("Two practical rules of thumb");
+    expect(primer).toContain("Run each Project Hub on one machine");
+    expect(primer).toContain("Settings → Threads");
+    expect(primer).toContain("Project Hub settings");
+    expect(primer).toContain("internal MCP");
+  });
+
   it("covers all six onboarding steps in product language", () => {
     // 1. Desktop app download, accurate platform matrix, notarized macOS guidance, and in-app updater
     const downloadStep = stepText("download");
@@ -132,6 +157,15 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(remoteStep).toContain("Linux x64 / arm64 devbox");
     expect(remoteStep).toContain("Settings → Environments");
     expect(remoteStep).toContain("Enable B3 Connect on the remote devbox itself");
+    expect(remoteStep).toContain("SSH connects only your Mac desktop app");
+    expect(remoteStep).toContain("1-click setup (recommended)");
+    expect(remoteStep).toContain("Turn on B3 Connect");
+    expect(remoteStep).toContain("no SSH terminal commands or manual restart needed");
+    expect(remoteStep).toContain("inherited from upstream T3 Code");
+    expect(remoteStep).toContain("~/.local/bin/b3 → t3");
+    expect(remoteStep).toContain("b3 connect");
+    expect(remoteStep).toContain("t3 connect");
+    expect(remoteStep).toContain("live-applies immediately");
     expect(remoteStep).toContain("Already running upstream t3 on this devbox?");
     expect(remoteStep).toContain("t3code.service");
     expect(remoteStep).toContain(
@@ -141,6 +175,9 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(remoteStep).toContain("Showing access for");
     expect(remoteStep).toContain("TestFlight");
     expect(remoteStep).toContain("app.b3hub.dev");
+    expect(remoteStep.indexOf("1-click setup (recommended)")).toBeLessThan(
+      remoteStep.indexOf("CLI fallback"),
+    );
     expect(remoteStep.indexOf("Enable B3 Connect on the remote devbox itself")).toBeLessThan(
       remoteStep.indexOf("Already running upstream t3 on this devbox?"),
     );

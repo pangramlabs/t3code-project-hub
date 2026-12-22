@@ -20293,14 +20293,6 @@
     },
     "."
   ],
-  "29d6b2ac04ab5a8b": [
-    "SSH connecte uniquement cette application de bureau. Exécutez ceci sur ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pour que vos clients mobiles et web puissent y accéder :"
-  ],
   "cabd8a3de13ec801": "Tous les fichiers locaux",
   "4d6851557ad60082": "Modifications non commitées",
   "768b9a26068535b1": "Fichiers suivis modifiés",
@@ -24432,11 +24424,6 @@
   "652d47018014fd73": "Actifs",
   "450526496bb89856": "Mises à jour proactives avec résumés et notifications complètes.",
   "3ffc6621ac443972": "Saisissez un fuseau horaire IANA valide (par ex. America/New_York ou UTC).",
-  "db1ce23d34a34c76": "Disjoncteur réinitialisé et traitement de la boîte repris",
-  "a8b4e5dc27eda700": "Compteurs du disjoncteur réinitialisés",
-  "03acbacb11be7c1d": "Échec de la réinitialisation du disjoncteur",
-  "dce3431668c7a0f4": "Limite du disjoncteur enregistrée",
-  "1f8b7b1972828def": "Échec de l’enregistrement de la limite du disjoncteur",
   "8e007e5fab2ece6b": "Heures silencieuses réactivées",
   "4f9930cd0293d154": "Ne pas déranger réactivé",
   "38ad0abf7ecb0b77": "Échec de la réactivation de la mise en sourdine",
@@ -24449,7 +24436,6 @@
   "46820bacdde55d6a": "Échec de la consolidation Dream",
   "865bec3b2ce7ac23": "Exécution Dream annulée",
   "a504c425f8efccb2": "Échec de l'annulation de l'exécution Dream",
-  "dc43882444a31f59": "Disjoncteur du coordinateur",
   "18cc25cba21b294e": "Utilisation horaire des réveils",
   "23ed15d5a80992b1": "Réveils max par heure",
   "cdc272018ef736a4": "Politique d'attention",
@@ -24513,82 +24499,7 @@
     ]
   ],
   "1cac1faef54406b3": "Inspecteur de la boîte d'événements",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Les réveils autonomes sont en pause jusqu'à la fin de la fenêtre horaire.",
-  "1c655004699d0451": "Disjoncteur du coordinateur",
-  "dc58d6d4ae7532d5": "Déclenché (En pause)",
   "1032241751c37825": "Sain",
-  "2318c789571868d5": "Protection anti-boucle",
-  "8909311009492cdf": "Échecs consécutifs",
-  "15d70f4bfe89fb2c": "Limite les réveils autonomes du coordinateur par heure glissante pour éviter les boucles.",
   "822001435972ba6d": "Budget horaire de réveils",
   "7c553dce9be0be8e": [
     {
@@ -27178,5 +27089,104 @@
   "0c770dc8dbd5c12d": "L’enregistrement s’est arrêté car la mémoire tampon audio a atteint sa limite.",
   "bc0d9c960c44543f": "Vidéo d’aperçu mise en pause pour économiser la mémoire. L’audio, les images et les clics continuent d’être enregistrés.",
   "3f3e7dd24c06c345": "L’envoi lance le travail dans ce fil.",
-  "a46fa5cd52a40121": "La vidéo d’aperçu locale s’est arrêtée plus tôt pour économiser la mémoire. La narration, les images et les clics ont continué d’être enregistrés."
+  "a46fa5cd52a40121": "La vidéo d’aperçu locale s’est arrêtée plus tôt pour économiser la mémoire. La narration, les images et les clics ont continué d’être enregistrés.",
+  "f97d4df05f97220a": "Coordinateur repris et traitement de la boîte de réception relancé",
+  "a1f8acd7a4c68be6": "Compteurs de protection contre les boucles réinitialisés",
+  "407a160674a7f033": "Impossible de reprendre le Coordinateur",
+  "148eaceafa7ba0a4": "Limite de protection contre les boucles enregistrée",
+  "1557d2c43c9c5bc9": "Impossible d’enregistrer la limite de protection contre les boucles",
+  "580e4f6dcf0aacce": "Protection contre les boucles du Coordinateur",
+  "bccf6bc0e0f269bf": [
+    "Trop de mises à jour ont sollicité le Coordinateur en peu de temps (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " réveils rapides répétés en 3 min). La protection automatique contre les boucles a mis en pause les réveils en arrière-plan pour éviter qu’une boucle incontrôlée ne consomme votre quota. Si ce pic est normal, cliquez sur Réinitialiser et reprendre maintenant."
+  ],
+  "c025d883e0ee45d9": [
+    "La protection automatique contre les boucles a mis le Coordinateur en pause après ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " échecs consécutifs de réveil afin d’éviter qu’une exécution en échec ne réessaie en boucle et ne consomme votre quota. Cliquez sur Réinitialiser et reprendre maintenant quand vous êtes prêt, sinon il reprendra automatiquement dans ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (à ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "33ac2a54d2525695": [
+    "La protection automatique contre les boucles a mis le Coordinateur en pause après ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " échecs consécutifs de réveil afin d’éviter qu’une exécution en échec ne réessaie en boucle et ne consomme votre quota."
+  ],
+  "6fef6ee333680bbb": "Trop de mises à jour ont sollicité le Coordinateur au cours de la dernière heure. La protection automatique contre les boucles a mis en pause les réveils en arrière-plan pour éviter qu’une boucle incontrôlée ne consomme votre quota. Si ce pic est normal, cliquez sur Réinitialiser et reprendre maintenant.",
+  "ee401d03f727a9a5": "Protection contre les boucles du Coordinateur",
+  "be9b5050d6e25c5d": "Pic rapide",
+  "b012542f3b4aa38a": "Échecs répétés",
+  "7095e712db2d4bb8": "Limite les réveils automatiques du Coordinateur par heure glissante pour éviter qu’une boucle incontrôlée ne consomme votre quota.",
+  "97e5cab18973d9db": [
+    "SSH connecte uniquement cette application de bureau. Exécutez ceci sur ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pour activer T3 Connect afin que votre téléphone et vos clients web puissent y accéder :"
+  ],
+  "b39ec40017de17d1": [
+    "La commande CLI est ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "t3"
+    },
+    " (",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "b3 connect"
+    },
+    " fonctionne aussi après installation via l’installeur). Elle s’applique immédiatement sans redémarrer."
+  ],
+  "dec1269b09a848c2": [
+    "Trop de mises à jour ont sollicité le Coordinateur en peu de temps (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " réveils rapides répétés en 3 min). La protection automatique contre les boucles a mis en pause les réveils en arrière-plan pour éviter qu’une boucle incontrôlée ne consomme votre quota. Si ce pic est normal, cliquez sur Réinitialiser et reprendre maintenant. Sinon, la reprise automatique aura lieu dans ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (à ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "d795b160f62a5bac": [
+    "Trop de mises à jour ont sollicité le Coordinateur au cours de la dernière heure. La protection automatique contre les boucles a mis en pause les réveils en arrière-plan pour éviter qu’une boucle incontrôlée ne consomme votre quota. Si ce pic est normal, cliquez sur Réinitialiser et reprendre maintenant. Sinon, la reprise automatique aura lieu dans ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (à ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

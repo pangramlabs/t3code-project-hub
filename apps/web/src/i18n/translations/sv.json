@@ -20083,14 +20083,6 @@
     },
     "."
   ],
-  "29d6b2ac04ab5a8b": [
-    "SSH ansluter bara den här skrivbordsappen. Kör detta på ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " så att dina mobil- och webbklienter kan nå den:"
-  ],
   "cabd8a3de13ec801": "Alla lokala filer",
   "4d6851557ad60082": "Ej committade ändringar",
   "768b9a26068535b1": "Redigerade spårade filer",
@@ -24154,11 +24146,6 @@
   "652d47018014fd73": "Aktiva",
   "450526496bb89856": "Proaktiva uppdateringar med fullständiga sammandrag och aviseringar.",
   "3ffc6621ac443972": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
-  "db1ce23d34a34c76": "Kretsbrytare återställd och inkorgstömning återupptagen",
-  "a8b4e5dc27eda700": "Kretsbrytarens räknare återställda",
-  "03acbacb11be7c1d": "Det gick inte att återställa kretsbrytaren",
-  "dce3431668c7a0f4": "Gräns för kretsbrytare sparad",
-  "1f8b7b1972828def": "Kunde inte spara gräns för kretsbrytare",
   "8e007e5fab2ece6b": "Tysta timmar återaktiverade",
   "4f9930cd0293d154": "Stör ej återaktiverat",
   "38ad0abf7ecb0b77": "Det gick inte att återaktivera tyst läge",
@@ -24171,7 +24158,6 @@
   "46820bacdde55d6a": "Dream-konsolidering misslyckades",
   "865bec3b2ce7ac23": "Dream-körning återställd",
   "a504c425f8efccb2": "Det gick inte att återställa Dream-körningen",
-  "dc43882444a31f59": "Koordinatorns kretsbrytare",
   "18cc25cba21b294e": "Timvis väckningsanvändning",
   "23ed15d5a80992b1": "Max antal väckningar per timme",
   "cdc272018ef736a4": "Aviseringspolicy",
@@ -24235,82 +24221,7 @@
     ]
   ],
   "1cac1faef54406b3": "Inspektör för händelseinkorg",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Autonoma väckningar är pausade tills timfönstret kylts ned.",
-  "1c655004699d0451": "Koordinatorns kretsbrytare",
-  "dc58d6d4ae7532d5": "Utlöst (Pausad)",
   "1032241751c37825": "Frisk",
-  "2318c789571868d5": "Loopskydd",
-  "8909311009492cdf": "Fel i följd",
-  "15d70f4bfe89fb2c": "Begränsar autonoma koordinatorväckningar per rullande timme för att förhindra loopar.",
   "822001435972ba6d": "Timbudget för väckningar",
   "7c553dce9be0be8e": [
     {
@@ -26894,5 +26805,104 @@
   "0c770dc8dbd5c12d": "Inspelningen stoppades eftersom ljudbufferten nådde sin minnesgräns.",
   "bc0d9c960c44543f": "Förhandsvisningsvideon pausades för att spara minne. Ljud, bildrutor och klick spelas fortfarande in.",
   "3f3e7dd24c06c345": "Arbetet i tråden börjar när du skickar.",
-  "a46fa5cd52a40121": "Den lokala förhandsvisningsvideon stoppades tidigt för att spara minne. Berättarröst, bildrutor och klick fortsatte att spelas in."
+  "a46fa5cd52a40121": "Den lokala förhandsvisningsvideon stoppades tidigt för att spara minne. Berättarröst, bildrutor och klick fortsatte att spelas in.",
+  "f97d4df05f97220a": "Koordinatorn återupptogs och inkorgshanteringen startades om",
+  "a1f8acd7a4c68be6": "Räknare för loopskydd återställda",
+  "407a160674a7f033": "Kunde inte återuppta koordinatorn",
+  "148eaceafa7ba0a4": "Gräns för loopskydd sparad",
+  "1557d2c43c9c5bc9": "Kunde inte spara gräns för loopskydd",
+  "580e4f6dcf0aacce": "Loopskydd för koordinatorn",
+  "bccf6bc0e0f269bf": [
+    "För många uppdateringar nådde koordinatorn under en kort stund (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " snabba upprepade väckningar på 3 min). Automatiskt loopskydd pausade bakgrundsväckningar för att hindra en skenande loop från att förbruka användning. Om toppen ser normal ut klickar du på Återställ och återuppta nu."
+  ],
+  "c025d883e0ee45d9": [
+    "Automatiskt loopskydd pausade koordinatorn efter ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " misslyckade väckningar i rad så att en felande körning inte fortsätter försöka igen och förbruka användning. Klicka på Återställ och återuppta nu när du är redo, annars återupptas den automatiskt om ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (kl. ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "33ac2a54d2525695": [
+    "Automatiskt loopskydd pausade koordinatorn efter ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " misslyckade väckningar i rad så att en felande körning inte fortsätter försöka igen och förbruka användning."
+  ],
+  "6fef6ee333680bbb": "För många uppdateringar nådde koordinatorn den senaste timmen. Automatiskt loopskydd pausade bakgrundsväckningar för att hindra en skenande loop från att förbruka användning. Om toppen ser normal ut klickar du på Återställ och återuppta nu.",
+  "ee401d03f727a9a5": "Loopskydd för koordinatorn",
+  "be9b5050d6e25c5d": "Snabb topp",
+  "b012542f3b4aa38a": "Upprepade fel",
+  "7095e712db2d4bb8": "Begränsar automatiska koordinatorväckningar per rullande timme så att en skenande loop inte kan förbruka användning.",
+  "97e5cab18973d9db": [
+    "SSH ansluter bara den här skrivbordsappen. Kör detta på ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " för att aktivera T3 Connect så att din telefon och dina webbklienter kan nå den:"
+  ],
+  "b39ec40017de17d1": [
+    "CLI-kommandot är ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "t3"
+    },
+    " (",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "b3 connect"
+    },
+    " fungerar också vid installation med installationsskriptet). Det börjar gälla direkt utan omstart."
+  ],
+  "dec1269b09a848c2": [
+    "För många uppdateringar nådde koordinatorn under en kort stund (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " snabba upprepade väckningar på 3 min). Automatiskt loopskydd pausade bakgrundsväckningar för att hindra en skenande loop från att förbruka användning. Om toppen ser normal ut klickar du på Återställ och återuppta nu. Annars återupptas den automatiskt om ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (kl. ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "d795b160f62a5bac": [
+    "För många uppdateringar nådde koordinatorn den senaste timmen. Automatiskt loopskydd pausade bakgrundsväckningar för att hindra en skenande loop från att förbruka användning. Om toppen ser normal ut klickar du på Återställ och återuppta nu. Annars återupptas den automatiskt om ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (kl. ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

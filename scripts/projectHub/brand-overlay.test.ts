@@ -7,8 +7,10 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  FORK_ACCOUNT_NAME,
   FORK_CONNECT_NAME,
   FORK_PRODUCT_NAME,
+  FORK_UPSTREAM_ACCOUNT_NAME,
   FORK_UPSTREAM_CONNECT_NAME,
   FORK_UPSTREAM_NAME,
   forkNoticeText,
@@ -472,6 +474,8 @@ describe("brand/brand.json", () => {
       "upstreamName",
       "connectName",
       "upstreamConnectName",
+      "accountName",
+      "upstreamAccountName",
       "notice",
       "connectLabel",
     ]) {
@@ -482,6 +486,8 @@ describe("brand/brand.json", () => {
     expect(brandPhrases(manifest)).toEqual([
       [FORK_UPSTREAM_NAME, FORK_PRODUCT_NAME],
       [FORK_UPSTREAM_CONNECT_NAME, FORK_CONNECT_NAME],
+      [FORK_UPSTREAM_ACCOUNT_NAME, FORK_ACCOUNT_NAME],
+      ["T3 account", "B3 account"],
     ]);
     expect(renderTemplate("{{connectNameHyphenated}}", manifest)).toBe("B3-Connect");
     expect(manifest.notice).toBe(forkNoticeText());
@@ -608,6 +614,119 @@ describe("brand/brand.json", () => {
     // Agent-bound text keeps upstream's names, like it keeps "T3 Code".
     expect(substituted).not.toContain("apps/server/src/triage/triagePrompt.ts");
     expect(read("apps/server/src/triage/triagePrompt.ts")).toContain(FORK_UPSTREAM_CONNECT_NAME);
+
+    // T3 Account / T3 account rebrand on mobile onboarding, settings, and CLI without touching T3 Chat.
+    const mobileOnboarding = substituteText(
+      read("apps/mobile/src/features/cloud/ConnectOnboardingRouteScreen.tsx"),
+      "apps/mobile/src/features/cloud/ConnectOnboardingRouteScreen.tsx",
+      manifest,
+    ).text;
+    expect(mobileOnboarding).toContain(
+      'Sign in to your B3 account to set up ${{ product: "B3 Connect" }}.',
+    );
+    expect(mobileOnboarding).not.toContain("T3 account");
+
+    const mobileSettings = substituteText(
+      read("apps/mobile/src/features/settings/SettingsRouteScreen.tsx"),
+      "apps/mobile/src/features/settings/SettingsRouteScreen.tsx",
+      manifest,
+    ).text;
+    expect(mobileSettings).toContain("B3 Account");
+    expect(mobileSettings).not.toContain("T3 Account");
+
+    const cliUp = substituteText(
+      read("apps/server/src/cli/up.ts"),
+      "apps/server/src/cli/up.ts",
+      manifest,
+    ).text;
+    expect(cliUp).toContain("Allow access through B3 Connect with your B3 account.");
+    expect(cliUp).not.toContain("T3 account");
+
+    const sshNotice = substituteText(
+      read("apps/web/src/components/settings/SshConnectOnboardingNotice.tsx"),
+      "apps/web/src/components/settings/SshConnectOnboardingNotice.tsx",
+      manifest,
+    ).text;
+    expect(sshNotice).toContain("Turn on B3 Connect");
+    expect(sshNotice).toContain("t3 connect");
+    expect(sshNotice).toContain("b3 connect");
+    expect(sshNotice).not.toContain("T3 Connect");
+
+    const managedRelay = substituteText(
+      read("packages/client-runtime/src/relay/managedRelay.ts"),
+      "packages/client-runtime/src/relay/managedRelay.ts",
+      manifest,
+    ).text;
+    expect(managedRelay).toContain("Could not read linked T3 Chat account.");
+
+    // Non-English localeVariants rebrand T3 Account / T3 account without colliding with T3 Chat.
+    const rekeyed = rekeyCatalogs({
+      app: "apps/mobile",
+      oldEn: {
+        a1: "T3 Account",
+        a2: ["Sign in to your T3 account to set up ", ["product"], "."],
+        c1: "Could not read linked T3 Chat account.",
+      },
+      newEn: {
+        n1: "B3 Account",
+        n2: ["Sign in to your B3 account to set up ", ["product"], "."],
+        c1: "Could not read linked T3 Chat account.",
+      },
+      locales: {
+        de: {
+          a1: "T3-Konto",
+          a2: ["Melde dich bei deinem T3-Konto an, um ", ["product"], " einzurichten."],
+          c1: "Das verknüpfte T3-Chat-Konto konnte nicht gelesen werden.",
+        },
+        fr: {
+          a1: "Compte T3",
+          a2: ["Connectez-vous à votre compte T3 pour configurer ", ["product"], "."],
+          c1: "Impossible de lire le compte T3 Chat associé.",
+        },
+        es: {
+          a1: "Cuenta de T3",
+          a2: ["Inicia sesión en tu cuenta de T3 para configurar ", ["product"], "."],
+          c1: "No se pudo leer la cuenta de T3 Chat vinculada.",
+        },
+        pl: {
+          a1: "Konto T3",
+          a2: ["Zaloguj się do swojego konta T3, aby skonfigurować ", ["product"], "."],
+          c1: "Nie udało się odczytać powiązanego konta T3 Chat.",
+        },
+        ru: {
+          a1: "Аккаунт T3",
+          a2: ["Войдите в аккаунт T3, чтобы настроить ", ["product"], "."],
+          c1: "Не удалось прочитать привязанный аккаунт T3 Chat.",
+        },
+      },
+      manifest,
+    });
+    expect(rekeyed.moved).toBe(2);
+    expect(rekeyed.locales.de).toEqual({
+      n1: "B3-Konto",
+      n2: ["Melde dich bei deinem B3-Konto an, um ", ["product"], " einzurichten."],
+      c1: "Das verknüpfte T3-Chat-Konto konnte nicht gelesen werden.",
+    });
+    expect(rekeyed.locales.fr).toEqual({
+      n1: "Compte B3",
+      n2: ["Connectez-vous à votre compte B3 pour configurer ", ["product"], "."],
+      c1: "Impossible de lire le compte T3 Chat associé.",
+    });
+    expect(rekeyed.locales.es).toEqual({
+      n1: "Cuenta de B3",
+      n2: ["Inicia sesión en tu cuenta de B3 para configurar ", ["product"], "."],
+      c1: "No se pudo leer la cuenta de T3 Chat vinculada.",
+    });
+    expect(rekeyed.locales.pl).toEqual({
+      n1: "Konto B3",
+      n2: ["Zaloguj się do swojego konta B3, aby skonfigurować ", ["product"], "."],
+      c1: "Nie udało się odczytać powiązanego konta T3 Chat.",
+    });
+    expect(rekeyed.locales.ru).toEqual({
+      n1: "Аккаунт B3",
+      n2: ["Войдите в аккаунт B3, чтобы настроить ", ["product"], "."],
+      c1: "Не удалось прочитать привязанный аккаунт T3 Chat.",
+    });
   });
 
   it("keeps the t3 launcher marker, so the rebranded app takes over the launcher Nightly wrote", () => {

@@ -108,13 +108,19 @@ export function SshConnectOnboardingAlert({
             <>
               <span>
                 <T>
-                  SSH connects this desktop app only. Run this on <Var>{serverLabel}</Var> so your
-                  phone and web clients can reach it:
+                  SSH connects this desktop app only. Run this on <Var>{serverLabel}</Var> to turn
+                  on T3 Connect so your phone and web clients can reach it:
                 </T>
               </span>
               <code className="block overflow-x-auto rounded bg-muted/60 px-2 py-1 font-mono text-2xs text-foreground">
                 {SSH_HOST_CONNECT_COMMAND}
               </code>
+              <span className="block text-2xs text-muted-foreground">
+                <T>
+                  The CLI command is <code>t3</code> (<code>b3 connect</code> also works when
+                  installed with the installer). It applies immediately without restarting.
+                </T>
+              </span>
             </>
           )}
           {operationError ? <span className="block text-destructive">{operationError}</span> : null}

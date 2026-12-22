@@ -43,11 +43,13 @@ export interface BrandDesktopIdentity {
 }
 
 export interface BrandManifest {
-  /** These five are read from packages/shared/src/forkNotice.ts, the one place the names and copy live. */
+  /** These seven are read from packages/shared/src/forkNotice.ts, the one place the names and copy live. */
   readonly displayName: string;
   readonly upstreamName: string;
   readonly connectName: string;
   readonly upstreamConnectName: string;
+  readonly accountName: string;
+  readonly upstreamAccountName: string;
   readonly notice: string;
   readonly shortName: string;
   readonly urls: Readonly<Record<string, string>>;
@@ -89,6 +91,8 @@ type ForkIdentityKey =
   | "upstreamName"
   | "connectName"
   | "upstreamConnectName"
+  | "accountName"
+  | "upstreamAccountName"
   | "notice";
 
 export function readForkIdentity(repoRoot: string): Pick<BrandManifest, ForkIdentityKey> {
@@ -108,6 +112,8 @@ export function readForkIdentity(repoRoot: string): Pick<BrandManifest, ForkIden
     upstreamName,
     connectName: constant("FORK_CONNECT_NAME"),
     upstreamConnectName: constant("FORK_UPSTREAM_CONNECT_NAME"),
+    accountName: constant("FORK_ACCOUNT_NAME"),
+    upstreamAccountName: constant("FORK_UPSTREAM_ACCOUNT_NAME"),
     notice: template
       .replaceAll("${{ upstream: FORK_UPSTREAM_NAME }}", upstreamName)
       .replaceAll("${{ company: FORK_UPSTREAM_COMPANY }}", company),
@@ -135,7 +141,9 @@ export function readManifest(repoRoot: string): BrandManifest {
     );
   }
   if (brandPhrases(manifest).some(([, replacement]) => namesUpstream(replacement, manifest))) {
-    throw new Error("FORK_PRODUCT_NAME and FORK_CONNECT_NAME must not contain an upstream name.");
+    throw new Error(
+      "FORK_PRODUCT_NAME, FORK_CONNECT_NAME, and FORK_ACCOUNT_NAME must not contain an upstream name.",
+    );
   }
   if (!manifest.desktop) {
     throw new Error("brand/brand.json: desktop is required.");
@@ -207,12 +215,20 @@ const countOccurrences = (text: string, needle: string) => text.split(needle).le
 export function brandPhrases(
   manifest: Pick<
     BrandManifest,
-    "upstreamName" | "displayName" | "upstreamConnectName" | "connectName"
+    | "upstreamName"
+    | "displayName"
+    | "upstreamConnectName"
+    | "connectName"
+    | "upstreamAccountName"
+    | "accountName"
   >,
 ): ReadonlyArray<readonly [upstream: string, replacement: string]> {
+  const lowerAccount = (value: string) => value.replace(/ Account$/u, " account");
   return [
     [manifest.upstreamName, manifest.displayName],
     [manifest.upstreamConnectName, manifest.connectName],
+    [manifest.upstreamAccountName, manifest.accountName],
+    [lowerAccount(manifest.upstreamAccountName), lowerAccount(manifest.accountName)],
   ];
 }
 

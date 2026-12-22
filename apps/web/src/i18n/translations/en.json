@@ -19969,14 +19969,6 @@
     },
     "."
   ],
-  "29d6b2ac04ab5a8b": [
-    "SSH connects this desktop app only. Run this on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " so your phone and web clients can reach it:"
-  ],
   "cabd8a3de13ec801": "Any local files",
   "4d6851557ad60082": "Uncommitted changes",
   "768b9a26068535b1": "Edited tracked files",
@@ -24015,11 +24007,6 @@
   "652d47018014fd73": "Active",
   "450526496bb89856": "Proactive updates with full digest and attention notifications.",
   "3ffc6621ac443972": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
-  "db1ce23d34a34c76": "Circuit breaker reset and inbox drain resumed",
-  "a8b4e5dc27eda700": "Circuit breaker counters reset",
-  "03acbacb11be7c1d": "Failed to reset circuit breaker",
-  "dce3431668c7a0f4": "Circuit breaker limit saved",
-  "1f8b7b1972828def": "Failed to save circuit breaker limit",
   "8e007e5fab2ece6b": "Quiet hours re-enabled",
   "4f9930cd0293d154": "Do Not Disturb re-enabled",
   "38ad0abf7ecb0b77": "Failed to re-enable suppression",
@@ -24032,7 +24019,6 @@
   "46820bacdde55d6a": "Dream consolidation failed",
   "865bec3b2ce7ac23": "Dream run reverted",
   "a504c425f8efccb2": "Failed to revert dream run",
-  "dc43882444a31f59": "Coordinator Circuit Breaker",
   "18cc25cba21b294e": "Hourly wakeup usage",
   "23ed15d5a80992b1": "Max wakes per hour",
   "cdc272018ef736a4": "Attention Policy",
@@ -24096,82 +24082,7 @@
     ]
   ],
   "1cac1faef54406b3": "Event Inbox Inspector",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Autonomous wakeups are paused until the hourly window cools down.",
-  "1c655004699d0451": "Coordinator Circuit Breaker",
-  "dc58d6d4ae7532d5": "Tripped (Paused)",
   "1032241751c37825": "Healthy",
-  "2318c789571868d5": "Tight-loop guard",
-  "8909311009492cdf": "Consecutive failures",
-  "15d70f4bfe89fb2c": "Caps autonomous coordinator wakeups per rolling hour to prevent runaway loops.",
   "822001435972ba6d": "Hourly wakeup budget",
   "7c553dce9be0be8e": [
     {
@@ -26757,5 +26668,111 @@
   "0c770dc8dbd5c12d": "Recording stopped because the audio buffer reached its memory limit.",
   "bc0d9c960c44543f": "Preview video paused to save memory. Still recording audio, frames, and clicks.",
   "3f3e7dd24c06c345": "Sending starts work in this thread.",
-  "a46fa5cd52a40121": "Local preview video stopped early to save memory. Narration, frames, and clicks kept recording."
+  "a46fa5cd52a40121": "Local preview video stopped early to save memory. Narration, frames, and clicks kept recording.",
+  "f97d4df05f97220a": "Coordinator resumed and inbox drain restarted",
+  "a1f8acd7a4c68be6": "Loop protection counters reset",
+  "407a160674a7f033": "Failed to resume Coordinator",
+  "148eaceafa7ba0a4": "Loop protection limit saved",
+  "1557d2c43c9c5bc9": "Failed to save loop protection limit",
+  "580e4f6dcf0aacce": "Coordinator Loop Protection",
+  "bccf6bc0e0f269bf": [
+    "Too many updates messaged the Coordinator in a short burst (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakeups in 3m). Automatic loop protection paused background wakeups to prevent a runaway loop from burning usage. If this burst looks normal, click Reset & Resume Now."
+  ],
+  "c025d883e0ee45d9": [
+    "Automatic loop protection paused the Coordinator after",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wakeup failures so a failing run does not keep retrying and burning usage. Click Reset & Resume Now when ready, or it auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "33ac2a54d2525695": [
+    "Automatic loop protection paused the Coordinator after",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wakeup failures so a failing run does not keep retrying and burning usage."
+  ],
+  "6fef6ee333680bbb": "Too many updates messaged the Coordinator in the last hour. Automatic loop protection paused background wakeups to prevent a runaway loop from burning usage. If this burst looks normal, click Reset & Resume Now.",
+  "ee401d03f727a9a5": "Coordinator Loop Protection",
+  "be9b5050d6e25c5d": "Rapid burst",
+  "b012542f3b4aa38a": "Repeated failures",
+  "7095e712db2d4bb8": "Limits automatic Coordinator wakeups per rolling hour so a runaway loop cannot burn usage.",
+  "97e5cab18973d9db": [
+    "SSH connects this desktop app only. Run this on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to turn on T3 Connect so your phone and web clients can reach it:"
+  ],
+  "b39ec40017de17d1": [
+    "The CLI command is ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "t3"
+    },
+    " (",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "b3 connect"
+    },
+    " also works when installed with the installer). It applies immediately without restarting."
+  ],
+  "dec1269b09a848c2": [
+    "Too many updates messaged the Coordinator in a short burst (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakeups in 3m). Automatic loop protection paused background wakeups to prevent a runaway loop from burning usage. If this burst looks normal, click Reset & Resume Now. Otherwise, it auto-resumes in",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "d795b160f62a5bac": [
+    "Too many updates messaged the Coordinator in the last hour. Automatic loop protection paused background wakeups to prevent a runaway loop from burning usage. If this burst looks normal, click Reset & Resume Now. Otherwise, it auto-resumes in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }
