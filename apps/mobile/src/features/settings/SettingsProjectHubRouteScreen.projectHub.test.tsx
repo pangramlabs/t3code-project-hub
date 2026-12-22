@@ -51,6 +51,28 @@ const mocks = vi.hoisted(() => ({
     updatedAt: null,
   } as ProjectHubPrStacksConfig,
   slackStatus: null as ProjectHubSlackStatus | null,
+  slackDirectory: {
+    users: [] as Array<{
+      readonly userId: string;
+      readonly displayName: string;
+      readonly realName: string;
+      readonly handle: string;
+      readonly avatarUrl: string | null;
+      readonly isGuest: boolean;
+    }>,
+    userGroups: [] as Array<{
+      readonly id: string;
+      readonly handle: string;
+      readonly name: string;
+      readonly userCount: number;
+    }>,
+    channels: [] as Array<{
+      readonly id: string;
+      readonly name: string;
+      readonly isPrivate: boolean;
+    }>,
+    fetchedAt: "2026-12-22T20:00:00.000Z",
+  },
   startOAuthAuthorizeUrl: "https://relay.example.test/slack/oauth/start?state=abc",
   createdLinkCode: {
     code: "ABCD1234",
@@ -455,6 +477,10 @@ vi.mock("../../state/server", () => ({
       __cmd: "slackGetStatus",
       permissionAtom: () => Atom.make(() => mocks.permissions.slackRead),
     },
+    projectHubSlackListDirectory: {
+      __cmd: "slackListDirectory",
+      permissionAtom: () => Atom.make(() => mocks.permissions.slackUpdateUsers),
+    },
     projectHubSlackStartOAuth: {
       __cmd: "slackStartOAuth",
       permissionAtom: () => Atom.make(() => mocks.permissions.slackStartOAuth),
@@ -499,6 +525,8 @@ vi.mock("../../state/use-atom-command", () => ({
           return AsyncResult.success(mocks.prStacksConfig);
         case "slackGetStatus":
           return AsyncResult.success(mocks.slackStatus ?? makeSlackStatus());
+        case "slackListDirectory":
+          return AsyncResult.success(mocks.slackDirectory);
         case "slackStartOAuth": {
           const next = makeSlackStatus({
             ...mocks.slackStatus,
@@ -1026,5 +1054,132 @@ describe("SettingsProjectHubRouteScreen", () => {
       'input[aria-label="Enable Slack for T3 Code"]',
     );
     expect(hubSwitch?.disabled).toBe(true);
+  });
+
+  it("renders scope upgrade banner, searchable pickers, 4-mode policy, collaborator roles, and persona fields on mobile", async () => {
+    mocks.slackDirectory = {
+      users: [
+        {
+          userId: "U04ALEX01",
+          displayName: "Alex Rivera",
+          realName: "Alex Rivera",
+          handle: "alex",
+          avatarUrl: null,
+          isGuest: true,
+        },
+      ],
+      userGroups: [{ id: "S09GROWTH1", handle: "hub-growth", name: "Growth Hub", userCount: 2 }],
+      channels: [{ id: "C09GROWTH1", name: "growth-general", isPrivate: false }],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+
+    using screen = await renderScreen({
+      slackStatus: makeSlackStatus({
+        configured: true,
+        enabled: true,
+        transportMode: "relay",
+        relayAvailable: true,
+        tunnelReachable: true,
+        connectionState: "connected",
+        teamId: "T05PANGRAM",
+        teamName: "Pangram",
+        needsScopeUpgrade: true,
+        capabilities: {
+          customPersona: false,
+          userGroups: false,
+          channelPicker: false,
+        },
+        hubs: [
+          {
+            projectId: PROJECT_ID,
+            projectTitle: "T3 Code",
+            hubEnabled: true,
+            enabled: true,
+            handle: "t3",
+            homeChannelId: "C09GROWTH1",
+            mirrorOutboxMode: "correlated_only",
+            users: [
+              {
+                userId: "U02BOB01",
+                displayName: "Bob",
+                role: "chat",
+                addedBy: "settings",
+                addedAt: "2026-12-22T20:00:00.000Z",
+              },
+            ],
+            accessPolicy: { mode: "selected", userGroupIds: [] },
+            sharedHomeChannel: true,
+            aliasSubteamId: null,
+            personaName: null,
+            personaEmoji: null,
+          },
+        ],
+      }),
+    });
+
+    expect(screen.container.textContent).toContain("Upgrade Slack permissions");
+    await screen.clickButton("Upgrade permissions");
+    expect(mocks.commandCalls.some((c) => c.name === "slackStartOAuth")).toBe(true);
+
+    // Searchable collaborator picker shows Guest pill and adds on tap.
+    const collabSearch = screen.container.querySelector<HTMLInputElement>(
+      `[data-testid="slack-hub-collab-search-${PROJECT_ID}"]`,
+    );
+    await act(async () => {
+      setInputValue(collabSearch!, "alex");
+    });
+    expect(screen.container.textContent).toContain("Guest");
+    await screen.clickButton("Add Alex Rivera");
+    expect(mocks.commandCalls).toContainEqual({
+      name: "slackUpdateUsers",
+      input: {
+        projectId: PROJECT_ID,
+        action: "add_hub_collaborator",
+        userId: "U04ALEX01",
+        displayName: "Alex Rivera",
+      },
+    });
+
+    // Promote Bob to Operator role.
+    await screen.clickButton("Set role Operator for collaborator U02BOB01 in T3 Code");
+    expect(mocks.commandCalls).toContainEqual({
+      name: "slackUpdateUsers",
+      input: {
+        projectId: PROJECT_ID,
+        action: "add_hub_collaborator",
+        userId: "U02BOB01",
+        displayName: "Bob",
+        role: "operator",
+      },
+    });
+
+    // Switch access policy mode and set persona fields.
+    await screen.clickButton("Who can message T3 Code: Anyone in workspace");
+    const personaNameInput = screen.container.querySelector<HTMLInputElement>(
+      `[data-testid="slack-hub-persona-name-${PROJECT_ID}"]`,
+    );
+    const personaEmojiInput = screen.container.querySelector<HTMLInputElement>(
+      `[data-testid="slack-hub-persona-emoji-${PROJECT_ID}"]`,
+    );
+    await act(async () => {
+      setInputValue(personaNameInput!, "T3 Hub");
+      setInputValue(personaEmojiInput!, ":sparkles:");
+    });
+    await screen.clickButton("Save Slack settings for T3 Code");
+    expect(
+      mocks.commandCalls.filter((c) => c.name === "slackUpdateHub").at(-1)?.input,
+    ).toMatchObject({
+      projectId: PROJECT_ID,
+      accessPolicy: { mode: "workspace_members", includeGuests: false },
+      personaName: "T3 Hub",
+      personaEmoji: ":sparkles:",
+    });
+
+    mocks.slackDirectory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
   });
 });

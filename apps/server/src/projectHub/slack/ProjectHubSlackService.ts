@@ -1,15 +1,23 @@
 import type {
+  ProjectHubSlackAccessPolicy,
+  ProjectHubSlackAccessPolicyMode,
+  ProjectHubSlackCapabilities,
   ProjectHubSlackConnectionState,
   ProjectHubSlackCreateLinkCodeResult,
+  ProjectHubSlackDirectory,
   ProjectHubSlackHubConfig,
   ProjectHubSlackHubUser,
   ProjectHubSlackHubUserRole,
+  ProjectHubSlackListDirectoryInput,
   ProjectHubSlackMirrorOutboxMode,
   ProjectHubSlackReauthReason,
+  ProjectHubSlackRoutingConflict,
   ProjectHubSlackStartOAuthInput,
   ProjectHubSlackStartOAuthResult,
   ProjectHubSlackStatus,
+  ProjectHubSlackStatusSummary,
   ProjectHubSlackTransportMode,
+  ProjectHubSlackUpdateHubInput,
   ProjectHubSlackUpdateUsersInput,
   ProjectHubSlackUser,
   ProjectId,
@@ -18,6 +26,7 @@ import {
   RelaySlackDeliveryEnvelope,
   RelaySlackEventProofPayload,
   type RelaySlackEventKind,
+  type RelaySlackSubteamAlias,
 } from "@t3tools/contracts/relay";
 import {
   normalizeRelayIssuer,
@@ -72,7 +81,13 @@ import {
 import * as ProjectHubService from "../ProjectHubService.ts";
 import * as ProjectInboxService from "../ProjectInboxService.ts";
 import * as ProjectOutboxService from "../ProjectOutboxService.ts";
-import { isoFromEpochMs, nowEpochMs, nowIso, scrubInlineSecrets } from "../projectHubUtils.ts";
+import {
+  encodeJson,
+  isoFromEpochMs,
+  nowEpochMs,
+  nowIso,
+  scrubInlineSecrets,
+} from "../projectHubUtils.ts";
 import {
   isSlackInteractiveOutboxFenced,
   parseStoredActionHandles,
@@ -85,9 +100,12 @@ import * as SlackOutboundMirror from "./SlackOutboundMirror.ts";
 import {
   buildSlackCreateAppUrl,
   extractAppIdFromAppToken,
+  extractSubteamIds,
   getEffectiveSlackHubTag,
   isHumanSideChatterInBoundThread,
   isValidSlackChannelId,
+  isValidSlackPersonaEmoji,
+  isValidSlackSubteamId,
   isValidSlackUserId,
   maskTokenLast4,
   matchSlackHubsByTarget,
@@ -95,6 +113,8 @@ import {
   normalizeSlackHandle,
   parseLinkCommand,
   resolveSlackRoute,
+  sanitizeSlackPersonaEmoji,
+  sanitizeSlackPersonaName,
   SLACK_APP_MANIFEST_YAML,
   type SlackEventsApiEnvelope,
   type SlackRoutableHub,
@@ -122,6 +142,8 @@ const decodeRelaySlackDeliveryEnvelopeJson = Schema.decodeUnknownEffect(
 
 const OPERATOR_LIMIT_PER_MINUTE = 10;
 const OPERATOR_LIMIT_PER_HOUR = 60;
+const HUB_NON_OWNER_LIMIT_PER_MINUTE = 20;
+const HUB_NON_OWNER_LIMIT_PER_HOUR = 120;
 const ONE_MINUTE_MS = 60_000;
 const ONE_HOUR_MS = 3_600_000;
 const CHURN_WINDOW_MS = 120_000;
@@ -135,12 +157,21 @@ const INBOUND_QUEUE_CAPACITY = 256;
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000;
 const USER_NAME_CACHE_TTL_MS = 60 * 60 * 1000;
 const USER_NAME_CACHE_MAX_ENTRIES = 500;
+const VERIFIED_USER_CACHE_TTL_MS = 5 * 60 * 1000;
+const VERIFIED_USER_CACHE_MAX_ENTRIES = 500;
+const USERGROUP_MEMBERS_CACHE_TTL_MS = 5 * 60 * 1000;
+const USERGROUP_MEMBERS_CACHE_MAX_ENTRIES = 200;
+const BYO_DIRECTORY_CACHE_TTL_MS = 5 * 60 * 1000;
+const BYO_DIRECTORY_MAX_USERS_PAGES = 5;
+const BYO_DIRECTORY_MAX_USERS = 1_000;
+const BYO_DIRECTORY_MAX_CONVERSATIONS_PAGES = 3;
 const USER_INFO_LOOKUP_TIMEOUT_MS = 3_000;
-const CONTEXT_FETCH_TIMEOUT_MS = 3_000;
+const CHANNEL_CONTEXT_FETCH_TIMEOUT_MS = 3_000;
+const THREAD_CONTEXT_FETCH_TIMEOUT_MS = 8_000;
 const CHANNEL_CONTEXT_LIMIT = 15;
-const THREAD_CONTEXT_LIMIT = 25;
+const THREAD_CONTEXT_LIMIT = 200;
 const THREAD_REPLIES_PAGE_LIMIT = 100;
-const MAX_THREAD_REPLIES_PAGES = 5;
+const MAX_THREAD_REPLIES_PAGES = 10;
 
 type SlackRecentContextMessage = {
   readonly author: string;
@@ -162,6 +193,7 @@ interface WorkspaceRow {
   readonly transport_mode: string;
   readonly installed_by_user_id: string | null;
   readonly reauth_reason: string | null;
+  readonly granted_scopes_json: string | null;
   readonly updated_at: string;
 }
 
@@ -231,11 +263,37 @@ interface SlackHubUserRow {
   readonly added_at: string;
 }
 
-type SlackSenderAccess =
-  | { readonly scope: "environment"; readonly user: SlackUserRow }
+type SlackHubSenderAuthorization =
   | {
-      readonly scope: "hubs";
-      readonly userByProjectId: ReadonlyMap<ProjectId, SlackHubUserRow>;
+      readonly scope: "environment_admin";
+      readonly role: "admin";
+      readonly displayName: string;
+    }
+  | {
+      readonly scope: "hub_collaborator";
+      readonly role: ProjectHubSlackHubUserRole;
+      readonly displayName: string;
+    }
+  | {
+      readonly scope: "shared_channel_member";
+      readonly role: "chat";
+      readonly displayName: string;
+    }
+  | {
+      readonly scope: "workspace_member";
+      readonly role: "chat";
+      readonly displayName: string;
+    };
+
+type VerifiedSlackUser =
+  | {
+      readonly ok: true;
+      readonly displayName: string;
+      readonly isGuest: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
     };
 
 interface SlackHubRow {
@@ -245,6 +303,13 @@ interface SlackHubRow {
   readonly handle: string | null;
   readonly home_channel_id: string | null;
   readonly mirror_outbox_mode: string | null;
+  readonly access_policy_mode: string | null;
+  readonly include_guests: number | null;
+  readonly shared_home_channel: number | null;
+  readonly access_user_group_ids_json: string | null;
+  readonly alias_subteam_id: string | null;
+  readonly persona_name: string | null;
+  readonly persona_emoji: string | null;
 }
 
 interface BoundThreadRow {
@@ -252,6 +317,7 @@ interface BoundThreadRow {
   readonly channel_id: string;
   readonly thread_ts: string;
   readonly project_id: string;
+  readonly last_delivered_ts: string | null;
 }
 
 interface PendingLinkCodeState {
@@ -326,6 +392,12 @@ export class ProjectHubSlackService extends Context.Service<
   {
     readonly start: () => Effect.Effect<void>;
     readonly getStatus: () => Effect.Effect<ProjectHubSlackStatus, ProjectHubStorageError>;
+    readonly getHubStatusSummary: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectHubSlackStatusSummary | null, ProjectHubStorageError>;
+    readonly listDirectory: (
+      input?: ProjectHubSlackListDirectoryInput,
+    ) => Effect.Effect<ProjectHubSlackDirectory, ProjectHubSlackServiceError>;
     readonly startOAuth: (
       input?: ProjectHubSlackStartOAuthInput,
     ) => Effect.Effect<ProjectHubSlackStartOAuthResult, ProjectHubSlackServiceError>;
@@ -344,13 +416,9 @@ export class ProjectHubSlackService extends Context.Service<
     readonly updateUsers: (
       input: ProjectHubSlackUpdateUsersInput,
     ) => Effect.Effect<ProjectHubSlackStatus, ProjectHubSlackServiceError>;
-    readonly updateHub: (input: {
-      readonly projectId: ProjectId;
-      readonly enabled?: boolean | undefined;
-      readonly handle?: string | null | undefined;
-      readonly homeChannelId?: string | null | undefined;
-      readonly mirrorOutboxMode?: ProjectHubSlackMirrorOutboxMode | undefined;
-    }) => Effect.Effect<ProjectHubSlackStatus, ProjectHubSlackServiceError>;
+    readonly updateHub: (
+      input: ProjectHubSlackUpdateHubInput,
+    ) => Effect.Effect<ProjectHubSlackStatus, ProjectHubSlackServiceError>;
     readonly handleRelayEvent: (input: {
       readonly proofToken: string;
       readonly rawBodyBytes: Uint8Array;
@@ -371,8 +439,118 @@ const threadKey = (teamId: string, channelId: string, threadTs: string): string 
 const normalizeMirrorMode = (raw: string | null | undefined): ProjectHubSlackMirrorOutboxMode =>
   raw === "off" || raw === "correlated_only" || raw === "attention" ? raw : "correlated_only";
 
-const normalizeHubUserRole = (_raw: string | null | undefined): ProjectHubSlackHubUserRole =>
-  "chat";
+const normalizeHubUserRole = (raw: string | null | undefined): ProjectHubSlackHubUserRole =>
+  raw === "operator" ? "operator" : "chat";
+
+const normalizeAccessPolicyMode = (
+  raw: string | null | undefined,
+): ProjectHubSlackAccessPolicyMode =>
+  raw === "selected" || raw === "shared_channel" || raw === "workspace_members"
+    ? raw
+    : "owner_only";
+
+const parseStringArrayJson = (raw: string | null | undefined): ReadonlyArray<string> => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: Array<string> = [];
+    for (const item of parsed) {
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (trimmed.length > 0 && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          out.push(trimmed);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+};
+
+const buildAccessPolicy = (
+  modeRaw: string | null | undefined,
+  includeGuestsRaw: number | null | undefined,
+  userGroupIdsJson: string | null | undefined,
+): ProjectHubSlackAccessPolicy => {
+  const mode = normalizeAccessPolicyMode(modeRaw);
+  const includeGuests = includeGuestsRaw === 1;
+  switch (mode) {
+    case "owner_only":
+      return { mode: "owner_only" };
+    case "selected":
+      return {
+        mode: "selected",
+        userGroupIds: parseStringArrayJson(userGroupIdsJson).filter(isValidSlackSubteamId),
+      };
+    case "shared_channel":
+      return { mode: "shared_channel", includeGuests };
+    case "workspace_members":
+      return { mode: "workspace_members", includeGuests };
+  }
+};
+
+const parseGrantedScopesJson = (raw: string | null | undefined): ReadonlyArray<string> | null => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const seen = new Set<string>();
+    const scopes: Array<string> = [];
+    for (const item of parsed) {
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (trimmed.length > 0 && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          scopes.push(trimmed);
+        }
+      }
+    }
+    return scopes;
+  } catch {
+    return null;
+  }
+};
+
+const deriveSlackCapabilities = (
+  transportMode: ProjectHubSlackTransportMode,
+  grantedScopes: ReadonlyArray<string> | null,
+): {
+  readonly capabilities: ProjectHubSlackCapabilities;
+  readonly needsScopeUpgrade: boolean;
+} => {
+  if (transportMode === "socket_mode") {
+    return {
+      capabilities: {
+        customPersona: true,
+        userGroups: true,
+        channelPicker: true,
+      },
+      needsScopeUpgrade: false,
+    };
+  }
+  if (grantedScopes === null) {
+    return {
+      capabilities: {
+        customPersona: false,
+        userGroups: false,
+        channelPicker: false,
+      },
+      needsScopeUpgrade: true,
+    };
+  }
+  const scopeSet = new Set(grantedScopes);
+  const customPersona = scopeSet.has("chat:write.customize");
+  const userGroups = scopeSet.has("usergroups:read");
+  const channelPicker = scopeSet.has("channels:read") && scopeSet.has("groups:read");
+  return {
+    capabilities: { customPersona, userGroups, channelPicker },
+    needsScopeUpgrade: !(customPersona && userGroups && channelPicker),
+  };
+};
 
 const normalizeTransportMode = (raw: string | null | undefined): ProjectHubSlackTransportMode =>
   raw === "relay" ? "relay" : "socket_mode";
@@ -541,18 +719,42 @@ const make = Effect.gen(function* () {
   const relayStateGenerationRef = yield* Ref.make(0);
 
   const boundThreads = new Map<string, ProjectId>();
+  const enabledSubteamAliases = new Set<string>();
   const recentInboundEvents = new Map<string, number>();
   const recentRelayProofJtis = new Map<string, number>();
   const userNameCache = new Map<
     string,
     { readonly displayName: string; readonly expiresAtMs: number }
   >();
+  const verifiedUserCache = new Map<
+    string,
+    { readonly user: VerifiedSlackUser; readonly expiresAtMs: number }
+  >();
+  const usergroupMembersCache = new Map<
+    string,
+    { readonly users: ReadonlySet<string>; readonly expiresAtMs: number }
+  >();
+  const byoDirectoryCache = new Map<
+    string,
+    { readonly directory: ProjectHubSlackDirectory; readonly expiresAtMs: number }
+  >();
   const operatorRateWindows = new Map<string, Array<number>>();
+  const hubNonOwnerRateWindows = new Map<string, Array<number>>();
   const linkRateWindows = new Map<string, Array<number>>();
 
   const pendingLinkCodeRef = yield* Ref.make<PendingLinkCodeState | null>(null);
   const pendingOAuthAttemptRef = yield* Ref.make<PendingOAuthAttempt | null>(null);
+  const routingConflictsRef = yield* Ref.make<ReadonlyArray<ProjectHubSlackRoutingConflict>>([]);
   const socketFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+
+  const clearWorkspaceCaches = () => {
+    userNameCache.clear();
+    verifiedUserCache.clear();
+    usergroupMembersCache.clear();
+    byoDirectoryCache.clear();
+    recentInboundEvents.clear();
+    hubNonOwnerRateWindows.clear();
+  };
   const connectionStateRef = yield* Ref.make<RuntimeConnectionState>({
     state: "disconnected",
     numConnections: 0,
@@ -642,9 +844,30 @@ const make = Effect.gen(function* () {
   const canMutateRemoteRelay = (): boolean =>
     stateOwnership.copiedFrom === null && getPolicyDeniedBy() === null;
 
+  const hydrateEnabledSubteamAliases = Effect.fn(
+    "ProjectHubSlackService.hydrateEnabledSubteamAliases",
+  )(function* () {
+    const rows = yield* db.sql<{ readonly alias_subteam_id: string | null }>`
+      SELECT h.alias_subteam_id
+      FROM hub_slack_hubs h
+      INNER JOIN hub_projects p ON p.project_id = h.project_id
+      WHERE p.enabled = 1
+        AND h.enabled = 1
+        AND h.alias_subteam_id IS NOT NULL
+    `.pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly alias_subteam_id: string | null }>),
+    );
+    enabledSubteamAliases.clear();
+    for (const row of rows) {
+      if (row.alias_subteam_id !== null && isValidSlackSubteamId(row.alias_subteam_id)) {
+        enabledSubteamAliases.add(row.alias_subteam_id);
+      }
+    }
+  });
+
   const hydrateBoundThreads = Effect.fn("ProjectHubSlackService.hydrateBoundThreads")(function* () {
     const rows = yield* db.sql<BoundThreadRow>`
-      SELECT team_id, channel_id, thread_ts, project_id
+      SELECT team_id, channel_id, thread_ts, project_id, last_delivered_ts
       FROM hub_slack_threads
     `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BoundThreadRow>));
     boundThreads.clear();
@@ -654,6 +877,7 @@ const make = Effect.gen(function* () {
         row.project_id as ProjectId,
       );
     }
+    yield* hydrateEnabledSubteamAliases();
   });
 
   yield* hydrateBoundThreads();
@@ -724,6 +948,7 @@ const make = Effect.gen(function* () {
         transport_mode,
         installed_by_user_id,
         reauth_reason,
+        granted_scopes_json,
         updated_at
       FROM hub_slack_workspace
       LIMIT 1
@@ -900,23 +1125,91 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const collectActiveHomeChannelIds = Effect.fnUntraced(function* () {
-    const hubs = yield* loadHubConfigs().pipe(
-      Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectHubSlackHubConfig>),
-    );
-    const seen = new Set<string>();
-    const ids: Array<string> = [];
+  const buildRoutingSyncPayload = (hubs: ReadonlyArray<ProjectHubSlackHubConfig>) => {
+    const homeSeen = new Set<string>();
+    const homeChannelIds: Array<string> = [];
+    const sharedSeen = new Set<string>();
+    const sharedChannelIds: Array<string> = [];
+    const subteamSeen = new Set<string>();
+    const subteamAliases: Array<RelaySlackSubteamAlias> = [];
+    let hasEnabledHubs = false;
+
     for (const hub of hubs) {
-      if (!hub.hubEnabled || !hub.enabled || hub.homeChannelId === null) continue;
-      if (!seen.has(hub.homeChannelId)) {
-        seen.add(hub.homeChannelId);
-        ids.push(hub.homeChannelId);
+      if (!hub.hubEnabled || !hub.enabled) continue;
+      hasEnabledHubs = true;
+      if (hub.homeChannelId !== null) {
+        if (!homeSeen.has(hub.homeChannelId)) {
+          homeSeen.add(hub.homeChannelId);
+          homeChannelIds.push(hub.homeChannelId);
+        }
+        if (hub.sharedHomeChannel === true && !sharedSeen.has(hub.homeChannelId)) {
+          sharedSeen.add(hub.homeChannelId);
+          sharedChannelIds.push(hub.homeChannelId);
+        }
+      }
+      const subteamId = hub.aliasSubteamId ?? null;
+      if (subteamId !== null && !subteamSeen.has(subteamId)) {
+        subteamSeen.add(subteamId);
+        subteamAliases.push({ subteamId, projectId: hub.projectId });
       }
     }
-    return ids;
+
+    return {
+      hasEnabledHubs,
+      homeChannelIds,
+      sharedChannelIds,
+      subteamAliases,
+    };
+  };
+
+  const syncRoutingWithRelay = Effect.fnUntraced(function* (
+    relayConfig: RelayConfigSnapshot,
+    payload: ReturnType<typeof buildRoutingSyncPayload>,
+  ) {
+    return yield* makeRelayEnvironmentClient({
+      url: relayConfig.relayUrl,
+      environmentCredential: relayConfig.environmentCredential,
+    }).pipe(
+      provideRelayHttp,
+      Effect.flatMap((client) =>
+        client.slackServer.syncSlackRouting({ payload }).pipe(
+          Effect.tap((res) => Ref.set(routingConflictsRef, res.conflicts)),
+          Effect.as({ ok: true as const }),
+          Effect.catch((error) => {
+            const status =
+              typeof error === "object" &&
+              error !== null &&
+              "response" in error &&
+              typeof (error as { readonly response?: { readonly status?: unknown } }).response
+                ?.status === "number"
+                ? (error as { readonly response: { readonly status: number } }).response.status
+                : null;
+            if (status === 404) {
+              return client.slackServer
+                .syncSlackHomeChannels({ payload: { channelIds: payload.homeChannelIds } })
+                .pipe(
+                  Effect.tap(() => Ref.set(routingConflictsRef, [])),
+                  Effect.as({ ok: true as const }),
+                  Effect.catch((fallbackError) =>
+                    Effect.succeed({ ok: false as const, error: fallbackError }),
+                  ),
+                );
+            }
+            return Effect.succeed({ ok: false as const, error });
+          }),
+        ),
+      ),
+      Effect.timeoutOption(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
+      Effect.map(
+        Option.match({
+          onNone: () => ({ ok: false as const, error: new Error("timeout") as unknown }),
+          onSome: (result) => result,
+        }),
+      ),
+    );
   });
 
-  const syncHomeChannelsBestEffort = Effect.fnUntraced(function* () {
+  const syncRoutingBestEffort = Effect.fnUntraced(function* () {
     if (!canMutateRemoteRelay()) return;
     const workspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
     if (
@@ -929,26 +1222,21 @@ const make = Effect.gen(function* () {
     }
     const relayConfig = yield* readRelayConfigSnapshot();
     if (relayConfig === null) return;
-    const channelIds = yield* collectActiveHomeChannelIds();
-    yield* makeRelayEnvironmentClient({
-      url: relayConfig.relayUrl,
-      environmentCredential: relayConfig.environmentCredential,
-    }).pipe(
-      provideRelayHttp,
-      Effect.flatMap((client) =>
-        client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
-      ),
-      Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
-      Effect.catch((error) => {
-        const tagged = readTaggedRelayError(error);
-        if (tagged.tag === "RelaySlackReauthRequiredError") {
-          return markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
-        }
-        return Effect.logWarning("ProjectHubSlackService best-effort home channel sync failed", {
-          error: String(error),
-        });
-      }),
+    const hubs = yield* loadHubConfigs().pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectHubSlackHubConfig>),
     );
+    const payload = buildRoutingSyncPayload(hubs);
+    const syncResult = yield* syncRoutingWithRelay(relayConfig, payload);
+    if (!syncResult.ok) {
+      const tagged = readTaggedRelayError(syncResult.error);
+      if (tagged.tag === "RelaySlackReauthRequiredError") {
+        yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
+      } else {
+        yield* Effect.logWarning("ProjectHubSlackService best-effort routing sync failed", {
+          error: String(syncResult.error),
+        });
+      }
+    }
   });
 
   const loadProjectTitles = Effect.fnUntraced(function* () {
@@ -974,7 +1262,14 @@ const make = Effect.gen(function* () {
         s.enabled AS slack_enabled,
         s.handle,
         s.home_channel_id,
-        s.mirror_outbox_mode
+        s.mirror_outbox_mode,
+        s.access_policy_mode,
+        s.include_guests,
+        s.shared_home_channel,
+        s.access_user_group_ids_json,
+        s.alias_subteam_id,
+        s.persona_name,
+        s.persona_emoji
       FROM hub_projects p
       LEFT JOIN hub_slack_hubs s ON s.project_id = p.project_id
       ORDER BY p.created_at ASC, p.project_id ASC
@@ -1017,22 +1312,157 @@ const make = Effect.gen(function* () {
       homeChannelId: row.home_channel_id,
       mirrorOutboxMode: normalizeMirrorMode(row.mirror_outbox_mode),
       users: hubUsersByProjectId.get(row.project_id) ?? [],
+      accessPolicy: buildAccessPolicy(
+        row.access_policy_mode,
+        row.include_guests,
+        row.access_user_group_ids_json,
+      ),
+      sharedHomeChannel: row.shared_home_channel === 1,
+      aliasSubteamId: row.alias_subteam_id,
+      personaName: row.persona_name,
+      personaEmoji: row.persona_emoji,
     }));
   });
 
-  const loadRoutableEnabledHubs = Effect.fnUntraced(function* (): Effect.fn.Return<
-    ReadonlyArray<SlackRoutableHub>,
-    ProjectHubStorageError
-  > {
-    const hubs = yield* loadHubConfigs();
-    return hubs
-      .filter((hub) => hub.hubEnabled && hub.enabled)
-      .map((hub) => ({
-        projectId: hub.projectId,
-        projectTitle: hub.projectTitle,
-        handle: hub.handle,
-        homeChannelId: hub.homeChannelId,
-      }));
+  const toRoutableHub = (hub: ProjectHubSlackHubConfig): SlackRoutableHub => ({
+    projectId: hub.projectId,
+    projectTitle: hub.projectTitle,
+    handle: hub.handle,
+    homeChannelId: hub.homeChannelId,
+    aliasSubteamId: hub.aliasSubteamId ?? null,
+  });
+
+  const verifyNonOwnerSlackUser = Effect.fn("ProjectHubSlackService.verifyNonOwnerSlackUser")(
+    function* (
+      teamId: string,
+      botToken: SlackClient.SlackApiAuth | null,
+      userId: string,
+    ): Effect.fn.Return<VerifiedSlackUser> {
+      if (botToken === null) {
+        return { ok: false, reason: "missing_token" };
+      }
+      const cacheKey = `${teamId}:${userId}`;
+      const currentMs = yield* nowEpochMs;
+      const cached = verifiedUserCache.get(cacheKey);
+      if (cached !== undefined && cached.expiresAtMs > currentMs) {
+        verifiedUserCache.delete(cacheKey);
+        verifiedUserCache.set(cacheKey, cached);
+        return cached.user;
+      }
+      if (cached !== undefined) {
+        verifiedUserCache.delete(cacheKey);
+      }
+      const fetched = yield* slackClient.usersInfo({ botToken, user: userId }).pipe(
+        Effect.timeoutOption(Duration.millis(USER_INFO_LOOKUP_TIMEOUT_MS)),
+        Effect.map((opt) =>
+          Option.isSome(opt)
+            ? ({ ok: true as const, info: opt.value } as const)
+            : ({ ok: false as const, reason: "timeout" } as const),
+        ),
+        Effect.catchTags({
+          SlackReauthRequiredError: (error) =>
+            markWorkspaceReauthRequired(teamId, error.reason).pipe(
+              Effect.as({ ok: false as const, reason: "reauth_required" } as const),
+            ),
+        }),
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectHubSlackService users.info verification failed (fail-closed)", {
+            userId,
+            error: error.message,
+          }).pipe(Effect.as({ ok: false as const, reason: "lookup_failed" } as const)),
+        ),
+      );
+      if (!fetched.ok) {
+        // Fail closed without caching transient errors.
+        return { ok: false, reason: fetched.reason };
+      }
+      const info = fetched.info;
+      let result: VerifiedSlackUser;
+      if (info.teamId !== teamId) {
+        result = { ok: false, reason: "external_team" };
+      } else if (info.deleted === true) {
+        result = { ok: false, reason: "deleted" };
+      } else if (info.isBot === true || info.isAppUser === true || info.id === "USLACKBOT") {
+        result = { ok: false, reason: "bot_or_app" };
+      } else if (info.isStranger === true) {
+        result = { ok: false, reason: "stranger" };
+      } else {
+        const displayName = scrubInlineSecrets(info.displayName.trim() || userId);
+        result = {
+          ok: true,
+          displayName,
+          isGuest: info.isRestricted === true || info.isUltraRestricted === true,
+        };
+      }
+      if (verifiedUserCache.size >= VERIFIED_USER_CACHE_MAX_ENTRIES) {
+        const oldestKey = verifiedUserCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          verifiedUserCache.delete(oldestKey);
+        }
+      }
+      verifiedUserCache.set(cacheKey, {
+        user: result,
+        expiresAtMs: currentMs + VERIFIED_USER_CACHE_TTL_MS,
+      });
+      return result;
+    },
+  );
+
+  const isUserInSubteam = Effect.fn("ProjectHubSlackService.isUserInSubteam")(function* (
+    teamId: string,
+    botToken: SlackClient.SlackApiAuth | null,
+    usergroupId: string,
+    userId: string,
+  ): Effect.fn.Return<boolean> {
+    if (botToken === null || slackClient.usergroupsUsersList === undefined) {
+      return false;
+    }
+    const cacheKey = `${teamId}:${usergroupId}`;
+    const currentMs = yield* nowEpochMs;
+    const cached = usergroupMembersCache.get(cacheKey);
+    if (cached !== undefined && cached.expiresAtMs > currentMs) {
+      usergroupMembersCache.delete(cacheKey);
+      usergroupMembersCache.set(cacheKey, cached);
+      return cached.users.has(userId);
+    }
+    if (cached !== undefined) {
+      usergroupMembersCache.delete(cacheKey);
+    }
+    const fetched = yield* slackClient
+      .usergroupsUsersList({ botToken, usergroup: usergroupId })
+      .pipe(
+        Effect.timeoutOption(Duration.millis(USER_INFO_LOOKUP_TIMEOUT_MS)),
+        Effect.map((opt) => (Option.isSome(opt) ? opt.value.users : null)),
+        Effect.catchTags({
+          SlackReauthRequiredError: (error) =>
+            markWorkspaceReauthRequired(teamId, error.reason).pipe(Effect.as(null)),
+        }),
+        Effect.catch((error) =>
+          Effect.logWarning(
+            "ProjectHubSlackService usergroups.users.list verification failed (fail-closed)",
+            {
+              usergroupId,
+              error: error.message,
+            },
+          ).pipe(Effect.as(null)),
+        ),
+      );
+    if (fetched === null) {
+      // Fail closed without caching transient errors.
+      return false;
+    }
+    const userSet = new Set(fetched);
+    if (usergroupMembersCache.size >= USERGROUP_MEMBERS_CACHE_MAX_ENTRIES) {
+      const oldestKey = usergroupMembersCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        usergroupMembersCache.delete(oldestKey);
+      }
+    }
+    usergroupMembersCache.set(cacheKey, {
+      users: userSet,
+      expiresAtMs: currentMs + USERGROUP_MEMBERS_CACHE_TTL_MS,
+    });
+    return userSet.has(userId);
   });
 
   const stopSocketLoop = Effect.fn("ProjectHubSlackService.stopSocketLoop")(function* () {
@@ -1146,6 +1576,7 @@ const make = Effect.gen(function* () {
       readonly ts: string;
       readonly threadTs: string;
       readonly source: "channel" | "thread";
+      readonly oldest?: string | undefined;
     }): Effect.fn.Return<SlackRecentContext | null> {
       const fetchEffect = Effect.gen(function* () {
         let rawMessages: ReadonlyArray<SlackClient.SlackHistoryMessage>;
@@ -1168,6 +1599,7 @@ const make = Effect.gen(function* () {
                 channel: input.channelId,
                 ts: input.threadTs,
                 latest: input.ts,
+                ...(input.oldest !== undefined ? { oldest: input.oldest } : {}),
                 limit: THREAD_REPLIES_PAGE_LIMIT,
                 ...(cursor !== undefined ? { cursor } : {}),
               });
@@ -1186,9 +1618,14 @@ const make = Effect.gen(function* () {
           rawMessages = Array.from(seenByTs.values());
         }
 
+        // Never filter thread context by invoke permission: only enforce same-team boundary
+        // and (ts < input.ts, and ts > input.oldest when catching up intervening replies).
         const filtered = rawMessages
           .filter((msg) => {
             if (msg.ts === input.ts || compareSlackTs(msg.ts, input.ts) >= 0) return false;
+            if (input.oldest !== undefined && compareSlackTs(msg.ts, input.oldest) <= 0) {
+              return false;
+            }
             if (msg.team !== null && msg.team !== input.teamId) return false;
             if (msg.userTeam !== null && msg.userTeam !== input.teamId) return false;
             if (msg.sourceTeam !== null && msg.sourceTeam !== input.teamId) return false;
@@ -1261,14 +1698,16 @@ const make = Effect.gen(function* () {
         ),
       );
 
-      const timed = yield* fetchEffect.pipe(
-        Effect.timeoutOption(Duration.millis(CONTEXT_FETCH_TIMEOUT_MS)),
-      );
+      const timeoutMs =
+        input.source === "thread"
+          ? THREAD_CONTEXT_FETCH_TIMEOUT_MS
+          : CHANNEL_CONTEXT_FETCH_TIMEOUT_MS;
+      const timed = yield* fetchEffect.pipe(Effect.timeoutOption(Duration.millis(timeoutMs)));
       if (Option.isNone(timed)) {
         yield* Effect.logWarning("ProjectHubSlackService timed out fetching recent Slack context", {
           channelId: input.channelId,
           source: input.source,
-          timeoutMs: CONTEXT_FETCH_TIMEOUT_MS,
+          timeoutMs,
         });
         return null;
       }
@@ -1342,10 +1781,18 @@ const make = Effect.gen(function* () {
     const event = validation.event;
 
     // Strict Option C ingress filter: any non-mention channel message outside a bound thread is
-    // discarded immediately in memory with zero SQLite queries and zero content logging.
+    // discarded immediately in memory with zero SQLite queries and zero content logging, unless
+    // it explicitly tags an enabled Hub's Slack User Group alias (`<!subteam^S...>`).
     const tKey = threadKey(event.teamId, event.channelId, event.threadTs);
     const cachedBoundProjectId = boundThreads.get(tKey) ?? null;
-    if (event.eventType === "message" && !event.isDm && cachedBoundProjectId === null) {
+    const mentionedSubteamIds = extractSubteamIds(event.rawText);
+    const hasMatchingSubteamAlias = mentionedSubteamIds.some((id) => enabledSubteamAliases.has(id));
+    if (
+      event.eventType === "message" &&
+      !event.isDm &&
+      cachedBoundProjectId === null &&
+      !hasMatchingSubteamAlias
+    ) {
       return { outcome: "ignored_unbound_channel_message" };
     }
 
@@ -1360,27 +1807,8 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackUserRow>));
     const envAdminUser = userRows[0];
 
-    let senderAccess: SlackSenderAccess | null = null;
-    if (envAdminUser !== undefined) {
-      senderAccess = { scope: "environment", user: envAdminUser };
-    } else {
-      const hubUserRows = yield* db.sql<SlackHubUserRow>`
-        SELECT project_id, team_id, user_id, display_name, role, added_by, added_at
-        FROM hub_slack_hub_users
-        WHERE team_id = ${event.teamId}
-          AND user_id = ${event.userId}
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackHubUserRow>));
-      if (hubUserRows.length > 0) {
-        const userByProjectId = new Map<ProjectId, SlackHubUserRow>();
-        for (const row of hubUserRows) {
-          userByProjectId.set(row.project_id as ProjectId, row);
-        }
-        senderAccess = { scope: "hubs", userByProjectId };
-      }
-    }
-
     const dmLinkCode =
-      event.isDm && senderAccess?.scope !== "environment"
+      event.isDm && envAdminUser === undefined
         ? parseLinkCommand(event.rawText, workspace.bot_user_id)
         : null;
     if (dmLinkCode !== null) {
@@ -1446,54 +1874,165 @@ const make = Effect.gen(function* () {
       return { outcome: "enrolled_user", userId: event.userId };
     }
 
-    if (senderAccess === null) {
-      return { outcome: "ignored_unauthorized" };
+    const allHubConfigs = yield* loadHubConfigs(event.teamId).pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectHubSlackHubConfig>),
+    );
+    const enabledHubConfigs = allHubConfigs.filter((hub) => hub.hubEnabled && hub.enabled);
+
+    const isEnvironmentAdmin = envAdminUser !== undefined;
+    const authorizationByProjectId = new Map<ProjectId, SlackHubSenderAuthorization>();
+    let hasAnyExplicitHubRow = false;
+
+    if (isEnvironmentAdmin) {
+      const adminAuth: SlackHubSenderAuthorization = {
+        scope: "environment_admin",
+        role: "admin",
+        displayName: envAdminUser.display_name,
+      };
+      for (const hub of enabledHubConfigs) {
+        authorizationByProjectId.set(hub.projectId, adminAuth);
+      }
+    } else {
+      const explicitHubUserRows = yield* db.sql<SlackHubUserRow>`
+        SELECT project_id, team_id, user_id, display_name, role, added_by, added_at
+        FROM hub_slack_hub_users
+        WHERE team_id = ${event.teamId}
+          AND user_id = ${event.userId}
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackHubUserRow>));
+      hasAnyExplicitHubRow = explicitHubUserRows.length > 0;
+      const explicitByProject = new Map<ProjectId, SlackHubUserRow>();
+      for (const row of explicitHubUserRows) {
+        explicitByProject.set(row.project_id as ProjectId, row);
+      }
+
+      // Lazily verify non-owner identity via cached users.info (fail-closed) only if at least one
+      // Hub could grant access via User Group, Shared Hub Channel, or Workspace Members policy.
+      let verifiedUserPromise: VerifiedSlackUser | null = null;
+      const getVerifiedUser = Effect.fnUntraced(function* () {
+        if (verifiedUserPromise !== null) return verifiedUserPromise;
+        verifiedUserPromise = yield* verifyNonOwnerSlackUser(event.teamId, botToken, event.userId);
+        return verifiedUserPromise;
+      });
+
+      for (const hub of enabledHubConfigs) {
+        const policy = hub.accessPolicy ?? { mode: "owner_only" as const };
+        if (policy.mode === "owner_only") {
+          continue;
+        }
+        const explicitUser = explicitByProject.get(hub.projectId);
+        if (explicitUser !== undefined) {
+          authorizationByProjectId.set(hub.projectId, {
+            scope: "hub_collaborator",
+            role: normalizeHubUserRole(explicitUser.role),
+            displayName: explicitUser.display_name,
+          });
+          continue;
+        }
+        if (policy.mode === "selected") {
+          if (policy.userGroupIds.length === 0) continue;
+          const verified = yield* getVerifiedUser();
+          if (!verified.ok || verified.isGuest) continue;
+          let inGroup = false;
+          for (const groupId of policy.userGroupIds) {
+            if (yield* isUserInSubteam(event.teamId, botToken, groupId, event.userId)) {
+              inGroup = true;
+              break;
+            }
+          }
+          if (inGroup) {
+            authorizationByProjectId.set(hub.projectId, {
+              scope: "hub_collaborator",
+              role: "chat",
+              displayName: verified.displayName,
+            });
+          }
+          continue;
+        }
+        if (policy.mode === "shared_channel") {
+          if (
+            hub.sharedHomeChannel !== true ||
+            hub.homeChannelId === null ||
+            event.channelId !== hub.homeChannelId
+          ) {
+            continue;
+          }
+          const verified = yield* getVerifiedUser();
+          if (!verified.ok) continue;
+          if (verified.isGuest && !policy.includeGuests) continue;
+          authorizationByProjectId.set(hub.projectId, {
+            scope: "shared_channel_member",
+            role: "chat",
+            displayName: verified.displayName,
+          });
+          continue;
+        }
+        if (policy.mode === "workspace_members") {
+          const verified = yield* getVerifiedUser();
+          if (!verified.ok) continue;
+          if (verified.isGuest && !policy.includeGuests) continue;
+          authorizationByProjectId.set(hub.projectId, {
+            scope: "workspace_member",
+            role: "chat",
+            displayName: verified.displayName,
+          });
+        }
+      }
     }
 
+    if (!isEnvironmentAdmin && authorizationByProjectId.size === 0) {
+      return {
+        outcome: hasAnyExplicitHubRow ? "ignored_unauthorized_hub" : "ignored_unauthorized",
+      };
+    }
+
+    const allowedEnabledHubs: ReadonlyArray<SlackRoutableHub> = isEnvironmentAdmin
+      ? enabledHubConfigs.map(toRoutableHub)
+      : enabledHubConfigs
+          .filter((hub) => authorizationByProjectId.has(hub.projectId))
+          .map(toRoutableHub);
+    const allowedSubteamIds = new Set(
+      allowedEnabledHubs
+        .map((hub) => hub.aliasSubteamId)
+        .filter((id): id is string => id !== null && id !== undefined),
+    );
+
     // Inside a bound channel thread, ignore human-to-human side-chatter starting with `<@U_OTHER>`
-    // unless the bot itself was also mentioned.
+    // unless the bot itself or an allowed Hub subteam was also mentioned.
     if (
       event.eventType === "message" &&
       !event.isDm &&
-      isHumanSideChatterInBoundThread(event.rawText, workspace.bot_user_id)
+      isHumanSideChatterInBoundThread(event.rawText, workspace.bot_user_id, allowedSubteamIds)
     ) {
       return { outcome: "ignored_side_chatter" };
     }
 
-    const allEnabledHubs = yield* loadRoutableEnabledHubs().pipe(
-      Effect.orElseSucceed(() => [] as ReadonlyArray<SlackRoutableHub>),
+    const boundThreadRow = yield* db.sql<{
+      readonly project_id: string;
+      readonly last_delivered_ts: string | null;
+    }>`
+      SELECT project_id, last_delivered_ts FROM hub_slack_threads
+      WHERE team_id = ${event.teamId}
+        AND channel_id = ${event.channelId}
+        AND thread_ts = ${event.threadTs}
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows[0] ?? null),
+      Effect.orElseSucceed(() => null),
     );
-    const allowedEnabledHubs =
-      senderAccess.scope === "environment"
-        ? allEnabledHubs
-        : allEnabledHubs.filter((hub) => senderAccess.userByProjectId.has(hub.projectId));
-
-    if (senderAccess.scope === "hubs" && allowedEnabledHubs.length === 0) {
-      return { outcome: "ignored_unauthorized_hub" };
-    }
-
-    const boundProjectId =
-      cachedBoundProjectId ??
-      (yield* db.sql<{ readonly project_id: string }>`
-        SELECT project_id FROM hub_slack_threads
-        WHERE team_id = ${event.teamId}
-          AND channel_id = ${event.channelId}
-          AND thread_ts = ${event.threadTs}
-        LIMIT 1
-      `.pipe(
-        Effect.map((rows) => (rows[0]?.project_id as ProjectId | undefined) ?? null),
-        Effect.orElseSucceed(() => null),
-      ));
+    const boundProjectId: ProjectId | null =
+      (boundThreadRow?.project_id as ProjectId | undefined) ?? cachedBoundProjectId;
+    const boundLastDeliveredTs: string | null = boundThreadRow?.last_delivered_ts ?? null;
     if (boundProjectId !== null) {
       boundThreads.set(tKey, boundProjectId);
     }
 
     const isUnauthorizedBoundThread =
-      senderAccess.scope === "hubs" &&
+      !isEnvironmentAdmin &&
       boundProjectId !== null &&
-      !senderAccess.userByProjectId.has(boundProjectId);
+      !authorizationByProjectId.has(boundProjectId);
     if (isUnauthorizedBoundThread) {
-      if (!mentionsSlackBot(event.rawText, workspace.bot_user_id)) {
+      const hasAllowedSubteamInMsg = mentionedSubteamIds.some((id) => allowedSubteamIds.has(id));
+      if (!mentionsSlackBot(event.rawText, workspace.bot_user_id) && !hasAllowedSubteamInMsg) {
         return { outcome: "ignored_unauthorized_hub" };
       }
       // In a thread bound to a private Hub, only allow an explicit cross-hub mention to an authorized Hub.
@@ -1507,7 +2046,9 @@ const make = Effect.gen(function* () {
       });
       const isExplicitAuthorizedRoute =
         crossHubDecision.kind === "route" &&
-        (crossHubDecision.matchedBy === "explicit_colon" ||
+        (crossHubDecision.matchedBy === "subteam_alias" ||
+          crossHubDecision.matchedBy === "channel_tag" ||
+          crossHubDecision.matchedBy === "explicit_colon" ||
           crossHubDecision.matchedBy === "explicit_handle" ||
           crossHubDecision.matchedBy === "explicit_tag");
       if (!isExplicitAuthorizedRoute) {
@@ -1523,7 +2064,7 @@ const make = Effect.gen(function* () {
       return { outcome: "deduplicated" };
     }
 
-    // In-memory per-operator rate limiting: 10/min and 60/hr.
+    // In-memory per-sender rate limiting: 10/min and 60/hr.
     const hourWindow = pruneWindow(
       operatorRateWindows.get(event.userId) ?? [],
       nowMs - ONE_HOUR_MS,
@@ -1558,22 +2099,21 @@ const make = Effect.gen(function* () {
         return { outcome: "command_replied", command: decision.command };
       }
       if (decision.command === "help") {
-        const helpLines =
-          senderAccess.scope === "environment"
-            ? [
-                "*B3 Project Hub Slack commands:*",
-                "• `hubs`: list Slack-enabled Project Hubs and tags",
-                "• `<project>: <message>`, `#<project> <message>`, or `<Project Name>: <message>`: route a message to a specific Hub",
-                "• `home <project>`: set this channel's default Hub",
-                "• `home off`: clear this channel's default Hub",
-                "• Follow-up replies in a bound thread route automatically without tagging the bot (start with `<@teammate>` to talk to a teammate undisturbed, or mention the bot with `<other-project>` for a one-off cross-hub message).",
-              ]
-            : [
-                "*B3 Project Hub Slack commands:*",
-                "• `hubs`: list your authorized Slack-enabled Project Hubs and tags",
-                "• `<project>: <message>`, `#<project> <message>`, or `<Project Name>: <message>`: route a message to a specific Hub",
-                "• Follow-up replies in a bound thread route automatically without tagging the bot (start with `<@teammate>` to talk to a teammate undisturbed, or mention the bot with `<other-project>` for a one-off cross-hub message).",
-              ];
+        const helpLines = isEnvironmentAdmin
+          ? [
+              "*B3 Project Hub Slack commands:*",
+              "• `hubs`: list Slack-enabled Project Hubs and tags",
+              "• `<project>: <message>`, `#<project> <message>`, `<#home-channel> <message>`, or `@<hub-group> <message>`: route a message to a specific Hub",
+              "• `home <project>`: set this channel's default Hub",
+              "• `home off`: clear this channel's default Hub",
+              "• Follow-up replies in a bound thread route automatically without tagging the bot (start with `<@teammate>` to talk to a teammate undisturbed, or mention the bot with `<other-project>` for a one-off cross-hub message).",
+            ]
+          : [
+              "*B3 Project Hub Slack commands:*",
+              "• `hubs`: list your authorized Slack-enabled Project Hubs and tags",
+              "• `<project>: <message>`, `#<project> <message>`, `<#home-channel> <message>`, or `@<hub-group> <message>`: route a message to a specific Hub",
+              "• Follow-up replies in a bound thread route automatically without tagging the bot (start with `<@teammate>` to talk to a teammate undisturbed, or mention the bot with `<other-project>` for a one-off cross-hub message).",
+            ];
         enqueueStatelessReply(botToken, event.channelId, event.threadTs, helpLines.join("\n"));
         return { outcome: "command_replied", command: "help" };
       }
@@ -1591,9 +2131,9 @@ const make = Effect.gen(function* () {
           botToken,
           event.channelId,
           event.threadTs,
-          senderAccess.scope === "environment"
+          isEnvironmentAdmin
             ? "Your Slack account is already authorized for this B3 environment."
-            : "Your Slack account is already authorized as a project collaborator.",
+            : "Your Slack account is already authorized for one or more Project Hubs.",
         );
         return { outcome: "command_replied", command: "link" };
       }
@@ -1605,14 +2145,14 @@ const make = Effect.gen(function* () {
           event.threadTs,
           currentHome !== undefined
             ? `This channel's default Hub is ${formatHubLabel(currentHome)}.`
-            : senderAccess.scope === "environment"
+            : isEnvironmentAdmin
               ? "This channel does not have a default Hub set. Run `home <project>` to set one."
               : "This channel does not have a default Hub set for your authorized Hubs.",
         );
         return { outcome: "command_replied", command: "home_show" };
       }
       if (decision.command === "home_off") {
-        if (senderAccess.scope === "hubs") {
+        if (!isEnvironmentAdmin) {
           enqueueStatelessReply(
             botToken,
             event.channelId,
@@ -1633,11 +2173,11 @@ const make = Effect.gen(function* () {
         const updatedAt = yield* nowIso;
         yield* db.sql`
           UPDATE hub_slack_hubs
-          SET home_channel_id = NULL, updated_at = ${updatedAt}
+          SET home_channel_id = NULL, shared_home_channel = 0, updated_at = ${updatedAt}
           WHERE home_channel_id = ${event.channelId}
         `.pipe(Effect.ignore);
         if (workspace.transport_mode === "relay") {
-          yield* syncHomeChannelsBestEffort();
+          yield* syncRoutingBestEffort();
         }
         enqueueStatelessReply(
           botToken,
@@ -1648,7 +2188,7 @@ const make = Effect.gen(function* () {
         return { outcome: "command_replied", command: "home_off" };
       }
       if (decision.command === "home_set") {
-        if (senderAccess.scope === "hubs") {
+        if (!isEnvironmentAdmin) {
           enqueueStatelessReply(
             botToken,
             event.channelId,
@@ -1692,7 +2232,7 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               yield* db.sql`
                 UPDATE hub_slack_hubs
-                SET home_channel_id = NULL, updated_at = ${updatedAt}
+                SET home_channel_id = NULL, shared_home_channel = 0, updated_at = ${updatedAt}
                 WHERE home_channel_id = ${event.channelId}
                   AND project_id != ${targetHub.projectId}
               `;
@@ -1705,7 +2245,7 @@ const make = Effect.gen(function* () {
           )
           .pipe(Effect.ignore);
         if (workspace.transport_mode === "relay") {
-          yield* syncHomeChannelsBestEffort();
+          yield* syncRoutingBestEffort();
         }
         enqueueStatelessReply(
           botToken,
@@ -1764,10 +2304,9 @@ const make = Effect.gen(function* () {
 
     if (decision.kind === "ambiguous_tag") {
       if (botToken !== null) {
-        const disambiguateHint =
-          senderAccess.scope === "environment"
-            ? "Set a custom handle in B3 Settings → Project Hub → Slack or set a channel default with `home <handle>` to disambiguate."
-            : "Ask an environment admin to set a custom handle in B3 Settings → Project Hub → Slack to disambiguate.";
+        const disambiguateHint = isEnvironmentAdmin
+          ? "Set a custom handle in B3 Settings → Project Hub → Slack or set a channel default with `home <handle>` to disambiguate."
+          : "Ask an environment admin to set a custom handle in B3 Settings → Project Hub → Slack to disambiguate.";
         enqueueStatelessReply(
           botToken,
           event.channelId,
@@ -1792,10 +2331,9 @@ const make = Effect.gen(function* () {
 
     if (decision.kind === "ambiguous") {
       if (botToken !== null) {
-        const prefixHint =
-          senderAccess.scope === "environment"
-            ? "Prefix with a project name or tag like `<project>:` or `#<project>` (or set a channel default with `home <project>`)."
-            : "Prefix with a project name or tag like `<project>:` or `#<project>`.";
+        const prefixHint = isEnvironmentAdmin
+          ? "Prefix with a project name or tag like `<project>:` or `#<project>` (or set a channel default with `home <project>`)."
+          : "Prefix with a project name or tag like `<project>:` or `#<project>`.";
         enqueueStatelessReply(
           botToken,
           event.channelId,
@@ -1806,45 +2344,77 @@ const make = Effect.gen(function* () {
       return { outcome: "hint_replied", reason: "ambiguous" };
     }
 
-    if (senderAccess.scope === "hubs" && !senderAccess.userByProjectId.has(decision.projectId)) {
+    const senderAuth = authorizationByProjectId.get(decision.projectId);
+    if (senderAuth === undefined) {
       return { outcome: "ignored_unauthorized_hub" };
     }
 
-    const matchedUser =
-      senderAccess.scope === "environment"
-        ? senderAccess.user
-        : senderAccess.userByProjectId.get(decision.projectId)!;
-    const senderScope =
-      senderAccess.scope === "environment"
-        ? ("environment_admin" as const)
-        : ("hub_collaborator" as const);
-    const senderRole =
-      senderAccess.scope === "environment" ? ("admin" as const) : ("chat" as const);
+    // Per-Hub non-owner aggregate rate limit (20/min, 120/hr) alongside per-sender limit.
+    if (senderAuth.scope !== "environment_admin") {
+      const hubHourWindow = pruneWindow(
+        hubNonOwnerRateWindows.get(decision.projectId) ?? [],
+        nowMs - ONE_HOUR_MS,
+      );
+      const hubMinuteCount = hubHourWindow.filter((ts) => ts >= nowMs - ONE_MINUTE_MS).length;
+      if (
+        hubMinuteCount >= HUB_NON_OWNER_LIMIT_PER_MINUTE ||
+        hubHourWindow.length >= HUB_NON_OWNER_LIMIT_PER_HOUR
+      ) {
+        hubNonOwnerRateWindows.set(decision.projectId, hubHourWindow);
+        if (botToken !== null) {
+          enqueueStatelessReply(
+            botToken,
+            event.channelId,
+            event.threadTs,
+            "This Hub reached its participant message limit (max 20 messages/minute, 120/hour). Please wait a moment before sending another message.",
+          );
+        }
+        return { outcome: "rate_limited" };
+      }
+      hubHourWindow.push(nowMs);
+      hubNonOwnerRateWindows.set(decision.projectId, hubHourWindow);
+    }
 
-    // Routed to a concrete Project Hub: optionally fetch bounded surrounding Slack context
-    // on top-level channel mentions, first mentions in an existing thread, or cross-hub mentions.
-    // Per-Hub collaborators never pull unscoped channel history or threads bound to unauthorized Hubs.
-    const contextSource: "channel" | "thread" | null =
+    // Routed to a concrete Project Hub: fetch full thread context on initial/cross-hub thread mentions,
+    // AND catch up missed intervening replies (`oldest = last_delivered_ts`) whenever the Hub is
+    // explicitly mentioned in an already-bound thread (so unauthorized teammates' replies in between
+    // are never lost in owner_only / selected Hubs).
+    const isExplicitHubMention =
+      event.eventType === "app_mention" ||
+      mentionsSlackBot(event.rawText, workspace.bot_user_id) ||
+      decision.matchedBy === "subteam_alias";
+    const contextPlan:
+      | { readonly source: "channel" }
+      | { readonly source: "thread"; readonly oldest?: string | undefined }
+      | null =
       event.isDm || botToken === null
         ? null
         : event.threadTs === event.ts
-          ? senderAccess.scope === "hubs"
-            ? null
-            : "channel"
+          ? senderAuth.scope === "environment_admin"
+            ? { source: "channel" }
+            : null
           : isUnauthorizedBoundThread
             ? null
             : boundProjectId === null || decision.projectId !== boundProjectId
-              ? "thread"
-              : null;
+              ? { source: "thread" }
+              : isExplicitHubMention
+                ? {
+                    source: "thread",
+                    ...(boundLastDeliveredTs !== null ? { oldest: boundLastDeliveredTs } : {}),
+                  }
+                : null;
     const recentContext =
-      contextSource !== null && botToken !== null
+      contextPlan !== null && botToken !== null
         ? yield* fetchRecentSlackContext({
             botToken,
             teamId: workspace.team_id,
             channelId: event.channelId,
             ts: event.ts,
             threadTs: event.threadTs,
-            source: contextSource,
+            source: contextPlan.source,
+            ...(contextPlan.source === "thread" && contextPlan.oldest !== undefined
+              ? { oldest: contextPlan.oldest }
+              : {}),
           })
         : null;
 
@@ -1856,8 +2426,8 @@ const make = Effect.gen(function* () {
     const payload = {
       text: decision.body,
       author:
-        matchedUser.display_name.trim().length > 0
-          ? `${matchedUser.display_name} (${event.userId})`
+        senderAuth.displayName.trim().length > 0
+          ? `${senderAuth.displayName} (${event.userId})`
           : event.userId,
       slack: {
         teamId: event.teamId,
@@ -1867,8 +2437,8 @@ const make = Effect.gen(function* () {
         userId: event.userId,
         channelType: event.channelType,
         isDm: event.isDm,
-        senderScope,
-        senderRole,
+        senderScope: senderAuth.scope,
+        senderRole: senderAuth.role,
         ...(decision.handle !== null ? { handle: decision.handle } : {}),
         ...(recentContext !== null ? { recentContext } : {}),
       },
@@ -1876,6 +2446,10 @@ const make = Effect.gen(function* () {
 
     const shouldTouchThreadBinding =
       boundProjectId === null || boundProjectId === decision.projectId;
+    const nextDeliveredTs =
+      boundLastDeliveredTs !== null && compareSlackTs(boundLastDeliveredTs, event.ts) >= 0
+        ? boundLastDeliveredTs
+        : event.ts;
     const enqueued = yield* inboxService
       .enqueueIfUnseen({
         projectId: decision.projectId,
@@ -1898,6 +2472,7 @@ const make = Effect.gen(function* () {
                   project_id,
                   initiator_user_id,
                   linked_task_ids_json,
+                  last_delivered_ts,
                   updated_at
                 ) VALUES (
                   ${event.teamId},
@@ -1906,9 +2481,11 @@ const make = Effect.gen(function* () {
                   ${decision.projectId},
                   ${event.userId},
                   '[]',
+                  ${nextDeliveredTs},
                   ${committedAt}
                 )
                 ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
+                  last_delivered_ts = excluded.last_delivered_ts,
                   updated_at = excluded.updated_at
               `;
             }
@@ -2005,18 +2582,6 @@ const make = Effect.gen(function* () {
     }
     const action = validation.action;
 
-    // Outbox approvals are restricted to environment admins; per-Hub collaborators are chat-only.
-    const userRows = yield* db.sql<SlackUserRow>`
-      SELECT team_id, user_id, display_name, added_by, added_at
-      FROM hub_slack_users
-      WHERE team_id = ${action.teamId}
-        AND user_id = ${action.userId}
-      LIMIT 1
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackUserRow>));
-    if (userRows[0] === undefined) {
-      return { outcome: "ignored_unauthorized" };
-    }
-
     // Resolve server-side mapping strictly from persisted (team_id, channel_id, ts);
     // never trust client-submitted projectId/outboxId/optionId.
     const msgRows = yield* db.sql<{
@@ -2045,27 +2610,74 @@ const make = Effect.gen(function* () {
     );
     const msgRow = msgRows[0];
     if (msgRow === undefined || msgRow.outbox_id === null) {
+      // Preserve unauthorized check before revealing whether an unknown message exists for non-admins.
+      const envAdminCheck = yield* db.sql<SlackUserRow>`
+        SELECT team_id, user_id, display_name, added_by, added_at
+        FROM hub_slack_users
+        WHERE team_id = ${action.teamId}
+          AND user_id = ${action.userId}
+        LIMIT 1
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackUserRow>));
+      if (envAdminCheck[0] === undefined) {
+        return { outcome: "ignored_unauthorized" };
+      }
       return { outcome: "rejected_unknown_message" };
     }
     const projectId = msgRow.project_id as ProjectId;
     const outboxId = msgRow.outbox_id;
 
+    // Outbox approvals are allowed for environment admins or explicit per-Hub `operator`
+    // collaborators (never `chat` collaborators, shared-channel members, or workspace members).
+    const userRows = yield* db.sql<SlackUserRow>`
+      SELECT team_id, user_id, display_name, added_by, added_at
+      FROM hub_slack_users
+      WHERE team_id = ${action.teamId}
+        AND user_id = ${action.userId}
+      LIMIT 1
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackUserRow>));
+    const isEnvAdmin = userRows[0] !== undefined;
+
     // Re-verify hub_projects.enabled = 1 and hub_slack_hubs.enabled = 1.
     const hubRows = yield* db.sql<{
       readonly hub_enabled: number;
       readonly slack_enabled: number;
+      readonly access_policy_mode: string;
     }>`
-      SELECT p.enabled AS hub_enabled, h.enabled AS slack_enabled
+      SELECT p.enabled AS hub_enabled, h.enabled AS slack_enabled, h.access_policy_mode
       FROM hub_projects p
       INNER JOIN hub_slack_hubs h ON h.project_id = p.project_id
       WHERE p.project_id = ${projectId}
       LIMIT 1
     `.pipe(
       Effect.orElseSucceed(
-        () => [] as ReadonlyArray<{ readonly hub_enabled: number; readonly slack_enabled: number }>,
+        () =>
+          [] as ReadonlyArray<{
+            readonly hub_enabled: number;
+            readonly slack_enabled: number;
+            readonly access_policy_mode: string;
+          }>,
       ),
     );
     const hubRow = hubRows[0];
+    if (!isEnvAdmin) {
+      if (
+        hubRow === undefined ||
+        normalizeAccessPolicyMode(hubRow.access_policy_mode) === "owner_only"
+      ) {
+        return { outcome: "ignored_unauthorized" };
+      }
+      const operatorRows = yield* db.sql<{ readonly role: string }>`
+        SELECT role
+        FROM hub_slack_hub_users
+        WHERE project_id = ${projectId}
+          AND team_id = ${action.teamId}
+          AND user_id = ${action.userId}
+        LIMIT 1
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly role: string }>));
+      if (normalizeHubUserRole(operatorRows[0]?.role) !== "operator") {
+        return { outcome: "ignored_unauthorized" };
+      }
+    }
     if (hubRow === undefined || hubRow.hub_enabled !== 1 || hubRow.slack_enabled !== 1) {
       return { outcome: "ignored_hub_disabled" };
     }
@@ -2399,6 +3011,7 @@ const make = Effect.gen(function* () {
       readonly botUserId: string;
       readonly slackUserId: string;
       readonly slackUserDisplayName: string | null;
+      readonly grantedScopes?: ReadonlyArray<string> | undefined;
       readonly relayConfig: RelayConfigSnapshot | null;
     }) {
       const existingWorkspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
@@ -2427,6 +3040,8 @@ const make = Effect.gen(function* () {
       const finalDisplayName =
         resolvedDisplayName.length > 0 ? resolvedDisplayName : normalizedUserId;
       const updatedAt = yield* nowIso;
+      const grantedScopesJson =
+        input.grantedScopes !== undefined ? encodeJson(input.grantedScopes) : null;
 
       // Commit SQLite first so a failed transaction preserves any active BYO Socket Mode tokens.
       yield* db.sql
@@ -2447,6 +3062,7 @@ const make = Effect.gen(function* () {
                 transport_mode,
                 installed_by_user_id,
                 reauth_reason,
+                granted_scopes_json,
                 updated_at
               ) VALUES (
                 ${input.teamId},
@@ -2457,6 +3073,7 @@ const make = Effect.gen(function* () {
                 'relay',
                 ${normalizedUserId},
                 NULL,
+                ${grantedScopesJson},
                 ${updatedAt}
               )
               ON CONFLICT(team_id) DO UPDATE SET
@@ -2467,6 +3084,7 @@ const make = Effect.gen(function* () {
                 transport_mode = 'relay',
                 installed_by_user_id = excluded.installed_by_user_id,
                 reauth_reason = NULL,
+                granted_scopes_json = COALESCE(excluded.granted_scopes_json, hub_slack_workspace.granted_scopes_json),
                 updated_at = excluded.updated_at
             `;
             yield* db.sql`
@@ -2495,8 +3113,8 @@ const make = Effect.gen(function* () {
       yield* Ref.set(pendingOAuthAttemptRef, null);
       yield* Ref.set(pendingLinkCodeRef, null);
       if (existingWorkspace !== null && existingWorkspace.team_id !== input.teamId) {
-        userNameCache.clear();
-        recentInboundEvents.clear();
+        clearWorkspaceCaches();
+        yield* Ref.set(routingConflictsRef, []);
       }
       yield* hydrateBoundThreads();
       yield* Ref.update(connectionStateRef, (prev) => ({
@@ -2506,8 +3124,8 @@ const make = Effect.gen(function* () {
         lastError: null,
         lastConnectedAt: updatedAt,
       }));
-      // Best-effort sync of pre-existing configured home channels without blocking OAuth completion.
-      yield* Effect.forkIn(syncHomeChannelsBestEffort().pipe(Effect.ignoreCause), handlerScope);
+      // Best-effort sync of pre-existing Hub routing (home channels, shared channels, subteams).
+      yield* Effect.forkIn(syncRoutingBestEffort().pipe(Effect.ignoreCause), handlerScope);
     },
   );
 
@@ -2567,6 +3185,9 @@ const make = Effect.gen(function* () {
             botUserId: installation.botUserId,
             slackUserId: installation.slackUserId,
             slackUserDisplayName: null,
+            ...(installation.grantedScopes !== undefined
+              ? { grantedScopes: installation.grantedScopes }
+              : {}),
             relayConfig,
           }).pipe(Effect.ignore);
         }),
@@ -2575,6 +3196,21 @@ const make = Effect.gen(function* () {
     }
 
     if (isActiveRelayWorkspace && workspace !== null) {
+      if (installation !== null && installation.status === "active") {
+        if (installation.grantedScopes !== undefined) {
+          const nextScopesJson = encodeJson(installation.grantedScopes);
+          if (workspace.granted_scopes_json !== nextScopesJson) {
+            const updatedAt = yield* nowIso;
+            yield* db.sql`
+              UPDATE hub_slack_workspace
+              SET granted_scopes_json = ${nextScopesJson}, updated_at = ${updatedAt}
+              WHERE team_id = ${workspace.team_id}
+                AND transport_mode = 'relay'
+            `.pipe(Effect.ignore);
+          }
+        }
+        return;
+      }
       if (installation === null || installation.status === "reauth_required") {
         yield* socketControlMutex.withPermits(1)(
           Effect.gen(function* () {
@@ -2607,8 +3243,8 @@ const make = Effect.gen(function* () {
               `.pipe(Effect.ignore);
               yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
               yield* Ref.set(pendingLinkCodeRef, null);
-              recentInboundEvents.clear();
-              userNameCache.clear();
+              yield* Ref.set(routingConflictsRef, []);
+              clearWorkspaceCaches();
               yield* Ref.update(connectionStateRef, (prev) => ({
                 ...prev,
                 state: "disconnected" as const,
@@ -2735,6 +3371,10 @@ const make = Effect.gen(function* () {
             : "disconnected";
     }
 
+    const grantedScopes = parseGrantedScopesJson(workspace?.granted_scopes_json);
+    const derivedCaps = deriveSlackCapabilities(transportMode, grantedScopes);
+    const routingConflicts = yield* Ref.get(routingConflictsRef);
+
     return {
       configured,
       enabled,
@@ -2750,6 +3390,12 @@ const make = Effect.gen(function* () {
       botUserId: workspace?.bot_user_id ?? null,
       installedByUserId,
       reauthReason,
+      ...(grantedScopes !== null ? { grantedScopes } : {}),
+      ...(configured ? { capabilities: derivedCaps.capabilities } : {}),
+      ...(configured && transportMode === "relay"
+        ? { needsScopeUpgrade: derivedCaps.needsScopeUpgrade }
+        : {}),
+      ...(routingConflicts.length > 0 ? { routingConflicts } : {}),
       appTokenLast4: maskTokenLast4(appToken),
       botTokenLast4: maskTokenLast4(botToken),
       numConnections: transportMode === "socket_mode" ? runtime.numConnections : 0,
@@ -2774,6 +3420,289 @@ const make = Effect.gen(function* () {
 
   const getStatus: ProjectHubSlackService["Service"]["getStatus"] = () =>
     getStatusInternal({ reconcileRelay: true });
+
+  const getHubStatusSummary: ProjectHubSlackService["Service"]["getHubStatusSummary"] = Effect.fn(
+    "ProjectHubSlackService.getHubStatusSummary",
+  )(function* (projectId) {
+    const workspace = yield* readWorkspaceRow();
+    const hubRows = yield* db.sql<{
+      readonly enabled: number;
+      readonly handle: string | null;
+      readonly home_channel_id: string | null;
+      readonly shared_home_channel: number;
+      readonly alias_subteam_id: string | null;
+      readonly access_policy_mode: string;
+    }>`
+      SELECT
+        enabled,
+        handle,
+        home_channel_id,
+        shared_home_channel,
+        alias_subteam_id,
+        access_policy_mode
+      FROM hub_slack_hubs
+      WHERE project_id = ${projectId}
+      LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "slack.getHubStatusSummary", cause }),
+      ),
+    );
+    const hubRow = hubRows[0];
+    const transportMode: ProjectHubSlackTransportMode =
+      workspace !== null ? normalizeTransportMode(workspace.transport_mode) : "socket_mode";
+    const runtime = yield* Ref.get(connectionStateRef);
+    const connected =
+      stateOwnership.copiedFrom === null &&
+      getPolicyDeniedBy() === null &&
+      workspace !== null &&
+      workspace.enabled === 1 &&
+      (transportMode === "relay"
+        ? workspace.reauth_reason === null
+        : runtime.state === "connected");
+    const grantedScopes = parseGrantedScopesJson(workspace?.granted_scopes_json);
+    const derivedCaps = deriveSlackCapabilities(transportMode, grantedScopes);
+
+    return {
+      connected,
+      transportMode,
+      enabled: hubRow?.enabled === 1,
+      handle: hubRow?.handle ?? null,
+      homeChannelId: hubRow?.home_channel_id ?? null,
+      sharedHomeChannel: hubRow?.shared_home_channel === 1,
+      aliasSubteamId: hubRow?.alias_subteam_id ?? null,
+      accessPolicyMode: normalizeAccessPolicyMode(hubRow?.access_policy_mode),
+      needsScopeUpgrade:
+        transportMode === "relay" && workspace !== null && derivedCaps.needsScopeUpgrade,
+    };
+  });
+
+  const listDirectory: ProjectHubSlackService["Service"]["listDirectory"] = Effect.fn(
+    "ProjectHubSlackService.listDirectory",
+  )(function* (input) {
+    if (stateOwnership.copiedFrom !== null) {
+      return yield* new ProjectHubConflictError({
+        entity: "SlackWorkspace",
+        id: "singleton",
+        reason: "Cannot load Slack directory while running on copied server state.",
+      });
+    }
+    const deniedBy = getPolicyDeniedBy();
+    if (deniedBy !== null) {
+      return yield* new ProjectHubValidationError({
+        field: "managedPolicy",
+        reason: `Slack integration is disabled by ${deniedBy}'s managed policy.`,
+      });
+    }
+    const workspace = yield* readWorkspaceRow();
+    if (workspace === null || workspace.enabled !== 1) {
+      return yield* new ProjectHubValidationError({
+        field: "workspace",
+        reason: "Connect Slack before loading the workspace directory.",
+      });
+    }
+
+    if (workspace.transport_mode === "relay") {
+      if (workspace.reauth_reason !== null) {
+        return yield* new ProjectHubValidationError({
+          field: "workspace",
+          reason: "Reconnect Slack before loading the workspace directory.",
+        });
+      }
+      const relayConfig = yield* readRelayConfigSnapshot();
+      if (relayConfig === null) {
+        return yield* new ProjectHubValidationError({
+          field: "relay",
+          reason: "T3 Connect link is unavailable. Re-link T3 Connect to load Slack directory.",
+        });
+      }
+      const directory = yield* makeRelayEnvironmentClient({
+        url: relayConfig.relayUrl,
+        environmentCredential: relayConfig.environmentCredential,
+      }).pipe(
+        provideRelayHttp,
+        Effect.flatMap((client) =>
+          client.slackServer.getSlackDirectory({
+            query: input?.refresh === true ? { refresh: "1" } : {},
+          }),
+        ),
+        Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
+        Effect.mapError((error) => {
+          const tagged = readTaggedRelayError(error);
+          if (tagged.tag === "RelaySlackReauthRequiredError") {
+            return new ProjectHubValidationError({
+              field: "workspace",
+              reason: "Slack authorization expired. Reconnect Slack to load the directory.",
+            });
+          }
+          if (tagged.tag === "RelayRateLimitedError") {
+            return new ProjectHubValidationError({
+              field: "directory",
+              reason: "Slack directory refresh is rate-limited. Wait a moment and try again.",
+            });
+          }
+          return new ProjectHubValidationError({
+            field: "directory",
+            reason: "Could not load Slack workspace directory from relay.",
+          });
+        }),
+      );
+      return directory;
+    }
+
+    // BYO Socket Mode: query Slack Web API directly with short-lived per-team cache.
+    const nowMs = yield* nowEpochMs;
+    const cached = byoDirectoryCache.get(workspace.team_id);
+    if (input?.refresh !== true && cached !== undefined && cached.expiresAtMs > nowMs) {
+      return cached.directory;
+    }
+    const botToken = yield* readSecretString(SLACK_BOT_TOKEN_SECRET_NAME);
+    if (botToken === null) {
+      return yield* new ProjectHubValidationError({
+        field: "botToken",
+        reason: "Bot User OAuth Token is missing. Reconnect Slack Socket Mode.",
+      });
+    }
+    if (slackClient.usersList === undefined) {
+      return yield* new ProjectHubValidationError({
+        field: "directory",
+        reason: "Slack directory listing is unavailable in this environment.",
+      });
+    }
+
+    const users: Array<{
+      readonly userId: string;
+      readonly displayName: string;
+      readonly realName: string;
+      readonly handle: string;
+      readonly avatarUrl: string | null;
+      readonly isGuest: boolean;
+    }> = [];
+    const seenUserIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let userCursor: string | undefined = undefined;
+    let truncated = false;
+    for (let page = 0; page < BYO_DIRECTORY_MAX_USERS_PAGES; page += 1) {
+      const pageRes: SlackClient.SlackUsersListResult = yield* slackClient
+        .usersList({
+          botToken,
+          limit: 200,
+          ...(userCursor !== undefined ? { cursor: userCursor } : {}),
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new ProjectHubValidationError({
+                field: "directory",
+                reason: error.message,
+              }),
+          ),
+        );
+      for (const member of pageRes.members) {
+        if (
+          member.deleted ||
+          member.isBot ||
+          member.isAppUser ||
+          member.isStranger ||
+          member.userId === "USLACKBOT" ||
+          (member.teamId !== null && member.teamId !== workspace.team_id) ||
+          seenUserIds.has(member.userId)
+        ) {
+          continue;
+        }
+        seenUserIds.add(member.userId);
+        users.push({
+          userId: member.userId,
+          displayName: scrubInlineSecrets(member.displayName),
+          realName: scrubInlineSecrets(member.realName),
+          handle: member.handle,
+          avatarUrl: member.avatarUrl,
+          isGuest: member.isGuest,
+        });
+        if (users.length >= BYO_DIRECTORY_MAX_USERS) {
+          truncated = true;
+          break;
+        }
+      }
+      if (truncated) break;
+      const next = pageRes.nextCursor?.trim() ?? "";
+      if (next.length === 0 || seenCursors.has(next)) break;
+      if (page === BYO_DIRECTORY_MAX_USERS_PAGES - 1) {
+        truncated = true;
+        break;
+      }
+      seenCursors.add(next);
+      userCursor = next;
+    }
+
+    const userGroups: Array<{
+      readonly id: string;
+      readonly handle: string;
+      readonly name: string;
+      readonly userCount: number;
+    }> = [];
+    if (slackClient.usergroupsList !== undefined) {
+      const ugRes = yield* slackClient
+        .usergroupsList({ botToken })
+        .pipe(Effect.orElseSucceed(() => ({ usergroups: [] })));
+      for (const group of ugRes.usergroups) {
+        if (group.disabled) continue;
+        userGroups.push({
+          id: group.id,
+          handle: group.handle,
+          name: scrubInlineSecrets(group.name),
+          userCount: group.userCount,
+        });
+      }
+    }
+
+    const channels: Array<{
+      readonly id: string;
+      readonly name: string;
+      readonly isPrivate: boolean;
+    }> = [];
+    if (slackClient.usersConversations !== undefined) {
+      const seenChannelIds = new Set<string>();
+      const seenChannelCursors = new Set<string>();
+      let chanCursor: string | undefined = undefined;
+      for (let page = 0; page < BYO_DIRECTORY_MAX_CONVERSATIONS_PAGES; page += 1) {
+        const pageRes: SlackClient.SlackUsersConversationsResult | null = yield* slackClient
+          .usersConversations({
+            botToken,
+            limit: 200,
+            ...(chanCursor !== undefined ? { cursor: chanCursor } : {}),
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (pageRes === null) break;
+        for (const ch of pageRes.channels) {
+          if (ch.isArchived || seenChannelIds.has(ch.id)) continue;
+          seenChannelIds.add(ch.id);
+          channels.push({
+            id: ch.id,
+            name: scrubInlineSecrets(ch.name),
+            isPrivate: ch.isPrivate,
+          });
+        }
+        const next: string = pageRes.nextCursor?.trim() ?? "";
+        if (next.length === 0 || seenChannelCursors.has(next)) break;
+        seenChannelCursors.add(next);
+        chanCursor = next;
+      }
+    }
+
+    const directory: ProjectHubSlackDirectory = {
+      users,
+      userGroups,
+      channels,
+      fetchedAt: yield* nowIso,
+      ...(truncated ? { truncated: true } : {}),
+    };
+    byoDirectoryCache.set(workspace.team_id, {
+      directory,
+      expiresAtMs: nowMs + BYO_DIRECTORY_CACHE_TTL_MS,
+    });
+    return directory;
+  });
 
   const startOAuth: ProjectHubSlackService["Service"]["startOAuth"] = Effect.fn(
     "ProjectHubSlackService.startOAuth",
@@ -2992,6 +3921,9 @@ const make = Effect.gen(function* () {
             botUserId: envelope.botUserId,
             slackUserId: envelope.slackUserId,
             slackUserDisplayName: envelope.slackUserDisplayName,
+            ...(envelope.grantedScopes !== undefined
+              ? { grantedScopes: envelope.grantedScopes }
+              : {}),
             relayConfig,
           }).pipe(
             Effect.as(true),
@@ -3065,8 +3997,8 @@ const make = Effect.gen(function* () {
           `.pipe(Effect.ignore);
           yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
           yield* Ref.set(pendingLinkCodeRef, null);
-          recentInboundEvents.clear();
-          userNameCache.clear();
+          yield* Ref.set(routingConflictsRef, []);
+          clearWorkspaceCaches();
           yield* Ref.update(connectionStateRef, (prev) => ({
             ...prev,
             state: "disconnected" as const,
@@ -3289,8 +4221,9 @@ const make = Effect.gen(function* () {
         yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
         yield* hydrateBoundThreads();
         if (existingWorkspace !== null && existingWorkspace.team_id !== authResult.teamId) {
-          userNameCache.clear();
+          clearWorkspaceCaches();
         }
+        yield* Ref.set(routingConflictsRef, []);
         yield* enabled ? startSocketLoopIfReady() : stopSocketLoop();
 
         return yield* getStatusInternal({ reconcileRelay: false });
@@ -3335,8 +4268,8 @@ const make = Effect.gen(function* () {
               ),
             );
           yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
-          recentInboundEvents.clear();
-          userNameCache.clear();
+          yield* Ref.set(routingConflictsRef, []);
+          clearWorkspaceCaches();
         } else if (input?.clearTokens === true) {
           yield* removeSecretString(SLACK_APP_TOKEN_SECRET_NAME);
           yield* removeSecretString(SLACK_BOT_TOKEN_SECRET_NAME);
@@ -3353,8 +4286,8 @@ const make = Effect.gen(function* () {
               ),
             );
           yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
-          recentInboundEvents.clear();
-          userNameCache.clear();
+          yield* Ref.set(routingConflictsRef, []);
+          clearWorkspaceCaches();
         } else {
           yield* db.sql`
             UPDATE hub_slack_workspace
@@ -3519,18 +4452,31 @@ const make = Effect.gen(function* () {
         if (input.action === "add_hub_collaborator") {
           const addedAt = yield* nowIso;
           const displayName = resolvedDisplayName || normalizedUserId;
-          const role = input.role ?? "chat";
-          yield* db.sql`
-            INSERT INTO hub_slack_hub_users (project_id, team_id, user_id, display_name, role, added_by, added_at)
-            VALUES (${input.projectId}, ${currentWorkspace.team_id}, ${normalizedUserId}, ${displayName}, ${role}, 'settings', ${addedAt})
-            ON CONFLICT(project_id, team_id, user_id) DO UPDATE SET
-              display_name = excluded.display_name,
-              role = excluded.role
-          `.pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "slack.addHubUser", cause }),
-            ),
-          );
+          const role = normalizeHubUserRole(input.role);
+          yield* db.sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* db.sql`
+                  INSERT INTO hub_slack_hub_users (project_id, team_id, user_id, display_name, role, added_by, added_at)
+                  VALUES (${input.projectId}, ${currentWorkspace.team_id}, ${normalizedUserId}, ${displayName}, ${role}, 'settings', ${addedAt})
+                  ON CONFLICT(project_id, team_id, user_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    role = excluded.role
+                `;
+                // Promote owner_only -> selected automatically when adding an explicit collaborator.
+                yield* db.sql`
+                  UPDATE hub_slack_hubs
+                  SET access_policy_mode = 'selected', updated_at = ${addedAt}
+                  WHERE project_id = ${input.projectId}
+                    AND access_policy_mode = 'owner_only'
+                `;
+              }),
+            )
+            .pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "slack.addHubUser", cause }),
+              ),
+            );
         } else if (input.action === "remove_hub_collaborator") {
           yield* db.sql`
             DELETE FROM hub_slack_hub_users
@@ -3591,8 +4537,26 @@ const make = Effect.gen(function* () {
           readonly handle: string | null;
           readonly home_channel_id: string | null;
           readonly mirror_outbox_mode: string;
+          readonly access_policy_mode: string;
+          readonly include_guests: number;
+          readonly shared_home_channel: number;
+          readonly access_user_group_ids_json: string;
+          readonly alias_subteam_id: string | null;
+          readonly persona_name: string | null;
+          readonly persona_emoji: string | null;
         }>`
-          SELECT enabled, handle, home_channel_id, mirror_outbox_mode
+          SELECT
+            enabled,
+            handle,
+            home_channel_id,
+            mirror_outbox_mode,
+            access_policy_mode,
+            include_guests,
+            shared_home_channel,
+            access_user_group_ids_json,
+            alias_subteam_id,
+            persona_name,
+            persona_emoji
           FROM hub_slack_hubs
           WHERE project_id = ${input.projectId}
           LIMIT 1
@@ -3658,7 +4622,114 @@ const make = Effect.gen(function* () {
         const nextMirrorMode =
           input.mirrorOutboxMode ?? normalizeMirrorMode(existing?.mirror_outbox_mode);
 
-        // In active Relay mode, validate & sync allowed home channels with relay before committing.
+        const existingPolicy = buildAccessPolicy(
+          existing?.access_policy_mode,
+          existing?.include_guests,
+          existing?.access_user_group_ids_json,
+        );
+        let nextPolicy: ProjectHubSlackAccessPolicy = existingPolicy;
+        if (input.accessPolicy !== undefined) {
+          if (input.accessPolicy.mode === "selected") {
+            const cleanedGroups: Array<string> = [];
+            const seenGroups = new Set<string>();
+            for (const rawGroup of input.accessPolicy.userGroupIds) {
+              const normalizedGroup = rawGroup.trim().toUpperCase();
+              if (!isValidSlackSubteamId(normalizedGroup)) {
+                return yield* new ProjectHubValidationError({
+                  field: "accessPolicy",
+                  reason: `Slack User Group ID '${rawGroup}' must look like 'S0123456789'.`,
+                });
+              }
+              if (!seenGroups.has(normalizedGroup)) {
+                seenGroups.add(normalizedGroup);
+                cleanedGroups.push(normalizedGroup);
+              }
+            }
+            nextPolicy = { mode: "selected", userGroupIds: cleanedGroups };
+          } else {
+            nextPolicy = input.accessPolicy;
+          }
+        }
+
+        let nextSharedHomeChannel =
+          input.sharedHomeChannel ??
+          (nextHomeChannelId === null ? false : existing?.shared_home_channel === 1);
+        if (nextHomeChannelId === null) {
+          if (input.sharedHomeChannel === true) {
+            return yield* new ProjectHubValidationError({
+              field: "sharedHomeChannel",
+              reason: "Set a home channel before enabling Shared Hub Channel.",
+            });
+          }
+          nextSharedHomeChannel = false;
+        }
+        if (nextPolicy.mode === "shared_channel" && nextHomeChannelId !== null) {
+          nextSharedHomeChannel = true;
+        }
+
+        let nextAliasSubteamId = existing?.alias_subteam_id ?? null;
+        if (input.aliasSubteamId !== undefined) {
+          const trimmed =
+            input.aliasSubteamId === null ? "" : input.aliasSubteamId.trim().toUpperCase();
+          if (trimmed.length === 0) {
+            nextAliasSubteamId = null;
+          } else if (!isValidSlackSubteamId(trimmed)) {
+            return yield* new ProjectHubValidationError({
+              field: "aliasSubteamId",
+              reason: "Slack User Group ID must look like 'S0123456789'.",
+            });
+          } else {
+            const subteamCollision = yield* db.sql<{ readonly project_id: string }>`
+              SELECT project_id FROM hub_slack_hubs
+              WHERE alias_subteam_id = ${trimmed}
+                AND project_id != ${input.projectId}
+              LIMIT 1
+            `.pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "slack.checkSubteam", cause }),
+              ),
+            );
+            if (subteamCollision[0] !== undefined) {
+              return yield* new ProjectHubConflictError({
+                entity: "SlackHubSubteamAlias",
+                id: trimmed,
+                reason: `User Group '${trimmed}' is already assigned to another Project Hub.`,
+              });
+            }
+            nextAliasSubteamId = trimmed;
+          }
+        }
+
+        let nextPersonaName = existing?.persona_name ?? null;
+        if (input.personaName !== undefined) {
+          nextPersonaName = sanitizeSlackPersonaName(input.personaName);
+        }
+
+        let nextPersonaEmoji = existing?.persona_emoji ?? null;
+        if (input.personaEmoji !== undefined) {
+          const trimmed = input.personaEmoji === null ? "" : input.personaEmoji.trim();
+          if (trimmed.length === 0) {
+            nextPersonaEmoji = null;
+          } else if (!isValidSlackPersonaEmoji(trimmed)) {
+            return yield* new ProjectHubValidationError({
+              field: "personaEmoji",
+              reason: "Persona emoji must be a Slack shortcode like ':rocket:'.",
+            });
+          } else {
+            nextPersonaEmoji = sanitizeSlackPersonaEmoji(trimmed);
+          }
+        }
+
+        const nextAccessPolicyMode = nextPolicy.mode;
+        const nextIncludeGuests =
+          nextPolicy.mode === "shared_channel" || nextPolicy.mode === "workspace_members"
+            ? nextPolicy.includeGuests
+            : false;
+        const nextUserGroupIdsJson =
+          nextPolicy.mode === "selected" ? encodeJson(nextPolicy.userGroupIds) : "[]";
+
+        // In active Relay mode, validate & sync unified routing (enabled Hubs, home channels,
+        // shared Hub channels, subteam aliases) with relay before committing.
         const workspace = yield* readWorkspaceRow();
         if (
           canMutateRemoteRelay() &&
@@ -3668,71 +4739,57 @@ const make = Effect.gen(function* () {
           workspace.reauth_reason === null
         ) {
           const allHubs = yield* loadHubConfigs();
-          const prevIds = new Set<string>();
-          const nextIds = new Set<string>();
-          for (const hub of allHubs) {
-            if (hub.hubEnabled && hub.enabled && hub.homeChannelId !== null) {
-              prevIds.add(hub.homeChannelId);
-            }
+          const projectedHubs = allHubs.map((hub): ProjectHubSlackHubConfig => {
             if (hub.projectId === input.projectId) {
-              if (hub.hubEnabled && nextEnabled && nextHomeChannelId !== null) {
-                nextIds.add(nextHomeChannelId);
-              }
-            } else if (
-              hub.hubEnabled &&
-              hub.enabled &&
-              hub.homeChannelId !== null &&
-              hub.homeChannelId !== nextHomeChannelId
-            ) {
-              nextIds.add(hub.homeChannelId);
+              return {
+                ...hub,
+                enabled: nextEnabled,
+                handle: nextHandle,
+                homeChannelId: nextHomeChannelId,
+                mirrorOutboxMode: nextMirrorMode,
+                accessPolicy: nextPolicy,
+                sharedHomeChannel: nextSharedHomeChannel,
+                aliasSubteamId: nextAliasSubteamId,
+                personaName: nextPersonaName,
+                personaEmoji: nextPersonaEmoji,
+              };
             }
+            if (nextHomeChannelId !== null && hub.homeChannelId === nextHomeChannelId) {
+              return { ...hub, homeChannelId: null, sharedHomeChannel: false };
+            }
+            return hub;
+          });
+          const routingPayload = buildRoutingSyncPayload(projectedHubs);
+          const relayConfig = yield* readRelayConfigSnapshot();
+          if (relayConfig === null) {
+            return yield* new ProjectHubValidationError({
+              field: "homeChannelId",
+              reason:
+                "Slack authorization expired. Reconnect Slack before updating Slack Hub routing.",
+            });
           }
-          const shouldSyncChannels =
-            prevIds.size > 0 || nextIds.size > 0 || input.homeChannelId !== undefined;
-          if (shouldSyncChannels) {
-            const relayConfig = yield* readRelayConfigSnapshot();
-            if (relayConfig === null) {
+          const syncResult = yield* syncRoutingWithRelay(relayConfig, routingPayload);
+          if (!syncResult.ok) {
+            const tagged = readTaggedRelayError(syncResult.error);
+            if (tagged.tag === "RelaySlackForbiddenError") {
               return yield* new ProjectHubValidationError({
                 field: "homeChannelId",
                 reason:
-                  "Slack authorization expired. Reconnect Slack before updating home channels.",
+                  "Mention @B3 Hub once in that Slack channel before setting it as a home channel.",
               });
             }
-            const channelIds = Array.from(nextIds);
-            const syncResult = yield* makeRelayEnvironmentClient({
-              url: relayConfig.relayUrl,
-              environmentCredential: relayConfig.environmentCredential,
-            }).pipe(
-              provideRelayHttp,
-              Effect.flatMap((client) =>
-                client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
-              ),
-              Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
-              Effect.as({ ok: true as const }),
-              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-            );
-            if (!syncResult.ok) {
-              const tagged = readTaggedRelayError(syncResult.error);
-              if (tagged.tag === "RelaySlackForbiddenError") {
-                return yield* new ProjectHubValidationError({
-                  field: "homeChannelId",
-                  reason:
-                    "Mention @B3 Hub once in that Slack channel before setting it as a home channel.",
-                });
-              }
-              if (tagged.tag === "RelaySlackReauthRequiredError") {
-                yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
-                return yield* new ProjectHubValidationError({
-                  field: "homeChannelId",
-                  reason:
-                    "Slack authorization expired. Reconnect Slack before updating home channels.",
-                });
-              }
+            if (tagged.tag === "RelaySlackReauthRequiredError") {
+              yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
               return yield* new ProjectHubValidationError({
                 field: "homeChannelId",
-                reason: "Could not sync home channel with B3 Relay. Please try again.",
+                reason:
+                  "Slack authorization expired. Reconnect Slack before updating Slack Hub routing.",
               });
             }
+            return yield* new ProjectHubValidationError({
+              field: "homeChannelId",
+              reason: "Could not sync Slack routing with B3 Relay. Please try again.",
+            });
           }
         }
 
@@ -3744,7 +4801,7 @@ const make = Effect.gen(function* () {
               if (nextHomeChannelId !== null) {
                 yield* db.sql`
                   UPDATE hub_slack_hubs
-                  SET home_channel_id = NULL, updated_at = ${updatedAt}
+                  SET home_channel_id = NULL, shared_home_channel = 0, updated_at = ${updatedAt}
                   WHERE home_channel_id = ${nextHomeChannelId}
                     AND project_id != ${input.projectId}
                 `;
@@ -3756,6 +4813,13 @@ const make = Effect.gen(function* () {
                   handle,
                   home_channel_id,
                   mirror_outbox_mode,
+                  access_policy_mode,
+                  include_guests,
+                  shared_home_channel,
+                  access_user_group_ids_json,
+                  alias_subteam_id,
+                  persona_name,
+                  persona_emoji,
                   updated_at
                 ) VALUES (
                   ${input.projectId},
@@ -3763,6 +4827,13 @@ const make = Effect.gen(function* () {
                   ${nextHandle},
                   ${nextHomeChannelId},
                   ${nextMirrorMode},
+                  ${nextAccessPolicyMode},
+                  ${nextIncludeGuests ? 1 : 0},
+                  ${nextSharedHomeChannel ? 1 : 0},
+                  ${nextUserGroupIdsJson},
+                  ${nextAliasSubteamId},
+                  ${nextPersonaName},
+                  ${nextPersonaEmoji},
                   ${updatedAt}
                 )
                 ON CONFLICT(project_id) DO UPDATE SET
@@ -3770,6 +4841,13 @@ const make = Effect.gen(function* () {
                   handle = excluded.handle,
                   home_channel_id = excluded.home_channel_id,
                   mirror_outbox_mode = excluded.mirror_outbox_mode,
+                  access_policy_mode = excluded.access_policy_mode,
+                  include_guests = excluded.include_guests,
+                  shared_home_channel = excluded.shared_home_channel,
+                  access_user_group_ids_json = excluded.access_user_group_ids_json,
+                  alias_subteam_id = excluded.alias_subteam_id,
+                  persona_name = excluded.persona_name,
+                  persona_emoji = excluded.persona_emoji,
                   updated_at = excluded.updated_at
               `;
             }),
@@ -3779,6 +4857,7 @@ const make = Effect.gen(function* () {
               (cause) => new ProjectHubStorageError({ operation: "slack.updateHub", cause }),
             ),
           );
+        yield* hydrateEnabledSubteamAliases();
       }),
     );
 
@@ -3790,6 +4869,7 @@ const make = Effect.gen(function* () {
   )(function* () {
     yield* hydrateBoundThreads();
     yield* socketControlMutex.withPermits(1)(startSocketLoopIfReady());
+    yield* Effect.forkIn(syncRoutingBestEffort().pipe(Effect.ignoreCause), handlerScope);
   });
 
   yield* Effect.addFinalizer(() =>
@@ -3810,6 +4890,8 @@ const make = Effect.gen(function* () {
   return ProjectHubSlackService.of({
     start,
     getStatus,
+    getHubStatusSummary,
+    listDirectory,
     startOAuth,
     connect,
     disconnect,

@@ -12,6 +12,28 @@ const projectBeta = ProjectId.make("project-beta");
 
 const state = vi.hoisted(() => ({
   status: null as ProjectHubSlackStatus | null,
+  directory: {
+    users: [] as Array<{
+      readonly userId: string;
+      readonly displayName: string;
+      readonly realName: string;
+      readonly handle: string;
+      readonly avatarUrl: string | null;
+      readonly isGuest: boolean;
+    }>,
+    userGroups: [] as Array<{
+      readonly id: string;
+      readonly handle: string;
+      readonly name: string;
+      readonly userCount: number;
+    }>,
+    channels: [] as Array<{
+      readonly id: string;
+      readonly name: string;
+      readonly isPrivate: boolean;
+    }>,
+    fetchedAt: "2026-12-22T20:00:00.000Z",
+  },
   calls: [] as Array<{ readonly name: string; readonly input: unknown }>,
   runners: new Map<string, (payload: { readonly input: unknown }) => Promise<unknown>>(),
   pendingUpdateUsersGate: null as {
@@ -59,6 +81,10 @@ vi.mock(import("../../state/server"), async (original) => {
         actual.serverEnvironment.projectHubSlackGetStatus,
         "getStatus",
       ),
+      projectHubSlackListDirectory: stubCmd(
+        actual.serverEnvironment.projectHubSlackListDirectory,
+        "listDirectory",
+      ),
       projectHubSlackStartOAuth: stubCmd(
         actual.serverEnvironment.projectHubSlackStartOAuth,
         "startOAuth",
@@ -102,6 +128,22 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     if (!state.runners.has(name)) {
       state.runners.set(name, async (payload: { readonly input: unknown }) => {
         state.calls.push({ name, input: payload.input });
+        if (name === "listDirectory") {
+          return {
+            _tag: "Success",
+            value: state.directory,
+          };
+        }
+        if (name === "startOAuth") {
+          return {
+            _tag: "Success",
+            value: {
+              authorizeUrl: "https://relay.b3hub.dev/v1/slack/oauth/authorize?t=upgrade_1",
+              expiresAt: "2099-01-01T00:00:00.000Z",
+              status: state.status,
+            },
+          };
+        }
         if (name === "updateUsers") {
           if (state.pendingUpdateUsersGate !== null) {
             await state.pendingUpdateUsersGate.promise;
@@ -230,7 +272,7 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
       screen.container.querySelector(`[data-slack-hub-collaborators="${projectBeta}"]`),
     ).toBeNull();
 
-    await expect.element(screen.getByText("Project collaborators (chat only)")).toBeVisible();
+    await expect.element(screen.getByText("Project collaborators")).toBeVisible();
     await expect.element(screen.getByText("Bob")).toBeVisible();
     await expect.element(screen.getByText("U02BOB")).toBeVisible();
 
@@ -402,5 +444,138 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
       userId: "U02BOB",
     });
     expect(screen.container.querySelector('[data-slack-hub-collaborator-id="U02BOB"]')).toBeNull();
+  });
+
+  it("renders scope upgrade banner, searchable people/group/channel pickers, 4-mode access policy, persona fields, and conflict alerts", async () => {
+    state.calls = [];
+    state.pendingUpdateUsersGate = null;
+    state.directory = {
+      users: [
+        {
+          userId: "U04ALEX01",
+          displayName: "Alex Rivera",
+          realName: "Alex Rivera",
+          handle: "alex",
+          avatarUrl: null,
+          isGuest: true,
+        },
+      ],
+      userGroups: [
+        {
+          id: "S09GROWTH1",
+          handle: "hub-growth",
+          name: "Growth Hub",
+          userCount: 3,
+        },
+      ],
+      channels: [
+        {
+          id: "C09GROWTH1",
+          name: "growth-general",
+          isPrivate: false,
+        },
+      ],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+    state.status = {
+      configured: true,
+      enabled: true,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "connected",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      appId: "A05B3HUB",
+      botUserId: "U05BOT",
+      installedByUserId: "U05BEN",
+      reauthReason: null,
+      needsScopeUpgrade: true,
+      capabilities: {
+        customPersona: false,
+        userGroups: false,
+        channelPicker: false,
+      },
+      routingConflicts: [
+        {
+          kind: "shared_channel",
+          key: "C09GROWTH1",
+          reason: "Channel C09GROWTH1 is already claimed by another environment.",
+        },
+      ],
+      appTokenLast4: null,
+      botTokenLast4: null,
+      numConnections: 0,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-22T20:00:00.000Z",
+      users: [],
+      hubs: [
+        {
+          projectId: projectAlpha,
+          projectTitle: "Alpha Hub",
+          hubEnabled: true,
+          enabled: true,
+          handle: "alpha",
+          homeChannelId: "C09GROWTH1",
+          mirrorOutboxMode: "correlated_only",
+          users: [],
+          accessPolicy: { mode: "selected", userGroupIds: [] },
+          sharedHomeChannel: true,
+          aliasSubteamId: null,
+          personaName: null,
+          personaEmoji: null,
+        },
+      ],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3 Project Hub\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    // 1-click scope upgrade banner is visible and calls startOAuth.
+    await expect.element(screen.getByText("Upgrade Slack permissions")).toBeVisible();
+    await screen.getByRole("button", { name: "Upgrade permissions" }).click();
+    expect(state.calls.some((c) => c.name === "startOAuth")).toBe(true);
+
+    // Routing conflict alert renders clearly.
+    await expect.element(screen.getByText("Routing conflict")).toBeVisible();
+    await expect
+      .element(screen.getByText("Channel C09GROWTH1 is already claimed by another environment."))
+      .toBeVisible();
+
+    // Searchable People Picker displays Guest badge and adds collaborator on click.
+    await userEvent.type(screen.getByLabelText("Search collaborators for Alpha Hub"), "alex");
+    await expect.element(screen.getByText("Guest")).toBeVisible();
+    await screen.getByText("Alex Rivera").click();
+    expect(state.calls.filter((c) => c.name === "updateUsers").at(-1)?.input).toEqual({
+      projectId: projectAlpha,
+      action: "add_hub_collaborator",
+      userId: "U04ALEX01",
+      displayName: "Alex Rivera",
+    });
+
+    // Searchable @group trigger picker + persona fields save cleanly.
+    await userEvent.type(screen.getByLabelText("Search @group trigger for Alpha Hub"), "growth");
+    await screen.getByText("@hub-growth").click();
+    await userEvent.type(screen.getByLabelText("Slack display name for Alpha Hub"), "Growth Bot");
+    await userEvent.type(screen.getByLabelText("Slack emoji for Alpha Hub"), ":rocket:");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(state.calls.filter((c) => c.name === "updateHub").at(-1)?.input).toMatchObject({
+      projectId: projectAlpha,
+      aliasSubteamId: "S09GROWTH1",
+      personaName: "Growth Bot",
+      personaEmoji: ":rocket:",
+    });
+
+    state.directory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
   });
 });

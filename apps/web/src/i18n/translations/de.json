@@ -27150,5 +27150,149 @@
       "v": "v"
     },
     ") fortgesetzt."
-  ]
+  ],
+  "96c9afd98d0a44c0": "Diese Umgebung wurde aus T3 Connect entfernt. Führe `t3 connect link` auf dem Host aus, um sie erneut zu verknüpfen.",
+  "a34cfac991ecd766": "Führe `t3 connect link` auf dem Host aus und starte T3 Code dort neu.",
+  "db1ce23d34a34c76": "Schutzschalter zurückgesetzt und Posteingangsverarbeitung fortgesetzt",
+  "a8b4e5dc27eda700": "Schutzschalter-Zähler zurückgesetzt",
+  "03acbacb11be7c1d": "Schutzschalter konnte nicht zurückgesetzt werden",
+  "dce3431668c7a0f4": "Circuit-Breaker-Limit gespeichert",
+  "1f8b7b1972828def": "Circuit-Breaker-Limit konnte nicht gespeichert werden",
+  "dc43882444a31f59": "Koordinator-Schutzschalter",
+  "2f92de4ab667feb6": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes). Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "2288da5289280130": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes)."
+  ],
+  "d7e03a63bb3271aa": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures. Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "fdff8cb97fece128": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures."
+  ],
+  "30784c9da5a89f21": [
+    "Autonomous wakeups are paused. Auto-resumes in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "0916dcc7fec0d452": "Autonome Weckvorgänge sind pausiert, bis das Stundenfenster abkühlt.",
+  "1c655004699d0451": "Koordinator-Schutzschalter",
+  "dc58d6d4ae7532d5": "Ausgelöst (Pausiert)",
+  "2318c789571868d5": "Endlosschleifenschutz",
+  "8909311009492cdf": "Aufeinanderfolgende Fehler",
+  "15d70f4bfe89fb2c": "Begrenzt autonome Koordinator-Weckvorgänge pro rollierender Stunde, um Endlosschleifen zu verhindern.",
+  "1d8e06620291f12a": "Operator",
+  "53853197e3a1cb0a": ["Startkanal löschen für ", ["project"]],
+  "e578125693fcd0e6": "Kanäle durchsuchen…",
+  "66cf2a5bb46dacef": ["Startkanal suchen für ", ["project"]],
+  "52daa4bdac70aa00": "Umgebungsadministratoren können jedem aktivierten Hub schreiben und reguläre Outbox-Aktionen genehmigen.",
+  "9195e24e4459bada": "Operator hinzufügen",
+  "d631f805c926fe1e": "Workspace-Mitglieder zum Autorisieren suchen…",
+  "cf71252f7488ea4e": "Slack-Umgebungsadministratoren suchen",
+  "bc50e32d51f213fd": "Wähle aus, welche Project Hubs Slack-Nachrichten annehmen, wer sie erreichen darf und wie sie in Slack erscheinen.",
+  "4d04bf9a6c45879e": "Gast",
+  "7ed987b200843637": "Keine passenden Workspace-Mitglieder.",
+  "82baaa5596c0335f": "ID manuell eingeben",
+  "1d5a574c188e8d1e": "Routing-Konflikt",
+  "f3af716f887f0815": "Verzeichnis aktualisieren",
+  "e4f68b9cfff71a05": "Es sind noch keine Slack-Operatoren autorisiert. Füge unten ein Workspace-Mitglied hinzu.",
+  "bb542a7485ca9328": "Es sind noch keine Slack-Operatoren autorisiert. Erstelle einen Link-Code oder füge unten ein Workspace-Mitglied hinzu.",
+  "ca21270e3b19e30b": "Nur ich",
+  "2e35d61a577a3064": "Ausgewählte Personen & Gruppen",
+  "98dfcaf7a778e60e": "Alle im Startkanal",
+  "6eee6b9310fd6d2f": "Alle im Workspace",
+  "6a9b6a606d9e27c8": ["Geteilter Hub-Kanal für ", ["project"]],
+  "65e6985d09f5fd47": ["Wer darf schreiben an ", ["project"]],
+  "ebaec0640916b5f4": ["@group-Auslöser löschen für ", ["project"]],
+  "a9c0d2befdf53d00": "Slack-Benutzergruppen suchen…",
+  "bdd7d85bfb5acb38": ["@group-Auslöser suchen für ", ["project"]],
+  "07269de116352e44": ["Slack-Benutzergruppen-ID für ", ["project"]],
+  "c55fc263947fa1df": ["Slack-Gäste einschließen für ", ["project"]],
+  "550fd430a5f2e5f8": ["Benutzergruppe ", ["groupId"], " entfernen aus ", ["project"]],
+  "c1d8640129501802": "Slack-Benutzergruppe hinzufügen…",
+  "b9a26658ba3f176f": ["Erlaubte Benutzergruppen suchen für ", ["project"]],
+  "cdf4f6cc12df1938": "Slack-Benutzergruppen-ID (z. B. S0123456789)",
+  "a3a0119a23836d79": ["Erlaubte Slack-Benutzergruppen-ID für ", ["project"]],
+  "760e1e524aefca6e": ["Slack-Anzeigename für ", ["project"]],
+  "b14b160d7a5c0308": ["Slack-Emoji für ", ["project"]],
+  "f4440ce5d7c4d767": ["Rolle für Mitwirkenden ", ["userId"], " in ", ["project"]],
+  "d6b6f74c01cdc25c": "Geteilter Hub-Kanal",
+  "4fffdfd718def3c8": "Leitet Erwähnungen in diesem Startkanal (und kanalübergreifende #channel-Tags) direkt an diesen Hub weiter.",
+  "5f38b140e4a790cb": "Wer darf diesem Hub schreiben",
+  "3ca072215531f07f": "@group-Auslöser (optional)",
+  "df66d3562b0aa511": "Keine passenden Benutzergruppen.",
+  "11d7b9f13f732c26": "Aktualisiere oben die Slack-Berechtigungen, um Benutzergruppen zu durchsuchen.",
+  "1cf9cf91917c849b": "Slack-Gäste einschließen",
+  "7e80af1a5b3e6ca0": "Standardmäßig deaktiviert. Externe Slack-Connect-Nutzer werden immer blockiert.",
+  "3a3368861360bddf": "Erlaubte Benutzergruppen (nur Chat)",
+  "eafbd3068441f8f8": "Gruppe hinzufügen",
+  "52d97a9c07a3acf5": "Antwort-Anzeigename (optional)",
+  "15f2f5e5798b5d5d": "Antwort-Emoji (optional)",
+  "a1fc6e981735a939": "Aktualisiere oben die Slack-Berechtigungen, um Anzeigenamen und Emoji für Antworten anzupassen.",
+  "5048eb11293ad0c9": "Projekt-Mitwirkende",
+  "5f619a5bdc3f823d": "Konflikt",
+  "613ae1ad0ab006c8": "Startkanal (optional)",
+  "932a0938da847934": "Keine passenden Kanäle, in denen der Bot Mitglied ist.",
+  "f3b27cc27fe35651": "Wähle eine verbundene Umgebung aus, um die Project-Hub-Slack-Einstellungen zu konfigurieren.",
+  "95aaf967b4ab3629": "Slack-Berechtigungen aktualisieren",
+  "fc925523a92d9962": "Einmal neu autorisieren, um @group-Auslöser, eigene Hub-Namen & Emojis sowie die Kanalauswahl freizuschalten.",
+  "88a59cf128e36a32": "Berechtigungen aktualisieren",
+  "f5209829d1f9f9d2": "Dein Slack-Konto wird beim Verbinden automatisch autorisiert. Suche unten nach Workspace-Mitgliedern, um weitere Umgebungsadministratoren hinzuzufügen.",
+  "e68a44ef11526908": "Workspace-Mitglieder zum Hinzufügen suchen…",
+  "6ee5c87429089f7b": ["Mitwirkende suchen für ", ["project"]],
+  "ab54ab4f88328759": "Rolle des Mitwirkenden konnte nicht aktualisiert werden",
+  "3e9ba2a0da89418a": "Chat-Mitwirkende können diesem Hub schreiben. Operatoren können außerdem reguläre Outbox-Buttons für diesen Hub anklicken."
 }

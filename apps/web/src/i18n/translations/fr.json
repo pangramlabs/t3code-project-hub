@@ -27188,5 +27188,149 @@
       "v": "v"
     },
     ")."
-  ]
+  ],
+  "96c9afd98d0a44c0": "Cet environnement a été retiré de T3 Connect. Lancez `t3 connect link` sur l’hôte pour l’associer à nouveau.",
+  "a34cfac991ecd766": "Lancez `t3 connect link` sur l’hôte, puis redémarrez T3 Code sur cette machine.",
+  "db1ce23d34a34c76": "Disjoncteur réinitialisé et traitement de la boîte repris",
+  "a8b4e5dc27eda700": "Compteurs du disjoncteur réinitialisés",
+  "03acbacb11be7c1d": "Échec de la réinitialisation du disjoncteur",
+  "dce3431668c7a0f4": "Limite du disjoncteur enregistrée",
+  "1f8b7b1972828def": "Échec de l’enregistrement de la limite du disjoncteur",
+  "dc43882444a31f59": "Disjoncteur du coordinateur",
+  "2f92de4ab667feb6": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes). Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "2288da5289280130": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes)."
+  ],
+  "d7e03a63bb3271aa": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures. Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "fdff8cb97fece128": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures."
+  ],
+  "30784c9da5a89f21": [
+    "Autonomous wakeups are paused. Auto-resumes in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "0916dcc7fec0d452": "Les réveils autonomes sont en pause jusqu'à la fin de la fenêtre horaire.",
+  "1c655004699d0451": "Disjoncteur du coordinateur",
+  "dc58d6d4ae7532d5": "Déclenché (En pause)",
+  "2318c789571868d5": "Protection anti-boucle",
+  "8909311009492cdf": "Échecs consécutifs",
+  "15d70f4bfe89fb2c": "Limite les réveils autonomes du coordinateur par heure glissante pour éviter les boucles.",
+  "1d8e06620291f12a": "Opérateur",
+  "53853197e3a1cb0a": ["Effacer le canal principal pour ", ["project"]],
+  "e578125693fcd0e6": "Rechercher des canaux…",
+  "66cf2a5bb46dacef": ["Rechercher un canal principal pour ", ["project"]],
+  "52daa4bdac70aa00": "Les administrateurs de l'environnement peuvent écrire à tout Hub activé et approuver les actions ordinaires de la boîte d'envoi.",
+  "9195e24e4459bada": "Ajouter un opérateur",
+  "d631f805c926fe1e": "Rechercher des membres à autoriser…",
+  "cf71252f7488ea4e": "Rechercher des administrateurs Slack",
+  "bc50e32d51f213fd": "Choisissez quels Project Hubs acceptent les messages Slack, qui peut les contacter et comment ils s'affichent dans Slack.",
+  "4d04bf9a6c45879e": "Invité",
+  "7ed987b200843637": "Aucun membre correspondant.",
+  "82baaa5596c0335f": "Saisir l'ID manuellement",
+  "1d5a574c188e8d1e": "Conflit de routage",
+  "f3af716f887f0815": "Actualiser l'annuaire",
+  "e4f68b9cfff71a05": "Aucun opérateur Slack n'est encore autorisé. Ajoutez un membre ci-dessous.",
+  "bb542a7485ca9328": "Aucun opérateur Slack n'est encore autorisé. Générez un code de liaison ou ajoutez un membre ci-dessous.",
+  "ca21270e3b19e30b": "Moi uniquement",
+  "2e35d61a577a3064": "Personnes et groupes sélectionnés",
+  "98dfcaf7a778e60e": "Tout le monde dans le canal principal",
+  "6eee6b9310fd6d2f": "Tout le monde dans l'espace de travail",
+  "6a9b6a606d9e27c8": ["Canal partagé du Hub pour ", ["project"]],
+  "65e6985d09f5fd47": ["Qui peut écrire à ", ["project"]],
+  "ebaec0640916b5f4": ["Effacer le déclencheur @groupe pour ", ["project"]],
+  "a9c0d2befdf53d00": "Rechercher des groupes d'utilisateurs Slack…",
+  "bdd7d85bfb5acb38": ["Rechercher un déclencheur @groupe pour ", ["project"]],
+  "07269de116352e44": ["ID de groupe d'utilisateurs Slack pour ", ["project"]],
+  "c55fc263947fa1df": ["Inclure les invités Slack pour ", ["project"]],
+  "550fd430a5f2e5f8": ["Retirer le groupe ", ["groupId"], " de ", ["project"]],
+  "c1d8640129501802": "Ajouter un groupe d'utilisateurs Slack…",
+  "b9a26658ba3f176f": ["Rechercher les groupes autorisés pour ", ["project"]],
+  "cdf4f6cc12df1938": "ID de groupe Slack (ex. S0123456789)",
+  "a3a0119a23836d79": ["ID de groupe Slack autorisé pour ", ["project"]],
+  "760e1e524aefca6e": ["Nom d'affichage Slack pour ", ["project"]],
+  "b14b160d7a5c0308": ["Emoji Slack pour ", ["project"]],
+  "f4440ce5d7c4d767": ["Rôle du collaborateur ", ["userId"], " dans ", ["project"]],
+  "d6b6f74c01cdc25c": "Canal partagé du Hub",
+  "4fffdfd718def3c8": "Achemine les mentions dans ce canal principal (et les balises #canal depuis d'autres canaux) directement vers ce Hub.",
+  "5f38b140e4a790cb": "Qui peut écrire à ce Hub",
+  "3ca072215531f07f": "Déclencheur @groupe (facultatif)",
+  "df66d3562b0aa511": "Aucun groupe d'utilisateurs correspondant.",
+  "11d7b9f13f732c26": "Mettez à niveau les autorisations Slack ci-dessus pour parcourir les groupes.",
+  "1cf9cf91917c849b": "Inclure les invités Slack",
+  "7e80af1a5b3e6ca0": "Désactivé par défaut. Les utilisateurs externes Slack Connect sont toujours bloqués.",
+  "3a3368861360bddf": "Groupes d'utilisateurs autorisés (chat uniquement)",
+  "eafbd3068441f8f8": "Ajouter le groupe",
+  "52d97a9c07a3acf5": "Nom affiché dans les réponses (facultatif)",
+  "15f2f5e5798b5d5d": "Emoji de réponse (facultatif)",
+  "a1fc6e981735a939": "Mettez à niveau les autorisations Slack ci-dessus pour personnaliser le nom et l'emoji des réponses.",
+  "5048eb11293ad0c9": "Collaborateurs du projet",
+  "5f619a5bdc3f823d": "Conflit",
+  "613ae1ad0ab006c8": "Canal principal (facultatif)",
+  "932a0938da847934": "Aucun canal correspondant dont le bot est membre.",
+  "f3b27cc27fe35651": "Sélectionnez un environnement connecté pour configurer Slack pour Project Hub.",
+  "95aaf967b4ab3629": "Mettre à niveau les autorisations Slack",
+  "fc925523a92d9962": "Réautorisez une fois pour activer les déclencheurs @groupe, les noms et emojis personnalisés et le sélecteur de canaux.",
+  "88a59cf128e36a32": "Mettre à niveau les autorisations",
+  "f5209829d1f9f9d2": "Votre compte Slack est autorisé automatiquement lors de la connexion. Recherchez des membres ci-dessous pour ajouter d'autres administrateurs.",
+  "e68a44ef11526908": "Rechercher des membres à ajouter…",
+  "6ee5c87429089f7b": ["Rechercher des collaborateurs pour ", ["project"]],
+  "ab54ab4f88328759": "Impossible de mettre à jour le rôle du collaborateur",
+  "3e9ba2a0da89418a": "Les collaborateurs Chat peuvent écrire à ce Hub. Les opérateurs peuvent aussi cliquer sur les boutons ordinaires de la boîte d'envoi de ce Hub."
 }

@@ -2752,12 +2752,12 @@ it.effect(
 );
 
 it.effect(
-  "paginates conversations.replies across pages and retains parent plus most recent 24 replies before triggering ts",
+  "paginates conversations.replies across pages and retains parent plus most recent 199 replies before triggering ts",
   () => {
     const calls: Array<RecordedSlackApiCall> = [];
     const replyCursorsSeen: Array<string | undefined> = [];
     const rootTs = "1733671000.000000";
-    const triggerTs = "1733671000.000031";
+    const triggerTs = "1733671000.000206";
     const makeReply = (n: number): SlackClient.SlackHistoryMessage => ({
       ts: `1733671000.${String(n).padStart(6, "0")}`,
       user: "U02BOB",
@@ -2807,10 +2807,10 @@ it.effect(
         }
       )?.slack?.recentContext;
       const texts = recent?.messages.map((m) => m.text) ?? [];
-      expect(texts).toHaveLength(25);
+      expect(texts).toHaveLength(200);
       expect(texts[0]).toBe("THREAD_ROOT");
       expect(texts[1]).toBe("REPLY_7");
-      expect(texts.at(-1)).toBe("REPLY_30");
+      expect(texts.at(-1)).toBe("REPLY_205");
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(
@@ -2824,15 +2824,15 @@ it.effect(
                 replyCursorsSeen.push(input.cursor);
                 if (input.cursor === undefined) {
                   return {
-                    messages: Array.from({ length: 16 }, (_, i) => makeReply(i)),
+                    messages: Array.from({ length: 100 }, (_, i) => makeReply(i)),
                     nextCursor: "cursor-page-2",
                   };
                 }
                 return {
-                  // Include duplicate parent (as Slack API does on page 2+) plus replies 16..30 and triggering ts 31.
+                  // Include duplicate parent (as Slack API does on page 2+) plus replies 100..205 and triggering ts 206.
                   messages: [
                     makeReply(0),
-                    ...Array.from({ length: 16 }, (_, i) => makeReply(i + 16)),
+                    ...Array.from({ length: 107 }, (_, i) => makeReply(i + 100)),
                   ],
                 };
               }),

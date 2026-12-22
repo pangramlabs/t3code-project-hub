@@ -26774,5 +26774,149 @@
       "v": "v"
     },
     ")."
-  ]
+  ],
+  "96c9afd98d0a44c0": "This environment was removed from T3 Connect. Run `t3 connect link` on the host to link it again.",
+  "a34cfac991ecd766": "Run `t3 connect link` on the host, then restart T3 Code there.",
+  "db1ce23d34a34c76": "Circuit breaker reset and inbox drain resumed",
+  "a8b4e5dc27eda700": "Circuit breaker counters reset",
+  "03acbacb11be7c1d": "Failed to reset circuit breaker",
+  "dce3431668c7a0f4": "Circuit breaker limit saved",
+  "1f8b7b1972828def": "Failed to save circuit breaker limit",
+  "dc43882444a31f59": "Coordinator Circuit Breaker",
+  "2f92de4ab667feb6": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes). Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "2288da5289280130": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes)."
+  ],
+  "d7e03a63bb3271aa": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures. Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "fdff8cb97fece128": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures."
+  ],
+  "30784c9da5a89f21": [
+    "Autonomous wakeups are paused. Auto-resumes in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "0916dcc7fec0d452": "Autonomous wakeups are paused until the hourly window cools down.",
+  "1c655004699d0451": "Coordinator Circuit Breaker",
+  "dc58d6d4ae7532d5": "Tripped (Paused)",
+  "2318c789571868d5": "Tight-loop guard",
+  "8909311009492cdf": "Consecutive failures",
+  "15d70f4bfe89fb2c": "Caps autonomous coordinator wakeups per rolling hour to prevent runaway loops.",
+  "1d8e06620291f12a": "Operator",
+  "53853197e3a1cb0a": ["Clear home channel for ", ["project"]],
+  "e578125693fcd0e6": "Search channels…",
+  "66cf2a5bb46dacef": ["Search home channel for ", ["project"]],
+  "52daa4bdac70aa00": "Environment admins can message any enabled Hub and approve ordinary Outbox actions.",
+  "9195e24e4459bada": "Add operator",
+  "d631f805c926fe1e": "Search workspace people to authorize…",
+  "cf71252f7488ea4e": "Search Slack environment admins",
+  "bc50e32d51f213fd": "Choose which Project Hubs accept Slack messages, who can reach them, and how they appear in Slack.",
+  "4d04bf9a6c45879e": "Guest",
+  "7ed987b200843637": "No matching workspace members.",
+  "82baaa5596c0335f": "Enter ID manually",
+  "1d5a574c188e8d1e": "Routing conflict",
+  "f3af716f887f0815": "Refresh directory",
+  "e4f68b9cfff71a05": "No Slack operators are authorized yet. Add a workspace member below.",
+  "bb542a7485ca9328": "No Slack operators are authorized yet. Generate a link code or add a workspace member below.",
+  "ca21270e3b19e30b": "Only me",
+  "2e35d61a577a3064": "Selected people & groups",
+  "98dfcaf7a778e60e": "Anyone in home channel",
+  "6eee6b9310fd6d2f": "Anyone in workspace",
+  "6a9b6a606d9e27c8": ["Shared Hub channel for ", ["project"]],
+  "65e6985d09f5fd47": ["Who can message ", ["project"]],
+  "ebaec0640916b5f4": ["Clear @group trigger for ", ["project"]],
+  "a9c0d2befdf53d00": "Search Slack user groups…",
+  "bdd7d85bfb5acb38": ["Search @group trigger for ", ["project"]],
+  "07269de116352e44": ["Slack User Group ID for ", ["project"]],
+  "c55fc263947fa1df": ["Include Slack guests for ", ["project"]],
+  "550fd430a5f2e5f8": ["Remove user group ", ["groupId"], " from ", ["project"]],
+  "c1d8640129501802": "Add a Slack user group…",
+  "b9a26658ba3f176f": ["Search allowed user groups for ", ["project"]],
+  "cdf4f6cc12df1938": "Slack User Group ID (e.g. S0123456789)",
+  "a3a0119a23836d79": ["Allowed Slack User Group ID for ", ["project"]],
+  "760e1e524aefca6e": ["Slack display name for ", ["project"]],
+  "b14b160d7a5c0308": ["Slack emoji for ", ["project"]],
+  "f4440ce5d7c4d767": ["Role for collaborator ", ["userId"], " in ", ["project"]],
+  "d6b6f74c01cdc25c": "Shared Hub channel",
+  "4fffdfd718def3c8": "Route mentions in this home channel (and cross-channel #channel tags) directly to this Hub.",
+  "5f38b140e4a790cb": "Who can message this Hub",
+  "3ca072215531f07f": "@group trigger (optional)",
+  "df66d3562b0aa511": "No matching user groups.",
+  "11d7b9f13f732c26": "Upgrade Slack permissions above to browse User Groups.",
+  "1cf9cf91917c849b": "Include Slack guests",
+  "7e80af1a5b3e6ca0": "Off by default. External Slack Connect users are always blocked.",
+  "3a3368861360bddf": "Allowed user groups (chat only)",
+  "eafbd3068441f8f8": "Add group",
+  "52d97a9c07a3acf5": "Reply display name (optional)",
+  "15f2f5e5798b5d5d": "Reply emoji (optional)",
+  "a1fc6e981735a939": "Upgrade Slack permissions above to customize reply display name and emoji.",
+  "5048eb11293ad0c9": "Project collaborators",
+  "5f619a5bdc3f823d": "Conflict",
+  "613ae1ad0ab006c8": "Home channel (optional)",
+  "932a0938da847934": "No matching channels where the bot is a member.",
+  "f3b27cc27fe35651": "Select a connected environment to configure Project Hub Slack settings.",
+  "95aaf967b4ab3629": "Upgrade Slack permissions",
+  "fc925523a92d9962": "Re-authorize once to unlock @group triggers, custom Hub names & emoji, and the searchable channel picker.",
+  "88a59cf128e36a32": "Upgrade permissions",
+  "f5209829d1f9f9d2": "Your Slack account is authorized automatically when you connect. Search workspace members below to add additional environment admins.",
+  "e68a44ef11526908": "Search workspace people to add…",
+  "6ee5c87429089f7b": ["Search collaborators for ", ["project"]],
+  "ab54ab4f88328759": "Could not update collaborator role",
+  "3e9ba2a0da89418a": "Chat collaborators can message this Hub. Operators can also click ordinary Outbox buttons for this Hub."
 }

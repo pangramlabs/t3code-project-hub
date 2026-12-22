@@ -49,6 +49,7 @@ import {
   resolvePeerMentionTargets,
 } from "../../../projectHub/projectHubPeers.ts";
 import { nowEpochMs } from "../../../projectHub/projectHubUtils.ts";
+import * as ProjectHubSlackService from "../../../projectHub/slack/ProjectHubSlackService.ts";
 import * as SlackOutboundMirror from "../../../projectHub/slack/SlackOutboundMirror.ts";
 import { runtimeModeRank } from "../../delegatedTaskModes.ts";
 import { assertNotLinked, assertSameLink, callerLinkOrigin } from "../../linkOrigin.ts";
@@ -3218,20 +3219,26 @@ const makeHandlers = (
               }
               return { inboxEvent };
             }
-            const [pendingInboxCount, recentInbox, timers, nightlyDreamTimerId] = yield* Effect.all(
-              [
+            const [pendingInboxCount, recentInbox, timers, nightlyDreamTimerId, slackServiceOpt] =
+              yield* Effect.all([
                 hub.inbox.countPending(projectId),
                 hub.inbox.listRecent(projectId, 20),
                 hub.timers.list(projectId),
                 hub.timers.nightlyDreamTimerId(projectId),
-              ],
-            ).pipe(Effect.mapError(mapDomainError));
+                Effect.serviceOption(ProjectHubSlackService.ProjectHubSlackService),
+              ]).pipe(Effect.mapError(mapDomainError));
+            const slack = Option.isSome(slackServiceOpt)
+              ? yield* slackServiceOpt.value
+                  .getHubStatusSummary(projectId)
+                  .pipe(Effect.orElseSucceed(() => null))
+              : null;
             return {
               config,
               pendingInboxCount,
               recentInbox,
               timers,
               nightlyDreamTimerId,
+              ...(slack !== null ? { slack } : {}),
             };
           }),
         ),

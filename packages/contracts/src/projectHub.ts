@@ -2938,8 +2938,16 @@ export const ProjectHubSlackStatusSummary = Schema.Struct({
   sharedHomeChannel: Schema.optional(Schema.Boolean),
   aliasSubteamId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   accessPolicyMode: ProjectHubSlackAccessPolicyMode,
+  needsScopeUpgrade: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubSlackStatusSummary = typeof ProjectHubSlackStatusSummary.Type;
+
+export const ProjectHubSlackRoutingConflict = Schema.Struct({
+  kind: Schema.Literals(["shared_channel", "subteam_alias"]),
+  key: TrimmedNonEmptyString,
+  reason: TrimmedNonEmptyString,
+});
+export type ProjectHubSlackRoutingConflict = typeof ProjectHubSlackRoutingConflict.Type;
 
 export const ProjectHubSlackHubConfig = Schema.Struct({
   projectId: ProjectId,
@@ -3017,6 +3025,7 @@ export const ProjectHubSlackStatus = Schema.Struct({
   grantedScopes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   capabilities: Schema.optional(ProjectHubSlackCapabilities),
   needsScopeUpgrade: Schema.optional(Schema.Boolean),
+  routingConflicts: Schema.optional(Schema.Array(ProjectHubSlackRoutingConflict)),
   appTokenLast4: Schema.NullOr(Schema.String),
   botTokenLast4: Schema.NullOr(Schema.String),
   numConnections: NonNegativeInt,

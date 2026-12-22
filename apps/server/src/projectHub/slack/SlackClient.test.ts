@@ -744,12 +744,16 @@ it.live(
 
         expect(
           yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U01DISPLAY" }),
-        ).toEqual({ id: "U01DISPLAY", displayName: "Display Name" });
-        expect(yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U02REAL" })).toEqual({
+        ).toMatchObject({ id: "U01DISPLAY", displayName: "Display Name" });
+        expect(
+          yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U02REAL" }),
+        ).toMatchObject({
           id: "U02REAL",
           displayName: "Profile Real",
         });
-        expect(yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U03USER" })).toEqual({
+        expect(
+          yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U03USER" }),
+        ).toMatchObject({
           id: "U03USER",
           displayName: "handle_only",
         });

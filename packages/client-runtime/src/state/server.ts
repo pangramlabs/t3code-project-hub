@@ -2776,6 +2776,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:slack-get-status",
       tag: WS_METHODS.projectHubSlackGetStatus,
     }),
+    projectHubSlackListDirectory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-list-directory",
+      tag: WS_METHODS.projectHubSlackListDirectory,
+    }),
     projectHubSlackStartOAuth: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:slack-start-oauth",
       tag: WS_METHODS.projectHubSlackStartOAuth,

@@ -1297,6 +1297,102 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(29)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const workspaceColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_slack_workspace)
+        `;
+        if (
+          workspaceColumns.length > 0 &&
+          !workspaceColumns.some((column) => column.name === "granted_scopes_json")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_slack_workspace
+            ADD COLUMN granted_scopes_json TEXT
+          `;
+        }
+
+        const hubColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_slack_hubs)
+        `;
+        if (hubColumns.length > 0) {
+          if (!hubColumns.some((column) => column.name === "access_policy_mode")) {
+            yield* sql`
+              ALTER TABLE hub_slack_hubs
+              ADD COLUMN access_policy_mode TEXT NOT NULL DEFAULT 'owner_only'
+            `;
+          }
+          if (!hubColumns.some((column) => column.name === "include_guests")) {
+            yield* sql`
+              ALTER TABLE hub_slack_hubs
+              ADD COLUMN include_guests INTEGER NOT NULL DEFAULT 0
+            `;
+          }
+          if (!hubColumns.some((column) => column.name === "shared_home_channel")) {
+            yield* sql`
+              ALTER TABLE hub_slack_hubs
+              ADD COLUMN shared_home_channel INTEGER NOT NULL DEFAULT 0
+            `;
+          }
+          if (!hubColumns.some((column) => column.name === "access_user_group_ids_json")) {
+            yield* sql`
+              ALTER TABLE hub_slack_hubs
+              ADD COLUMN access_user_group_ids_json TEXT NOT NULL DEFAULT '[]'
+            `;
+          }
+          if (!hubColumns.some((column) => column.name === "alias_subteam_id")) {
+            yield* sql`
+              ALTER TABLE hub_slack_hubs
+              ADD COLUMN alias_subteam_id TEXT
+            `;
+          }
+          if (!hubColumns.some((column) => column.name === "persona_name")) {
+            yield* sql`
+              ALTER TABLE hub_slack_hubs
+              ADD COLUMN persona_name TEXT
+            `;
+          }
+          if (!hubColumns.some((column) => column.name === "persona_emoji")) {
+            yield* sql`
+              ALTER TABLE hub_slack_hubs
+              ADD COLUMN persona_emoji TEXT
+            `;
+          }
+          yield* sql`
+            UPDATE hub_slack_hubs
+            SET access_policy_mode = 'selected'
+            WHERE access_policy_mode = 'owner_only'
+              AND EXISTS (
+                SELECT 1
+                FROM hub_slack_hub_users u
+                WHERE u.project_id = hub_slack_hubs.project_id
+              )
+          `;
+        }
+
+        const threadColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_slack_threads)
+        `;
+        if (
+          threadColumns.length > 0 &&
+          !threadColumns.some((column) => column.name === "last_delivered_ts")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_slack_threads
+            ADD COLUMN last_delivered_ts TEXT
+          `;
+        }
+
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (29, '029_SlackErgonomics', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

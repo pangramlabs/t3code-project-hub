@@ -101,6 +101,10 @@ vi.mock(import("../../state/server"), async (original) => {
         actual.serverEnvironment.projectHubSlackGetStatus,
         "getStatus",
       ),
+      projectHubSlackListDirectory: stubCmd(
+        actual.serverEnvironment.projectHubSlackListDirectory,
+        "listDirectory",
+      ),
       projectHubSlackStartOAuth: stubCmd(
         actual.serverEnvironment.projectHubSlackStartOAuth,
         "startOAuth",
@@ -147,6 +151,17 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
         if (name === "getStatus" && state.failNextGetStatus) {
           state.failNextGetStatus = false;
           return { _tag: "Failure", cause: Cause.fail(new Error("Server unreachable")) };
+        }
+        if (name === "listDirectory") {
+          return {
+            _tag: "Success",
+            value: {
+              users: [],
+              userGroups: [],
+              channels: [],
+              fetchedAt: "2026-12-22T20:00:00.000Z",
+            },
+          };
         }
         if (name === "startOAuth") {
           state.status = {
@@ -257,7 +272,7 @@ describe("ProjectHubSlackSettings", () => {
     await expect
       .element(
         screen.getByText(
-          "Only listed Slack users can message Coordinators. Messages from everyone else are ignored.",
+          "Environment admins can message any enabled Hub and approve ordinary Outbox actions.",
         ),
       )
       .toBeVisible();

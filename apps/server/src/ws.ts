@@ -4605,6 +4605,12 @@ export const layerWsRpc = (
                 svc.getStatus().pipe(Effect.mapError(toProjectHubRequestError)),
               ),
             ),
+          [WS_METHODS.projectHubSlackListDirectory]: (input) =>
+            requireProjectHubSlack().pipe(
+              Effect.flatMap((svc) =>
+                svc.listDirectory(input).pipe(Effect.mapError(toProjectHubRequestError)),
+              ),
+            ),
           [WS_METHODS.projectHubSlackStartOAuth]: (input) =>
             requireProjectHubSlack().pipe(
               Effect.flatMap((svc) =>

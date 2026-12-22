@@ -28864,5 +28864,149 @@
       "v": "v"
     },
     ")."
-  ]
+  ],
+  "96c9afd98d0a44c0": "To środowisko zostało usunięte z T3 Connect. Uruchom `t3 connect link` na hoście, aby powiązać je ponownie.",
+  "a34cfac991ecd766": "Uruchom `t3 connect link` na hoście, a następnie uruchom tam ponownie T3 Code.",
+  "db1ce23d34a34c76": "Zresetowano bezpiecznik i wznowiono opróżnianie skrzynki odbiorczej",
+  "a8b4e5dc27eda700": "Zresetowano liczniki bezpiecznika",
+  "03acbacb11be7c1d": "Nie udało się zresetować bezpiecznika",
+  "dce3431668c7a0f4": "Zapisano limit bezpiecznika",
+  "1f8b7b1972828def": "Nie udało się zapisać limitu bezpiecznika",
+  "dc43882444a31f59": "Bezpiecznik Koordynatora",
+  "2f92de4ab667feb6": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes). Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "2288da5289280130": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes)."
+  ],
+  "d7e03a63bb3271aa": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures. Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "fdff8cb97fece128": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures."
+  ],
+  "30784c9da5a89f21": [
+    "Autonomous wakeups are paused. Auto-resumes in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "0916dcc7fec0d452": "Autonomiczne wybudzenia są wstrzymane do czasu ochłodzenia okna godzinowego.",
+  "1c655004699d0451": "Bezpiecznik Koordynatora",
+  "dc58d6d4ae7532d5": "Zadziałał (wstrzymany)",
+  "2318c789571868d5": "Ochrona przed ciasną pętlą",
+  "8909311009492cdf": "Kolejne niepowodzenia",
+  "15d70f4bfe89fb2c": "Ogranicza liczbę autonomicznych wybudzeń Koordynatora na godzinę, aby zapobiec niekontrolowanym pętlom.",
+  "1d8e06620291f12a": "Operator",
+  "53853197e3a1cb0a": ["Wyczyść kanał główny dla ", ["project"]],
+  "e578125693fcd0e6": "Szukaj kanałów…",
+  "66cf2a5bb46dacef": ["Szukaj kanału głównego dla ", ["project"]],
+  "52daa4bdac70aa00": "Administratorzy środowiska mogą wysyłać wiadomości do każdego włączonego Hubu i zatwierdzać zwykłe akcje ze skrzynki nadawczej.",
+  "9195e24e4459bada": "Dodaj operatora",
+  "d631f805c926fe1e": "Szukaj osób w przestrzeni roboczej do autoryzacji…",
+  "cf71252f7488ea4e": "Szukaj administratorów środowiska Slack",
+  "bc50e32d51f213fd": "Wybierz, które Project Huby przyjmują wiadomości ze Slacka, kto może do nich pisać i jak wyglądają w Slacku.",
+  "4d04bf9a6c45879e": "Gość",
+  "7ed987b200843637": "Brak pasujących członków przestrzeni roboczej.",
+  "82baaa5596c0335f": "Wpisz ID ręcznie",
+  "1d5a574c188e8d1e": "Konflikt routingu",
+  "f3af716f887f0815": "Odśwież katalog",
+  "e4f68b9cfff71a05": "Żaden operator Slack nie jest jeszcze autoryzowany. Dodaj członka przestrzeni roboczej poniżej.",
+  "bb542a7485ca9328": "Żaden operator Slack nie jest jeszcze autoryzowany. Wygeneruj kod połączenia lub dodaj członka poniżej.",
+  "ca21270e3b19e30b": "Tylko ja",
+  "2e35d61a577a3064": "Wybrane osoby i grupy",
+  "98dfcaf7a778e60e": "Każdy na kanale głównym",
+  "6eee6b9310fd6d2f": "Każdy w przestrzeni roboczej",
+  "6a9b6a606d9e27c8": ["Wspólny kanał Hubu dla ", ["project"]],
+  "65e6985d09f5fd47": ["Kto może wysyłać wiadomości do ", ["project"]],
+  "ebaec0640916b5f4": ["Wyczyść wyzwalacz @grupy dla ", ["project"]],
+  "a9c0d2befdf53d00": "Szukaj grup użytkowników Slack…",
+  "bdd7d85bfb5acb38": ["Szukaj wyzwalacza @grupy dla ", ["project"]],
+  "07269de116352e44": ["ID grupy użytkowników Slack dla ", ["project"]],
+  "c55fc263947fa1df": ["Uwzględnij gości Slacka dla ", ["project"]],
+  "550fd430a5f2e5f8": ["Usuń grupę użytkowników ", ["groupId"], " z ", ["project"]],
+  "c1d8640129501802": "Dodaj grupę użytkowników Slack…",
+  "b9a26658ba3f176f": ["Szukaj dozwolonych grup użytkowników dla ", ["project"]],
+  "cdf4f6cc12df1938": "ID grupy użytkowników Slack (np. S0123456789)",
+  "a3a0119a23836d79": ["Dozwolone ID grupy użytkowników Slack dla ", ["project"]],
+  "760e1e524aefca6e": ["Nazwa wyświetlana w Slacku dla ", ["project"]],
+  "b14b160d7a5c0308": ["Emoji Slack dla ", ["project"]],
+  "f4440ce5d7c4d767": ["Rola współpracownika ", ["userId"], " w ", ["project"]],
+  "d6b6f74c01cdc25c": "Wspólny kanał Hubu",
+  "4fffdfd718def3c8": "Kieruj wzmianki na tym kanale głównym (oraz tagi #kanał z innych kanałów) bezpośrednio do tego Hubu.",
+  "5f38b140e4a790cb": "Kto może wysyłać wiadomości do tego Hubu",
+  "3ca072215531f07f": "Wyzwalacz @grupy (opcjonalnie)",
+  "df66d3562b0aa511": "Brak pasujących grup użytkowników.",
+  "11d7b9f13f732c26": "Zaktualizuj uprawnienia Slacka powyżej, aby przeglądać grupy użytkowników.",
+  "1cf9cf91917c849b": "Uwzględnij gości Slacka",
+  "7e80af1a5b3e6ca0": "Domyślnie wyłączone. Zewnętrzni użytkownicy Slack Connect są zawsze blokowani.",
+  "3a3368861360bddf": "Dozwolone grupy użytkowników (tylko czat)",
+  "eafbd3068441f8f8": "Dodaj grupę",
+  "52d97a9c07a3acf5": "Nazwa wyświetlana w odpowiedziach (opcjonalnie)",
+  "15f2f5e5798b5d5d": "Emoji w odpowiedziach (opcjonalnie)",
+  "a1fc6e981735a939": "Zaktualizuj uprawnienia Slacka powyżej, aby dostosować nazwę i emoji odpowiedzi.",
+  "5048eb11293ad0c9": "Współpracownicy projektu",
+  "5f619a5bdc3f823d": "Konflikt",
+  "613ae1ad0ab006c8": "Kanał główny (opcjonalnie)",
+  "932a0938da847934": "Brak pasujących kanałów, w których bot jest członkiem.",
+  "f3b27cc27fe35651": "Wybierz połączone środowisko, aby skonfigurować ustawienia Slacka dla Project Hub.",
+  "95aaf967b4ab3629": "Zaktualizuj uprawnienia Slacka",
+  "fc925523a92d9962": "Autoryzuj ponownie raz, aby odblokować wyzwalacze @grupy, własne nazwy i emoji Hubów oraz wyszukiwarkę kanałów.",
+  "88a59cf128e36a32": "Zaktualizuj uprawnienia",
+  "f5209829d1f9f9d2": "Twoje konto Slack zostaje automatycznie autoryzowane po połączeniu. Wyszukaj członków poniżej, aby dodać kolejnych administratorów środowiska.",
+  "e68a44ef11526908": "Szukaj osób do dodania…",
+  "6ee5c87429089f7b": ["Szukaj współpracowników dla ", ["project"]],
+  "ab54ab4f88328759": "Nie udało się zaktualizować roli współpracownika",
+  "3e9ba2a0da89418a": "Współpracownicy czatu mogą pisać do tego Hubu. Operatorzy mogą również klikać zwykłe przyciski skrzynki nadawczej dla tego Hubu."
 }

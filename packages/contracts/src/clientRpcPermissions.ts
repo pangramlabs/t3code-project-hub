@@ -183,6 +183,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubUpdateDevOpsPolicy]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubScheduleUpstreamWatchdog]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubSlackGetStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubSlackListDirectory]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackStartOAuth]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackConnect]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackDisconnect]: AuthAccessWriteScope,

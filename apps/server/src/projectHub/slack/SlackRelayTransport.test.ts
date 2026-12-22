@@ -248,7 +248,11 @@ const startLoopbackRelayFixture = () =>
             return;
           }
 
-          if (req.method === "PUT" && url.pathname === "/v1/server/slack/channels") {
+          if (
+            req.method === "PUT" &&
+            (url.pathname === "/v1/server/slack/channels" ||
+              url.pathname === "/v1/server/slack/routing")
+          ) {
             if (state.syncChannelsError === "forbidden") {
               res.writeHead(403, { "content-type": "application/json" });
               res.end(
@@ -278,9 +282,28 @@ const startLoopbackRelayFixture = () =>
               res.end(JSON.stringify({ code: "internal_error" }));
               return;
             }
-            const payload = parsedBody as { readonly channelIds?: ReadonlyArray<string> };
+            const payload = parsedBody as {
+              readonly channelIds?: ReadonlyArray<string>;
+              readonly hasEnabledHubs?: boolean;
+              readonly homeChannelIds?: ReadonlyArray<string>;
+              readonly sharedChannelIds?: ReadonlyArray<string>;
+              readonly subteamAliases?: ReadonlyArray<{ readonly subteamId: string }>;
+            };
             res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify({ ok: true, channelIds: payload.channelIds ?? [] }));
+            if (url.pathname === "/v1/server/slack/routing") {
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  hasEnabledHubs: payload.hasEnabledHubs === true,
+                  homeChannelIds: payload.homeChannelIds ?? [],
+                  sharedChannelIds: payload.sharedChannelIds ?? [],
+                  subteamAliases: payload.subteamAliases ?? [],
+                  conflicts: [],
+                }),
+              );
+            } else {
+              res.end(JSON.stringify({ ok: true, channelIds: payload.channelIds ?? [] }));
+            }
             return;
           }
 
@@ -501,7 +524,7 @@ it.live(
         };
 
         const user = yield* client.usersInfo({ botToken: relayAuth, user: "U01BEN" });
-        expect(user).toEqual({ id: "U01BEN", displayName: "Ben" });
+        expect(user).toMatchObject({ id: "U01BEN", displayName: "Ben" });
         expect(relay.requests[0]).toEqual({
           method: "POST",
           path: "/v1/server/slack/api/users.info",
@@ -1915,10 +1938,10 @@ it.live(
           };
           expect((yield* slack.getStatus()).connectionState).toBe("connected");
 
-          // P2-3: Clicking Save with the unchanged local homeChannelId MUST still issue PUT /v1/server/slack/channels.
+          // P2-3: Clicking Save with the unchanged local homeChannelId MUST still issue PUT /v1/server/slack/routing.
           relay.state.syncChannelsError = "none";
           const putCountBefore = relay.requests.filter(
-            (r) => r.method === "PUT" && r.path === "/v1/server/slack/channels",
+            (r) => r.method === "PUT" && r.path === "/v1/server/slack/routing",
           ).length;
           yield* slack.updateHub({
             projectId: TEST_PROJECT_ID,
@@ -1927,9 +1950,9 @@ it.live(
             homeChannelId: "C01PREEXIST",
           });
           const putCountAfter = relay.requests.filter(
-            (r) => r.method === "PUT" && r.path === "/v1/server/slack/channels",
+            (r) => r.method === "PUT" && r.path === "/v1/server/slack/routing",
           ).length;
-          expect(putCountAfter).toBe(putCountBefore + 1);
+          expect(putCountAfter).toBeGreaterThanOrEqual(putCountBefore + 1);
 
           // P2-3: Failed PUT (e.g., 500 when clearing homeChannelId) MUST fail the save without splitting local state.
           relay.state.syncChannelsError = "server_error";

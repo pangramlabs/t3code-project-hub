@@ -1,8 +1,10 @@
 import {
   deriveSlackHandleFromProjectTitle,
+  type ProjectHubSlackAccessPolicyMode,
   type ProjectHubSlackConnectionState,
   type ProjectHubSlackCreatedLinkCode,
   type ProjectHubSlackHubConfig,
+  type ProjectHubSlackHubUserRole,
   type ProjectHubSlackMirrorOutboxMode,
   type ProjectHubSlackReauthReason,
   type ProjectHubSlackStatus,
@@ -27,6 +29,22 @@ export const SLACK_MIRROR_OUTBOX_MODE_LABELS: Readonly<
   off: msg("Off"),
   correlated_only: msg("Replies only"),
   attention: msg("Replies + home alerts"),
+};
+
+export const SLACK_ACCESS_POLICY_MODE_LABELS: Readonly<
+  Record<ProjectHubSlackAccessPolicyMode, string | Msg>
+> = {
+  owner_only: msg("Only me"),
+  selected: msg("Selected people & groups"),
+  shared_channel: msg("Anyone in home channel"),
+  workspace_members: msg("Anyone in workspace"),
+};
+
+export const SLACK_HUB_USER_ROLE_LABELS: Readonly<
+  Record<ProjectHubSlackHubUserRole, string | Msg>
+> = {
+  chat: msg("Chat"),
+  operator: msg("Operator"),
 };
 
 export const SLACK_MIRROR_OUTBOX_MODES: readonly ProjectHubSlackMirrorOutboxMode[] = [

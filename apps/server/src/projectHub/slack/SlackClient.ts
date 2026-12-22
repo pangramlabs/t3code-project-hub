@@ -105,6 +105,56 @@ export interface SlackConversationsHistoryResult {
 export interface SlackUserInfoResult {
   readonly id: string;
   readonly displayName: string;
+  readonly teamId?: string | null | undefined;
+  readonly deleted?: boolean | undefined;
+  readonly isBot?: boolean | undefined;
+  readonly isAppUser?: boolean | undefined;
+  readonly isStranger?: boolean | undefined;
+  readonly isRestricted?: boolean | undefined;
+  readonly isUltraRestricted?: boolean | undefined;
+}
+
+export interface SlackDirectoryRawMember {
+  readonly userId: string;
+  readonly teamId: string | null;
+  readonly displayName: string;
+  readonly realName: string;
+  readonly handle: string;
+  readonly avatarUrl: string | null;
+  readonly deleted: boolean;
+  readonly isBot: boolean;
+  readonly isAppUser: boolean;
+  readonly isStranger: boolean;
+  readonly isGuest: boolean;
+}
+
+export interface SlackUsersListResult {
+  readonly members: ReadonlyArray<SlackDirectoryRawMember>;
+  readonly nextCursor?: string | null | undefined;
+}
+
+export interface SlackUsergroupsListResult {
+  readonly usergroups: ReadonlyArray<{
+    readonly id: string;
+    readonly handle: string;
+    readonly name: string;
+    readonly userCount: number;
+    readonly disabled: boolean;
+  }>;
+}
+
+export interface SlackUsergroupsUsersListResult {
+  readonly users: ReadonlyArray<string>;
+}
+
+export interface SlackUsersConversationsResult {
+  readonly channels: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly isPrivate: boolean;
+    readonly isArchived: boolean;
+  }>;
+  readonly nextCursor?: string | null | undefined;
 }
 
 export interface SlackOpenConnectionResult {
@@ -155,6 +205,7 @@ export class SlackClient extends Context.Service<
       readonly channel: string;
       readonly ts: string;
       readonly latest: string;
+      readonly oldest?: string | undefined;
       readonly limit: number;
       readonly cursor?: string | undefined;
     }) => Effect.Effect<
@@ -165,6 +216,26 @@ export class SlackClient extends Context.Service<
       readonly botToken: SlackApiAuth;
       readonly user: string;
     }) => Effect.Effect<SlackUserInfoResult, SlackClientError | SlackReauthRequiredError>;
+    readonly usergroupsUsersList?: (input: {
+      readonly botToken: SlackApiAuth;
+      readonly usergroup: string;
+    }) => Effect.Effect<
+      SlackUsergroupsUsersListResult,
+      SlackClientError | SlackReauthRequiredError
+    >;
+    readonly usersList?: (input: {
+      readonly botToken: string;
+      readonly limit?: number | undefined;
+      readonly cursor?: string | undefined;
+    }) => Effect.Effect<SlackUsersListResult, SlackClientError>;
+    readonly usergroupsList?: (input: {
+      readonly botToken: string;
+    }) => Effect.Effect<SlackUsergroupsListResult, SlackClientError>;
+    readonly usersConversations?: (input: {
+      readonly botToken: string;
+      readonly limit?: number | undefined;
+      readonly cursor?: string | undefined;
+    }) => Effect.Effect<SlackUsersConversationsResult, SlackClientError>;
     readonly openSocketConnection: (
       appToken: string,
     ) => Effect.Effect<SlackOpenConnectionResult, SlackClientError>;
@@ -176,6 +247,8 @@ export class SlackClient extends Context.Service<
       readonly blocks?: ReadonlyArray<SlackBlock> | undefined;
       readonly unfurlLinks?: boolean | undefined;
       readonly unfurlMedia?: boolean | undefined;
+      readonly username?: string | undefined;
+      readonly iconEmoji?: string | undefined;
     }) => Effect.Effect<SlackPostMessageResult, SlackClientError | SlackReauthRequiredError>;
     readonly chatUpdate: (input: {
       readonly botToken: SlackApiAuth;
@@ -550,6 +623,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         latest: input.latest,
         limit: String(input.limit),
         inclusive: "false",
+        ...(input.oldest !== undefined && input.oldest.length > 0 ? { oldest: input.oldest } : {}),
         ...(input.cursor !== undefined && input.cursor.length > 0 ? { cursor: input.cursor } : {}),
       },
     });
@@ -566,8 +640,15 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         readonly user?:
           | {
               readonly id?: unknown;
+              readonly team_id?: unknown;
               readonly name?: unknown;
               readonly real_name?: unknown;
+              readonly deleted?: unknown;
+              readonly is_bot?: unknown;
+              readonly is_app_user?: unknown;
+              readonly is_stranger?: unknown;
+              readonly is_restricted?: unknown;
+              readonly is_ultra_restricted?: unknown;
               readonly profile?:
                 | {
                     readonly display_name?: unknown;
@@ -592,9 +673,178 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
       return {
         id: readOptionalNonEmptyString(user?.id) ?? input.user,
         displayName,
+        teamId: readOptionalNonEmptyString(user?.team_id),
+        deleted: user?.deleted === true,
+        isBot: user?.is_bot === true,
+        isAppUser: user?.is_app_user === true,
+        isStranger: user?.is_stranger === true,
+        isRestricted: user?.is_restricted === true,
+        isUltraRestricted: user?.is_ultra_restricted === true,
       };
     },
   );
+
+  const usergroupsUsersList: NonNullable<SlackClient["Service"]["usergroupsUsersList"]> = Effect.fn(
+    "SlackClient.usergroupsUsersList",
+  )(function* (input) {
+    const res = yield* callSlackApi<{ readonly users?: unknown }>(
+      "usergroups.users.list",
+      input.botToken,
+      undefined,
+      {
+        httpMethod: "GET",
+        query: { usergroup: input.usergroup },
+      },
+    );
+    const users = Array.isArray(res.users)
+      ? res.users.filter((value): value is string => typeof value === "string" && value.length > 0)
+      : [];
+    return { users };
+  });
+
+  const usersList: NonNullable<SlackClient["Service"]["usersList"]> = Effect.fn(
+    "SlackClient.usersList",
+  )(function* (input) {
+    const res = yield* callDirectSlackApi<{
+      readonly members?: unknown;
+      readonly response_metadata?: { readonly next_cursor?: unknown } | undefined;
+    }>("users.list", input.botToken, undefined, {
+      httpMethod: "GET",
+      query: {
+        limit: String(input.limit ?? 200),
+        ...(input.cursor !== undefined && input.cursor.length > 0 ? { cursor: input.cursor } : {}),
+      },
+    });
+    const rawMembers = Array.isArray(res.members) ? res.members : [];
+    const members: Array<SlackDirectoryRawMember> = [];
+    for (const item of rawMembers) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const userId = readOptionalNonEmptyString(rec.id);
+      if (userId === null) continue;
+      const profile =
+        rec.profile !== null && typeof rec.profile === "object" && !Array.isArray(rec.profile)
+          ? (rec.profile as Record<string, unknown>)
+          : null;
+      const handle = readOptionalNonEmptyString(rec.name) ?? "";
+      const realName =
+        readOptionalNonEmptyString(profile?.real_name) ??
+        readOptionalNonEmptyString(rec.real_name) ??
+        handle;
+      const displayName =
+        readOptionalNonEmptyString(profile?.display_name) ??
+        readOptionalNonEmptyString(profile?.real_name) ??
+        realName ??
+        userId;
+      const avatarUrl =
+        readOptionalNonEmptyString(profile?.image_72) ??
+        readOptionalNonEmptyString(profile?.image_48) ??
+        readOptionalNonEmptyString(profile?.image_32);
+      members.push({
+        userId,
+        teamId: readOptionalNonEmptyString(rec.team_id),
+        displayName,
+        realName,
+        handle,
+        avatarUrl,
+        deleted: rec.deleted === true,
+        isBot: rec.is_bot === true,
+        isAppUser: rec.is_app_user === true,
+        isStranger: rec.is_stranger === true,
+        isGuest: rec.is_restricted === true || rec.is_ultra_restricted === true,
+      });
+    }
+    const nextCursor = readOptionalNonEmptyString(res.response_metadata?.next_cursor);
+    return {
+      members,
+      ...(nextCursor !== null ? { nextCursor } : {}),
+    };
+  });
+
+  const usergroupsList: NonNullable<SlackClient["Service"]["usergroupsList"]> = Effect.fn(
+    "SlackClient.usergroupsList",
+  )(function* (input) {
+    const res = yield* callDirectSlackApi<{ readonly usergroups?: unknown }>(
+      "usergroups.list",
+      input.botToken,
+      undefined,
+      {
+        httpMethod: "GET",
+        query: { include_disabled: "false", include_count: "true" },
+      },
+    );
+    const rawGroups = Array.isArray(res.usergroups) ? res.usergroups : [];
+    const usergroups: Array<{
+      readonly id: string;
+      readonly handle: string;
+      readonly name: string;
+      readonly userCount: number;
+      readonly disabled: boolean;
+    }> = [];
+    for (const item of rawGroups) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const id = readOptionalNonEmptyString(rec.id);
+      if (id === null) continue;
+      const handle = readOptionalNonEmptyString(rec.handle) ?? "";
+      const name = readOptionalNonEmptyString(rec.name) ?? handle;
+      const userCount =
+        typeof rec.user_count === "number" && Number.isFinite(rec.user_count) && rec.user_count >= 0
+          ? Math.trunc(rec.user_count)
+          : 0;
+      const dateDelete = typeof rec.date_delete === "number" ? rec.date_delete : 0;
+      usergroups.push({
+        id,
+        handle,
+        name,
+        userCount,
+        disabled: dateDelete > 0,
+      });
+    }
+    return { usergroups };
+  });
+
+  const usersConversations: NonNullable<SlackClient["Service"]["usersConversations"]> = Effect.fn(
+    "SlackClient.usersConversations",
+  )(function* (input) {
+    const res = yield* callDirectSlackApi<{
+      readonly channels?: unknown;
+      readonly response_metadata?: { readonly next_cursor?: unknown } | undefined;
+    }>("users.conversations", input.botToken, undefined, {
+      httpMethod: "GET",
+      query: {
+        types: "public_channel,private_channel",
+        exclude_archived: "true",
+        limit: String(input.limit ?? 200),
+        ...(input.cursor !== undefined && input.cursor.length > 0 ? { cursor: input.cursor } : {}),
+      },
+    });
+    const rawChannels = Array.isArray(res.channels) ? res.channels : [];
+    const channels: Array<{
+      readonly id: string;
+      readonly name: string;
+      readonly isPrivate: boolean;
+      readonly isArchived: boolean;
+    }> = [];
+    for (const item of rawChannels) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const id = readOptionalNonEmptyString(rec.id);
+      if (id === null) continue;
+      const name = readOptionalNonEmptyString(rec.name) ?? id;
+      channels.push({
+        id,
+        name,
+        isPrivate: rec.is_private === true,
+        isArchived: rec.is_archived === true,
+      });
+    }
+    const nextCursor = readOptionalNonEmptyString(res.response_metadata?.next_cursor);
+    return {
+      channels,
+      ...(nextCursor !== null ? { nextCursor } : {}),
+    };
+  });
 
   // Tracing is disabled around apps.connections.open so the WSS ticket URL never leaks into spans.
   const openSocketConnection: SlackClient["Service"]["openSocketConnection"] = Effect.fnUntraced(
@@ -639,6 +889,12 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         text: safeText,
         ...(safeBlocks !== undefined ? { blocks: safeBlocks } : {}),
         ...(input.threadTs !== undefined ? { thread_ts: input.threadTs } : {}),
+        ...(input.username !== undefined && input.username.trim().length > 0
+          ? { username: scrubInlineSecrets(input.username.trim()) }
+          : {}),
+        ...(input.iconEmoji !== undefined && input.iconEmoji.trim().length > 0
+          ? { icon_emoji: input.iconEmoji.trim() }
+          : {}),
         unfurl_links: input.unfurlLinks ?? false,
         unfurl_media: input.unfurlMedia ?? false,
       },
@@ -1021,6 +1277,10 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     conversationsHistory,
     conversationsReplies,
     usersInfo,
+    usergroupsUsersList,
+    usersList,
+    usergroupsList,
+    usersConversations,
     openSocketConnection,
     chatPostMessage,
     chatUpdate,

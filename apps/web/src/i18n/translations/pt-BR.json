@@ -27085,5 +27085,149 @@
       "v": "v"
     },
     ")."
-  ]
+  ],
+  "96c9afd98d0a44c0": "Este ambiente foi removido do T3 Connect. Execute `t3 connect link` no host para vinculá-lo novamente.",
+  "a34cfac991ecd766": "Execute `t3 connect link` no host e depois reinicie o T3 Code lá.",
+  "db1ce23d34a34c76": "Disjuntor redefinido e processamento da caixa retomado",
+  "a8b4e5dc27eda700": "Contadores do disjuntor redefinidos",
+  "03acbacb11be7c1d": "Falha ao redefinir o disjuntor",
+  "dce3431668c7a0f4": "Limite do disjuntor salvo",
+  "1f8b7b1972828def": "Falha ao salvar o limite do disjuntor",
+  "dc43882444a31f59": "Disjuntor do Coordenador",
+  "2f92de4ab667feb6": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes). Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "2288da5289280130": [
+    "Paused by tight-loop guard (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rapid repeated wakes)."
+  ],
+  "d7e03a63bb3271aa": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures. Auto-resumes in ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ")."
+  ],
+  "fdff8cb97fece128": [
+    "Paused after ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " consecutive wake failures."
+  ],
+  "30784c9da5a89f21": [
+    "Autonomous wakeups are paused. Auto-resumes in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (at",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "0916dcc7fec0d452": "Ativações autônomas pausadas até o fim da janela horária.",
+  "1c655004699d0451": "Disjuntor do Coordenador",
+  "dc58d6d4ae7532d5": "Acionado (Pausado)",
+  "2318c789571868d5": "Proteção contra loop",
+  "8909311009492cdf": "Falhas consecutivas",
+  "15d70f4bfe89fb2c": "Limita ativações autônomas do coordenador por hora móvel para evitar loops descontrolados.",
+  "1d8e06620291f12a": "Operador",
+  "53853197e3a1cb0a": ["Limpar canal principal de ", ["project"]],
+  "e578125693fcd0e6": "Pesquisar canais…",
+  "66cf2a5bb46dacef": ["Pesquisar canal principal para ", ["project"]],
+  "52daa4bdac70aa00": "Administradores do ambiente podem enviar mensagens para qualquer Hub ativado e aprovar ações comuns da caixa de saída.",
+  "9195e24e4459bada": "Adicionar operador",
+  "d631f805c926fe1e": "Pesquisar pessoas do workspace para autorizar…",
+  "cf71252f7488ea4e": "Pesquisar administradores do ambiente Slack",
+  "bc50e32d51f213fd": "Escolha quais Project Hubs aceitam mensagens do Slack, quem pode falar com eles e como aparecem no Slack.",
+  "4d04bf9a6c45879e": "Convidado",
+  "7ed987b200843637": "Nenhum membro do workspace encontrado.",
+  "82baaa5596c0335f": "Inserir ID manualmente",
+  "1d5a574c188e8d1e": "Conflito de roteamento",
+  "f3af716f887f0815": "Atualizar diretório",
+  "e4f68b9cfff71a05": "Nenhum operador do Slack foi autorizado ainda. Adicione um membro do workspace abaixo.",
+  "bb542a7485ca9328": "Nenhum operador do Slack foi autorizado ainda. Gere um código de vinculação ou adicione um membro abaixo.",
+  "ca21270e3b19e30b": "Somente eu",
+  "2e35d61a577a3064": "Pessoas e grupos selecionados",
+  "98dfcaf7a778e60e": "Qualquer pessoa no canal principal",
+  "6eee6b9310fd6d2f": "Qualquer pessoa no workspace",
+  "6a9b6a606d9e27c8": ["Canal compartilhado do Hub para ", ["project"]],
+  "65e6985d09f5fd47": ["Quem pode enviar mensagens para ", ["project"]],
+  "ebaec0640916b5f4": ["Limpar gatilho @grupo de ", ["project"]],
+  "a9c0d2befdf53d00": "Pesquisar grupos de usuários do Slack…",
+  "bdd7d85bfb5acb38": ["Pesquisar gatilho @grupo para ", ["project"]],
+  "07269de116352e44": ["ID do grupo de usuários do Slack para ", ["project"]],
+  "c55fc263947fa1df": ["Incluir convidados do Slack para ", ["project"]],
+  "550fd430a5f2e5f8": ["Remover grupo de usuários ", ["groupId"], " de ", ["project"]],
+  "c1d8640129501802": "Adicionar um grupo de usuários do Slack…",
+  "b9a26658ba3f176f": ["Pesquisar grupos permitidos para ", ["project"]],
+  "cdf4f6cc12df1938": "ID do grupo de usuários do Slack (ex.: S0123456789)",
+  "a3a0119a23836d79": ["ID de grupo do Slack permitido para ", ["project"]],
+  "760e1e524aefca6e": ["Nome de exibição no Slack para ", ["project"]],
+  "b14b160d7a5c0308": ["Emoji do Slack para ", ["project"]],
+  "f4440ce5d7c4d767": ["Função do colaborador ", ["userId"], " em ", ["project"]],
+  "d6b6f74c01cdc25c": "Canal compartilhado do Hub",
+  "4fffdfd718def3c8": "Direciona menções neste canal principal (e marcações #canal de outros canais) diretamente para este Hub.",
+  "5f38b140e4a790cb": "Quem pode enviar mensagens para este Hub",
+  "3ca072215531f07f": "Gatilho @grupo (opcional)",
+  "df66d3562b0aa511": "Nenhum grupo de usuários encontrado.",
+  "11d7b9f13f732c26": "Atualize as permissões do Slack acima para navegar pelos grupos de usuários.",
+  "1cf9cf91917c849b": "Incluir convidados do Slack",
+  "7e80af1a5b3e6ca0": "Desativado por padrão. Usuários externos do Slack Connect são sempre bloqueados.",
+  "3a3368861360bddf": "Grupos de usuários permitidos (somente chat)",
+  "eafbd3068441f8f8": "Adicionar grupo",
+  "52d97a9c07a3acf5": "Nome de exibição nas respostas (opcional)",
+  "15f2f5e5798b5d5d": "Emoji nas respostas (opcional)",
+  "a1fc6e981735a939": "Atualize as permissões do Slack acima para personalizar o nome e o emoji das respostas.",
+  "5048eb11293ad0c9": "Colaboradores do projeto",
+  "5f619a5bdc3f823d": "Conflito",
+  "613ae1ad0ab006c8": "Canal principal (opcional)",
+  "932a0938da847934": "Nenhum canal correspondente em que o bot seja membro.",
+  "f3b27cc27fe35651": "Selecione um ambiente conectado para configurar o Slack no Project Hub.",
+  "95aaf967b4ab3629": "Atualizar permissões do Slack",
+  "fc925523a92d9962": "Reautorize uma vez para liberar gatilhos @grupo, nomes e emojis personalizados do Hub e o seletor pesquisável de canais.",
+  "88a59cf128e36a32": "Atualizar permissões",
+  "f5209829d1f9f9d2": "Sua conta do Slack é autorizada automaticamente ao conectar. Pesquise membros do workspace abaixo para adicionar outros administradores.",
+  "e68a44ef11526908": "Pesquisar pessoas do workspace para adicionar…",
+  "6ee5c87429089f7b": ["Pesquisar colaboradores para ", ["project"]],
+  "ab54ab4f88328759": "Não foi possível atualizar a função do colaborador",
+  "3e9ba2a0da89418a": "Colaboradores de chat podem enviar mensagens para este Hub. Operadores também podem clicar nos botões comuns da caixa de saída deste Hub."
 }

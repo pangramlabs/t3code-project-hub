@@ -36,6 +36,7 @@ import {
   type StoredSlackActionHandles,
 } from "./SlackBlocks.ts";
 import * as SlackClient from "./SlackClient.ts";
+import { sanitizeSlackPersonaEmoji, sanitizeSlackPersonaName } from "./SlackRouting.ts";
 
 export const SLACK_BOT_TOKEN_SECRET_NAME = "project-hub-slack-bot-token";
 const RECONCILE_INTERVAL_MS = 30_000;
@@ -54,7 +55,25 @@ interface WorkspaceRow {
   readonly enabled: number;
   readonly transport_mode: string;
   readonly reauth_reason: string | null;
+  readonly granted_scopes_json: string | null;
 }
+
+const parseGrantedScopeSet = (raw: string | null | undefined): ReadonlySet<string> | null => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const scopes = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === "string" && item.trim().length > 0) {
+        scopes.add(item.trim());
+      }
+    }
+    return scopes;
+  } catch {
+    return null;
+  }
+};
 
 const normalizeRelayReauthReason = (
   raw: string | null | undefined,
@@ -81,6 +100,8 @@ interface SlackHubMirrorRow {
   readonly slack_enabled: number;
   readonly home_channel_id: string | null;
   readonly mirror_outbox_mode: string;
+  readonly persona_name: string | null;
+  readonly persona_emoji: string | null;
 }
 
 interface OutboxSlackStateRow {
@@ -290,7 +311,7 @@ const make = Effect.gen(function* () {
       return { ok: false as const, reason: "policy_denied" as const };
     }
     const workspaceRows = yield* db.sql<WorkspaceRow>`
-      SELECT team_id, bot_user_id, enabled, transport_mode, reauth_reason
+      SELECT team_id, bot_user_id, enabled, transport_mode, reauth_reason, granted_scopes_json
       FROM hub_slack_workspace
       LIMIT 1
     `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<WorkspaceRow>));
@@ -301,6 +322,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(secretStoreOpt)) {
       return { ok: false as const, reason: "missing_token" as const };
     }
+    const grantedScopes = parseGrantedScopeSet(workspace.granted_scopes_json);
     if (workspace.transport_mode === "relay") {
       if (workspace.reauth_reason !== null) {
         return { ok: false as const, reason: "workspace_disabled" as const };
@@ -320,6 +342,8 @@ const make = Effect.gen(function* () {
         ok: true as const,
         teamId: workspace.team_id,
         botUserId: workspace.bot_user_id,
+        transportMode: "relay" as const,
+        grantedScopes,
         botToken: {
           mode: "relay" as const,
           relayBaseUrl: connection.url,
@@ -341,6 +365,8 @@ const make = Effect.gen(function* () {
       ok: true as const,
       teamId: workspace.team_id,
       botUserId: workspace.bot_user_id,
+      transportMode: "socket_mode" as const,
+      grantedScopes,
       botToken: botToken as SlackClient.SlackApiAuth,
     };
   });
@@ -608,7 +634,13 @@ const make = Effect.gen(function* () {
 
   const readSlackHubMirrorRow = Effect.fnUntraced(function* (projectId: ProjectId) {
     const rows = yield* db.sql<SlackHubMirrorRow>`
-      SELECT p.enabled AS hub_enabled, h.enabled AS slack_enabled, h.home_channel_id, h.mirror_outbox_mode
+      SELECT
+        p.enabled AS hub_enabled,
+        h.enabled AS slack_enabled,
+        h.home_channel_id,
+        h.mirror_outbox_mode,
+        h.persona_name,
+        h.persona_emoji
       FROM hub_projects p
       INNER JOIN hub_slack_hubs h ON h.project_id = p.project_id
       WHERE p.project_id = ${projectId}
@@ -1025,6 +1057,15 @@ const make = Effect.gen(function* () {
       }
 
       const card = yield* buildOutboxCardPayload(authoritative);
+      const allowCustomPersona =
+        active.transportMode === "socket_mode" ||
+        active.grantedScopes?.has("chat:write.customize") === true;
+      const personaUsername = allowCustomPersona
+        ? sanitizeSlackPersonaName(hubRow.persona_name)
+        : null;
+      const personaIconEmoji = allowCustomPersona
+        ? sanitizeSlackPersonaEmoji(hubRow.persona_emoji)
+        : null;
       const posted = yield* slackClient
         .chatPostMessage({
           botToken: active.botToken,
@@ -1032,6 +1073,8 @@ const make = Effect.gen(function* () {
           ...(destination.kind === "thread" ? { threadTs: destination.threadTs } : {}),
           text: card.rendered.text,
           blocks: card.rendered.blocks,
+          ...(personaUsername !== null ? { username: personaUsername } : {}),
+          ...(personaIconEmoji !== null ? { iconEmoji: personaIconEmoji } : {}),
           unfurlLinks: false,
           unfurlMedia: false,
         })

@@ -184,6 +184,10 @@
       "types": "./src/projectHubOutboxQuestions.ts",
       "default": "./src/projectHubOutboxQuestions.ts"
     },
+    "./project-hub-slack": {
+      "types": "./src/projectHubSlack.ts",
+      "default": "./src/projectHubSlack.ts"
+    },
     "./project-content-search": {
       "types": "./src/projectContentSearch.ts",
       "default": "./src/projectContentSearch.ts"

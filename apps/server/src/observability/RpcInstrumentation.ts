@@ -365,6 +365,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubUpdateDevOpsPolicy]: "projectHub",
   [WS_METHODS.projectHubScheduleUpstreamWatchdog]: "projectHub",
   [WS_METHODS.projectHubSlackGetStatus]: "projectHub",
+  [WS_METHODS.projectHubSlackListDirectory]: "projectHub",
   [WS_METHODS.projectHubSlackStartOAuth]: "projectHub",
   [WS_METHODS.projectHubSlackConnect]: "projectHub",
   [WS_METHODS.projectHubSlackDisconnect]: "projectHub",
