@@ -11,7 +11,10 @@ import { capture, type Meter } from "./recordingCapture";
 import {
   advance,
   clickBridge,
+  formatRecordingConnectionNotReadyError,
+  formatRecordingTranscriptionError,
   runWithConcurrency,
+  seedReviewPhrases,
   type DeliveryState,
   type Sample,
   type Segment,
@@ -26,7 +29,13 @@ import { Checkbox } from "../ui/checkbox";
 import { deliverReviewedFeedback } from "./feedbackDelivery";
 import { randomUUID } from "../../lib/utils";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId, ThreadId, RecordingBrief } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectHubFeedbackInput,
+  ProjectId,
+  ThreadId,
+  RecordingBrief,
+} from "@t3tools/contracts";
 import {
   feedbackImages,
   recordingMarkdown,
@@ -36,7 +45,7 @@ import {
   RECORDING_MAX_PHRASES,
   RECORDING_MAX_PHRASE_BYTES,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { ScreenShareIcon } from "lucide-react";
 import {
   createContext,
@@ -67,6 +76,19 @@ import { useHubDiscovery } from "./hubDiscovery";
 import { prepareFrame } from "./feedbackFrame";
 
 type Props = { environmentId: EnvironmentId; projectId: ProjectId; threadId: ThreadId | null };
+export type FeedbackRecorderDeps = {
+  readonly capture?: typeof capture;
+  readonly prepareFrame?: typeof prepareFrame;
+  readonly readPreparedConnection?: typeof readPreparedConnection;
+  readonly runEnvironmentSpeech?: typeof runEnvironmentSpeech;
+  readonly uploadFeedbackFrame?: typeof uploadFeedbackFrame;
+  readonly sendFeedback?: (
+    payload: { readonly environmentId: EnvironmentId; readonly input: ProjectHubFeedbackInput },
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<
+    { readonly _tag: "Success"; readonly value: boolean } | { readonly _tag: "Failure" }
+  >;
+};
 export const FeedbackContext = createContext<(target: Props) => void>(() => {});
 
 export function MainFeedbackHost({ children }: { children: ReactNode }) {
@@ -109,7 +131,15 @@ function useFeedbackEnabled(target: Props | null) {
   );
 }
 
-export function FeedbackHost({ target, children }: { target: Props | null; children: ReactNode }) {
+export function FeedbackHost({
+  target,
+  deps,
+  children,
+}: {
+  target: Props | null;
+  deps?: FeedbackRecorderDeps | undefined;
+  children: ReactNode;
+}) {
   const view = useOwnerWindow();
   const enabled = useFeedbackEnabled(target);
   const [review, setReview] = useState<Props | null>(null);
@@ -140,7 +170,9 @@ export function FeedbackHost({ target, children }: { target: Props | null; child
   return (
     <FeedbackContext value={open}>
       {children}
-      {review && <Recorder {...review} control={control} close={() => setReview(null)} />}
+      {review && (
+        <Recorder {...review} deps={deps} control={control} close={() => setReview(null)} />
+      )}
     </FeedbackContext>
   );
 }
@@ -195,10 +227,16 @@ function Recorder({
   environmentId,
   projectId,
   threadId,
+  deps,
   control,
   close,
-}: Props & { control: Ref<Control>; close: () => void }) {
+}: Props & {
+  deps?: FeedbackRecorderDeps | undefined;
+  control: Ref<Control>;
+  close: () => void;
+}) {
   const gt = useGT();
+  const m = useMessages();
   const env = useEnvironment(environmentId);
   const hub = useHubDiscovery().hubs.find(
     (h) => h.project.id === projectId && h.project.environmentId === environmentId,
@@ -262,7 +300,15 @@ function Recorder({
     total: number;
   } | null>(null);
   const transcribedSegments = useRef<WeakMap<Segment, string>>(new WeakMap());
-  const send = useAtomCommand(serverEnvironment.projectHubFeedback, { reportFailure: false });
+  const sendCommand = useAtomCommand(serverEnvironment.projectHubFeedback, {
+    reportFailure: false,
+  });
+  const captureImpl = deps?.capture ?? capture;
+  const prepareFrameImpl = deps?.prepareFrame ?? prepareFrame;
+  const readPreparedConnectionImpl = deps?.readPreparedConnection ?? readPreparedConnection;
+  const runEnvironmentSpeechImpl = deps?.runEnvironmentSpeech ?? runEnvironmentSpeech;
+  const uploadFeedbackFrameImpl = deps?.uploadFeedbackFrame ?? uploadFeedbackFrame;
+  const send = deps?.sendFeedback ?? sendCommand;
   const images = !!recipient && feedbackImages(recipient.modelSelection) && frames.length > 0;
   const scope = env?.label + " / " + hub?.project.title;
   const sending = state.phase === "sending";
@@ -304,7 +350,7 @@ function Recorder({
     urls.add(url);
     return { ...f, url };
   }
-  async function transcribe(r: Result, review: boolean) {
+  async function transcribe(r: Result, review: boolean, useActiveChoice = false) {
     set({ phase: "processing" });
     fail(
       r.audioLimited
@@ -317,56 +363,82 @@ function Recorder({
     setTranscriptionProgress(total > 0 ? { done: initialDone, total } : null);
     const quotes: RecordingBrief["phrases"][number][] = [];
     const options = { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechRemoveFillerWords: false };
-    const prepared = readPreparedConnection(environmentId);
+    const effectiveChoice = useActiveChoice ? activeChoice : choice;
+    const effectiveCloud =
+      effectiveChoice &&
+      effectiveChoice !== "off" &&
+      effectiveChoice.destination.kind === "cloud" &&
+      effectiveChoice.destination.environmentId === environmentId
+        ? effectiveChoice.destination
+        : null;
+    const prepared = readPreparedConnectionImpl(environmentId);
     const consent =
-      cloud && choice && choice !== "off" ? bindAudioGrant(choice.id) : () => !abort.signal.aborted;
-    if (!prepared) {
-      setTranscriptionProgress(null);
-      retrySpeech(true);
-      fail(gt`Transcription failed. Check Voice settings or retry.`);
-      set({ phase: "review" });
-      return;
-    }
-    try {
-      await runWithConcurrency(r.segments, cloud ? 3 : 1, async (seg) => {
-        if (transcribedSegments.current.has(seg)) return;
-        abort.signal.throwIfAborted();
-        const { text } = await runEnvironmentSpeech(
-          cloud
-            ? transcribeCloudPcm(
-                prepared,
-                cloud.provider,
-                { s16le: seg.s16le },
-                options,
-                consent,
-                cloud.provider === "openrouter" ? cloud.model : undefined,
-              )
-            : transcribeEnvironmentPcm(prepared, { s16le: seg.s16le }, options, consent),
-          { signal: abort.signal },
-        );
-        transcribedSegments.current.set(seg, text);
-        setTranscriptionProgress((prev) =>
-          prev ? { done: prev.done + 1, total: prev.total } : null,
-        );
-      });
-      for (const seg of r.segments) {
-        const text = transcribedSegments.current.get(seg) ?? "";
-        if (text.trim()) quotes.push({ start: seg.start, end: seg.end, text });
-        else review = true;
-      }
-      r.segments.length = 0;
-    } catch {
+      effectiveCloud && effectiveChoice && effectiveChoice !== "off"
+        ? bindAudioGrant(effectiveChoice.id)
+        : () => !abort.signal.aborted;
+    const collectTranscribed = () => {
       for (const seg of r.segments) {
         const text = transcribedSegments.current.get(seg);
         if (text?.trim()) quotes.push({ start: seg.start, end: seg.end, text });
       }
-      review = true;
-      retrySpeech(true);
-      fail(gt`Transcription failed. Check Voice settings or retry.`);
+    };
+    if (r.segments.length > 0) {
+      if (!prepared) {
+        collectTranscribed();
+        review = true;
+        retrySpeech(true);
+        fail(formatRecordingConnectionNotReadyError(m));
+      } else {
+        try {
+          await runWithConcurrency(r.segments, effectiveCloud ? 3 : 1, async (seg) => {
+            if (transcribedSegments.current.has(seg)) return;
+            abort.signal.throwIfAborted();
+            const { text } = await runEnvironmentSpeechImpl(
+              effectiveCloud
+                ? transcribeCloudPcm(
+                    prepared,
+                    effectiveCloud.provider,
+                    { s16le: seg.s16le },
+                    options,
+                    consent,
+                    effectiveCloud.provider === "openrouter" ? effectiveCloud.model : undefined,
+                  )
+                : transcribeEnvironmentPcm(prepared, { s16le: seg.s16le }, options, consent),
+              { signal: abort.signal },
+            );
+            transcribedSegments.current.set(seg, text);
+            setTranscriptionProgress((prev) =>
+              prev ? { done: prev.done + 1, total: prev.total } : null,
+            );
+          });
+          for (const seg of r.segments) {
+            const text = transcribedSegments.current.get(seg) ?? "";
+            if (text.trim()) quotes.push({ start: seg.start, end: seg.end, text });
+            else review = true;
+          }
+          r.segments.length = 0;
+        } catch (err) {
+          if (abort.signal.aborted) return;
+          collectTranscribed();
+          review = true;
+          retrySpeech(true);
+          fail(
+            formatRecordingTranscriptionError(
+              err,
+              {
+                cloud: !!effectiveCloud,
+                localVoiceSupported: env?.serverConfig?.environment.capabilities.voiceTranscription,
+              },
+              m,
+            ),
+          );
+        }
+      }
     }
+    if (abort.signal.aborted) return;
     setTranscriptionProgress(null);
     if (!quotes.length) review = true;
-    edit(quotes.length ? quotes : [{ start: 0, end: r.duration, text: "" }]);
+    edit((current) => seedReviewPhrases(current, quotes, r.duration));
     set(advance(5, auto && !review && !r.failed));
   }
   async function stopRecording(review: boolean) {
@@ -384,7 +456,11 @@ function Recorder({
       try {
         const prepared =
           c && f.before
-            ? await prepareFrame({ source: f.file, marks: [], ring: { ...c, number: f.before } })
+            ? await prepareFrameImpl({
+                source: f.file,
+                marks: [],
+                ring: { ...c, number: f.before },
+              })
             : {};
         if (abort.signal.aborted) return;
         list.push(preview({ ...f, ...prepared }));
@@ -412,7 +488,7 @@ function Recorder({
     freeze(identity);
     set({ phase: "starting" });
     try {
-      const stop = await capture(controller, globalClicks, show, () => {
+      const stop = await captureImpl(controller, globalClicks, show, () => {
         if (finish.current) void stopRecording(true);
         else controller.abort();
       });
@@ -468,7 +544,7 @@ function Recorder({
     brief &&
     !over &&
     !encoding &&
-    phrases.some((p) => p.text.trim())
+    (phrases.some((p) => p.text.trim()) || frames.length > 0)
   );
   async function deliver() {
     if (!brief || !recipient || !ready) return;
@@ -486,7 +562,7 @@ function Recorder({
           abort.signal.throwIfAborted();
           uploaded.push({
             ...brief.frames[i]!,
-            attachmentId: await uploadFeedbackFrame(
+            attachmentId: await uploadFeedbackFrameImpl(
               environmentId,
               new File([f.file], "F0" + (i + 1) + ".jpg", { type: "image/jpeg" }),
               id,
@@ -753,7 +829,7 @@ function Recorder({
                                 if (!outline || outline.index !== i) return;
                                 busy(true);
                                 try {
-                                  const next = await prepareFrame({
+                                  const next = await prepareFrameImpl({
                                     source: f.file,
                                     marks: [{ kind: "mask", ...outline }],
                                   });
@@ -807,6 +883,7 @@ function Recorder({
                         {recordingTime(p.start)}–{recordingTime(p.end)}
                         <Textarea
                           disabled={sending}
+                          placeholder={retry ? gt`Add an optional note for the agent…` : undefined}
                           value={p.text}
                           onChange={(e) =>
                             edit(
@@ -828,11 +905,18 @@ function Recorder({
             {over && <p>{gt`Shorten the transcript or remove a frame before sending.`}</p>}
             {error && <p role="alert">{error}</p>}
             {retry && result && (
-              <Button
-                variant="outline"
-                disabled={sending}
-                onClick={() => void transcribe(result, true)}
-              >{gt`Retry transcription`}</Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  disabled={sending}
+                  onClick={() => void transcribe(result, true, true)}
+                >{gt`Retry transcription`}</Button>
+                <span className="text-xs text-muted-foreground">
+                  {frames.length > 0
+                    ? gt`Check Settings → Voice, type a note above, or send the captured frames as-is.`
+                    : gt`Check Settings → Voice or type a note above before sending.`}
+                </span>
+              </div>
             )}
           </div>
         </DialogPanel>

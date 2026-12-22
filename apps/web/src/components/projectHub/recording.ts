@@ -1,4 +1,193 @@
-import { RECORDING_MAX_DURATION_MS, type RecordingBrief } from "@t3tools/contracts";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  RemoteEnvironmentAuthFetchError,
+  RemoteEnvironmentAuthTimeoutError,
+} from "@t3tools/client-runtime/rpc";
+import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
+import {
+  CloudSpeechError,
+  EnvironmentAuthInvalidError,
+  EnvironmentInternalError,
+  EnvironmentOperationForbiddenError,
+  EnvironmentRequestInvalidError,
+  EnvironmentResourceNotFoundError,
+  RECORDING_MAX_DURATION_MS,
+  type RecordingBrief,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { msg } from "gt-react";
+import { m, type MessageResolver } from "../../i18n/messages";
+
+const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+const isCloudSpeechError = Schema.is(CloudSpeechError);
+const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
+const isEnvironmentInternalError = Schema.is(EnvironmentInternalError);
+const isEnvironmentAuthInvalidError = Schema.is(EnvironmentAuthInvalidError);
+const isEnvironmentOperationForbiddenError = Schema.is(EnvironmentOperationForbiddenError);
+const isEnvironmentResourceNotFoundError = Schema.is(EnvironmentResourceNotFoundError);
+const isRemoteAuthFetchError = Schema.is(RemoteEnvironmentAuthFetchError);
+const isRemoteAuthTimeoutError = Schema.is(RemoteEnvironmentAuthTimeoutError);
+
+const MAX_TRANSCRIPTION_ERROR_DETAIL_CHARS = 200;
+
+export function scrubTranscriptionErrorDetail(raw: string): string {
+  const cleaned = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/([?&](?:token|key|api_key|apikey|wsTicket)=)[^&\s]+/gi, "$1[redacted]")
+    .replace(/\bsk-[a-zA-Z0-9_-]{12,}\b/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length <= MAX_TRANSCRIPTION_ERROR_DETAIL_CHARS) return cleaned;
+  return cleaned.slice(0, MAX_TRANSCRIPTION_ERROR_DETAIL_CHARS - 1).trimEnd() + "…";
+}
+
+function resolveStructuredTranscriptionReason(
+  error: unknown,
+  context: { readonly cloud: boolean; readonly localVoiceSupported?: boolean | undefined },
+  resolve: MessageResolver,
+  seen: Set<unknown>,
+  depth: number,
+): string | null {
+  if (error === null || error === undefined || depth > 4 || seen.has(error)) return null;
+  if (typeof error === "object") seen.add(error);
+
+  if (isVoiceTranscriptionError(error) || isCloudSpeechError(error)) {
+    const detail = scrubTranscriptionErrorDetail(
+      errorDisplayMessage(error, resolve) ?? error.message,
+    );
+    return detail || null;
+  }
+
+  if (isEnvironmentRequestInvalidError(error)) {
+    switch (error.reason) {
+      case "speech_unavailable":
+        return resolve(
+          msg(
+            "Local speech transcription is not available on this environment. Configure a cloud provider in Settings → Voice.",
+          ),
+        );
+      case "invalid_command":
+        if (!context.cloud) {
+          return resolve(
+            msg(
+              "No local transcription model is installed on this environment. Download a model or choose a cloud provider in Settings → Voice.",
+            ),
+          );
+        }
+        return scrubTranscriptionErrorDetail(error.message) || null;
+      case "speech_busy":
+        return resolve(
+          msg("Speech transcription on this environment is busy. Wait a moment and retry."),
+        );
+      case "invalid_audio":
+        return resolve(msg("Recorded audio could not be decoded for transcription."));
+      default:
+        return scrubTranscriptionErrorDetail(error.message) || null;
+    }
+  }
+
+  if (isEnvironmentAuthInvalidError(error) || isEnvironmentOperationForbiddenError(error)) {
+    return resolve(
+      msg("This environment rejected the transcription request. Reconnect or check permissions."),
+    );
+  }
+
+  if (isEnvironmentResourceNotFoundError(error)) {
+    if (!context.cloud) {
+      return resolve(
+        msg(
+          "This environment does not support speech transcription. Configure a cloud provider in Settings → Voice.",
+        ),
+      );
+    }
+    return scrubTranscriptionErrorDetail(error.message) || null;
+  }
+
+  if (isRemoteAuthTimeoutError(error)) {
+    return resolve(msg("Transcription timed out waiting for the environment."));
+  }
+
+  if (isEnvironmentInternalError(error)) {
+    const detail = error.detail ? scrubTranscriptionErrorDetail(error.detail) : "";
+    if (detail) return detail;
+    if (!context.cloud && context.localVoiceSupported === false) {
+      return resolve(
+        msg(
+          "Local speech transcription is not available on this environment. Configure a cloud provider in Settings → Voice.",
+        ),
+      );
+    }
+    return resolve(msg("The environment hit an internal error while transcribing."));
+  }
+
+  if (isRemoteAuthFetchError(error)) {
+    const fromCause = resolveStructuredTranscriptionReason(
+      error.cause,
+      context,
+      resolve,
+      seen,
+      depth + 1,
+    );
+    if (fromCause) return fromCause;
+    const detail = scrubTranscriptionErrorDetail(
+      errorDisplayMessage(error, resolve) ?? error.message,
+    );
+    return detail || null;
+  }
+
+  if (typeof error === "object" && "cause" in error) {
+    const fromCause = resolveStructuredTranscriptionReason(
+      (error as { cause?: unknown }).cause,
+      context,
+      resolve,
+      seen,
+      depth + 1,
+    );
+    if (fromCause) return fromCause;
+  }
+
+  return null;
+}
+
+export function formatRecordingConnectionNotReadyError(resolve: MessageResolver = m): string {
+  const reason = resolve(msg("Connection to this environment is not ready."));
+  return resolve(msg`Transcription failed: ${{ reason }}`);
+}
+
+export function formatRecordingTranscriptionError(
+  error: unknown,
+  context: { readonly cloud: boolean; readonly localVoiceSupported?: boolean | undefined },
+  resolve: MessageResolver = m,
+): string {
+  const structured = resolveStructuredTranscriptionReason(error, context, resolve, new Set(), 0);
+  const rawFallback =
+    structured ??
+    scrubTranscriptionErrorDetail(
+      errorDisplayMessage(error, resolve) ??
+        (error instanceof Error ? error.message : typeof error === "string" ? error : ""),
+    );
+  const reason =
+    rawFallback ||
+    (!context.cloud && context.localVoiceSupported === false
+      ? resolve(
+          msg(
+            "Local speech transcription is not available on this environment. Configure a cloud provider in Settings → Voice.",
+          ),
+        )
+      : resolve(msg("Check Settings → Voice or retry.")));
+  return resolve(msg`Transcription failed: ${{ reason }}`);
+}
+
+export function seedReviewPhrases(
+  current: RecordingBrief["phrases"],
+  quotes: RecordingBrief["phrases"],
+  duration: number,
+): RecordingBrief["phrases"] {
+  if (quotes.length > 0) return quotes;
+  if (current.some((p) => p.text.trim())) return current;
+  return [{ start: 0, end: duration, text: "" }];
+}
 
 const PCM_SAMPLE_RATE = 16_000;
 const PCM_BLOCK_SAMPLES = PCM_SAMPLE_RATE * 60;

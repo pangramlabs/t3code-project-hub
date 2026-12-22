@@ -1,20 +1,21 @@
 import { expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import {
   RECORDING_MAX_DURATION_MS,
   RECORDING_MAX_PHRASE_BYTES,
   RecordingBrief,
 } from "./projectHub.ts";
-import { nearestPhrase } from "./feedbackBrief.ts";
+import { nearestPhrase, recordingMarkdown } from "./feedbackBrief.ts";
 const valid = Schema.is(RecordingBrief);
 const phrases = [
   { start: 0, end: 100, text: "first" },
   { start: 300, end: 400, text: "second" },
 ];
 const frame = { width: 1600, height: 900, sizeBytes: 409600, at: 10 };
-const sample = {
+const sample: RecordingBrief = {
   version: 2,
-  modelSelection: { instanceId: "devReplay", model: "showcase" },
+  modelSelection: { instanceId: ProviderInstanceId.make("devReplay"), model: "showcase" },
   duration: 400,
   phrases,
   clicks: [],
@@ -54,6 +55,31 @@ it("accepts long recordings over five minutes and over one hour with >80 phrases
 });
 it("rejects recordings over 24 hours", () =>
   expect(valid({ ...sample, duration: RECORDING_MAX_DURATION_MS + 1 })).toBe(false));
+it("accepts a frame-only recording when phrases are empty or blank", () => {
+  expect(valid({ ...sample, phrases: [] })).toBe(true);
+  expect(valid({ ...sample, phrases: [{ start: 0, end: 400, text: "" }] })).toBe(true);
+  expect(valid({ ...sample, phrases: [{ start: 0, end: 400, text: "   " }] })).toBe(true);
+});
+it("rejects completely empty recordings with no frames and no non-empty text", () => {
+  expect(valid({ ...sample, phrases: [], frames: [] })).toBe(false);
+  expect(valid({ ...sample, phrases: [{ start: 0, end: 400, text: "   " }], frames: [] })).toBe(
+    false,
+  );
+});
+it("renders frame-only recording markdown cleanly without empty quotes or dangling quote refs", () => {
+  const md = recordingMarkdown(
+    {
+      ...sample,
+      phrases: [{ start: 0, end: 400, text: "" }],
+      clicks: [{ at: 200, x: 0.5, y: 0.25 }],
+    },
+    true,
+  );
+  expect(md).toContain("(no audio transcript)");
+  expect(md).toContain("00:00.010 · F01.jpg · scene");
+  expect(md).toContain("00:00.200 · click 1 at (0.500, 0.250)");
+  expect(md).not.toContain("quote 1");
+});
 it("rejects transcripts exceeding the aggregate phrase byte limit", () =>
   expect(
     valid({

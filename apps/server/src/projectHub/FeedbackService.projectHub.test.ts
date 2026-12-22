@@ -168,6 +168,69 @@ it.effect("accepts long recordings over one hour with >16 KB transcript markdown
   }).pipe(Effect.provide(runtime)),
 );
 
+it.effect("accepts a frame-only recording brief when narration is empty", () =>
+  Effect.gen(function* () {
+    const { thread, read } = yield* setup;
+    const accepted = yield* deliverFeedback(
+      {
+        threadId: thread.id,
+        projectId: thread.projectId,
+        action: "send",
+        deliveryId: "7f2c9644-feb5-409e-ad33-da686e322506",
+        images: false,
+        brief: {
+          version: 2,
+          modelSelection: thread.modelSelection,
+          duration: 3_000,
+          phrases: [{ start: 0, end: 3_000, text: "" }],
+          clicks: [{ at: 1_500, x: 0.4, y: 0.6 }],
+          frames: [{ at: 1_000, width: 1280, height: 720, sizeBytes: 12_345 }],
+        },
+      },
+      { isEnabled: () => Effect.succeed(true) },
+      "session",
+      "unused",
+    );
+    expect(accepted).toBe(true);
+    const messages = (yield* read).messages;
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.text).toContain("(no audio transcript)");
+    expect(messages[0]!.text).toContain("00:01.000 · F01 · scene");
+    expect(messages[0]!.text).toContain("00:01.500 · click 1 at (0.400, 0.600)");
+    expect(messages[0]!.text).not.toContain("quote 1");
+  }).pipe(Effect.provide(runtime)),
+);
+
+it.effect("rejects a completely empty recording brief with 0 frames and no text", () =>
+  Effect.gen(function* () {
+    const { thread, read } = yield* setup;
+    const failed = yield* Effect.isFailure(
+      deliverFeedback(
+        {
+          threadId: thread.id,
+          projectId: thread.projectId,
+          action: "check",
+          deliveryId: "7f2c9644-feb5-409e-ad33-da686e322507",
+          images: false,
+          brief: {
+            version: 2,
+            modelSelection: thread.modelSelection,
+            duration: 3_000,
+            phrases: [{ start: 0, end: 3_000, text: "   " }],
+            clicks: [],
+            frames: [],
+          },
+        },
+        { isEnabled: () => Effect.succeed(true) },
+        "session",
+        "unused",
+      ),
+    );
+    expect(failed).toBe(true);
+    expect((yield* read).messages).toHaveLength(0);
+  }).pipe(Effect.provide(runtime)),
+);
+
 it.effect("rejects recordings whose rendered markdown exceeds the turn input limit on check", () =>
   Effect.gen(function* () {
     const { thread, read } = yield* setup;

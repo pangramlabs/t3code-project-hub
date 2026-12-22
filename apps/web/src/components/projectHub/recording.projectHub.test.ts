@@ -1,13 +1,28 @@
 import { expect, it, vi } from "vite-plus/test";
-import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts";
+import {
+  RemoteEnvironmentAuthFetchError,
+  RemoteEnvironmentAuthTimeoutError,
+} from "@t3tools/client-runtime/rpc";
+import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
+import {
+  CloudSpeechError,
+  EnvironmentAuthInvalidError,
+  EnvironmentInternalError,
+  EnvironmentRequestInvalidError,
+  RECORDING_MAX_DURATION_MS,
+} from "@t3tools/contracts";
 import {
   PcmBuffer,
   addCandidate,
   advance,
   audioDriftExceeded,
+  formatRecordingConnectionNotReadyError,
+  formatRecordingTranscriptionError,
   listenDisplay,
   normalized,
   runWithConcurrency,
+  scrubTranscriptionErrorDetail,
+  seedReviewPhrases,
   selectFrames,
   stable,
   segments,
@@ -198,4 +213,120 @@ it("bounds concurrent segment transcription and stops launching work on error", 
   errorGate.resolve();
   await expect(failing).rejects.toThrow("boom");
   expect(afterError).toBeLessThan(6);
+});
+
+it("formats actionable transcription errors instead of swallowing underlying causes", () => {
+  expect(formatRecordingConnectionNotReadyError()).toBe(
+    "Transcription failed: Connection to this environment is not ready.",
+  );
+
+  const missingKey = new VoiceTranscriptionError({
+    code: "transcription-failed",
+    message: new CloudSpeechError({ provider: "openai", reason: "missing-key" }).message,
+  });
+  expect(formatRecordingTranscriptionError(missingKey, { cloud: true })).toBe(
+    "Transcription failed: Add your OpenAI API key in Settings → Voice.",
+  );
+
+  const wrappedCloud = new RemoteEnvironmentAuthFetchError({
+    message: "fetch failed",
+    cause: new CloudSpeechError({ provider: "elevenlabs", reason: "rejected-key" }),
+  });
+  expect(formatRecordingTranscriptionError(wrappedCloud, { cloud: true })).toBe(
+    "Transcription failed: ElevenLabs rejected this API key. Check its permissions and billing in Settings → Voice.",
+  );
+
+  const unavailable = new EnvironmentRequestInvalidError({
+    code: "invalid_request",
+    reason: "speech_unavailable",
+    traceId: "trace-1",
+  });
+  expect(formatRecordingTranscriptionError(unavailable, { cloud: false })).toBe(
+    "Transcription failed: Local speech transcription is not available on this environment. Configure a cloud provider in Settings → Voice.",
+  );
+
+  const missingLocalModel = new EnvironmentRequestInvalidError({
+    code: "invalid_request",
+    reason: "invalid_command",
+    traceId: "trace-2",
+  });
+  expect(formatRecordingTranscriptionError(missingLocalModel, { cloud: false })).toBe(
+    "Transcription failed: No local transcription model is installed on this environment. Download a model or choose a cloud provider in Settings → Voice.",
+  );
+
+  const busy = new EnvironmentRequestInvalidError({
+    code: "invalid_request",
+    reason: "speech_busy",
+    traceId: "trace-3",
+  });
+  expect(formatRecordingTranscriptionError(busy, { cloud: false })).toBe(
+    "Transcription failed: Speech transcription on this environment is busy. Wait a moment and retry.",
+  );
+
+  const timeout = new RemoteEnvironmentAuthTimeoutError({
+    requestUrl: "https://example.test/api/voice/transcribe",
+    timeoutMs: 30_000,
+  });
+  expect(formatRecordingTranscriptionError(timeout, { cloud: false })).toBe(
+    "Transcription failed: Transcription timed out waiting for the environment.",
+  );
+
+  const authRejected = new EnvironmentAuthInvalidError({
+    code: "auth_invalid",
+    reason: "invalid_credential",
+    traceId: "trace-4",
+  });
+  expect(formatRecordingTranscriptionError(authRejected, { cloud: false })).toBe(
+    "Transcription failed: This environment rejected the transcription request. Reconnect or check permissions.",
+  );
+
+  const internalWithDetail = new EnvironmentInternalError({
+    code: "internal_error",
+    reason: "internal_error",
+    detail: "Whisper process exited with code 137",
+    traceId: "trace-5",
+  });
+  expect(formatRecordingTranscriptionError(internalWithDetail, { cloud: false })).toBe(
+    "Transcription failed: Whisper process exited with code 137",
+  );
+
+  const internalUnsupported = new EnvironmentInternalError({
+    code: "internal_error",
+    reason: "internal_error",
+    traceId: "trace-6",
+  });
+  expect(
+    formatRecordingTranscriptionError(internalUnsupported, {
+      cloud: false,
+      localVoiceSupported: false,
+    }),
+  ).toBe(
+    "Transcription failed: Local speech transcription is not available on this environment. Configure a cloud provider in Settings → Voice.",
+  );
+});
+
+it("scrubs secrets and bounds length in raw transcription error details", () => {
+  const scrubbed = scrubTranscriptionErrorDetail(
+    "Upstream failed with Bearer secret-token-123 and ?api_key=abc123\nkey sk-1234567890abcdef",
+  );
+  expect(scrubbed).not.toContain("secret-token-123");
+  expect(scrubbed).not.toContain("abc123");
+  expect(scrubbed).not.toContain("sk-1234567890abcdef");
+  expect(scrubbed).toContain("Bearer [redacted]");
+  expect(scrubbed).toContain("?api_key=[redacted]");
+  expect(scrubTranscriptionErrorDetail("x".repeat(300)).length).toBe(200);
+});
+
+it("seeds an editable note phrase on empty transcription while preserving user notes on retry", () => {
+  expect(seedReviewPhrases([], [], 4200)).toEqual([{ start: 0, end: 4200, text: "" }]);
+  expect(seedReviewPhrases([{ start: 0, end: 4200, text: "Typed note" }], [], 4200)).toEqual([
+    { start: 0, end: 4200, text: "Typed note" },
+  ]);
+  expect(
+    seedReviewPhrases(
+      [{ start: 0, end: 4200, text: "Typed note" }],
+      [{ start: 0, end: 4200, text: "Transcribed speech" }],
+      4200,
+    ),
+  ).toEqual([{ start: 0, end: 4200, text: "Transcribed speech" }]);
 });

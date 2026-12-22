@@ -4007,7 +4007,7 @@ export const RecordingBrief = Schema.Struct({
       b.phrases.reduce((n, p) => n + homeEncoder.encode(p.text).length, 0) <=
         RECORDING_MAX_PHRASE_BYTES &&
       b.frames.reduce((sum, f) => sum + f.sizeBytes, 0) <= 2097152 &&
-      b.phrases.some((p) => p.text.trim()) &&
+      (b.phrases.some((p) => p.text.trim()) || b.frames.length > 0) &&
       b.phrases.every(
         (p, i) =>
           p.start >= (b.phrases[i - 1]?.end ?? 0) && p.end >= p.start && p.end <= b.duration,
