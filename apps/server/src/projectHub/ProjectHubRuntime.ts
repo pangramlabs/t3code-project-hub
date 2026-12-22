@@ -524,14 +524,27 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
       findCommittedThreadDispatch: Effect.fn(
         "ProjectHubCoordinatorDispatcher.findCommittedThreadDispatch",
       )(function* (commandId): Effect.fn.Return<CommittedThreadDispatchLookup> {
-        const committed = yield* findCommittedReceipt(commandId);
+        let effectiveCommandId = commandId;
+        let committed = yield* findCommittedReceipt(commandId);
+        if (
+          committed.status === "not_found" &&
+          commandId.startsWith(COORDINATOR_BATCH_COMMAND_PREFIX) &&
+          !commandId.endsWith(":text-fallback")
+        ) {
+          const fallbackCommandId = CommandId.make(`${commandId}:text-fallback`);
+          const fallbackCommitted = yield* findCommittedReceipt(fallbackCommandId);
+          if (fallbackCommitted.status !== "not_found") {
+            effectiveCommandId = fallbackCommandId;
+            committed = fallbackCommitted;
+          }
+        }
         if (committed.status !== "committed") {
           return committed;
         }
         let runId: RunId | null = null;
         if (Option.isSome(orchestrationEventStoreOpt)) {
           const storedEvents = yield* orchestrationEventStoreOpt.value
-            .readAgentEvents({ commandId })
+            .readAgentEvents({ commandId: effectiveCommandId })
             .pipe(
               Stream.runCollect,
               Effect.map((chunk): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(chunk)),
@@ -540,7 +553,7 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
           runId = extractRunIdFromStoredEvents(storedEvents);
         }
         if (runId === null) {
-          const messageId = messageIdFromDispatchCommandId(commandId);
+          const messageId = messageIdFromDispatchCommandId(effectiveCommandId);
           if (messageId !== null) {
             if (Option.isSome(projectionStoreOpt)) {
               const messages = yield* projectionStoreOpt.value
@@ -604,12 +617,16 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
               ? coordinatorBatchMessageId(input.batchId)
               : MessageId.make(yield* nextUuid()));
 
-          const buildSend = (text: string, attachments: ReadonlyArray<ChatImageAttachment>) => {
+          const buildSend = (
+            text: string,
+            attachments: ReadonlyArray<ChatImageAttachment>,
+            ids: { readonly commandId: CommandId; readonly messageId: MessageId },
+          ) => {
             const sendToCoordinator = threadManagementOpt.value.sendToThread({
               projectId: input.projectId,
-              commandId,
+              commandId: ids.commandId,
               threadId: input.coordinatorThreadId,
-              messageId,
+              messageId: ids.messageId,
               text,
               attachments,
               mode: "auto",
@@ -646,10 +663,17 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
             effectiveAttachments = [];
           }
 
-          const sent = yield* buildSend(effectivePrompt, effectiveAttachments).pipe(
+          const sent = yield* buildSend(effectivePrompt, effectiveAttachments, {
+            commandId,
+            messageId,
+          }).pipe(
             Effect.catchIf(
               (error) => effectiveAttachments.length > 0 && isImageAttachmentRejectionError(error),
               (error) => {
+                // Orchestrator persists a rejected receipt for commandId, so retrying text-only
+                // needs deterministic derived IDs that stay idempotent across crash replays.
+                const fallbackCommandId = CommandId.make(`${commandId}:text-fallback`);
+                const fallbackMessageId = MessageId.make(`${messageId}:text-fallback`);
                 const names = effectiveAttachments.map((att) => att.name).join(", ");
                 const fallbackPrompt = appendNoteToInboxBatchPrompt(
                   effectivePrompt,
@@ -660,10 +684,19 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
                   {
                     projectId: input.projectId,
                     coordinatorThreadId: input.coordinatorThreadId,
+                    commandId,
+                    fallbackCommandId,
                     attachmentCount: effectiveAttachments.length,
                     error: String(error),
                   },
-                ).pipe(Effect.andThen(buildSend(fallbackPrompt, [])));
+                ).pipe(
+                  Effect.andThen(
+                    buildSend(fallbackPrompt, [], {
+                      commandId: fallbackCommandId,
+                      messageId: fallbackMessageId,
+                    }),
+                  ),
+                );
               },
             ),
             Effect.mapError(
@@ -1776,6 +1809,7 @@ const isImageAttachmentRejectionError = (error: unknown): boolean => {
   const tag = typeof rec._tag === "string" ? rec._tag : "";
   if (
     tag !== "OrchestratorCommandRejectedError" &&
+    tag !== "OrchestratorCommandPreviouslyRejectedError" &&
     tag !== "OrchestratorProviderAdapterError" &&
     tag !== "AttachmentClaimError"
   ) {

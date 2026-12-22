@@ -392,6 +392,70 @@ function resolveAllowedSlackFileRedirectUrl(location: string, baseUrl: string): 
   }
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function arrayContainsString(value: unknown, needle: string): boolean {
+  return Array.isArray(value) && value.some((entry) => entry === needle);
+}
+
+/** Verifies a Slack `files.info` file object is actually shared in `channelId` (and `threadTs` when present). */
+function isSlackFileSharedInTarget(input: {
+  readonly file: Readonly<Record<string, unknown>>;
+  readonly channelId: string;
+  readonly threadTs: string | undefined;
+  readonly teamId: string | undefined;
+}): boolean {
+  const shares = asRecord(input.file.shares);
+  const publicShares = asRecord(shares?.public);
+  const privateShares = asRecord(shares?.private);
+  const publicChannelShares = publicShares?.[input.channelId];
+  const privateChannelShares = privateShares?.[input.channelId];
+
+  const publicShareEntries: Array<Record<string, unknown>> = [];
+  const privateShareEntries: Array<Record<string, unknown>> = [];
+  let sawForeignTeamShare = false;
+
+  const collectShareEntries = (raw: unknown, target: Array<Record<string, unknown>>): void => {
+    if (!Array.isArray(raw)) return;
+    for (const entry of raw) {
+      const rec = asRecord(entry);
+      if (rec === null) continue;
+      const entryTeamId = readOptionalNonEmptyString(rec.team_id);
+      if (input.teamId !== undefined && entryTeamId !== null && entryTeamId !== input.teamId) {
+        sawForeignTeamShare = true;
+        continue;
+      }
+      target.push(rec);
+    }
+  };
+
+  collectShareEntries(publicChannelShares, publicShareEntries);
+  collectShareEntries(privateChannelShares, privateShareEntries);
+
+  // Thread-scoped downloads (always required for non-DM channels) require positive thread membership in file.shares.
+  if (input.threadTs !== undefined) {
+    const shareEntries = [...publicShareEntries, ...privateShareEntries];
+    return shareEntries.some((entry) => {
+      const entryThreadTs =
+        readOptionalNonEmptyString(entry.thread_ts) ?? readOptionalNonEmptyString(entry.ts);
+      return entryThreadTs === input.threadTs;
+    });
+  }
+
+  // Only DM channels may omit threadTs; fail closed for non-DM channels without an explicit threadTs.
+  if (!input.channelId.startsWith("D")) {
+    return false;
+  }
+  if (sawForeignTeamShare && privateShareEntries.length === 0) {
+    return false;
+  }
+  return privateShareEntries.length > 0 || arrayContainsString(input.file.ims, input.channelId);
+}
+
 function normalizeAllowedSlackImageMime(raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined) return null;
   const base = raw.split(";", 1)[0]?.trim().toLowerCase() ?? "";
@@ -1656,6 +1720,21 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
               (fileSourceTeam !== null && fileSourceTeam !== input.teamId)))
         ) {
           return { ok: false, reason: "forbidden", detail: "external_workspace_file" };
+        }
+
+        const normalizedThreadTs =
+          input.threadTs !== undefined && input.threadTs.trim().length > 0
+            ? input.threadTs.trim()
+            : undefined;
+        if (
+          !isSlackFileSharedInTarget({
+            file: fileRec,
+            channelId: input.channelId,
+            threadTs: normalizedThreadTs,
+            teamId: input.teamId,
+          })
+        ) {
+          return { ok: false, reason: "forbidden", detail: "file_not_shared_in_target" };
         }
 
         if (normalizeAllowedSlackImageMime(readOptionalNonEmptyString(fileRec.mimetype)) === null) {

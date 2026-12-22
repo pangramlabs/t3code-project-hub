@@ -4,6 +4,8 @@ import { expect, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
   type ChatImageAttachment,
+  CommandId,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -27,7 +29,10 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
-import { OrchestratorCommandRejectedError } from "../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorCommandPreviouslyRejectedError,
+  OrchestratorCommandRejectedError,
+} from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
@@ -43,10 +48,25 @@ import {
   validateInboundSlackEvent,
 } from "./SlackRouting.ts";
 
-const PNG_BYTES = new Uint8Array([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-]);
-const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+// Minimal spec-valid 1x1 raster fixtures (PNG, JPEG, WebP, GIF89a).
+const PNG_BYTES = Uint8Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
+const JPEG_BYTES = Uint8Array.from(
+  Buffer.from(
+    "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+    "base64",
+  ),
+);
+const WEBP_BYTES = Uint8Array.from(
+  Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=", "base64"),
+);
+const GIF_BYTES = Uint8Array.from(
+  Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+);
 const SVG_BYTES = new TextEncoder().encode(
   '<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>',
 );
@@ -362,6 +382,13 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
         // Socket Mode files.info
         if (req.url.startsWith("https://slack.com/api/files.info?")) {
           const fileId = new URL(req.url).searchParams.get("file");
+          const validChannelShares = {
+            public: {
+              C01ALPHA: [
+                { ts: "1733691000.000100", thread_ts: "1733691000.000001", team_id: "T01TEAM" },
+              ],
+            },
+          };
           if (fileId === "F01SOCKOK") {
             return makeMockHttpResponse(
               req,
@@ -373,6 +400,7 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
                   mimetype: "image/jpeg",
                   size: JPEG_BYTES.byteLength,
                   user_team: "T01TEAM",
+                  shares: validChannelShares,
                   url_private_download: "https://files.slack.com/files-pri/T01/download/photo.jpg",
                 },
               }),
@@ -389,6 +417,7 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
                   id: "F01SOCKBADHOST",
                   mimetype: "image/png",
                   size: 100,
+                  shares: validChannelShares,
                   url_private_download: "https://evil.example.com/secret.png",
                 },
               }),
@@ -405,6 +434,7 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
                   id: "F01SOCKBADREDIR",
                   mimetype: "image/png",
                   size: 100,
+                  shares: validChannelShares,
                   url_private_download:
                     "https://files.slack.com/files-pri/T01/download/badredir.png",
                 },
@@ -422,6 +452,7 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
                   id: "F01SOCKBIG",
                   mimetype: "image/png",
                   size: RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES + 1,
+                  shares: validChannelShares,
                   url_private_download: "https://files.slack.com/files-pri/T01/download/big.png",
                 },
               }),
@@ -438,6 +469,7 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
                   id: "F01SOCKHTML",
                   mimetype: "image/png",
                   size: HTML_BYTES.byteLength,
+                  shares: validChannelShares,
                   url_private_download: "https://files.slack.com/files-pri/T01/download/login.png",
                 },
               }),
@@ -557,20 +589,26 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
         botToken: socketAuth,
         fileId: "F01SOCKBADHOST",
         channelId: "C01ALPHA",
+        threadTs: "1733691000.000001",
+        teamId: "T01TEAM",
       }),
-    ).toMatchObject({ ok: false, reason: "forbidden" });
+    ).toEqual({ ok: false, reason: "forbidden", detail: "disallowed_download_host" });
     expect(
       yield* download({
         botToken: socketAuth,
         fileId: "F01SOCKBADREDIR",
         channelId: "C01ALPHA",
+        threadTs: "1733691000.000001",
+        teamId: "T01TEAM",
       }),
-    ).toMatchObject({ ok: false, reason: "forbidden" });
+    ).toEqual({ ok: false, reason: "forbidden", detail: "disallowed_redirect_host" });
     expect(
       yield* download({
         botToken: socketAuth,
         fileId: "F01SOCKBIG",
         channelId: "C01ALPHA",
+        threadTs: "1733691000.000001",
+        teamId: "T01TEAM",
       }),
     ).toMatchObject({ ok: false, reason: "too_large" });
     expect(
@@ -578,6 +616,8 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
         botToken: socketAuth,
         fileId: "F01SOCKHTML",
         channelId: "C01ALPHA",
+        threadTs: "1733691000.000001",
+        teamId: "T01TEAM",
       }),
     ).toMatchObject({ ok: false, reason: "invalid_image" });
     expect(
@@ -585,9 +625,218 @@ it.effect("SlackClient.downloadSlackImage enforces Relay and Socket Mode securit
         botToken: socketAuth,
         fileId: "F01SOCKNOSCOPE",
         channelId: "C01ALPHA",
+        threadTs: "1733691000.000001",
+        teamId: "T01TEAM",
       }),
     ).toEqual({ ok: false, reason: "missing_scope" });
   }),
+);
+
+it.effect(
+  "SlackClient.downloadSlackImage enforces fail-closed Socket Mode channel, thread, team, and DM share membership",
+  () =>
+    Effect.gen(function* () {
+      const byteDownloads: Array<string> = [];
+      const filesById: Record<string, Record<string, unknown>> = {
+        F01NOSHARES: {
+          id: "F01NOSHARES",
+          mimetype: "image/png",
+          size: PNG_BYTES.byteLength,
+          url_private_download: "https://files.slack.com/files-pri/T01/download/noshares.png",
+        },
+        F01WRONGCHAN: {
+          id: "F01WRONGCHAN",
+          mimetype: "image/png",
+          size: PNG_BYTES.byteLength,
+          shares: {
+            public: {
+              C99OTHER: [{ ts: "1733691000.000001", team_id: "T01TEAM" }],
+            },
+          },
+          url_private_download: "https://files.slack.com/files-pri/T01/download/wrongchan.png",
+        },
+        F01WRONGTHREAD: {
+          id: "F01WRONGTHREAD",
+          mimetype: "image/png",
+          size: PNG_BYTES.byteLength,
+          shares: {
+            public: {
+              C01ALPHA: [
+                {
+                  ts: "1733691000.000999",
+                  thread_ts: "1733691000.000888",
+                  team_id: "T01TEAM",
+                },
+              ],
+            },
+          },
+          url_private_download: "https://files.slack.com/files-pri/T01/download/wrongthread.png",
+        },
+        F01FOREIGNTEAM: {
+          id: "F01FOREIGNTEAM",
+          mimetype: "image/png",
+          size: PNG_BYTES.byteLength,
+          shares: {
+            public: {
+              C01ALPHA: [{ ts: "1733691000.000001", team_id: "T99FOREIGN" }],
+            },
+          },
+          url_private_download: "https://files.slack.com/files-pri/T01/download/foreignteam.png",
+        },
+        F01DMIMS: {
+          id: "F01DMIMS",
+          mimetype: "image/webp",
+          size: WEBP_BYTES.byteLength,
+          ims: ["D01DM0001"],
+          url_private_download: "https://files.slack.com/files-pri/T01/download/dm-ims.webp",
+        },
+        F01DMPRIVATE: {
+          id: "F01DMPRIVATE",
+          mimetype: "image/gif",
+          size: GIF_BYTES.byteLength,
+          shares: {
+            private: {
+              D01DM0001: [{ ts: "1733691000.000050", team_id: "T01TEAM" }],
+            },
+          },
+          url_private_download: "https://files.slack.com/files-pri/T01/download/dm-private.gif",
+        },
+        F01DMFOREIGN: {
+          id: "F01DMFOREIGN",
+          mimetype: "image/png",
+          size: PNG_BYTES.byteLength,
+          ims: ["D01DM0001"],
+          shares: {
+            private: {
+              D01DM0001: [{ ts: "1733691000.000050", team_id: "T99FOREIGN" }],
+            },
+          },
+          url_private_download: "https://files.slack.com/files-pri/T01/download/dm-foreign.png",
+        },
+      };
+
+      const httpLayer = makeMockHttpClient((req) =>
+        Effect.sync(() => {
+          if (req.url.startsWith("https://slack.com/api/files.info?")) {
+            const fileId = new URL(req.url).searchParams.get("file") ?? "";
+            const file = filesById[fileId];
+            return makeMockHttpResponse(
+              req,
+              200,
+              JSON.stringify(file ? { ok: true, file } : { ok: false, error: "file_not_found" }),
+              { "content-type": "application/json" },
+            );
+          }
+          byteDownloads.push(req.url);
+          if (req.url.endsWith("/dm-ims.webp")) {
+            return makeMockHttpResponse(req, 200, WEBP_BYTES, { "content-type": "image/webp" });
+          }
+          if (req.url.endsWith("/dm-private.gif")) {
+            return makeMockHttpResponse(req, 200, GIF_BYTES, { "content-type": "image/gif" });
+          }
+          return makeMockHttpResponse(req, 200, PNG_BYTES, { "content-type": "image/png" });
+        }),
+      );
+
+      const client = yield* SlackClient.makeSlackClient().pipe(Effect.provide(httpLayer));
+      const download = client.downloadSlackImage!;
+      const socketAuth = { mode: "socket_mode" as const, botToken: "xoxb-secret-token" };
+
+      // Missing file.shares on non-DM channel -> forbidden before byte download
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01NOSHARES",
+          channelId: "C01ALPHA",
+          threadTs: "1733691000.000001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: false, reason: "forbidden", detail: "file_not_shared_in_target" });
+
+      // Non-DM channel without threadTs (channel-only fallback attempt) -> fail closed
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01WRONGTHREAD",
+          channelId: "C01ALPHA",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: false, reason: "forbidden", detail: "file_not_shared_in_target" });
+
+      // Mismatched channel in file.shares -> forbidden
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01WRONGCHAN",
+          channelId: "C01ALPHA",
+          threadTs: "1733691000.000001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: false, reason: "forbidden", detail: "file_not_shared_in_target" });
+
+      // Mismatched thread_ts in file.shares -> forbidden
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01WRONGTHREAD",
+          channelId: "C01ALPHA",
+          threadTs: "1733691000.000001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: false, reason: "forbidden", detail: "file_not_shared_in_target" });
+
+      // Foreign-team share -> forbidden
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01FOREIGNTEAM",
+          channelId: "C01ALPHA",
+          threadTs: "1733691000.000001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: false, reason: "forbidden", detail: "file_not_shared_in_target" });
+
+      // DM without membership or with foreign-team-only share -> forbidden
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01NOSHARES",
+          channelId: "D01DM0001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: false, reason: "forbidden", detail: "file_not_shared_in_target" });
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01DMFOREIGN",
+          channelId: "D01DM0001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: false, reason: "forbidden", detail: "file_not_shared_in_target" });
+
+      // None of the rejected cases above should have requested image bytes!
+      expect(byteDownloads).toEqual([]);
+
+      // DM verified via file.ims -> succeeds (WebP)
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01DMIMS",
+          channelId: "D01DM0001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: true, image: { bytes: WEBP_BYTES, mimeType: "image/webp" } });
+
+      // DM verified via file.shares.private -> succeeds (GIF)
+      expect(
+        yield* download({
+          botToken: socketAuth,
+          fileId: "F01DMPRIVATE",
+          channelId: "D01DM0001",
+          teamId: "T01TEAM",
+        }),
+      ).toEqual({ ok: true, image: { bytes: GIF_BYTES, mimeType: "image/gif" } });
+    }),
 );
 
 it.effect(
@@ -1165,16 +1414,147 @@ it.effect(
   },
 );
 
+it.effect("cleans up orphaned attachment files when inbox writes are deduplicated or fail", () => {
+  const downloadCalls: Array<CapturedDownloadCall> = [];
+  const wakeCalls: Array<CapturedWakeCall> = [];
+
+  return Effect.gen(function* () {
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const db = yield* ProjectHubDb.ProjectHubDb;
+
+    const projectAlpha = ProjectId.make("project-alpha");
+    yield* config.upsert({
+      projectId: projectAlpha,
+      goal: "Alpha",
+      coordinatorThreadId: ThreadId.make("thread-coord-alpha"),
+    });
+    yield* slack.connect({
+      appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+      botToken: "xoxb-123456-789012-secrettoken9876",
+      enabled: true,
+    });
+    yield* slack.updateHub({
+      projectId: projectAlpha,
+      enabled: true,
+      handle: "alpha",
+      homeChannelId: "C01ALPHA",
+    });
+    yield* slack.updateUsers({
+      action: "add",
+      userId: "U01ADMIN",
+      displayName: "Alice",
+    });
+
+    const originalEnvelope = {
+      team_id: "T01TEAM",
+      api_app_id: "A01APP",
+      event: {
+        type: "app_mention",
+        subtype: "file_share",
+        user: "U01ADMIN",
+        channel: "C01ALPHA",
+        channel_type: "channel",
+        ts: "1733694000.000100",
+        text: "<@U01BOT> initial screenshot",
+        files: [
+          {
+            id: "F01COMMIT1",
+            name: "committed.png",
+            mimetype: "image/png",
+            size: PNG_BYTES.byteLength,
+          },
+        ],
+      },
+    } as const;
+
+    // 1. Initial commit persists exactly 1 file in attachmentsDir.
+    const firstRes = yield* slack.handleEventsApiEnvelope(originalEnvelope);
+    expect(firstRes.outcome).toBe("enqueued");
+    const committedFiles = yield* fs.readDirectory(serverConfig.attachmentsDir);
+    expect(committedFiles).toHaveLength(1);
+
+    // 2. Advance past the 10-minute in-memory dedupe TTL so replay reaches SQLite dedupe after downloading.
+    yield* TestClock.adjust(Duration.minutes(11));
+    const dedupedRes = yield* slack.handleEventsApiEnvelope(originalEnvelope);
+    expect(dedupedRes).toEqual({ outcome: "deduplicated" });
+    expect(downloadCalls).toHaveLength(2);
+    const filesAfterDedupe = yield* fs.readDirectory(serverConfig.attachmentsDir);
+    expect(filesAfterDedupe).toEqual(committedFiles);
+
+    // 3. Simulate a failed inbox transaction (two downloaded attachments) -> zero orphans left on disk.
+    yield* db.sql`
+        CREATE TRIGGER fail_slack_msg_insert_for_orphan_test
+        BEFORE INSERT ON hub_slack_messages
+        WHEN NEW.ts = '1733694000.000200'
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated inbox storage failure');
+        END
+      `;
+    const failedRes = yield* slack.handleEventsApiEnvelope({
+      team_id: "T01TEAM",
+      api_app_id: "A01APP",
+      event: {
+        type: "app_mention",
+        subtype: "file_share",
+        user: "U01ADMIN",
+        channel: "C01ALPHA",
+        channel_type: "channel",
+        ts: "1733694000.000200",
+        text: "<@U01BOT> should roll back attachments",
+        files: [
+          {
+            id: "F01FAIL001",
+            name: "fail-1.png",
+            mimetype: "image/png",
+            size: PNG_BYTES.byteLength,
+          },
+          {
+            id: "F01FAIL002",
+            name: "fail-2.png",
+            mimetype: "image/png",
+            size: PNG_BYTES.byteLength,
+          },
+        ],
+      },
+    });
+    expect(failedRes).toEqual({ outcome: "deduplicated" });
+    expect(downloadCalls).toHaveLength(4);
+    const filesAfterFailure = yield* fs.readDirectory(serverConfig.attachmentsDir);
+    expect(filesAfterFailure).toEqual(committedFiles);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(
+    Effect.provide(
+      makeFullSlackAndRuntimeLayer({
+        suffix: "orphan-cleanup",
+        downloadCalls,
+        wakeCalls,
+      }),
+    ),
+  );
+});
+
 it.effect(
-  "layerDefaultCoordinatorDispatcher falls back to text-only wake on text-only models and image-rejection errors",
+  "layerDefaultCoordinatorDispatcher falls back to text-only wake with deterministic receipt-safe IDs",
   () =>
     Effect.gen(function* () {
       const sentCalls: Array<{
+        readonly commandId: CommandId;
+        readonly messageId: MessageId;
         readonly text: string;
         readonly attachments: ReadonlyArray<unknown>;
       }> = [];
+      const receipts = new Map<
+        string,
+        | { readonly status: "rejected"; readonly error: string }
+        | { readonly status: "accepted"; readonly runId: RunId }
+      >();
+      let createdRunCount = 0;
       let currentModel = "gpt-5.3-codex-spark";
-      let rejectImageOnFirstAttempt = false;
+      let rejectImageAttachments = false;
 
       const mockThreadManagement = Layer.succeed(ThreadManagementService.ThreadManagementService, {
         getThreadShell: () =>
@@ -1192,21 +1572,37 @@ it.effect(
             },
           }),
         sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) =>
-          Effect.suspend(() => {
-            sentCalls.push({ text: input.text, attachments: input.attachments });
-            if (rejectImageOnFirstAttempt && input.attachments.length > 0) {
-              rejectImageOnFirstAttempt = false;
-              return Effect.fail(
-                new OrchestratorCommandRejectedError({
+          Effect.gen(function* () {
+            sentCalls.push({
+              commandId: input.commandId,
+              messageId: input.messageId,
+              text: input.text,
+              attachments: input.attachments,
+            });
+            const existing = receipts.get(input.commandId);
+            if (existing !== undefined) {
+              if (existing.status === "rejected") {
+                return yield* new OrchestratorCommandPreviouslyRejectedError({
                   commandId: input.commandId,
                   commandType: "message.dispatch",
-                  cause: new Error("Model does not support image attachments."),
-                }),
-              );
+                  detail: existing.error,
+                });
+              }
+              return { run: { id: existing.runId } };
             }
-            return Effect.succeed({
-              run: { id: RunId.make(`run-disp-${sentCalls.length}`) },
-            });
+            if (rejectImageAttachments && input.attachments.length > 0) {
+              const errMsg = "Model does not support image attachments.";
+              receipts.set(input.commandId, { status: "rejected", error: errMsg });
+              return yield* new OrchestratorCommandRejectedError({
+                commandId: input.commandId,
+                commandType: "message.dispatch",
+                cause: new Error(errMsg),
+              });
+            }
+            createdRunCount += 1;
+            const runId = RunId.make(`run-disp-${createdRunCount}`);
+            receipts.set(input.commandId, { status: "accepted", runId });
+            return { run: { id: runId } };
           }),
       } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
 
@@ -1231,6 +1627,7 @@ it.effect(
       const sparkRes = yield* dispatcher.wakeCoordinator({
         projectId: ProjectId.make("project-alpha"),
         coordinatorThreadId: ThreadId.make("thread-coord-img"),
+        batchId: "batch-spark-1",
         prompt: "<project_inbox_batch>\nhello\n</project_inbox_batch>",
         attachments: [sampleAttachment],
       });
@@ -1240,30 +1637,62 @@ it.effect(
       expect(sentCalls[0]!.text).toContain("gpt-5.3-codex-spark");
       expect(sentCalls[0]!.text).toContain("screen.png");
 
-      // 2. Model that rejects image attachments at sendToThread -> retries text-only gracefully!
+      // 2. Model that rejects image attachments at sendToThread -> persists rejected receipt on original
+      // commandId and retries text-only with deterministic `${commandId}:text-fallback` / `${messageId}:text-fallback`.
       currentModel = "custom-model";
-      rejectImageOnFirstAttempt = true;
+      rejectImageAttachments = true;
       const fallbackRes = yield* dispatcher.wakeCoordinator({
         projectId: ProjectId.make("project-alpha"),
         coordinatorThreadId: ThreadId.make("thread-coord-img"),
+        batchId: "batch-fallback-1",
         prompt: "<project_inbox_batch>\nhello again\n</project_inbox_batch>",
         attachments: [sampleAttachment],
       });
-      expect(fallbackRes.runId).toBe(RunId.make("run-disp-3"));
+      expect(fallbackRes.runId).toBe(RunId.make("run-disp-2"));
       expect(sentCalls).toHaveLength(3);
+      expect(sentCalls[1]!.commandId).toBe(
+        CommandId.make("command:project-hub:inbox:batch-fallback-1"),
+      );
+      expect(sentCalls[1]!.messageId).toBe(
+        MessageId.make("message:project-hub:inbox:batch-fallback-1"),
+      );
       expect(sentCalls[1]!.attachments).toEqual([sampleAttachment]);
+      expect(sentCalls[2]!.commandId).toBe(
+        CommandId.make("command:project-hub:inbox:batch-fallback-1:text-fallback"),
+      );
+      expect(sentCalls[2]!.messageId).toBe(
+        MessageId.make("message:project-hub:inbox:batch-fallback-1:text-fallback"),
+      );
       expect(sentCalls[2]!.attachments).toEqual([]);
       expect(sentCalls[2]!.text).toContain("could not be sent to the current Coordinator model");
 
-      // 3. Multimodal model -> forwards image attachments directly!
+      // 3. Crash replay of the same batch hits persisted rejected receipt -> enters fallback -> hits
+      // idempotent accepted receipt on `${commandId}:text-fallback` with zero duplicate runs.
+      const replayedRes = yield* dispatcher.wakeCoordinator({
+        projectId: ProjectId.make("project-alpha"),
+        coordinatorThreadId: ThreadId.make("thread-coord-img"),
+        batchId: "batch-fallback-1",
+        prompt: "<project_inbox_batch>\nhello again\n</project_inbox_batch>",
+        attachments: [sampleAttachment],
+      });
+      expect(replayedRes.runId).toBe(RunId.make("run-disp-2"));
+      expect(createdRunCount).toBe(2);
+      expect(sentCalls).toHaveLength(5);
+      expect(sentCalls[4]!.commandId).toBe(
+        CommandId.make("command:project-hub:inbox:batch-fallback-1:text-fallback"),
+      );
+
+      // 4. Multimodal model -> forwards image attachments directly!
       currentModel = "claude-opus-4-6";
+      rejectImageAttachments = false;
       const multimodalRes = yield* dispatcher.wakeCoordinator({
         projectId: ProjectId.make("project-alpha"),
         coordinatorThreadId: ThreadId.make("thread-coord-img"),
+        batchId: "batch-multi-1",
         prompt: "<project_inbox_batch>\nwith image\n</project_inbox_batch>",
         attachments: [sampleAttachment],
       });
-      expect(multimodalRes.runId).toBe(RunId.make("run-disp-4"));
-      expect(sentCalls[3]!.attachments).toEqual([sampleAttachment]);
+      expect(multimodalRes.runId).toBe(RunId.make("run-disp-3"));
+      expect(sentCalls[5]!.attachments).toEqual([sampleAttachment]);
     }),
 );

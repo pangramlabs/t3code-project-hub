@@ -1859,6 +1859,18 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const cleanupPersistedAttachments = (paths: ReadonlyArray<string>): Effect.Effect<void> => {
+    if (paths.length === 0 || Option.isNone(fileSystemOpt)) {
+      return Effect.void;
+    }
+    const fs = fileSystemOpt.value;
+    return Effect.forEach(
+      paths,
+      (filePath) => fs.remove(filePath, { force: true }).pipe(Effect.ignore),
+      { discard: true },
+    );
+  };
+
   const processInboundSlackFiles = Effect.fn("ProjectHubSlackService.processInboundSlackFiles")(
     function* (input: {
       readonly workspace: WorkspaceRow;
@@ -1868,6 +1880,7 @@ const make = Effect.gen(function* () {
       readonly recentContext: SlackRecentContext | null;
     }): Effect.fn.Return<{
       readonly attachments: ReadonlyArray<ChatImageAttachment>;
+      readonly persistedPaths: ReadonlyArray<string>;
       readonly triggerAttachedNames: ReadonlyArray<string>;
       readonly triggerNotes: ReadonlyArray<string>;
       readonly recentContext: SlackPersistedRecentContext | null;
@@ -1920,6 +1933,7 @@ const make = Effect.gen(function* () {
       if (rawRefs.length === 0) {
         return {
           attachments: [],
+          persistedPaths: [],
           triggerAttachedNames: [],
           triggerNotes: [],
           recentContext: buildPersistedContext(new Map()),
@@ -2026,6 +2040,7 @@ const make = Effect.gen(function* () {
       if (candidates.length === 0) {
         return {
           attachments: [],
+          persistedPaths: [],
           triggerAttachedNames: [],
           triggerNotes,
           recentContext: buildPersistedContext(contextNotesByTs),
@@ -2049,6 +2064,7 @@ const make = Effect.gen(function* () {
         }
         return {
           attachments: [],
+          persistedPaths: [],
           triggerAttachedNames: [],
           triggerNotes,
           recentContext: buildPersistedContext(contextNotesByTs),
@@ -2070,6 +2086,7 @@ const make = Effect.gen(function* () {
         }
         return {
           attachments: [],
+          persistedPaths: [],
           triggerAttachedNames: [],
           triggerNotes,
           recentContext: buildPersistedContext(contextNotesByTs),
@@ -2089,12 +2106,14 @@ const make = Effect.gen(function* () {
 
       let missingScopeSeen = false;
       let reauthRequiredSeen = false;
+      const persistedPaths: Array<string> = [];
 
       type CandidateOutcome =
         | {
             readonly kind: "attached";
             readonly candidate: ImageCandidate;
             readonly attachment: ChatImageAttachment;
+            readonly persistedPath: string;
           }
         | { readonly kind: "missing_scope"; readonly candidate: ImageCandidate }
         | { readonly kind: "reauth_required"; readonly candidate: ImageCandidate }
@@ -2177,20 +2196,32 @@ const make = Effect.gen(function* () {
                 Effect.andThen(fileSystem.writeFile(targetPath, res.image.bytes)),
                 Effect.as(true),
                 Effect.catch((error) =>
-                  Effect.logWarning("ProjectHubSlackService failed to persist Slack image", {
-                    projectId: input.projectId,
-                    fileId: candidate.file.id,
-                    error: String(error),
-                  }).pipe(Effect.as(false)),
+                  fileSystem.remove(targetPath, { force: true }).pipe(
+                    Effect.ignore,
+                    Effect.andThen(
+                      Effect.logWarning("ProjectHubSlackService failed to persist Slack image", {
+                        projectId: input.projectId,
+                        fileId: candidate.file.id,
+                        error: String(error),
+                      }),
+                    ),
+                    Effect.as(false),
+                  ),
                 ),
               );
             if (!persisted) {
               return { kind: "skipped" as const, candidate, reason: "failed to store image" };
             }
-            return { kind: "attached" as const, candidate, attachment };
+            persistedPaths.push(targetPath);
+            return {
+              kind: "attached" as const,
+              candidate,
+              attachment,
+              persistedPath: targetPath,
+            };
           }),
         { concurrency: SLACK_IMAGE_DOWNLOAD_CONCURRENCY },
-      );
+      ).pipe(Effect.onInterrupt(() => cleanupPersistedAttachments(persistedPaths)));
 
       const attachments: Array<ChatImageAttachment> = [];
       const triggerAttachedNames: Array<string> = [];
@@ -2244,6 +2275,7 @@ const make = Effect.gen(function* () {
 
       return {
         attachments,
+        persistedPaths,
         triggerAttachedNames,
         triggerNotes,
         recentContext: buildPersistedContext(contextNotesByTs),
@@ -3088,6 +3120,7 @@ const make = Effect.gen(function* () {
         ? boundLastDeliveredTs
         : event.ts
       : boundLastDeliveredTs;
+    let ownershipTransferred = false;
     const enqueued = yield* inboxService
       .enqueueIfUnseen({
         projectId: decision.projectId,
@@ -3183,12 +3216,26 @@ const make = Effect.gen(function* () {
         ),
       })
       .pipe(
+        Effect.tap((row) =>
+          Effect.sync(() => {
+            if (row !== null) {
+              ownershipTransferred = true;
+            }
+          }),
+        ),
         Effect.catch((error) =>
           Effect.logWarning("ProjectHubSlackService failed to enqueue Slack message", {
             projectId: decision.projectId,
             channelId: event.channelId,
             error: String(error),
           }).pipe(Effect.as(null)),
+        ),
+        Effect.ensuring(
+          Effect.suspend(() =>
+            ownershipTransferred
+              ? Effect.void
+              : cleanupPersistedAttachments(processedFiles.persistedPaths),
+          ),
         ),
       );
 
