@@ -32,6 +32,7 @@ import * as SlackRateLimiter from "./SlackRateLimiter.ts";
 
 export const SLACK_WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 export const SLACK_DELIVERY_QUEUE_MAX_JOB_BYTES = 110 * 1024;
+const MAX_COMPACT_SLACK_EVENT_FILES = 8;
 const SLACK_THREAD_ROUTE_TTL = Duration.days(30);
 export const SLACK_PROVISIONAL_TAKEOVER_WINDOW = Duration.seconds(60);
 
@@ -174,6 +175,33 @@ function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
+function hasEventFiles(rawFiles: unknown): boolean {
+  return Array.isArray(rawFiles) && rawFiles.some((entry) => asRecord(entry) !== null);
+}
+
+function compactSlackEventFiles(
+  rawFiles: unknown,
+): ReadonlyArray<Record<string, unknown>> | undefined {
+  if (!Array.isArray(rawFiles)) return undefined;
+  const stubs: Array<Record<string, unknown>> = [];
+  for (const entry of rawFiles) {
+    if (stubs.length >= MAX_COMPACT_SLACK_EVENT_FILES) break;
+    const rec = asRecord(entry);
+    if (rec === null) continue;
+    const stub: Record<string, unknown> = {};
+    if (typeof rec.id === "string") stub.id = rec.id;
+    if (typeof rec.name === "string") stub.name = rec.name;
+    if (typeof rec.mimetype === "string") stub.mimetype = rec.mimetype;
+    if (typeof rec.filetype === "string") stub.filetype = rec.filetype;
+    if (typeof rec.size === "number" && Number.isFinite(rec.size)) stub.size = rec.size;
+    if (typeof rec.mode === "string") stub.mode = rec.mode;
+    if (Object.keys(stub).length > 0) {
+      stubs.push(stub);
+    }
+  }
+  return stubs.length > 0 ? stubs : undefined;
+}
+
 /** Ensures queued delivery jobs fit well inside Cloudflare Queues' 128 KiB limit. */
 function fitDeliveryJobToQueueLimit(job: SlackDeliveryJob): SlackDeliveryJob | null {
   if (utf8ByteLength(JSON.stringify(job)) <= SLACK_DELIVERY_QUEUE_MAX_JOB_BYTES) {
@@ -184,8 +212,26 @@ function fitDeliveryJobToQueueLimit(job: SlackDeliveryJob): SlackDeliveryJob | n
     const envRec = asRecord(job.envelope.envelope);
     const eventRec = asRecord(envRec?.event);
     if (envRec !== null && eventRec !== null) {
-      const { blocks: _b, attachments: _a, files: _f, ...compactEvent } = eventRec;
+      const { blocks: _b, attachments: _a, files: rawFiles, ...compactEvent } = eventRec;
       const { authorizations: _auth, ...compactEnvelope } = envRec;
+      const compactFiles = compactSlackEventFiles(rawFiles);
+      if (compactFiles !== undefined) {
+        const withCompactFiles: SlackDeliveryJob = {
+          ...job,
+          envelope: {
+            ...job.envelope,
+            envelope: {
+              ...compactEnvelope,
+              event: { ...compactEvent, files: compactFiles },
+            },
+          },
+        };
+        if (
+          utf8ByteLength(JSON.stringify(withCompactFiles)) <= SLACK_DELIVERY_QUEUE_MAX_JOB_BYTES
+        ) {
+          return withCompactFiles;
+        }
+      }
       trimmed = {
         ...job,
         envelope: {
@@ -1004,7 +1050,7 @@ const make = Effect.gen(function* () {
         return HttpServerResponse.empty({ status: 200 });
       }
       const subtype = readNonEmptyString(event.subtype);
-      if (subtype !== null) {
+      if (subtype !== null && subtype !== "file_share") {
         return HttpServerResponse.empty({ status: 200 });
       }
       if (readNonEmptyString(event.bot_id) !== null || event.bot_profile !== undefined) {
@@ -1032,6 +1078,10 @@ const make = Effect.gen(function* () {
       const isDm = channelType === "im" || channelId.startsWith("D");
       const explicitThreadTs = readNonEmptyString(event.thread_ts);
       const eventText = readNonEmptyString(event.text);
+      const hasFiles = hasEventFiles(event.files);
+      if (eventText === null && !hasFiles) {
+        return HttpServerResponse.empty({ status: 200 });
+      }
       const subteamIds = isDm ? [] : extractSubteamIds(eventText);
 
       // Zero-DB edge fast-drop: top-level non-DM message with no <!subteam^S...> token.

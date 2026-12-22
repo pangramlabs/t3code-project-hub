@@ -1693,4 +1693,314 @@ describe("SlackWebhookIngest", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "accepts file_share events with/without text, rejects other subtypes, and preserves compact file stubs when trimming",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_SECONDS * 1_000);
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+
+          const testLayer = SlackWebhookIngest.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_FILES",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            dmChannelId: "D0BEN0001",
+          }).pipe(Effect.provide(testLayer));
+
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_FILES",
+            channelId: "C0ENG0001",
+            threadTs: "1800000000.0100",
+            installationId: "inst-ben",
+            environmentId: "env-ben",
+            authorizedMessageTsJson: ["1800000000.0100"],
+            confirmedAt: "2026-12-22T19:00:00.000Z",
+            lastInboundAt: "2026-12-22T19:00:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+
+          yield* db.insert(relaySlackAliasRoutes).values({
+            teamId: "T_FILES",
+            aliasType: "subteam",
+            aliasKey: "S0GROWTH1",
+            installationId: "inst-ben",
+            environmentId: "env-ben",
+            projectId: "proj-growth",
+            updatedAt: "2026-12-22T19:00:00.000Z",
+          });
+
+          const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(testLayer),
+          );
+
+          // 1. Captionless file_share in DM is delivered.
+          const dmImageReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FILES",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                subtype: "file_share",
+                user: "U_BEN",
+                channel: "D0BEN0001",
+                channel_type: "im",
+                ts: "1800000000.0200",
+                text: "",
+                files: [
+                  {
+                    id: "F01234567",
+                    name: "shot.png",
+                    mimetype: "image/png",
+                    filetype: "png",
+                    size: 1024,
+                    mode: "hosted",
+                  },
+                ],
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(dmImageReq)).status).toBe(200);
+          expect(queued).toHaveLength(1);
+          expect(queued[0]?.environmentId).toBe("env-ben");
+
+          // 2. Captionless file_share in a confirmed bound thread is delivered.
+          const threadImageReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FILES",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                subtype: "file_share",
+                user: "U_OTHER",
+                channel: "C0ENG0001",
+                channel_type: "channel",
+                thread_ts: "1800000000.0100",
+                ts: "1800000000.0201",
+                files: [{ id: "F01234568", name: "bug.png", mimetype: "image/png" }],
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(threadImageReq)).status).toBe(200);
+          expect(queued).toHaveLength(2);
+          expect(queued[1]?.environmentId).toBe("env-ben");
+
+          // 3. Top-level channel file_share with <!subteam^S...> alias routes properly.
+          const subteamImageReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FILES",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                subtype: "file_share",
+                user: "U_OTHER",
+                channel: "C0UNBOUND",
+                channel_type: "channel",
+                ts: "1800000000.0202",
+                text: "<!subteam^S0GROWTH1|@hub-growth> check this",
+                files: [{ id: "F01234569", name: "chart.png", mimetype: "image/png" }],
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(subteamImageReq)).status).toBe(200);
+          expect(queued).toHaveLength(3);
+
+          // 4. Dropped cases: unbound channel file_share, unbound thread file_share, empty file_share, other subtypes.
+          for (const droppedEvent of [
+            {
+              type: "message",
+              subtype: "file_share",
+              user: "U_BEN",
+              channel: "C0UNBOUND",
+              channel_type: "channel",
+              ts: "1800000000.0300",
+              text: "",
+              files: [{ id: "F01234570", name: "nope.png", mimetype: "image/png" }],
+            },
+            {
+              type: "message",
+              subtype: "file_share",
+              user: "U_BEN",
+              channel: "C0UNBOUND",
+              channel_type: "channel",
+              thread_ts: "1800000000.9999",
+              ts: "1800000000.0301",
+              text: "",
+              files: [{ id: "F01234571", name: "nope.png", mimetype: "image/png" }],
+            },
+            {
+              type: "message",
+              subtype: "file_share",
+              user: "U_BEN",
+              channel: "D0BEN0001",
+              channel_type: "im",
+              ts: "1800000000.0302",
+              text: "",
+              files: [],
+            },
+            {
+              type: "message",
+              subtype: "thread_broadcast",
+              user: "U_BEN",
+              channel: "D0BEN0001",
+              channel_type: "im",
+              ts: "1800000000.0303",
+              text: "broadcast",
+              files: [{ id: "F01234572", name: "nope.png", mimetype: "image/png" }],
+            },
+            {
+              type: "message",
+              subtype: "bot_message",
+              user: "U_BEN",
+              channel: "D0BEN0001",
+              channel_type: "im",
+              ts: "1800000000.0304",
+              text: "bot",
+              files: [{ id: "F01234573", name: "nope.png", mimetype: "image/png" }],
+            },
+            {
+              type: "message",
+              subtype: "message_changed",
+              user: "U_BEN",
+              channel: "D0BEN0001",
+              channel_type: "im",
+              ts: "1800000000.0305",
+              text: "edited",
+            },
+            {
+              type: "message",
+              subtype: "message_deleted",
+              user: "U_BEN",
+              channel: "D0BEN0001",
+              channel_type: "im",
+              ts: "1800000000.0306",
+            },
+          ]) {
+            const req = yield* makeSignedSlackRequest({
+              path: "/v1/slack/events",
+              rawBody: JSON.stringify({
+                type: "event_callback",
+                team_id: "T_FILES",
+                api_app_id: TEST_SLACK_APP_ID,
+                event: droppedEvent,
+              }),
+            }).pipe(Effect.provide(testLayer));
+            expect((yield* ingest.handleEvents(req)).status).toBe(200);
+          }
+          expect(queued).toHaveLength(3);
+
+          // 5. Oversized payload trims verbose thumbnails/previews and caps files to 8 allowlisted stubs.
+          const verboseFiles = Array.from({ length: 10 }, (_, idx) => ({
+            id: `F0COMPACT${idx}`,
+            name: `img-${idx}.png`,
+            mimetype: "image/png",
+            filetype: "png",
+            size: 1024 + idx,
+            mode: "hosted",
+            thumb_1024: `https://files.slack.com/t/${"x".repeat(12 * 1024)}`,
+            preview_highlight: "<div>" + "h".repeat(2048) + "</div>",
+          }));
+          const compactableReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FILES",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                subtype: "file_share",
+                user: "U_BEN",
+                channel: "D0BEN0001",
+                channel_type: "im",
+                ts: "1800000000.0400",
+                text: "screenshots",
+                files: verboseFiles,
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(compactableReq)).status).toBe(200);
+          expect(queued).toHaveLength(4);
+          const compactedJob = queued[3]!;
+          expect(
+            new TextEncoder().encode(JSON.stringify(compactedJob)).byteLength,
+          ).toBeLessThanOrEqual(SlackWebhookIngest.SLACK_DELIVERY_QUEUE_MAX_JOB_BYTES);
+          const compactedEvent = (
+            compactedJob.envelope as { readonly envelope: Record<string, unknown> }
+          ).envelope.event as Record<string, unknown>;
+          const compactedFiles = compactedEvent.files as ReadonlyArray<Record<string, unknown>>;
+          expect(compactedFiles).toHaveLength(8);
+          expect(compactedFiles[0]).toEqual({
+            id: "F0COMPACT0",
+            name: "img-0.png",
+            mimetype: "image/png",
+            filetype: "png",
+            size: 1024,
+            mode: "hosted",
+          });
+          expect(compactedFiles[0]?.thumb_1024).toBeUndefined();
+          expect(compactedFiles[0]?.preview_highlight).toBeUndefined();
+
+          // 6. When even compact file stubs push the payload over 110 KiB, files are dropped completely.
+          const fallbackDropReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FILES",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                subtype: "file_share",
+                user: "U_BEN",
+                channel: "D0BEN0001",
+                channel_type: "im",
+                ts: "1800000000.0401",
+                text: "t".repeat(109 * 1024),
+                files: [
+                  {
+                    id: "F0OVERFLOW",
+                    name: "n".repeat(4 * 1024),
+                    mimetype: "image/png",
+                    filetype: "png",
+                    size: 1024,
+                    mode: "hosted",
+                  },
+                ],
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(fallbackDropReq)).status).toBe(200);
+          expect(queued).toHaveLength(5);
+          const strippedEvent = (
+            queued[4]!.envelope as { readonly envelope: Record<string, unknown> }
+          ).envelope.event as Record<string, unknown>;
+          expect(strippedEvent.files).toBeUndefined();
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

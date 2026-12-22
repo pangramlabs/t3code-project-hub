@@ -1973,6 +1973,17 @@ export type RelayShareSyncHintRequest = typeof RelayShareSyncHintRequest.Type;
 export const MAX_RELAY_SLACK_HOME_CHANNELS = 50;
 export const MAX_RELAY_SLACK_SHARED_CHANNELS = 50;
 export const MAX_RELAY_SLACK_SUBTEAM_ALIASES = 50;
+export const RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const RELAY_SLACK_FILE_ID_PATTERN = /^F[A-Z0-9]{6,24}$/;
+const RELAY_SLACK_CHANNEL_ID_PATTERN = /^[CDG][A-Z0-9]{6,24}$/;
+const RELAY_SLACK_TS_PATTERN = /^\d{1,16}\.\d{1,12}$/;
+
+export const RelaySlackFileDownloadRequest = Schema.Struct({
+  fileId: TrimmedNonEmptyString.check(Schema.isPattern(RELAY_SLACK_FILE_ID_PATTERN)),
+  channelId: TrimmedNonEmptyString.check(Schema.isPattern(RELAY_SLACK_CHANNEL_ID_PATTERN)),
+  threadTs: Schema.optional(TrimmedNonEmptyString.check(Schema.isPattern(RELAY_SLACK_TS_PATTERN))),
+});
+export type RelaySlackFileDownloadRequest = typeof RelaySlackFileDownloadRequest.Type;
 
 export const RELAY_SLACK_ALLOWED_API_METHODS = [
   "chat.postMessage",
@@ -2632,6 +2643,10 @@ const RelaySlackServerGroup = HttpApiGroup.make("slackServer")
         method: TrimmedNonEmptyString,
       }),
     }).annotate(OpenApi.Summary, "Proxy an allowlisted Slack Web API method for this environment"),
+    HttpApiEndpoint.post("downloadSlackFile", "/v1/server/slack/files/download").annotate(
+      OpenApi.Summary,
+      "Download an authorized Slack raster image file after ACL and magic-byte verification",
+    ),
   )
   .annotate(OpenApi.Description, "Environment-authenticated Slack relay management and API proxy.")
   .middleware(RelayEnvironmentAuth);

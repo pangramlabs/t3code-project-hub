@@ -879,6 +879,8 @@ describe("SlackOAuth", () => {
           const queued: Array<SlackDeliveryJob> = [];
 
           // Pure scope validation invariants.
+          expect(SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES).toHaveLength(7);
+          expect(SlackOAuth.RELAY_SLACK_ENHANCED_BOT_SCOPES).toContain("files:read");
           expect(
             SlackOAuth.validateGrantedBotScopes(SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(",")),
           ).toEqual([...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES]);
@@ -893,6 +895,11 @@ describe("SlackOAuth", () => {
           expect(
             SlackOAuth.validateGrantedBotScopes(
               `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},usergroups:write`,
+            ),
+          ).toBeNull();
+          expect(
+            SlackOAuth.validateGrantedBotScopes(
+              `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},files:write`,
             ),
           ).toBeNull();
           expect(
@@ -997,7 +1004,30 @@ describe("SlackOAuth", () => {
           });
           expect(partialStatus.installation?.needsScopeUpgrade).toBe(true);
 
-          // 3. Full 11-scope re-auth sets needsScopeUpgrade: false.
+          // 2b. Previous 11-scope install (missing files:read) still prompts needsScopeUpgrade: true.
+          nextOAuthScopes = SlackOAuth.RELAY_SLACK_BOT_SCOPES.filter(
+            (scope) => scope !== "files:read",
+          ).join(",");
+          const startEleven = yield* oauth.startOAuth({
+            caller,
+            userId: "user_ben",
+            clientAttemptId: "att-eleven",
+            returnSurface: "web",
+          });
+          const authEleven = yield* oauth.authorize({
+            launchToken: new URL(startEleven.authorizeUrl).searchParams.get("t") ?? "",
+          });
+          yield* oauth.callback({
+            code: "c-eleven",
+            state: new URL(authEleven.redirectUrl).searchParams.get("state") ?? "",
+            csrfNonce: authEleven.csrfNonce,
+            error: undefined,
+          });
+          const elevenStatus = yield* oauth.getStatus({ caller });
+          expect(elevenStatus.installation?.grantedScopes).not.toContain("files:read");
+          expect(elevenStatus.installation?.needsScopeUpgrade).toBe(true);
+
+          // 3. Full 12-scope re-auth (including files:read) sets needsScopeUpgrade: false.
           nextOAuthScopes = SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",");
           const startFull = yield* oauth.startOAuth({
             caller,
@@ -1015,6 +1045,7 @@ describe("SlackOAuth", () => {
             error: undefined,
           });
           const fullStatus = yield* oauth.getStatus({ caller });
+          expect(fullStatus.installation?.grantedScopes).toContain("files:read");
           expect(fullStatus.installation?.capabilities).toEqual({
             customPersona: true,
             userGroups: true,

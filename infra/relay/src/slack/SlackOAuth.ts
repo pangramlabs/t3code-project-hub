@@ -68,15 +68,16 @@ export const RELAY_SLACK_CORE_BOT_SCOPES = [
   "users:read",
 ] as const;
 
-/** Optional read/cosmetic scopes unlocking custom personas, User Group aliases/access, and channel picker. */
+/** Optional read/cosmetic scopes unlocking custom personas, User Group aliases/access, channel picker, and inbound image downloads. */
 export const RELAY_SLACK_ENHANCED_BOT_SCOPES = [
   "usergroups:read",
   "chat:write.customize",
   "channels:read",
   "groups:read",
+  "files:read",
 ] as const;
 
-/** Full bot scope set requested during OAuth authorize — zero usergroups:write, zero user scopes. */
+/** Full bot scope set requested during OAuth authorize — zero files:write, zero usergroups:write, zero user scopes. */
 export const RELAY_SLACK_BOT_SCOPES = [
   ...RELAY_SLACK_CORE_BOT_SCOPES,
   ...RELAY_SLACK_ENHANCED_BOT_SCOPES,

@@ -999,4 +999,554 @@ describe("SlackApiProxy", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("enforces strict SSRF host allowlists for Slack file download and redirect URLs", () => {
+    expect(
+      SlackApiProxy.isAllowedSlackFileDownloadUrl(
+        "https://files.slack.com/files-pri/T1-F1/download/shot.png",
+      ),
+    ).toBe(true);
+    expect(
+      SlackApiProxy.isAllowedSlackFileDownloadUrl(
+        "https://files.slack.com:443/files-pri/T1-F1/download/shot.png",
+      ),
+    ).toBe(true);
+    for (const badInitial of [
+      "http://files.slack.com/files-pri/T1-F1/download/shot.png",
+      "https://evil.files.slack.com/files-pri/T1-F1/download/shot.png",
+      "https://files.slack.com.evil.com/files-pri/T1-F1/download/shot.png",
+      "https://files.slack.com:8443/files-pri/T1-F1/download/shot.png",
+      "https://user:pass@files.slack.com/files-pri/T1-F1/download/shot.png",
+      "https://127.0.0.1/files-pri/T1-F1/download/shot.png",
+      "https://files.slack.com/",
+    ]) {
+      expect(SlackApiProxy.isAllowedSlackFileDownloadUrl(badInitial)).toBe(false);
+    }
+
+    expect(
+      SlackApiProxy.isAllowedSlackFileRedirectUrl("https://cdn.slack-edge.com/signed/shot.png"),
+    ).toBe(true);
+    for (const badRedirect of [
+      "http://cdn.slack-edge.com/signed/shot.png",
+      "https://127.0.0.1/signed/shot.png",
+      "https://169.254.169.254/latest/meta-data",
+      "https://[::1]/signed/shot.png",
+      "https://0x7f000001/signed/shot.png",
+      "https://localhost/signed/shot.png",
+      "https://metadata.google.internal/computeMetadata/v1/",
+      "https://printer.local/image.png",
+      "https://cdn.slack-edge.com:8443/signed/shot.png",
+      "https://user@cdn.slack-edge.com/signed/shot.png",
+    ]) {
+      expect(SlackApiProxy.isAllowedSlackFileRedirectUrl(badRedirect)).toBe(false);
+    }
+  });
+
+  it.effect(
+    "downloadFile enforces files:read scope, channel/thread/grant ACL, file-share membership, MIME/magic-bytes, 10 MiB cap, host/redirect safety, and revocation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+          const requests: Array<{
+            readonly url: string;
+            readonly headers: Readonly<Record<string, string>>;
+          }> = [];
+
+          const PNG_BYTES = new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+          ]);
+          const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+          const WEBP_BYTES = new Uint8Array([
+            0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+          ]);
+          const GIF_BYTES = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+          const HTML_LOGIN_BYTES = new TextEncoder().encode("<!DOCTYPE html><html>Sign in</html>");
+          const SVG_BYTES = new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>");
+
+          let filesInfoHandler: (fileId: string) => Response = () =>
+            new Response(JSON.stringify({ ok: false, error: "file_not_found" }), { status: 200 });
+          let downloadHandler: (req: {
+            readonly url: string;
+            readonly headers: Readonly<Record<string, string>>;
+          }) => Response = () => new Response(PNG_BYTES, { status: 200 });
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            requests.push({ url: req.url, headers: req.headers });
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/files.info")) {
+              return filesInfoHandler(url.searchParams.get("file") ?? "");
+            }
+            return downloadHandler({ url: req.url, headers: req.headers });
+          });
+
+          const testLayer = SlackApiProxy.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_legacy",
+            environmentId: "env-legacy",
+            environmentPublicKey: "pub-legacy",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_DL",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            dmChannelId: "D0BEN0001",
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_NOSCOPE",
+            scopes: SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(","),
+            installationId: "inst-legacy",
+            slackUserId: "U_LEGACY",
+            ownerUserId: "user_legacy",
+            environmentId: "env-legacy",
+            environmentPublicKey: "pub-legacy",
+            dmChannelId: "D0LEG0001",
+          }).pipe(Effect.provide(testLayer));
+
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_DL",
+            channelId: "C0ENG0001",
+            threadTs: "1800000000.0100",
+            installationId: "inst-ben",
+            environmentId: "env-ben",
+            authorizedMessageTsJson: ["1800000000.0100"],
+            lastInboundAt: "2026-12-22T18:59:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+          yield* db.insert(relaySlackThreadGrants).values({
+            teamId: "T_DL",
+            channelId: "C0SHARED1",
+            threadTs: "1800000000.0500",
+            installationId: "inst-ben",
+            authorizedMessageTsJson: ["1800000000.0550"],
+            lastInboundAt: "2026-12-22T18:59:00.000Z",
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const benCaller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+          const legacyCaller = { environmentId: "env-legacy", environmentPublicKey: "pub-legacy" };
+
+          // 1. Missing files:read scope fails closed 403 without hitting Slack API.
+          const noScopeRes = yield* proxy.downloadFile({
+            caller: legacyCaller,
+            body: { fileId: "F01234567", channelId: "D0LEG0001" },
+          });
+          expect(noScopeRes.ok).toBe(false);
+          expect(noScopeRes.status).toBe(403);
+          expect(JSON.stringify(!noScopeRes.ok ? noScopeRes.body : {})).toContain("missing_scope");
+          expect(requests).toHaveLength(0);
+
+          // 2. Invalid IDs fail 400.
+          const badIdRes = yield* proxy.downloadFile({
+            caller: benCaller,
+            body: { fileId: "not-a-file", channelId: "D0BEN0001" },
+          });
+          expect(badIdRes.status).toBe(400);
+
+          // 3. Unauthorized DM, unauthorized channel, and thread grant without threadTs fail 403.
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0OTHER01" },
+            })).status,
+          ).toBe(403);
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "C0UNAUTH1" },
+            })).status,
+          ).toBe(403);
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "C0SHARED1" },
+            })).status,
+          ).toBe(403);
+          expect(requests).toHaveLength(0);
+
+          // 4. File not shared in authorized channel or shared in wrong thread fails 403.
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  mimetype: "image/png",
+                  size: PNG_BYTES.byteLength,
+                  channels: ["C0OTHER01"],
+                  url_private_download: "https://files.slack.com/files-pri/T_DL-F1/download/a.png",
+                },
+              }),
+              { status: 200 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: {
+                fileId: "F01234567",
+                channelId: "C0ENG0001",
+                threadTs: "1800000000.0100",
+              },
+            })).status,
+          ).toBe(403);
+
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  mimetype: "image/png",
+                  size: PNG_BYTES.byteLength,
+                  channels: ["C0ENG0001"],
+                  shares: {
+                    public: {
+                      C0ENG0001: [{ ts: "1800000000.9999", thread_ts: "1800000000.8888" }],
+                    },
+                  },
+                  url_private_download: "https://files.slack.com/files-pri/T_DL-F1/download/a.png",
+                },
+              }),
+              { status: 200 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: {
+                fileId: "F01234567",
+                channelId: "C0ENG0001",
+                threadTs: "1800000000.0100",
+              },
+            })).status,
+          ).toBe(403);
+
+          // 5. Foreign workspace file fails 403.
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  user_team: "T_FOREIGN",
+                  mimetype: "image/png",
+                  size: PNG_BYTES.byteLength,
+                  ims: ["D0BEN0001"],
+                  url_private_download: "https://files.slack.com/files-pri/T_DL-F1/download/a.png",
+                },
+              }),
+              { status: 200 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(403);
+
+          // 6. Disallowed MIME (SVG) rejected 415 without fetching download URL.
+          const countBeforeSvg = requests.length;
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  mimetype: "image/svg+xml",
+                  size: SVG_BYTES.byteLength,
+                  ims: ["D0BEN0001"],
+                  url_private_download: "https://files.slack.com/files-pri/T_DL-F1/download/a.svg",
+                },
+              }),
+              { status: 200 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(415);
+          expect(requests.length).toBe(countBeforeSvg + 1); // Only files.info, no binary fetch.
+
+          // 7. Non-files.slack.com host rejected 403 without fetching.
+          const countBeforeBadHost = requests.length;
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  mimetype: "image/png",
+                  size: PNG_BYTES.byteLength,
+                  ims: ["D0BEN0001"],
+                  url_private_download: "https://evil.example.com/files-pri/a.png",
+                },
+              }),
+              { status: 200 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(403);
+          expect(requests.length).toBe(countBeforeBadHost + 1);
+
+          // 8. >10 MiB metadata rejected 413 before download; >10 MiB streamed bytes rejected 413.
+          const countBeforeBigMeta = requests.length;
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  mimetype: "image/png",
+                  size: 10 * 1024 * 1024 + 1,
+                  ims: ["D0BEN0001"],
+                  url_private_download:
+                    "https://files.slack.com/files-pri/T_DL-F1/download/big.png",
+                },
+              }),
+              { status: 200 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(413);
+          expect(requests.length).toBe(countBeforeBigMeta + 1);
+
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  mimetype: "image/png",
+                  size: 100,
+                  ims: ["D0BEN0001"],
+                  url_private_download:
+                    "https://files.slack.com/files-pri/T_DL-F1/download/lying.png",
+                },
+              }),
+              { status: 200 },
+            );
+          downloadHandler = () => {
+            const chunk = new Uint8Array(1024 * 1024);
+            chunk.set(PNG_BYTES, 0);
+            let sent = 0;
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  if (sent >= 11) {
+                    controller.close();
+                    return;
+                  }
+                  sent += 1;
+                  controller.enqueue(chunk);
+                },
+              }),
+              { status: 200 },
+            );
+          };
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(413);
+
+          // 9. Slack 200 OK HTML login page & SVG disguised as PNG fail magic-byte verification (415).
+          for (const badBytes of [HTML_LOGIN_BYTES, SVG_BYTES]) {
+            downloadHandler = () =>
+              new Response(badBytes, {
+                status: 200,
+                headers: { "content-type": "text/html" },
+              });
+            expect(
+              (yield* proxy.downloadFile({
+                caller: benCaller,
+                body: { fileId: "F01234567", channelId: "D0BEN0001" },
+              })).status,
+            ).toBe(415);
+          }
+
+          // 10. Redirect off files.slack.com strips Authorization header; disallowed redirect targets fail 403.
+          const countBeforeRedirect = requests.length;
+          downloadHandler = (req) => {
+            if (req.url.startsWith("https://files.slack.com/")) {
+              return new Response(null, {
+                status: 302,
+                headers: { location: "https://cdn.slack-edge.com/signed/shot.png" },
+              });
+            }
+            return new Response(PNG_BYTES, { status: 200 });
+          };
+          const redirectedRes = yield* proxy.downloadFile({
+            caller: benCaller,
+            body: { fileId: "F01234567", channelId: "D0BEN0001" },
+          });
+          expect(redirectedRes.ok).toBe(true);
+          if (redirectedRes.ok) {
+            expect(redirectedRes.mimeType).toBe("image/png");
+            expect(redirectedRes.bytes).toEqual(PNG_BYTES);
+          }
+          const initialDownloadReq = requests[countBeforeRedirect + 1]!;
+          const redirectDownloadReq = requests[countBeforeRedirect + 2]!;
+          expect(initialDownloadReq.url).toContain("https://files.slack.com/");
+          expect(initialDownloadReq.headers.authorization).toBe("Bearer xoxb-test-bot-token");
+          expect(redirectDownloadReq.url).toBe("https://cdn.slack-edge.com/signed/shot.png");
+          expect(redirectDownloadReq.headers.authorization).toBeUndefined();
+
+          // Disallowed private/HTTP redirect target fails 403 without calling the redirect URL.
+          const countBeforeEvilRedirect = requests.length;
+          downloadHandler = () =>
+            new Response(null, {
+              status: 302,
+              headers: { location: "https://169.254.169.254/latest/meta-data" },
+            });
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(403);
+          expect(requests.length).toBe(countBeforeEvilRedirect + 2); // files.info + files.slack.com only
+
+          // Chained second redirect fails closed 502.
+          downloadHandler = () =>
+            new Response(null, {
+              status: 302,
+              headers: { location: "https://cdn.slack-edge.com/signed/hop2.png" },
+            });
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(502);
+
+          // 11. Happy paths: PNG, JPEG, WebP, GIF across DM, owned thread route, and cross-owner thread grant!
+          const formatCases = [
+            {
+              declaredMime: "image/jpeg",
+              bytes: PNG_BYTES,
+              expectedMime: "image/png",
+              channelId: "D0BEN0001",
+              threadTs: undefined,
+              fileExtra: { ims: ["D0BEN0001"] },
+            },
+            {
+              declaredMime: "image/jpeg",
+              bytes: JPEG_BYTES,
+              expectedMime: "image/jpeg",
+              channelId: "C0ENG0001",
+              threadTs: "1800000000.0100",
+              fileExtra: {
+                shares: { public: { C0ENG0001: [{ ts: "1800000000.0100" }] } },
+              },
+            },
+            {
+              declaredMime: "image/webp",
+              bytes: WEBP_BYTES,
+              expectedMime: "image/webp",
+              channelId: "C0SHARED1",
+              threadTs: "1800000000.0500",
+              fileExtra: {
+                shares: {
+                  private: {
+                    C0SHARED1: [{ ts: "1800000000.0550", thread_ts: "1800000000.0500" }],
+                  },
+                },
+              },
+            },
+            {
+              declaredMime: "image/gif",
+              bytes: GIF_BYTES,
+              expectedMime: "image/gif",
+              channelId: "D0BEN0001",
+              threadTs: undefined,
+              fileExtra: { ims: ["D0BEN0001"] },
+            },
+          ] as const;
+
+          for (const testCase of formatCases) {
+            filesInfoHandler = (fileId) =>
+              new Response(
+                JSON.stringify({
+                  ok: true,
+                  file: {
+                    id: fileId,
+                    mimetype: testCase.declaredMime,
+                    size: testCase.bytes.byteLength,
+                    url_private: "https://files.slack.com/files-pri/T_DL-F1/img.bin",
+                    ...testCase.fileExtra,
+                  },
+                }),
+                { status: 200 },
+              );
+            downloadHandler = () => new Response(testCase.bytes, { status: 200 });
+            const res = yield* proxy.downloadFile({
+              caller: benCaller,
+              body: {
+                fileId: "F01234567",
+                channelId: testCase.channelId,
+                ...(testCase.threadTs !== undefined ? { threadTs: testCase.threadTs } : {}),
+              },
+            });
+            expect(res.ok).toBe(true);
+            if (res.ok) {
+              expect(res.mimeType).toBe(testCase.expectedMime);
+              expect(res.bytes).toEqual(testCase.bytes);
+            }
+          }
+
+          // 12. Revoked token during files.info maps to 401 slack_reauth_required and revokes workspace.
+          filesInfoHandler = () =>
+            new Response(JSON.stringify({ ok: false, error: "token_revoked" }), { status: 200 });
+          const revokedRes = yield* proxy.downloadFile({
+            caller: benCaller,
+            body: { fileId: "F01234567", channelId: "D0BEN0001" },
+          });
+          expect(revokedRes.ok).toBe(false);
+          expect(revokedRes.status).toBe(401);
+          const [ws] = yield* db
+            .select()
+            .from(relaySlackWorkspaces)
+            .where(eq(relaySlackWorkspaces.teamId, "T_DL"));
+          expect(ws?.status).toBe("revoked");
+          const [inst] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-ben"));
+          expect(inst?.status).toBe("reauth_required");
+          expect(queued.some((job) => job.envelope.kind === "revoked")).toBe(true);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { sql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
@@ -60,6 +61,10 @@ describe("Slack HTTP boundary", () => {
             environmentPublicKey: "pub-ben",
           });
 
+          const VALID_PNG_BYTES = new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+          ]);
+
           const httpLayer = makeMockHttpClientLayer((req) => {
             if (req.url.endsWith("/oauth.v2.access")) {
               return new Response(
@@ -74,6 +79,28 @@ describe("Slack HTTP boundary", () => {
                 }),
                 { status: 200, headers: { "content-type": "application/json" } },
               );
+            }
+            if (req.url.includes("/files.info")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  file: {
+                    id: "F0HTTP0001",
+                    mimetype: "image/png",
+                    size: VALID_PNG_BYTES.byteLength,
+                    ims: ["D0HTTP0001"],
+                    url_private_download:
+                      "https://files.slack.com/files-pri/T_HTTP-F0HTTP0001/download/shot.png",
+                  },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (req.url.startsWith("https://files.slack.com/")) {
+              return new Response(VALID_PNG_BYTES, {
+                status: 200,
+                headers: { "content-type": "application/octet-stream" },
+              });
             }
             if (req.url.includes("/users.list")) {
               return new Response(
@@ -421,6 +448,41 @@ describe("Slack HTTP boundary", () => {
             }),
           );
           expect(disallowedProxyRes.status).toBe(403);
+
+          // 5b. POST /v1/server/slack/files/download streams verified image bytes with nosniff + no-store.
+          yield* db.execute(
+            sql`UPDATE relay_slack_installations SET dm_channel_id = 'D0HTTP0001' WHERE environment_id = 'env-ben'`,
+          );
+          const fileDownloadRes = yield* send(
+            new Request("https://relay.b3hub.dev/v1/server/slack/files/download", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer t3env_test",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ fileId: "F0HTTP0001", channelId: "D0HTTP0001" }),
+            }),
+          );
+          expect(fileDownloadRes.status).toBe(200);
+          expect(fileDownloadRes.headers.get("content-type")).toBe("image/png");
+          expect(fileDownloadRes.headers.get("x-content-type-options")).toBe("nosniff");
+          expect(fileDownloadRes.headers.get("cache-control")).toContain("no-store");
+          const downloadedBytes = new Uint8Array(
+            yield* Effect.promise(() => fileDownloadRes.arrayBuffer()),
+          );
+          expect(downloadedBytes).toEqual(VALID_PNG_BYTES);
+
+          const badDownloadRes = yield* send(
+            new Request("https://relay.b3hub.dev/v1/server/slack/files/download", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer t3env_test",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ fileId: "invalid", channelId: "D0HTTP0001" }),
+            }),
+          );
+          expect(badDownloadRes.status).toBe(400);
 
           // 6. Webhook enforces 256 KiB body cap (413).
           const oversizedWebhookRes = yield* send(

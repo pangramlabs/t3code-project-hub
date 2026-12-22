@@ -8,7 +8,9 @@ import {
   RelayAgentActivityPublishRequest,
   RelayAgentActivityState,
   RELAY_SLACK_ALLOWED_API_METHODS,
+  RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES,
   RelaySlackDirectoryResponse,
+  RelaySlackFileDownloadRequest,
   RelaySlackStatusResponse,
   RelaySlackSyncRoutingRequest,
   RelaySlackSyncRoutingResponse,
@@ -320,5 +322,42 @@ describe("Slack relay ergonomics contracts", () => {
         truncated: false,
       }).truncated,
     ).toBe(false);
+  });
+
+  it("validates RelaySlackFileDownloadRequest strictly without exposing files.info", () => {
+    expect(RELAY_SLACK_ALLOWED_API_METHODS).not.toContain("files.info");
+    expect(RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES).toBe(10 * 1024 * 1024);
+
+    const decodeDownload = Schema.decodeUnknownSync(RelaySlackFileDownloadRequest);
+    const decoded = decodeDownload({
+      fileId: "F01234567",
+      channelId: "C01234567",
+      threadTs: "1700000000.123456",
+      url: "https://evil.example.com/ssrf",
+    });
+    expect(decoded).toEqual({
+      fileId: "F01234567",
+      channelId: "C01234567",
+      threadTs: "1700000000.123456",
+    });
+    expect("url" in decoded).toBe(false);
+
+    expect(decodeDownload({ fileId: "F0ABCDEF1", channelId: "D01234567" })).toEqual({
+      fileId: "F0ABCDEF1",
+      channelId: "D01234567",
+    });
+    expect(decodeDownload({ fileId: "F0ABCDEF1", channelId: "G01234567" })).toEqual({
+      fileId: "F0ABCDEF1",
+      channelId: "G01234567",
+    });
+
+    for (const invalid of [
+      { fileId: "X01234567", channelId: "C01234567" },
+      { fileId: "F123", channelId: "C01234567" },
+      { fileId: "F01234567", channelId: "U01234567" },
+      { fileId: "F01234567", channelId: "C01234567", threadTs: "not-a-ts" },
+    ]) {
+      expect(() => decodeDownload(invalid)).toThrow();
+    }
   });
 });
