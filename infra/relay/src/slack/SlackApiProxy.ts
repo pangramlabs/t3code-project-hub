@@ -29,12 +29,13 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import type * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -58,6 +59,7 @@ import * as SlackOAuth from "./SlackOAuth.ts";
 import * as SlackRateLimiter from "./SlackRateLimiter.ts";
 
 export const SLACK_API_PROXY_MAX_BODY_BYTES = 64 * 1024;
+const SLACK_FILES_INFO_MAX_BODY_BYTES = 256 * 1024;
 const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
 const SLACK_PROXY_TIMEOUT = Duration.seconds(8);
 const SLACK_FILE_DOWNLOAD_TIMEOUT = Duration.seconds(15);
@@ -71,12 +73,10 @@ const ALLOWED_SLACK_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
 ]);
 const SLACK_REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 const PUBLIC_DNS_HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
-const DISALLOWED_REDIRECT_SUFFIXES = [
-  ".localhost",
-  ".local",
-  ".internal",
-  ".arpa",
-  ".localdomain",
+const SLACK_FILE_REDIRECT_HOST_SUFFIXES = [
+  ".slack.com",
+  ".slack-edge.com",
+  ".slack-files.com",
 ] as const;
 const SLACK_DIRECTORY_CACHE_TTL_MS = 5 * 60_000;
 const SLACK_DIRECTORY_REFRESH_COOLDOWN_MS = 60_000;
@@ -268,17 +268,26 @@ const isProxyBodyTooLarge = Schema.is(ProxyBodyTooLarge);
 const isDownloadBodyTooLarge = Schema.is(DownloadBodyTooLarge);
 const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
-const drainHttpResponse = (response: HttpClientResponse.HttpClientResponse): Effect.Effect<void> =>
-  response.stream.pipe(Stream.take(0), Stream.runDrain, Effect.ignore);
+const cancelHttpResponse = (response: HttpClientResponse.HttpClientResponse): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const webResponse = HttpClientResponse.toWeb(response);
+    if (Option.isSome(webResponse)) {
+      const body = webResponse.value.body;
+      return body === null
+        ? Effect.void
+        : Effect.promise(() => body.cancel().catch(() => undefined));
+    }
+    return Effect.scoped(Stream.toPull(response.stream)).pipe(Effect.asVoid, Effect.ignore);
+  });
 
-const readCappedImageBody = (
+const readCappedResponseBody = (
   response: HttpClientResponse.HttpClientResponse,
   maxBytes: number,
 ): Effect.Effect<Uint8Array, DownloadBodyTooLarge | DownloadBodyReadError> =>
   Effect.suspend(() => {
     const declaredLength = Number(response.headers["content-length"] ?? "0");
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-      return drainHttpResponse(response).pipe(
+      return cancelHttpResponse(response).pipe(
         Effect.andThen(Effect.fail(new DownloadBodyTooLarge({}))),
       );
     }
@@ -328,7 +337,7 @@ export function isAllowedSlackFileDownloadUrl(rawUrl: string): boolean {
   }
 }
 
-/** Strict SSRF guard for a single signed CDN redirect hop off `files.slack.com` (never sends Authorization). */
+/** Strict SSRF guard for a single signed redirect hop to Slack-owned download hosts (never sends Authorization). */
 export function isAllowedSlackFileRedirectUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -337,8 +346,8 @@ export function isAllowedSlackFileRedirectUrl(rawUrl: string): boolean {
     const host = parsed.hostname.toLowerCase();
     if (host.length === 0 || host.length > 253) return false;
     if (!PUBLIC_DNS_HOSTNAME_PATTERN.test(host)) return false;
-    if (DISALLOWED_REDIRECT_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
-    return parsed.pathname.length > 0;
+    if (!SLACK_FILE_REDIRECT_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+    return parsed.pathname.length > 1;
   } catch {
     return false;
   }
@@ -369,51 +378,46 @@ export function isSlackFileSharedInTarget(input: {
   const privateShares = asRecord(shares?.private);
   const publicChannelShares = publicShares?.[input.channelId];
   const privateChannelShares = privateShares?.[input.channelId];
-  const rawShareEntries: Array<unknown> = [
-    ...(Array.isArray(publicChannelShares) ? publicChannelShares : []),
-    ...(Array.isArray(privateChannelShares) ? privateChannelShares : []),
-  ];
-  const shareEntries: Array<Record<string, unknown>> = [];
+
+  const publicShareEntries: Array<Record<string, unknown>> = [];
+  const privateShareEntries: Array<Record<string, unknown>> = [];
   let sawForeignTeamShare = false;
-  for (const entry of rawShareEntries) {
-    const rec = asRecord(entry);
-    if (rec === null) continue;
-    const entryTeamId = readOptionalNonEmptyString(rec.team_id);
-    if (entryTeamId !== null && entryTeamId !== input.teamId) {
-      sawForeignTeamShare = true;
-      continue;
+
+  const collectShareEntries = (raw: unknown, target: Array<Record<string, unknown>>): void => {
+    if (!Array.isArray(raw)) return;
+    for (const entry of raw) {
+      const rec = asRecord(entry);
+      if (rec === null) continue;
+      const entryTeamId = readOptionalNonEmptyString(rec.team_id);
+      if (entryTeamId !== null && entryTeamId !== input.teamId) {
+        sawForeignTeamShare = true;
+        continue;
+      }
+      target.push(rec);
     }
-    shareEntries.push(rec);
+  };
+
+  collectShareEntries(publicChannelShares, publicShareEntries);
+  collectShareEntries(privateChannelShares, privateShareEntries);
+
+  // Thread-scoped downloads (always required for non-DM channels) require positive thread membership in file.shares.
+  if (input.threadTs !== undefined) {
+    const shareEntries = [...publicShareEntries, ...privateShareEntries];
+    return shareEntries.some((entry) => {
+      const entryThreadTs =
+        readOptionalNonEmptyString(entry.thread_ts) ?? readOptionalNonEmptyString(entry.ts);
+      return entryThreadTs === input.threadTs;
+    });
   }
-  if (sawForeignTeamShare && shareEntries.length === 0) {
+
+  // Only DM channels may omit threadTs; fail closed for non-DM channels without an explicit threadTs.
+  if (!input.channelId.startsWith("D")) {
     return false;
   }
-
-  const inFlatList =
-    arrayContainsString(input.file.channels, input.channelId) ||
-    arrayContainsString(input.file.groups, input.channelId) ||
-    arrayContainsString(input.file.ims, input.channelId);
-
-  if (!inFlatList && shareEntries.length === 0) {
+  if (sawForeignTeamShare && privateShareEntries.length === 0) {
     return false;
   }
-
-  if (input.threadTs !== undefined && shareEntries.length > 0) {
-    const hasTimestampMetadata = shareEntries.some(
-      (entry) =>
-        readOptionalNonEmptyString(entry.thread_ts) !== null ||
-        readOptionalNonEmptyString(entry.ts) !== null,
-    );
-    if (hasTimestampMetadata) {
-      return shareEntries.some(
-        (entry) =>
-          readOptionalNonEmptyString(entry.thread_ts) === input.threadTs ||
-          readOptionalNonEmptyString(entry.ts) === input.threadTs,
-      );
-    }
-  }
-
-  return true;
+  return privateShareEntries.length > 0 || arrayContainsString(input.file.ims, input.channelId);
 }
 
 const hasNoBody = (request: HttpServerRequest.HttpServerRequest) =>
@@ -662,6 +666,7 @@ const makeWithCache = Effect.fnUntraced(function* (
       readonly threadTs: string | undefined;
       readonly now: DateTime.Utc;
       readonly nowIso: string;
+      readonly requireThreadTs?: boolean;
     }): Effect.fn.Return<
       | { readonly allowed: true }
       | { readonly allowed: false; readonly status: 403 | 500; readonly body: unknown }
@@ -678,6 +683,17 @@ const makeWithCache = Effect.fnUntraced(function* (
           };
         }
         return { allowed: true };
+      }
+
+      if (input.requireThreadTs && input.threadTs === undefined) {
+        return {
+          allowed: false,
+          status: 403,
+          body: {
+            code: "slack_forbidden",
+            reason: "Channel file downloads require an explicit threadTs.",
+          },
+        };
       }
 
       const minInboundIso = DateTime.formatIso(
@@ -1389,6 +1405,7 @@ const makeWithCache = Effect.fnUntraced(function* (
       threadTs: validated.threadTs,
       now,
       nowIso,
+      requireThreadTs: true,
     });
     if (!channelAuth.allowed) {
       return { ok: false, status: channelAuth.status, body: channelAuth.body };
@@ -1419,54 +1436,76 @@ const makeWithCache = Effect.fnUntraced(function* (
       HttpClientRequest.setHeader("accept", "application/json"),
     );
 
-    const filesInfoResponseResult = yield* withoutRedirects(
-      httpClient.execute(filesInfoRequest),
-    ).pipe(
-      Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-      Effect.timeout(SLACK_PROXY_TIMEOUT),
-      Effect.result,
-    );
-    if (Result.isFailure(filesInfoResponseResult)) {
+    const filesInfoOutcome = yield* Effect.gen(function* () {
+      const filesInfoResponse = yield* withoutRedirects(httpClient.execute(filesInfoRequest)).pipe(
+        Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+      );
+      if (filesInfoResponse.status === 429) {
+        const retryAfter = filesInfoResponse.headers["retry-after"];
+        yield* cancelHttpResponse(filesInfoResponse);
+        return {
+          ok: false as const,
+          status: 429,
+          body: { code: "rate_limited" },
+          ...(retryAfter !== undefined ? { retryAfter } : {}),
+        };
+      }
+      if (filesInfoResponse.status < 200 || filesInfoResponse.status >= 300) {
+        yield* cancelHttpResponse(filesInfoResponse);
+        return {
+          ok: false as const,
+          status: 502,
+          body: {
+            code: "slack_upstream_error",
+            reason: `slack_http_${filesInfoResponse.status}`,
+          },
+        };
+      }
+
+      const rawBytesResult = yield* readCappedResponseBody(
+        filesInfoResponse,
+        SLACK_FILES_INFO_MAX_BODY_BYTES,
+      ).pipe(Effect.result);
+      if (Result.isFailure(rawBytesResult)) {
+        return {
+          ok: false as const,
+          status: 502,
+          body: {
+            code: "slack_upstream_error",
+            reason: isDownloadBodyTooLarge(rawBytesResult.failure)
+              ? "files_info_too_large"
+              : "invalid_slack_json",
+          },
+        };
+      }
+
+      const filesInfoDecoded = yield* decodeUnknownJson(
+        new TextDecoder().decode(rawBytesResult.success),
+      ).pipe(Effect.result);
+      const parsedJson = Result.isSuccess(filesInfoDecoded)
+        ? asRecord(filesInfoDecoded.success)
+        : null;
+      if (parsedJson === null) {
+        return {
+          ok: false as const,
+          status: 502,
+          body: { code: "slack_upstream_error", reason: "invalid_slack_json" },
+        };
+      }
+      return { ok: true as const, json: parsedJson };
+    }).pipe(Effect.timeout(SLACK_PROXY_TIMEOUT), Effect.result);
+
+    if (Result.isFailure(filesInfoOutcome)) {
       return {
         ok: false,
         status: 502,
         body: { code: "slack_upstream_error", reason: "slack_request_failed" },
       };
     }
-    const filesInfoResponse = filesInfoResponseResult.success;
-    if (filesInfoResponse.status === 429) {
-      const retryAfter = filesInfoResponse.headers["retry-after"];
-      yield* drainHttpResponse(filesInfoResponse);
-      return {
-        ok: false,
-        status: 429,
-        body: { code: "rate_limited" },
-        ...(retryAfter !== undefined ? { retryAfter } : {}),
-      };
+    if (!filesInfoOutcome.success.ok) {
+      return filesInfoOutcome.success;
     }
-    if (filesInfoResponse.status < 200 || filesInfoResponse.status >= 300) {
-      yield* drainHttpResponse(filesInfoResponse);
-      return {
-        ok: false,
-        status: 502,
-        body: {
-          code: "slack_upstream_error",
-          reason: `slack_http_${filesInfoResponse.status}`,
-        },
-      };
-    }
-
-    const filesInfoJsonResult = yield* filesInfoResponse.json.pipe(Effect.result);
-    const filesInfoJson = Result.isSuccess(filesInfoJsonResult)
-      ? asRecord(filesInfoJsonResult.success)
-      : null;
-    if (filesInfoJson === null) {
-      return {
-        ok: false,
-        status: 502,
-        body: { code: "slack_upstream_error", reason: "invalid_slack_json" },
-      };
-    }
+    const filesInfoJson = filesInfoOutcome.success.json;
 
     if (filesInfoJson.ok === false) {
       const slackError =
@@ -1613,7 +1652,7 @@ const makeWithCache = Effect.fnUntraced(function* (
       let finalRes = initialRes;
       if (SLACK_REDIRECT_STATUSES.has(initialRes.status)) {
         const location = readOptionalNonEmptyString(initialRes.headers.location);
-        yield* drainHttpResponse(initialRes);
+        yield* cancelHttpResponse(initialRes);
         if (location === null) {
           return {
             ok: false as const,
@@ -1629,13 +1668,13 @@ const makeWithCache = Effect.fnUntraced(function* (
             body: { code: "slack_forbidden", reason: "Disallowed Slack file redirect target." },
           };
         }
-        // Slack url_private_download may 302 to a signed CDN URL; follow at most 1 https hop without Authorization.
+        // Slack url_private_download may 302 to a signed Slack CDN URL; follow at most 1 https hop without Authorization.
         const redirectReq = HttpClientRequest.get(resolvedRedirectUrl);
         finalRes = yield* withoutRedirects(httpClient.execute(redirectReq)).pipe(
           Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
         );
         if (SLACK_REDIRECT_STATUSES.has(finalRes.status)) {
-          yield* drainHttpResponse(finalRes);
+          yield* cancelHttpResponse(finalRes);
           return {
             ok: false as const,
             status: 502,
@@ -1646,7 +1685,7 @@ const makeWithCache = Effect.fnUntraced(function* (
 
       if (finalRes.status === 429) {
         const retryAfter = finalRes.headers["retry-after"];
-        yield* drainHttpResponse(finalRes);
+        yield* cancelHttpResponse(finalRes);
         return {
           ok: false as const,
           status: 429,
@@ -1655,7 +1694,7 @@ const makeWithCache = Effect.fnUntraced(function* (
         };
       }
       if (finalRes.status < 200 || finalRes.status >= 300) {
-        yield* drainHttpResponse(finalRes);
+        yield* cancelHttpResponse(finalRes);
         return {
           ok: false as const,
           status: 502,
@@ -1663,7 +1702,7 @@ const makeWithCache = Effect.fnUntraced(function* (
         };
       }
 
-      const bytesResult = yield* readCappedImageBody(
+      const bytesResult = yield* readCappedResponseBody(
         finalRes,
         RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES,
       ).pipe(Effect.result);

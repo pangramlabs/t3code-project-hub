@@ -1,8 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { and, eq } from "drizzle-orm";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -1023,11 +1026,25 @@ describe("SlackApiProxy", () => {
       expect(SlackApiProxy.isAllowedSlackFileDownloadUrl(badInitial)).toBe(false);
     }
 
-    expect(
-      SlackApiProxy.isAllowedSlackFileRedirectUrl("https://cdn.slack-edge.com/signed/shot.png"),
-    ).toBe(true);
+    for (const goodRedirect of [
+      "https://files.slack.com/files-pri/T1-F1/download/shot.png",
+      "https://files-origin.slack.com/signed/shot.png",
+      "https://cdn.slack-edge.com/signed/shot.png",
+      "https://cdn.slack-edge.com:443/signed/shot.png",
+      "https://files.slack-files.com/signed/shot.png",
+    ]) {
+      expect(SlackApiProxy.isAllowedSlackFileRedirectUrl(goodRedirect)).toBe(true);
+    }
     for (const badRedirect of [
       "http://cdn.slack-edge.com/signed/shot.png",
+      "https://evil.example.com/signed/shot.png",
+      "https://s3.amazonaws.com/bucket/shot.png",
+      "https://evil-slack.com/signed/shot.png",
+      "https://files.slack.com.evil.com/signed/shot.png",
+      "https://slack.com/signed/shot.png",
+      "https://slack-edge.com/signed/shot.png",
+      "https://slack-files.com/signed/shot.png",
+      "https://cdn.slack-edge.com/",
       "https://127.0.0.1/signed/shot.png",
       "https://169.254.169.254/latest/meta-data",
       "https://[::1]/signed/shot.png",
@@ -1040,6 +1057,132 @@ describe("SlackApiProxy", () => {
     ]) {
       expect(SlackApiProxy.isAllowedSlackFileRedirectUrl(badRedirect)).toBe(false);
     }
+  });
+
+  it("enforces fail-closed thread-scoped share membership in isSlackFileSharedInTarget", () => {
+    // Non-DM channel without threadTs always fails closed.
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          channels: ["C0ENG0001"],
+          shares: { public: { C0ENG0001: [{ ts: "1800000000.0100" }] } },
+        },
+        channelId: "C0ENG0001",
+        threadTs: undefined,
+        teamId: "T_DL",
+      }),
+    ).toBe(false);
+
+    // Thread-scoped checks require positive file.shares match; missing/truncated shares fail closed.
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: { channels: ["C0ENG0001"] },
+        channelId: "C0ENG0001",
+        threadTs: "1800000000.0100",
+        teamId: "T_DL",
+      }),
+    ).toBe(false);
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          channels: ["C0ENG0001"],
+          shares: { public: { C0ENG0001: [{}] } },
+        },
+        channelId: "C0ENG0001",
+        threadTs: "1800000000.0100",
+        teamId: "T_DL",
+      }),
+    ).toBe(false);
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          channels: ["C0ENG0001"],
+          shares: {
+            public: {
+              C0ENG0001: [{ ts: "1800000000.0100", team_id: "T_FOREIGN" }],
+            },
+          },
+        },
+        channelId: "C0ENG0001",
+        threadTs: "1800000000.0100",
+        teamId: "T_DL",
+      }),
+    ).toBe(false);
+
+    // Root-message file ({ ts: threadTs }) and reply-message file ({ ts: replyTs, thread_ts: threadTs }) match their threadTs only.
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          shares: { public: { C0ENG0001: [{ ts: "1800000000.0100" }] } },
+        },
+        channelId: "C0ENG0001",
+        threadTs: "1800000000.0100",
+        teamId: "T_DL",
+      }),
+    ).toBe(true);
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          shares: {
+            private: {
+              G0PRIV001: [{ ts: "1800000000.0550", thread_ts: "1800000000.0500" }],
+            },
+          },
+        },
+        channelId: "G0PRIV001",
+        threadTs: "1800000000.0500",
+        teamId: "T_DL",
+      }),
+    ).toBe(true);
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          shares: {
+            private: {
+              G0PRIV001: [{ ts: "1800000000.0550", thread_ts: "1800000000.0500" }],
+            },
+          },
+        },
+        channelId: "G0PRIV001",
+        threadTs: "1800000000.0550",
+        teamId: "T_DL",
+      }),
+    ).toBe(false);
+
+    // DM-scoped check allows omitted threadTs when file.ims or file.shares.private[dmChannelId] matches.
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: { ims: ["D0BEN0001"] },
+        channelId: "D0BEN0001",
+        threadTs: undefined,
+        teamId: "T_DL",
+      }),
+    ).toBe(true);
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          shares: { private: { D0BEN0001: [{ ts: "1800000000.0200" }] } },
+        },
+        channelId: "D0BEN0001",
+        threadTs: undefined,
+        teamId: "T_DL",
+      }),
+    ).toBe(true);
+    expect(
+      SlackApiProxy.isSlackFileSharedInTarget({
+        file: {
+          ims: ["D0BEN0001"],
+          shares: {
+            private: {
+              D0BEN0001: [{ ts: "1800000000.0200", team_id: "T_FOREIGN" }],
+            },
+          },
+        },
+        channelId: "D0BEN0001",
+        threadTs: undefined,
+        teamId: "T_DL",
+      }),
+    ).toBe(false);
   });
 
   it.effect(
@@ -1168,7 +1311,7 @@ describe("SlackApiProxy", () => {
           });
           expect(badIdRes.status).toBe(400);
 
-          // 3. Unauthorized DM, unauthorized channel, and thread grant without threadTs fail 403.
+          // 3. Unauthorized DM, unauthorized channel, and non-DM channels omitting threadTs (even with an active route) fail 403.
           expect(
             (yield* proxy.downloadFile({
               caller: benCaller,
@@ -1187,9 +1330,15 @@ describe("SlackApiProxy", () => {
               body: { fileId: "F01234567", channelId: "C0SHARED1" },
             })).status,
           ).toBe(403);
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "C0ENG0001" },
+            })).status,
+          ).toBe(403);
           expect(requests).toHaveLength(0);
 
-          // 4. File not shared in authorized channel or shared in wrong thread fails 403.
+          // 4. File not shared in authorized channel, missing/truncated shares, or shared in wrong thread fails closed 403.
           filesInfoHandler = (fileId) =>
             new Response(
               JSON.stringify({
@@ -1199,6 +1348,32 @@ describe("SlackApiProxy", () => {
                   mimetype: "image/png",
                   size: PNG_BYTES.byteLength,
                   channels: ["C0OTHER01"],
+                  url_private_download: "https://files.slack.com/files-pri/T_DL-F1/download/a.png",
+                },
+              }),
+              { status: 200 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: {
+                fileId: "F01234567",
+                channelId: "C0ENG0001",
+                threadTs: "1800000000.0100",
+              },
+            })).status,
+          ).toBe(403);
+
+          // Missing file.shares must fail closed even when file.channels lists the channel.
+          filesInfoHandler = (fileId) =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: fileId,
+                  mimetype: "image/png",
+                  size: PNG_BYTES.byteLength,
+                  channels: ["C0ENG0001"],
                   url_private_download: "https://files.slack.com/files-pri/T_DL-F1/download/a.png",
                 },
               }),
@@ -1423,20 +1598,46 @@ describe("SlackApiProxy", () => {
           expect(redirectDownloadReq.url).toBe("https://cdn.slack-edge.com/signed/shot.png");
           expect(redirectDownloadReq.headers.authorization).toBeUndefined();
 
-          // Disallowed private/HTTP redirect target fails 403 without calling the redirect URL.
-          const countBeforeEvilRedirect = requests.length;
-          downloadHandler = () =>
-            new Response(null, {
-              status: 302,
-              headers: { location: "https://169.254.169.254/latest/meta-data" },
-            });
-          expect(
-            (yield* proxy.downloadFile({
-              caller: benCaller,
-              body: { fileId: "F01234567", channelId: "D0BEN0001" },
-            })).status,
-          ).toBe(403);
-          expect(requests.length).toBe(countBeforeEvilRedirect + 2); // files.info + files.slack.com only
+          // Disallowed redirect targets (private IP or non-Slack public host) fail 403 without calling the redirect URL.
+          for (const badLocation of [
+            "https://169.254.169.254/latest/meta-data",
+            "https://evil.example.com/signed/shot.png",
+          ]) {
+            const countBeforeEvilRedirect = requests.length;
+            downloadHandler = () =>
+              new Response(null, {
+                status: 302,
+                headers: { location: badLocation },
+              });
+            expect(
+              (yield* proxy.downloadFile({
+                caller: benCaller,
+                body: { fileId: "F01234567", channelId: "D0BEN0001" },
+              })).status,
+            ).toBe(403);
+            expect(requests.length).toBe(countBeforeEvilRedirect + 2); // files.info + files.slack.com only
+          }
+
+          // Even Slack-owned *.slack.com redirects strip Authorization.
+          const countBeforeSlackRedirect = requests.length;
+          downloadHandler = (req) => {
+            if (req.url.startsWith("https://files.slack.com/")) {
+              return new Response(null, {
+                status: 302,
+                headers: { location: "https://files-origin.slack.com/signed/shot.png" },
+              });
+            }
+            return new Response(PNG_BYTES, { status: 200 });
+          };
+          const slackRedirectRes = yield* proxy.downloadFile({
+            caller: benCaller,
+            body: { fileId: "F01234567", channelId: "D0BEN0001" },
+          });
+          expect(slackRedirectRes.ok).toBe(true);
+          expect(requests[countBeforeSlackRedirect + 2]?.url).toBe(
+            "https://files-origin.slack.com/signed/shot.png",
+          );
+          expect(requests[countBeforeSlackRedirect + 2]?.headers.authorization).toBeUndefined();
 
           // Chained second redirect fails closed 502.
           downloadHandler = () =>
@@ -1546,6 +1747,222 @@ describe("SlackApiProxy", () => {
             .where(eq(relaySlackInstallations.installationId, "inst-ben"));
           expect(inst?.status).toBe("reauth_required");
           expect(queued.some((job) => job.envelope.kind === "revoked")).toBe(true);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "downloadFile cancels discarded response bodies and bounds files.info body size & timeout",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const PNG_BYTES = new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+          ]);
+
+          const makeTrackedBody = (onCancel: () => void) =>
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+              },
+              cancel() {
+                onCancel();
+              },
+            });
+
+          const validFilesInfoResponse = () =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                file: {
+                  id: "F01234567",
+                  mimetype: "image/png",
+                  size: PNG_BYTES.byteLength,
+                  ims: ["D0BEN0001"],
+                  url_private_download: "https://files.slack.com/files-pri/T_DL-F1/download/a.png",
+                },
+              }),
+              { status: 200 },
+            );
+
+          let filesInfoHandler: () => Response = validFilesInfoResponse;
+          let downloadHandler: (url: string) => Response = () =>
+            new Response(PNG_BYTES, { status: 200 });
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/files.info")) {
+              return filesInfoHandler();
+            }
+            return downloadHandler(req.url);
+          });
+
+          const testLayer = SlackApiProxy.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_DL",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            dmChannelId: "D0BEN0001",
+          }).pipe(Effect.provide(testLayer));
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const benCaller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+
+          // 1. Oversized Content-Length on image download cancels unread body and returns 413.
+          let oversizedDownloadCancelled = false;
+          downloadHandler = () =>
+            new Response(
+              makeTrackedBody(() => {
+                oversizedDownloadCancelled = true;
+              }),
+              {
+                status: 200,
+                headers: { "content-length": String(10 * 1024 * 1024 + 100) },
+              },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(413);
+          expect(oversizedDownloadCancelled).toBe(true);
+
+          // 2. Redirect response body is explicitly cancelled before following redirect.
+          let redirectBodyCancelled = false;
+          downloadHandler = (url) => {
+            if (url.startsWith("https://files.slack.com/")) {
+              return new Response(
+                makeTrackedBody(() => {
+                  redirectBodyCancelled = true;
+                }),
+                {
+                  status: 302,
+                  headers: { location: "https://cdn.slack-edge.com/signed/shot.png" },
+                },
+              );
+            }
+            return new Response(PNG_BYTES, { status: 200 });
+          };
+          const redirectRes = yield* proxy.downloadFile({
+            caller: benCaller,
+            body: { fileId: "F01234567", channelId: "D0BEN0001" },
+          });
+          expect(redirectRes.ok).toBe(true);
+          expect(redirectBodyCancelled).toBe(true);
+
+          // 3. Upstream 500 error body on download is cancelled and returns 502.
+          let upstreamErrCancelled = false;
+          downloadHandler = () =>
+            new Response(
+              makeTrackedBody(() => {
+                upstreamErrCancelled = true;
+              }),
+              { status: 500 },
+            );
+          expect(
+            (yield* proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            })).status,
+          ).toBe(502);
+          expect(upstreamErrCancelled).toBe(true);
+
+          // 4. Oversized files.info (>256 KiB Content-Length and streamed) cancels body and returns 502.
+          let hugeFilesInfoHeaderCancelled = false;
+          filesInfoHandler = () =>
+            new Response(
+              makeTrackedBody(() => {
+                hugeFilesInfoHeaderCancelled = true;
+              }),
+              {
+                status: 200,
+                headers: { "content-length": String(256 * 1024 + 1) },
+              },
+            );
+          const hugeHeaderRes = yield* proxy.downloadFile({
+            caller: benCaller,
+            body: { fileId: "F01234567", channelId: "D0BEN0001" },
+          });
+          expect(hugeHeaderRes.status).toBe(502);
+          expect(hugeFilesInfoHeaderCancelled).toBe(true);
+
+          let hugeFilesInfoStreamCancelled = false;
+          filesInfoHandler = () => {
+            const chunk = new Uint8Array(64 * 1024).fill(0x20);
+            let emitted = 0;
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  emitted += 1;
+                  if (emitted > 10) {
+                    controller.close();
+                    return;
+                  }
+                  controller.enqueue(chunk);
+                },
+                cancel() {
+                  hugeFilesInfoStreamCancelled = true;
+                },
+              }),
+              { status: 200 },
+            );
+          };
+          const hugeStreamRes = yield* proxy.downloadFile({
+            caller: benCaller,
+            body: { fileId: "F01234567", channelId: "D0BEN0001" },
+          });
+          expect(hugeStreamRes.status).toBe(502);
+          expect(hugeFilesInfoStreamCancelled).toBe(true);
+
+          // 5. Stalled files.info body is bounded by the 8s SLACK_PROXY_TIMEOUT and cancels its stream.
+          let stalledFilesInfoCancelled = false;
+          const stalledPullStarted = yield* Deferred.make<void>();
+          filesInfoHandler = () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                pull() {
+                  Deferred.doneUnsafe(stalledPullStarted, Exit.void);
+                  return new Promise<void>(() => {});
+                },
+                cancel() {
+                  stalledFilesInfoCancelled = true;
+                },
+              }),
+              { status: 200 },
+            );
+          const fiber = yield* Effect.forkChild(
+            proxy.downloadFile({
+              caller: benCaller,
+              body: { fileId: "F01234567", channelId: "D0BEN0001" },
+            }),
+          );
+          yield* Deferred.await(stalledPullStarted);
+          yield* TestClock.adjust(Duration.seconds(8));
+          const stalledRes = yield* Fiber.join(fiber);
+          expect(stalledRes.status).toBe(502);
+          expect(stalledFilesInfoCancelled).toBe(true);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
