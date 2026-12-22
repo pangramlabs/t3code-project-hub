@@ -10,6 +10,7 @@ import {
   NonNegativeInt,
   OrchestratorMcpFailure,
   ProjectId,
+  ProjectInboxEvent,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -6841,4 +6842,194 @@ it.effect(
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const PreAwaitingInputInboxEventKind = Schema.Literals([
+  "user_message",
+  "thread_completed",
+  "thread_failed",
+  "task_ready",
+  "task_completed",
+  "task_failed",
+  "task_blocked",
+  "lease_expired",
+  "board_mention",
+  "board_comment",
+  "timer_fired",
+  "artifact_published",
+  "pr_status_changed",
+  "webhook_received",
+  "dream_completed",
+  "cross_project_message",
+  "manual_wake",
+]);
+
+const PreAwaitingInputInboxEvent = Schema.Struct({
+  ...ProjectInboxEvent.fields,
+  kind: PreAwaitingInputInboxEventKind,
+});
+
+const decodePreAwaitingInputInboxEvent = Schema.decodeUnknownEffect(PreAwaitingInputInboxEvent);
+const decodePreAwaitingInputInboxEvents = Schema.decodeUnknownEffect(
+  Schema.Array(PreAwaitingInputInboxEvent),
+);
+
+it.effect(
+  "MCP project_hub status downgrades thread_awaiting_input for linked peers while preserving it locally",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-awaiting-input-compat");
+      const threadId = ThreadId.make("thread-mcp-awaiting-input-local");
+      const env = makeTestLayer(projectId, threadId, "awaiting-input-compat");
+
+      const baseScope: Omit<McpInvocationContext.McpInvocationScope, "client" | "thread"> = {
+        environmentId: EnvironmentId.make("env-local"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "awaiting-input-compat-test",
+        projectHubEnabled: true,
+      };
+      const localThreadScope: McpInvocationContext.McpInvocationScope = {
+        ...baseScope,
+        thread: {
+          threadId,
+          providerSessionId: "sess-local",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        },
+        client: undefined,
+      };
+      const localClientScope: McpInvocationContext.McpInvocationScope = {
+        ...baseScope,
+        thread: undefined,
+        client: {
+          sessionId: "local-mcp-client",
+          label: "Local MCP Client",
+          access: "full-access",
+        },
+      };
+      const linkedPeerScope: McpInvocationContext.McpInvocationScope = {
+        ...baseScope,
+        thread: undefined,
+        client: {
+          sessionId: "linked-peer-session",
+          label: "T3 Code · Mac",
+          access: "read-only",
+          linked: true,
+          peerEnvironmentId: EnvironmentId.make("env-remote-peer"),
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Awaiting-input peer compatibility",
+          createCoordinatorThread: false,
+        });
+
+        const awaitingEvent = yield* hub.inbox.enqueue({
+          projectId,
+          kind: "thread_awaiting_input",
+          sourceType: "thread",
+          sourceId: threadId,
+          payload: {
+            threadId,
+            kind: "user_input",
+            requestId: "req-compat-1",
+            summary: "Worker paused for approval",
+          },
+        });
+        const crossProjectEvent = yield* hub.inbox.enqueue({
+          projectId,
+          kind: "cross_project_message",
+          sourceType: "system",
+          sourceId: "proj-other",
+          payload: {
+            sourceProjectId: "proj-other",
+            hopCount: 1,
+            body: "Unrelated cross-project event stays intact",
+          },
+        });
+
+        const callStatus = (
+          scope: McpInvocationContext.McpInvocationScope,
+          args: Parameters<typeof toolkit.handle<"project_hub">>[1],
+        ) =>
+          toolkit.handle("project_hub", args).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((items) => items[0]!),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          );
+
+        const peerStatus = yield* callStatus(linkedPeerScope, {
+          action: "status",
+          projectId,
+        });
+        expect(peerStatus.isFailure, JSON.stringify(peerStatus)).toBe(false);
+        if (!peerStatus.isFailure) {
+          const decodedRecent = yield* decodePreAwaitingInputInboxEvents(
+            (peerStatus.result as { readonly recentInbox?: unknown }).recentInbox,
+          );
+          const peerAwaiting = decodedRecent.find((event) => event.id === awaitingEvent.id);
+          const peerCross = decodedRecent.find((event) => event.id === crossProjectEvent.id);
+          expect(peerAwaiting?.kind).toBe("manual_wake");
+          expect(peerCross?.kind).toBe("cross_project_message");
+        }
+
+        const peerById = yield* callStatus(linkedPeerScope, {
+          action: "status",
+          projectId,
+          inboxEventId: awaitingEvent.id,
+        });
+        expect(peerById.isFailure, JSON.stringify(peerById)).toBe(false);
+        if (!peerById.isFailure) {
+          const decodedEvent = yield* decodePreAwaitingInputInboxEvent(
+            (peerById.result as { readonly inboxEvent?: unknown }).inboxEvent,
+          );
+          expect(decodedEvent.id).toBe(awaitingEvent.id);
+          expect(decodedEvent.kind).toBe("manual_wake");
+        }
+
+        for (const localScope of [localThreadScope, localClientScope]) {
+          const localStatus = yield* callStatus(localScope, {
+            action: "status",
+            projectId,
+          });
+          expect(localStatus.isFailure, JSON.stringify(localStatus)).toBe(false);
+          if (!localStatus.isFailure) {
+            const recent =
+              (localStatus.result as { readonly recentInbox?: ReadonlyArray<ProjectInboxEvent> })
+                .recentInbox ?? [];
+            expect(recent.find((event) => event.id === awaitingEvent.id)?.kind).toBe(
+              "thread_awaiting_input",
+            );
+            expect(recent.find((event) => event.id === crossProjectEvent.id)?.kind).toBe(
+              "cross_project_message",
+            );
+          }
+
+          const localById = yield* callStatus(localScope, {
+            action: "status",
+            projectId,
+            inboxEventId: awaitingEvent.id,
+          });
+          expect(localById.isFailure, JSON.stringify(localById)).toBe(false);
+          if (!localById.isFailure) {
+            const event = (localById.result as { readonly inboxEvent?: ProjectInboxEvent })
+              .inboxEvent;
+            expect(event?.id).toBe(awaitingEvent.id);
+            expect(event?.kind).toBe("thread_awaiting_input");
+            const legacyDecodeExit = yield* Effect.exit(decodePreAwaitingInputInboxEvent(event));
+            expect(legacyDecodeExit._tag).toBe("Failure");
+          }
+        }
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
 );

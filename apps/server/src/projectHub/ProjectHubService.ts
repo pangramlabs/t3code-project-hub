@@ -229,24 +229,29 @@ export type ProjectHubDispatchModeLimit = {
   readonly maxInteractionMode: ProviderInteractionMode;
 };
 
-const projectInboxForSnapshot = (
+export const projectInboxEventForCompatibility = (
+  event: ProjectInboxEvent,
+  options?: ProjectHubSnapshotOptions,
+): ProjectInboxEvent =>
+  (options?.includeCrossProjectEvents === false && event.kind === "cross_project_message") ||
+  (options?.includeAwaitingInputEvents === false && event.kind === "thread_awaiting_input")
+    ? {
+        ...event,
+        kind: "manual_wake" as const,
+      }
+    : event;
+
+export const projectInboxEventsForCompatibility = (
   events: ReadonlyArray<ProjectInboxEvent>,
   options?: ProjectHubSnapshotOptions,
 ): ReadonlyArray<ProjectInboxEvent> => {
-  const downgradeCrossProject = options?.includeCrossProjectEvents === false;
-  const downgradeAwaitingInput = options?.includeAwaitingInputEvents === false;
-  if (!downgradeCrossProject && !downgradeAwaitingInput) {
+  if (
+    options?.includeCrossProjectEvents !== false &&
+    options?.includeAwaitingInputEvents !== false
+  ) {
     return events;
   }
-  return events.map((event) =>
-    (downgradeCrossProject && event.kind === "cross_project_message") ||
-    (downgradeAwaitingInput && event.kind === "thread_awaiting_input")
-      ? {
-          ...event,
-          kind: "manual_wake" as const,
-        }
-      : event,
-  );
+  return events.map((event) => projectInboxEventForCompatibility(event, options));
 };
 
 export type ConsumeReviewRoundResult =
@@ -3751,7 +3756,7 @@ const make = Effect.gen(function* () {
       nightlyDreamTimerId,
       outbox: outboxList,
       outboxCounts,
-      recentInbox: projectInboxForSnapshot(recentInbox, options),
+      recentInbox: projectInboxEventsForCompatibility(recentInbox, options),
       inboxCounts,
       recentDreamRuns,
       circuitBreaker,

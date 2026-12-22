@@ -3175,7 +3175,10 @@ const makeHandlers = (
               }
               return { hubs: allHubs };
             }
-            const { hub, projectId, config } = yield* resolveCallerProject(input.projectId, "read");
+            const { caller, hub, projectId, config } = yield* resolveCallerProject(
+              input.projectId,
+              "read",
+            );
             if (input.action === "list_timers") {
               const [timers, nightlyDreamTimerId] = yield* Effect.all([
                 hub.timers.list(projectId),
@@ -3210,6 +3213,10 @@ const makeHandlers = (
                   .pipe(Effect.mapError(mapDomainError)),
               };
             }
+            const inboxCompatOptions =
+              caller.scope.client?.linked === true
+                ? { includeAwaitingInputEvents: false }
+                : undefined;
             if (input.inboxEventId !== undefined) {
               const inboxEvent = yield* hub.inbox
                 .getEventById(projectId, input.inboxEventId)
@@ -3217,7 +3224,12 @@ const makeHandlers = (
               if (inboxEvent === null) {
                 return yield* invalid(`Inbox event '${input.inboxEventId}' not found.`);
               }
-              return { inboxEvent };
+              return {
+                inboxEvent: ProjectHubService.projectInboxEventForCompatibility(
+                  inboxEvent,
+                  inboxCompatOptions,
+                ),
+              };
             }
             const [pendingInboxCount, recentInbox, timers, nightlyDreamTimerId, slackServiceOpt] =
               yield* Effect.all([
@@ -3235,7 +3247,10 @@ const makeHandlers = (
             return {
               config,
               pendingInboxCount,
-              recentInbox,
+              recentInbox: ProjectHubService.projectInboxEventsForCompatibility(
+                recentInbox,
+                inboxCompatOptions,
+              ),
               timers,
               nightlyDreamTimerId,
               ...(slack !== null ? { slack } : {}),
