@@ -28786,8 +28786,6 @@
   "25c6efeee1445dc8": "Kliknięcia na ekranie",
   "d0fb62da212505a0": "Kliknięcia w T3",
   "78f213a28dddea72": "Nagraj cały ekran, aby oznaczać kliknięcia w innych aplikacjach.",
-  "95ee7a2fd49690f4": "Nagrywanie zakończy się po 5:00.",
-  "2658d13e6a8d7b4c": "Zatrzymano lokalne wideo.",
   "f36a8dcadc7796bf": ["Wysyłanie do ", ["thread"], " za ", ["seconds"], "…"],
   "2b05ab71989ee728": "Wybierz ekran lub okno",
   "9dbdaa891370e70c": ["Transkrypcja na ", ["host"], "…"],
@@ -28803,12 +28801,15 @@
   "968dc4093a79f48d": "Zezwól na rejestrowanie kliknięć",
   "8bddf91d0cbbe240": "Masz 5 sekund na sprawdzenie lub anulowanie.",
   "189db1da77c2bad5": "Sprawdź klatki i tekst przed wysłaniem.",
-  "ecc860b4a8be71d3": "Wysłanie rozpoczyna pracę w wątku. Maks. 5 min.",
   "59e53edb77b53364": "Maski dotyczą tylko wybranej klatki. Lokalne wideo pozostaje bez zmian.",
   "d37d7e4031dbb270": "Wybrane klatki",
   "547a04026e556bbb": "Transkrypcja",
   "c4c332a3962c9c33": "Skróć tekst lub usuń klatkę przed wysłaniem.",
   "af7d2df954c0840a": "Rozpocznij nagrywanie",
   "5aaa6c59c4297ce3": "Przed nagrywaniem zakończ rozmowę głosową lub zatrzymaj dyktowanie.",
-  "544815e88e1e2c5d": "Kliknięcia nie są oznaczane."
+  "544815e88e1e2c5d": "Kliknięcia nie są oznaczane.",
+  "0c770dc8dbd5c12d": "Nagrywanie zostało zatrzymane, ponieważ bufor audio osiągnął limit pamięci.",
+  "bc0d9c960c44543f": "Wideo podglądu wstrzymane, aby oszczędzać pamięć. Audio, klatki i kliknięcia nadal się nagrywają.",
+  "3f3e7dd24c06c345": "Wysłanie rozpoczyna pracę w wątku.",
+  "a46fa5cd52a40121": "Lokalne wideo podglądu zatrzymano wcześniej, aby oszczędzać pamięć. Narracja, klatki i kliknięcia nadal się nagrywały."
 }

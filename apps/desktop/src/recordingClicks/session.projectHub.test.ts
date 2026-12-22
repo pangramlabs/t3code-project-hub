@@ -1,4 +1,5 @@
 import * as NodeEvents from "node:events";
+import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { createSessions, normalize } from "./session.ts";
 import { channels } from "./bridge.ts";
@@ -117,7 +118,9 @@ it.each(["quit", "reload", "render-process-gone", "destroyed", "timeout", "exit"
         f.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
         break;
       case "timeout":
-        vi.advanceTimersByTime(360000);
+        vi.advanceTimersByTime(3_600_000);
+        expect(f.stop).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(RECORDING_MAX_DURATION_MS - 3_600_000);
         break;
       case "exit":
         f.exit();

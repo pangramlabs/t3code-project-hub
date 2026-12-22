@@ -1,6 +1,10 @@
 import { expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
-import { RecordingBrief } from "./projectHub.ts";
+import {
+  RECORDING_MAX_DURATION_MS,
+  RECORDING_MAX_PHRASE_BYTES,
+  RecordingBrief,
+} from "./projectHub.ts";
 import { nearestPhrase } from "./feedbackBrief.ts";
 const valid = Schema.is(RecordingBrief);
 const phrases = [
@@ -26,5 +30,38 @@ it("rejects aggregate oversize", () =>
   ).toBe(false));
 it("rejects unordered narration", () =>
   expect(valid({ ...sample, phrases: phrases.toReversed() })).toBe(false));
-it("rejects recordings over five minutes", () =>
-  expect(valid({ ...sample, duration: 300001 })).toBe(false));
+it("accepts long recordings over five minutes and over one hour with >80 phrases and >40 clicks", () => {
+  const duration = 3_900_000; // 1h 5m
+  const longPhrases = Array.from({ length: 120 }, (_, i) => ({
+    start: i * 30_000,
+    end: i * 30_000 + 20_000,
+    text: `Segment ${i + 1}: ${"word ".repeat(40)}`.trim(),
+  }));
+  const longClicks = Array.from({ length: 100 }, (_, i) => ({
+    at: i * 35_000 + 5_000,
+    x: 0.5,
+    y: 0.5,
+  }));
+  expect(
+    valid({
+      ...sample,
+      duration,
+      phrases: longPhrases,
+      clicks: longClicks,
+      frames: [{ ...frame, at: 3_600_500 }],
+    }),
+  ).toBe(true);
+});
+it("rejects recordings over 24 hours", () =>
+  expect(valid({ ...sample, duration: RECORDING_MAX_DURATION_MS + 1 })).toBe(false));
+it("rejects transcripts exceeding the aggregate phrase byte limit", () =>
+  expect(
+    valid({
+      ...sample,
+      phrases: Array.from({ length: 5 }, (_, i) => ({
+        start: i * 50,
+        end: i * 50 + 40,
+        text: "a".repeat(Math.ceil((RECORDING_MAX_PHRASE_BYTES + 1) / 5)),
+      })),
+    }),
+  ).toBe(false));

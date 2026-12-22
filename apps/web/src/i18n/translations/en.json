@@ -26689,8 +26689,6 @@
   "25c6efeee1445dc8": "Display clicks",
   "d0fb62da212505a0": "T3 clicks",
   "78f213a28dddea72": "Record your full screen to mark clicks in other apps.",
-  "95ee7a2fd49690f4": "Recording stops at 5:00.",
-  "2658d13e6a8d7b4c": "Local video stopped.",
   "f36a8dcadc7796bf": ["Sending to ", ["thread"], " in ", ["seconds"], "…"],
   "2b05ab71989ee728": "Choose a screen or window",
   "9dbdaa891370e70c": ["Transcribing on ", ["host"], "…"],
@@ -26706,12 +26704,15 @@
   "968dc4093a79f48d": "Allow display clicks",
   "8bddf91d0cbbe240": "You have 5 seconds to review or cancel.",
   "189db1da77c2bad5": "Check frames and words before sending.",
-  "ecc860b4a8be71d3": "Sending starts work in this thread. 5 min max.",
   "59e53edb77b53364": "Masks apply only to the selected frame. The local video is unedited.",
   "d37d7e4031dbb270": "Selected frames",
   "547a04026e556bbb": "Transcript",
   "c4c332a3962c9c33": "Shorten the transcript or remove a frame before sending.",
   "af7d2df954c0840a": "Start recording",
   "5aaa6c59c4297ce3": "End the voice call or stop dictation before recording.",
-  "544815e88e1e2c5d": "Clicks are not being marked."
+  "544815e88e1e2c5d": "Clicks are not being marked.",
+  "0c770dc8dbd5c12d": "Recording stopped because the audio buffer reached its memory limit.",
+  "bc0d9c960c44543f": "Preview video paused to save memory. Still recording audio, frames, and clicks.",
+  "3f3e7dd24c06c345": "Sending starts work in this thread.",
+  "a46fa5cd52a40121": "Local preview video stopped early to save memory. Narration, frames, and clicks kept recording."
 }

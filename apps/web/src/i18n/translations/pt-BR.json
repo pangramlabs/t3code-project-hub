@@ -27007,8 +27007,6 @@
   "25c6efeee1445dc8": "Cliques na tela",
   "d0fb62da212505a0": "Cliques no T3",
   "78f213a28dddea72": "Grave a tela inteira para marcar cliques em outros apps.",
-  "95ee7a2fd49690f4": "A gravação termina em 5:00.",
-  "2658d13e6a8d7b4c": "Vídeo local interrompido.",
   "f36a8dcadc7796bf": ["Enviando para ", ["thread"], " em ", ["seconds"], "…"],
   "2b05ab71989ee728": "Escolha uma tela ou janela",
   "9dbdaa891370e70c": ["Transcrevendo em ", ["host"], "…"],
@@ -27024,12 +27022,15 @@
   "968dc4093a79f48d": "Permitir cliques na tela",
   "8bddf91d0cbbe240": "Você tem 5 segundos para revisar ou cancelar.",
   "189db1da77c2bad5": "Confira imagens e texto antes de enviar.",
-  "ecc860b4a8be71d3": "O envio inicia o trabalho nesta conversa. Máx. 5 min.",
   "59e53edb77b53364": "As máscaras só afetam o quadro escolhido. O vídeo local fica intacto.",
   "d37d7e4031dbb270": "Quadros selecionados",
   "547a04026e556bbb": "Transcrição",
   "c4c332a3962c9c33": "Encurte o texto ou remova um quadro antes de enviar.",
   "af7d2df954c0840a": "Iniciar gravação",
   "5aaa6c59c4297ce3": "Encerre a chamada de voz ou pare o ditado antes de gravar.",
-  "544815e88e1e2c5d": "Os cliques não estão sendo marcados."
+  "544815e88e1e2c5d": "Os cliques não estão sendo marcados.",
+  "0c770dc8dbd5c12d": "A gravação parou porque o buffer de áudio atingiu o limite de memória.",
+  "bc0d9c960c44543f": "Vídeo de pré-visualização pausado para economizar memória. Áudio, quadros e cliques continuam sendo gravados.",
+  "3f3e7dd24c06c345": "O envio inicia o trabalho nesta conversa.",
+  "a46fa5cd52a40121": "O vídeo de pré-visualização local parou mais cedo para economizar memória. Narração, quadros e cliques continuaram sendo gravados."
 }

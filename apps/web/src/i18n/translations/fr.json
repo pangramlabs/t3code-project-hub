@@ -27110,8 +27110,6 @@
   "25c6efeee1445dc8": "Clics à l’écran",
   "d0fb62da212505a0": "Clics T3",
   "78f213a28dddea72": "Enregistrez tout l’écran pour marquer les clics dans les autres applications.",
-  "95ee7a2fd49690f4": "Arrêt à 5:00.",
-  "2658d13e6a8d7b4c": "Vidéo locale arrêtée.",
   "f36a8dcadc7796bf": ["Envoi à ", ["thread"], " dans ", ["seconds"], "…"],
   "2b05ab71989ee728": "Choisir un écran ou une fenêtre",
   "9dbdaa891370e70c": ["Transcription sur ", ["host"], "…"],
@@ -27127,12 +27125,15 @@
   "968dc4093a79f48d": "Autoriser les clics à l’écran",
   "8bddf91d0cbbe240": "Vous avez 5 secondes pour vérifier ou annuler.",
   "189db1da77c2bad5": "Vérifiez les images et le texte avant l’envoi.",
-  "ecc860b4a8be71d3": "L’envoi lance le travail dans ce fil. 5 min max.",
   "59e53edb77b53364": "Les masques ne couvrent que l’image choisie. La vidéo locale reste intacte.",
   "d37d7e4031dbb270": "Images choisies",
   "547a04026e556bbb": "Transcription",
   "c4c332a3962c9c33": "Raccourcissez le texte ou retirez une image avant l’envoi.",
   "af7d2df954c0840a": "Enregistrer",
   "5aaa6c59c4297ce3": "Terminez l’appel vocal ou arrêtez la dictée avant d’enregistrer.",
-  "544815e88e1e2c5d": "Les clics ne sont pas marqués."
+  "544815e88e1e2c5d": "Les clics ne sont pas marqués.",
+  "0c770dc8dbd5c12d": "L’enregistrement s’est arrêté car la mémoire tampon audio a atteint sa limite.",
+  "bc0d9c960c44543f": "Vidéo d’aperçu mise en pause pour économiser la mémoire. L’audio, les images et les clics continuent d’être enregistrés.",
+  "3f3e7dd24c06c345": "L’envoi lance le travail dans ce fil.",
+  "a46fa5cd52a40121": "La vidéo d’aperçu locale s’est arrêtée plus tôt pour économiser la mémoire. La narration, les images et les clics ont continué d’être enregistrés."
 }

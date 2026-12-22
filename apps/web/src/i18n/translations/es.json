@@ -27007,8 +27007,6 @@
   "25c6efeee1445dc8": "Clics en pantalla",
   "d0fb62da212505a0": "Clics en T3",
   "78f213a28dddea72": "Graba toda la pantalla para marcar clics en otras apps.",
-  "95ee7a2fd49690f4": "La grabación termina a los 5:00.",
-  "2658d13e6a8d7b4c": "Vídeo local detenido.",
   "f36a8dcadc7796bf": ["Envío a ", ["thread"], " en ", ["seconds"], "…"],
   "2b05ab71989ee728": "Elige una pantalla o ventana",
   "9dbdaa891370e70c": ["Transcribiendo en ", ["host"], "…"],
@@ -27024,12 +27022,15 @@
   "968dc4093a79f48d": "Permitir clics en pantalla",
   "8bddf91d0cbbe240": "Tienes 5 segundos para revisar o cancelar.",
   "189db1da77c2bad5": "Revisa las imágenes y el texto antes de enviar.",
-  "ecc860b4a8be71d3": "El envío inicia el trabajo en este hilo. Máx. 5 min.",
   "59e53edb77b53364": "Las máscaras solo afectan al fotograma elegido. El vídeo local queda intacto.",
   "d37d7e4031dbb270": "Fotogramas seleccionados",
   "547a04026e556bbb": "Transcripción",
   "c4c332a3962c9c33": "Acorta el texto o elimina un fotograma antes de enviar.",
   "af7d2df954c0840a": "Iniciar grabación",
   "5aaa6c59c4297ce3": "Finaliza la llamada de voz o detén el dictado antes de grabar.",
-  "544815e88e1e2c5d": "No se están marcando los clics."
+  "544815e88e1e2c5d": "No se están marcando los clics.",
+  "0c770dc8dbd5c12d": "La grabación se detuvo porque el búfer de audio alcanzó su límite de memoria.",
+  "bc0d9c960c44543f": "Vídeo de vista previa pausado para ahorrar memoria. Se siguen grabando el audio, los fotogramas y los clics.",
+  "3f3e7dd24c06c345": "El envío inicia el trabajo en este hilo.",
+  "a46fa5cd52a40121": "El vídeo de vista previa local se detuvo antes para ahorrar memoria. La narración, los fotogramas y los clics se siguieron grabando."
 }

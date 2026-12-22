@@ -27073,8 +27073,6 @@
   "25c6efeee1445dc8": "Bildschirmklicks",
   "d0fb62da212505a0": "T3-Klicks",
   "78f213a28dddea72": "Für Klicks in anderen Apps den ganzen Bildschirm aufnehmen.",
-  "95ee7a2fd49690f4": "Aufnahme endet bei 5:00.",
-  "2658d13e6a8d7b4c": "Lokales Video gestoppt.",
   "f36a8dcadc7796bf": ["Senden an ", ["thread"], " in ", ["seconds"], "…"],
   "2b05ab71989ee728": "Bildschirm oder Fenster wählen",
   "9dbdaa891370e70c": ["Transkription auf ", ["host"], "…"],
@@ -27090,12 +27088,15 @@
   "968dc4093a79f48d": "Bildschirmklicks erlauben",
   "8bddf91d0cbbe240": "5 Sekunden zum Prüfen oder Abbrechen.",
   "189db1da77c2bad5": "Vor dem Senden Bilder und Text prüfen.",
-  "ecc860b4a8be71d3": "Senden startet die Arbeit in diesem Thread. Max. 5 Min.",
   "59e53edb77b53364": "Masken gelten nur für das gewählte Bild. Das lokale Video bleibt unverändert.",
   "d37d7e4031dbb270": "Ausgewählte Bilder",
   "547a04026e556bbb": "Transkript",
   "c4c332a3962c9c33": "Vor dem Senden Text kürzen oder ein Bild entfernen.",
   "af7d2df954c0840a": "Aufnahme starten",
   "5aaa6c59c4297ce3": "Beende den Sprachanruf oder das Diktat vor der Aufnahme.",
-  "544815e88e1e2c5d": "Klicks werden nicht markiert."
+  "544815e88e1e2c5d": "Klicks werden nicht markiert.",
+  "0c770dc8dbd5c12d": "Die Aufnahme wurde gestoppt, da der Audiopuffer sein Speicherlimit erreicht hat.",
+  "bc0d9c960c44543f": "Vorschauvideo wurde pausiert, um Speicher zu sparen. Audio, Frames und Klicks werden weiter aufgenommen.",
+  "3f3e7dd24c06c345": "Senden startet die Arbeit in diesem Thread.",
+  "a46fa5cd52a40121": "Das lokale Vorschauvideo wurde frühzeitig gestoppt, um Speicher zu sparen. Sprache, Frames und Klicks wurden weiter aufgenommen."
 }

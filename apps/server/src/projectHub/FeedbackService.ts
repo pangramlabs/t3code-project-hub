@@ -5,6 +5,7 @@ import {
   CommandId,
   MessageId,
   ProjectHubRequestError,
+  RECORDING_MAX_MARKDOWN_BYTES,
   type ProjectHubFeedbackInput,
   type ChatImageAttachment,
 } from "@t3tools/contracts";
@@ -47,7 +48,8 @@ export const deliverFeedback = Effect.fn("FeedbackService.deliver")(
       "version" in brief
         ? recordingMarkdown(brief, input.images)
         : feedbackMarkdown(brief, input.images ? "image" : "caption");
-    if (recording && new TextEncoder().encode(text).length > 16384) return yield* invalid();
+    if (recording && new TextEncoder().encode(text).length > RECORDING_MAX_MARKDOWN_BYTES)
+      return yield* invalid();
     const existing = messages.find((m) => m.id === messageId);
     if (existing) {
       if (existing.text !== text) return yield* invalid();

@@ -62,7 +62,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer user.NewProc("UnhookWindowsHookEx").Call(handle)
-	time.AfterFunc(6*time.Minute, func() { os.Exit(0) })
+	time.AfterFunc(24*time.Hour, func() { os.Exit(0) })
 	go func() { os.Stdin.Read(make([]byte, 1)); os.Exit(0) }()
 	fmt.Println("ready")
 	go func() {

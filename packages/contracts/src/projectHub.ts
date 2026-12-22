@@ -3855,7 +3855,14 @@ export const FeedbackBrief = Schema.Struct({
   ).check(Schema.isMaxLength(64)),
 });
 export type FeedbackBrief = typeof FeedbackBrief.Type;
-const RecordingTime = NonNegativeInt.check(Schema.isLessThanOrEqualTo(300000));
+export const RECORDING_MAX_DURATION_MS = 86_400_000;
+export const RECORDING_MAX_PHRASES = 1_500;
+const RECORDING_MAX_PHRASE_LENGTH = 32_768;
+export const RECORDING_MAX_PHRASE_BYTES = 131_072;
+export const RECORDING_MAX_CLICKS = 500;
+export const RECORDING_MAX_MARKDOWN_BYTES = 262_144;
+
+const RecordingTime = NonNegativeInt.check(Schema.isLessThanOrEqualTo(RECORDING_MAX_DURATION_MS));
 const RecordingDimension = PositiveInt.check(Schema.isLessThanOrEqualTo(1600));
 export const RecordingBrief = Schema.Struct({
   version: Schema.Literal(2),
@@ -3865,11 +3872,11 @@ export const RecordingBrief = Schema.Struct({
     Schema.Struct({
       start: RecordingTime,
       end: RecordingTime,
-      text: Schema.String.check(Schema.isMaxLength(16384)),
+      text: Schema.String.check(Schema.isMaxLength(RECORDING_MAX_PHRASE_LENGTH)),
     }),
-  ).check(Schema.isMaxLength(80)),
+  ).check(Schema.isMaxLength(RECORDING_MAX_PHRASES)),
   clicks: Schema.Array(Schema.Struct({ at: RecordingTime, x: Fraction, y: Fraction })).check(
-    Schema.isMaxLength(40),
+    Schema.isMaxLength(RECORDING_MAX_CLICKS),
   ),
   frames: Schema.Array(
     Schema.Struct({
@@ -3887,7 +3894,8 @@ export const RecordingBrief = Schema.Struct({
     const ids = b.frames.flatMap((f) => (f.attachmentId ? [f.attachmentId] : []));
     return (
       new Set(ids).size === ids.length &&
-      b.phrases.reduce((n, p) => n + homeEncoder.encode(p.text).length, 0) <= 16384 &&
+      b.phrases.reduce((n, p) => n + homeEncoder.encode(p.text).length, 0) <=
+        RECORDING_MAX_PHRASE_BYTES &&
       b.frames.reduce((sum, f) => sum + f.sizeBytes, 0) <= 2097152 &&
       b.phrases.some((p) => p.text.trim()) &&
       b.phrases.every(

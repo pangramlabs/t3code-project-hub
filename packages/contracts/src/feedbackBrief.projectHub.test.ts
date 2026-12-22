@@ -1,5 +1,10 @@
 import { expect, it } from "vite-plus/test";
-import { feedbackImages, feedbackMarkdown, recordingMarkdown } from "./feedbackBrief.ts";
+import {
+  feedbackImages,
+  feedbackMarkdown,
+  recordingMarkdown,
+  recordingTime,
+} from "./feedbackBrief.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 it("keeps transport references and source paths out of saved Markdown", () => {
@@ -56,4 +61,28 @@ it("keeps narration and evidence in one chronological fence even without images"
   expect(text).toContain("Images omitted");
   expect(text.split("\n````")).toHaveLength(3);
   expect(text).toMatch(/F01 .*\n.*quote 1 .*look.*\n.*click 1/);
+});
+it("formats sub-hour times as MM:SS and hour-plus times as H:MM:SS", () => {
+  expect(recordingTime(0)).toBe("00:00");
+  expect(recordingTime(300_000)).toBe("05:00");
+  expect(recordingTime(3_599_999)).toBe("59:59");
+  expect(recordingTime(3_600_000)).toBe("1:00:00");
+  expect(recordingTime(3_661_500)).toBe("1:01:01");
+  expect(recordingTime(36_000_000)).toBe("10:00:00");
+});
+it("formats multi-hour timestamps cleanly inside recordingMarkdown", () => {
+  const text = recordingMarkdown(
+    {
+      version: 2,
+      duration: 3_725_500,
+      modelSelection: { instanceId: ProviderInstanceId.make("devReplay"), model: "showcase" },
+      phrases: [{ start: 3_601_250, end: 3_665_000, text: "past one hour" }],
+      clicks: [{ at: 3_662_100, x: 0.4, y: 0.6 }],
+      frames: [{ at: 3_600_000, width: 100, height: 100, sizeBytes: 100 }],
+    },
+    true,
+  );
+  expect(text).toContain("1:00:00.000 · F01.jpg");
+  expect(text).toContain('1:00:01.250 · quote 1 (until 1:01:05) "past one hour"');
+  expect(text).toContain("1:01:02.100 · click 1");
 });

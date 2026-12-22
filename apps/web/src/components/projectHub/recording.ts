@@ -1,4 +1,113 @@
-import type { RecordingBrief } from "@t3tools/contracts";
+import { RECORDING_MAX_DURATION_MS, type RecordingBrief } from "@t3tools/contracts";
+
+const PCM_SAMPLE_RATE = 16_000;
+const PCM_BLOCK_SAMPLES = PCM_SAMPLE_RATE * 60;
+// Generous multi-hour ceiling (~8 hours = ~921 MB of 16 kHz mono Int16 PCM) to guard against tab OOM.
+const MAX_PCM_SAMPLES = PCM_SAMPLE_RATE * 60 * 60 * 8;
+
+export class PcmBuffer {
+  private readonly blockSamples: number;
+  private readonly maxSamples: number;
+  private readonly blocks: Int16Array[] = [];
+  private count = 0;
+
+  constructor(blockSamples = PCM_BLOCK_SAMPLES, maxSamples = MAX_PCM_SAMPLES) {
+    this.blockSamples = blockSamples;
+    this.maxSamples = maxSamples;
+  }
+
+  get length() {
+    return this.count;
+  }
+
+  append(samples: Int16Array): boolean {
+    if (this.count + samples.length > this.maxSamples) return false;
+    let offset = 0;
+    while (offset < samples.length) {
+      const blockIndex = Math.floor(this.count / this.blockSamples);
+      const blockOffset = this.count % this.blockSamples;
+      let block = this.blocks[blockIndex];
+      if (!block) {
+        block = new Int16Array(this.blockSamples);
+        this.blocks[blockIndex] = block;
+      }
+      const take = Math.min(samples.length - offset, this.blockSamples - blockOffset);
+      block.set(samples.subarray(offset, offset + take), blockOffset);
+      this.count += take;
+      offset += take;
+    }
+    return true;
+  }
+
+  windowPower(start: number, end: number): number {
+    let power = 0;
+    let pos = start;
+    while (pos < end) {
+      const blockIndex = Math.floor(pos / this.blockSamples);
+      const blockOffset = pos - blockIndex * this.blockSamples;
+      const block = this.blocks[blockIndex]!;
+      const stop = Math.min(this.blockSamples, blockOffset + (end - pos));
+      for (let i = blockOffset; i < stop; i++) {
+        const s = block[i]!;
+        power += s * s;
+      }
+      pos += stop - blockOffset;
+    }
+    return power;
+  }
+
+  slice(start: number, end: number): Int16Array<ArrayBuffer> {
+    const clampedStart = Math.max(0, Math.min(start, this.count));
+    const clampedEnd = Math.max(clampedStart, Math.min(end, this.count));
+    const out = new Int16Array(clampedEnd - clampedStart);
+    let pos = clampedStart;
+    let outOffset = 0;
+    while (pos < clampedEnd) {
+      const blockIndex = Math.floor(pos / this.blockSamples);
+      const blockOffset = pos - blockIndex * this.blockSamples;
+      const take = Math.min(clampedEnd - pos, this.blockSamples - blockOffset);
+      out.set(this.blocks[blockIndex]!.subarray(blockOffset, blockOffset + take), outOffset);
+      pos += take;
+      outOffset += take;
+    }
+    return out;
+  }
+
+  clear() {
+    this.blocks.length = 0;
+    this.count = 0;
+  }
+}
+
+export function audioDriftExceeded(sampleCount: number, durationMs: number) {
+  const audioMs = sampleCount / (PCM_SAMPLE_RATE / 1000);
+  // Allow modest crystal/resampling clock drift over long recordings while still flagging stalled audio.
+  const toleranceMs = Math.max(1500, durationMs * 0.02);
+  return Math.abs(audioMs - durationMs) > toleranceMs;
+}
+
+export async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<void>,
+) {
+  let cursor = 0;
+  let failed = false;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (!failed && cursor < items.length) {
+        const index = cursor++;
+        try {
+          await fn(items[index]!, index);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      }
+    }),
+  );
+}
 
 export type Click = RecordingBrief["clicks"][number];
 export type Sample = {
@@ -124,7 +233,7 @@ export async function listenDisplay(
   const remove = bridge.onClick((e) => {
     const point = normalized(e.x, e.y, 1, 1);
     const at = Math.round(e.atEpochMs - epoch);
-    if (point && e.sessionId === session.sessionId && at >= 0 && at <= 300000)
+    if (point && e.sessionId === session.sessionId && at >= 0 && at <= RECORDING_MAX_DURATION_MS)
       emit({ ...point, at });
   });
   signal.addEventListener("abort", remove, { once: true });
@@ -142,14 +251,20 @@ export function advance(seconds: number, safe: boolean): DeliveryState {
       : { phase: "countdown", seconds };
 }
 export type Segment = { start: number; end: number; s16le: Uint8Array<ArrayBuffer> };
-export function segments(samples: Int16Array, duration: number) {
+export function segments(samples: Int16Array | PcmBuffer, duration: number) {
   const chunks: Segment[] = [];
+  const totalSamples = samples.length;
+  const isBuffer = samples instanceof PcmBuffer;
   let start = -1,
     last = 0;
-  for (let i = 0; i < samples.length; i += 1600) {
-    const end = Math.min(i + 1600, samples.length);
+  for (let i = 0; i < totalSamples; i += 1600) {
+    const end = Math.min(i + 1600, totalSamples);
     let power = 0;
-    for (let j = i; j < end; j++) power += samples[j]! ** 2;
+    if (isBuffer) {
+      power = samples.windowPower(i, end);
+    } else {
+      for (let j = i; j < end; j++) power += samples[j]! ** 2;
+    }
     if (power / (end - i) > 160 ** 2) {
       if (start < 0) start = Math.max(0, i - 3200, (chunks.at(-1)?.end ?? 0) * 16);
       last = end;
@@ -157,15 +272,20 @@ export function segments(samples: Int16Array, duration: number) {
     if (
       start >= 0 &&
       (end - start >= 320000 ||
-        end === samples.length ||
+        end === totalSamples ||
         (end - start >= 80000 && end - last >= 6400))
     ) {
       const until = Math.min(end, last + 3200);
-      chunks.push({
-        start: Math.floor(start / 16),
-        end: Math.min(duration, Math.floor(until / 16)),
-        s16le: new Uint8Array(samples.slice(start, until).buffer),
-      });
+      if (until > start) {
+        const prevEnd = chunks.at(-1)?.end ?? 0;
+        const chunkStart = Math.min(duration, Math.max(prevEnd, Math.floor(start / 16)));
+        const chunkEnd = Math.max(chunkStart, Math.min(duration, Math.floor(until / 16)));
+        chunks.push({
+          start: chunkStart,
+          end: chunkEnd,
+          s16le: new Uint8Array(samples.slice(start, until).buffer),
+        });
+      }
       start = -1;
     }
   }

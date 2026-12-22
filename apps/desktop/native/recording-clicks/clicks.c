@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return 1;
     setbuf(stdout, NULL);
     if (!strcmp(argv[1], "start")) {
-        alarm(360);
+        alarm(86400);
         pthread_t watcher;
         if (pthread_create(&watcher, NULL, watch_parent, NULL)) return 1;
     }

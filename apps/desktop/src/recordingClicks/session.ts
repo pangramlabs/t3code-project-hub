@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- Hook deadlines outlive the start IPC request and end on native or Electron callbacks.
+import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts";
 import { channels, type RecordingClick, type StartResult } from "./bridge.ts";
 
 type Display = Pick<Electron.Display, "bounds" | "scaleFactor" | "nativeOrigin" | "rotation">;
@@ -66,7 +67,7 @@ export function createSessions(
       function navigate(event: Electron.WebContentsDidStartNavigationEventParams) {
         if (event.isMainFrame && !event.isSameDocument) close();
       }
-      const timeout = setTimeout(close, 360000);
+      const timeout = setTimeout(close, RECORDING_MAX_DURATION_MS);
       const startup = setTimeout(close, 5000);
       active = { id: sessionId, close };
       owner.on("did-start-navigation", navigate);

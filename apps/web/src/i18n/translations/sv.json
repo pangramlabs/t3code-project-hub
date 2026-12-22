@@ -26826,8 +26826,6 @@
   "25c6efeee1445dc8": "Skärmklick",
   "d0fb62da212505a0": "T3-klick",
   "78f213a28dddea72": "Spela in hela skärmen för att markera klick i andra appar.",
-  "95ee7a2fd49690f4": "Inspelningen slutar vid 5:00.",
-  "2658d13e6a8d7b4c": "Lokal video stoppad.",
   "f36a8dcadc7796bf": ["Skickar till ", ["thread"], " om ", ["seconds"], "…"],
   "2b05ab71989ee728": "Välj skärm eller fönster",
   "9dbdaa891370e70c": ["Transkriberar på ", ["host"], "…"],
@@ -26843,12 +26841,15 @@
   "968dc4093a79f48d": "Tillåt skärmklick",
   "8bddf91d0cbbe240": "Du har 5 sekunder att granska eller avbryta.",
   "189db1da77c2bad5": "Granska bilder och text innan du skickar.",
-  "ecc860b4a8be71d3": "Arbetet i tråden börjar när du skickar. Högst 5 min.",
   "59e53edb77b53364": "Masker gäller bara vald bild. Den lokala videon ändras inte.",
   "d37d7e4031dbb270": "Valda bilder",
   "547a04026e556bbb": "Transkription",
   "c4c332a3962c9c33": "Korta texten eller ta bort en bild innan du skickar.",
   "af7d2df954c0840a": "Starta inspelning",
   "5aaa6c59c4297ce3": "Avsluta röstsamtalet eller stoppa dikteringen innan du spelar in.",
-  "544815e88e1e2c5d": "Klick markeras inte."
+  "544815e88e1e2c5d": "Klick markeras inte.",
+  "0c770dc8dbd5c12d": "Inspelningen stoppades eftersom ljudbufferten nådde sin minnesgräns.",
+  "bc0d9c960c44543f": "Förhandsvisningsvideon pausades för att spara minne. Ljud, bildrutor och klick spelas fortfarande in.",
+  "3f3e7dd24c06c345": "Arbetet i tråden börjar när du skickar.",
+  "a46fa5cd52a40121": "Den lokala förhandsvisningsvideon stoppades tidigt för att spara minne. Berättarröst, bildrutor och klick fortsatte att spelas in."
 }

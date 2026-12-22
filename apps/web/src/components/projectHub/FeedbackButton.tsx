@@ -8,7 +8,14 @@ import { voiceBusy } from "../../speech/voiceInputSession";
 import { readPreparedConnection } from "../../state/session";
 import { useEnvironment } from "../../state/environments";
 import { capture, type Meter } from "./recordingCapture";
-import { advance, clickBridge, type DeliveryState, type Sample } from "./recording";
+import {
+  advance,
+  clickBridge,
+  runWithConcurrency,
+  type DeliveryState,
+  type Sample,
+  type Segment,
+} from "./recording";
 
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { registerCommands } from "../../shortcuts/dispatcher";
@@ -25,6 +32,9 @@ import {
   recordingMarkdown,
   recordingTime,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  RECORDING_MAX_MARKDOWN_BYTES,
+  RECORDING_MAX_PHRASES,
+  RECORDING_MAX_PHRASE_BYTES,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ScreenShareIcon } from "lucide-react";
@@ -247,6 +257,11 @@ function Recorder({
   const [changed, hold] = useState(false);
   if (frozen && frozen !== identity && !changed) hold(true);
   const [retry, retrySpeech] = useState(false);
+  const [transcriptionProgress, setTranscriptionProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const transcribedSegments = useRef<WeakMap<Segment, string>>(new WeakMap());
   const send = useAtomCommand(serverEnvironment.projectHubFeedback, { reportFailure: false });
   const images = !!recipient && feedbackImages(recipient.modelSelection) && frames.length > 0;
   const scope = env?.label + " / " + hub?.project.title;
@@ -291,44 +306,65 @@ function Recorder({
   }
   async function transcribe(r: Result, review: boolean) {
     set({ phase: "processing" });
-    fail("");
+    fail(
+      r.audioLimited
+        ? gt`Recording stopped because the audio buffer reached its memory limit.`
+        : "",
+    );
     retrySpeech(false);
+    const total = r.segments.length;
+    const initialDone = r.segments.filter((s) => transcribedSegments.current.has(s)).length;
+    setTranscriptionProgress(total > 0 ? { done: initialDone, total } : null);
     const quotes: RecordingBrief["phrases"][number][] = [];
     const options = { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechRemoveFillerWords: false };
     const prepared = readPreparedConnection(environmentId);
     const consent =
       cloud && choice && choice !== "off" ? bindAudioGrant(choice.id) : () => !abort.signal.aborted;
     if (!prepared) {
+      setTranscriptionProgress(null);
       retrySpeech(true);
       fail(gt`Transcription failed. Check Voice settings or retry.`);
       set({ phase: "review" });
       return;
     }
     try {
-      for (const { start, end, s16le } of r.segments) {
+      await runWithConcurrency(r.segments, cloud ? 3 : 1, async (seg) => {
+        if (transcribedSegments.current.has(seg)) return;
         abort.signal.throwIfAborted();
         const { text } = await runEnvironmentSpeech(
           cloud
             ? transcribeCloudPcm(
                 prepared,
                 cloud.provider,
-                { s16le },
+                { s16le: seg.s16le },
                 options,
                 consent,
                 cloud.provider === "openrouter" ? cloud.model : undefined,
               )
-            : transcribeEnvironmentPcm(prepared, { s16le }, options, consent),
+            : transcribeEnvironmentPcm(prepared, { s16le: seg.s16le }, options, consent),
           { signal: abort.signal },
         );
-        if (text.trim()) quotes.push({ start, end, text });
+        transcribedSegments.current.set(seg, text);
+        setTranscriptionProgress((prev) =>
+          prev ? { done: prev.done + 1, total: prev.total } : null,
+        );
+      });
+      for (const seg of r.segments) {
+        const text = transcribedSegments.current.get(seg) ?? "";
+        if (text.trim()) quotes.push({ start: seg.start, end: seg.end, text });
         else review = true;
       }
       r.segments.length = 0;
     } catch {
+      for (const seg of r.segments) {
+        const text = transcribedSegments.current.get(seg);
+        if (text?.trim()) quotes.push({ start: seg.start, end: seg.end, text });
+      }
       review = true;
       retrySpeech(true);
       fail(gt`Transcription failed. Check Voice settings or retry.`);
     }
+    setTranscriptionProgress(null);
     if (!quotes.length) review = true;
     edit(quotes.length ? quotes : [{ start: 0, end: r.duration, text: "" }]);
     set(advance(5, auto && !review && !r.failed));
@@ -420,7 +456,11 @@ function Recorder({
       : undefined;
   const over =
     !!brief &&
-    (new TextEncoder().encode(recordingMarkdown(brief, images)).length > 16384 ||
+    (new TextEncoder().encode(recordingMarkdown(brief, images)).length >
+      RECORDING_MAX_MARKDOWN_BYTES ||
+      brief.phrases.length > RECORDING_MAX_PHRASES ||
+      brief.phrases.reduce((n, p) => n + new TextEncoder().encode(p.text).length, 0) >
+        RECORDING_MAX_PHRASE_BYTES ||
       brief.frames.reduce((n, f) => n + f.sizeBytes, 0) > 2097152);
   const ready = !!(
     allowed &&
@@ -558,8 +598,11 @@ function Recorder({
                       ? gt`Clicks are not being marked.`
                       : gt`Record your full screen to mark clicks in other apps.`}
               </small>
-              {meter.seconds >= 270 && <p>{gt`Recording stops at 5:00.`}</p>}
-              {meter.limited && <p>{gt`Local video stopped.`}</p>}
+              {meter.limited && (
+                <p className="text-muted-foreground">
+                  {gt`Preview video paused to save memory. Still recording audio, frames, and clicks.`}
+                </p>
+              )}
             </div>
             <Button
               variant="destructive"
@@ -586,7 +629,14 @@ function Recorder({
             gt`Choose a screen or window`
           )
         ) : (
-          gt`Transcribing on ${{ host: transcription ?? "" }}…`
+          <span>
+            {gt`Transcribing on ${{ host: transcription ?? "" }}…`}
+            {transcriptionProgress && transcriptionProgress.total > 1 && (
+              <span className="ml-1 font-mono text-muted-foreground">
+                {transcriptionProgress.done}/{transcriptionProgress.total}
+              </span>
+            )}
+          </span>
         )}
         {cancel}
       </div>
@@ -645,11 +695,15 @@ function Recorder({
                     </span>
                   </label>
                 ))}
-                <p>{gt`Sending starts work in this thread. 5 min max.`}</p>
+                <p>{gt`Sending starts work in this thread.`}</p>
               </>
             ) : (
               <>
-                {limited && <p>{gt`Local video stopped.`}</p>}
+                {limited && (
+                  <p className="text-muted-foreground">
+                    {gt`Local preview video stopped early to save memory. Narration, frames, and clicks kept recording.`}
+                  </p>
+                )}
                 <p>{gt`Masks apply only to the selected frame. The local video is unedited.`}</p>
                 <div className="grid gap-5 sm:grid-cols-[3fr_2fr]">
                   <div>
@@ -749,7 +803,7 @@ function Recorder({
                   <div className="grid max-h-[50vh] content-start gap-2 overflow-auto">
                     <b>{gt`Transcript`}</b>
                     {phrases.map((p, i) => (
-                      <label key={p.start} className="text-xs text-muted-foreground">
+                      <label key={`${p.start}-${p.end}`} className="text-xs text-muted-foreground">
                         {recordingTime(p.start)}–{recordingTime(p.end)}
                         <Textarea
                           disabled={sending}

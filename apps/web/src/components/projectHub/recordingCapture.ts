@@ -1,6 +1,9 @@
+import { RECORDING_MAX_CLICKS, RECORDING_MAX_DURATION_MS } from "@t3tools/contracts";
 import worklet from "./recordingAudio.ts?worker&url";
 import {
+  PcmBuffer,
   addCandidate,
+  audioDriftExceeded,
   stable,
   normalized,
   selectFrames,
@@ -11,6 +14,9 @@ import {
   type Click,
 } from "./recording";
 import { randomUUID } from "../../lib/utils";
+
+export const PREVIEW_VIDEO_BITS_PER_SECOND = 1_500_000;
+export const PREVIEW_VIDEO_MAX_BYTES = 300 * 1024 * 1024;
 
 type Devices = MediaDevices & {
   setCaptureHandleConfig?: (config: { handle: string; permittedOrigins: string[] }) => void;
@@ -77,20 +83,29 @@ export async function capture(
     cleanup.push(() => worker.terminate());
     const start = performance.now(),
       epoch = Date.now();
-    const elapsed = () => Math.min(300000, Math.round(performance.now() - start));
-    const pcm = new Int16Array(4800000);
-    let count = 0,
-      level = 0,
+    const elapsed = () =>
+      Math.min(RECORDING_MAX_DURATION_MS, Math.round(performance.now() - start));
+    const pcm = new PcmBuffer();
+    let level = 0,
       limited = false,
+      audioLimited = false,
       failed = false;
     const node = new AudioWorkletNode(audio, "feedback-pcm");
     node.port.onmessage = ({ data }: MessageEvent<Int16Array>) => {
-      if (count + data.length > pcm.length) {
-        ended();
+      let appended = false;
+      try {
+        appended = pcm.append(data);
+      } catch {
+        appended = false;
+      }
+      if (!appended) {
+        if (!audioLimited) {
+          audioLimited = true;
+          failed = true;
+          ended();
+        }
         return;
       }
-      pcm.set(data, count);
-      count += data.length;
       for (const x of data) level = Math.max(level, Math.abs(x) / 8192);
     };
     audio.createMediaStreamSource(mic).connect(node);
@@ -103,14 +118,22 @@ export async function capture(
     try {
       movie = new MediaRecorder(new MediaStream([track, ...mic.getAudioTracks()]), {
         mimeType: "video/webm",
-        videoBitsPerSecond: 3500000,
+        videoBitsPerSecond: PREVIEW_VIDEO_BITS_PER_SECOND,
       });
       movie.ondataavailable = (e) => {
-        total += e.data.size;
-        if (total <= 200 * 1024 * 1024) chunks.push(e.data);
-        else {
+        if (limited || !e.data.size) return;
+        if (total + e.data.size <= PREVIEW_VIDEO_MAX_BYTES) {
+          total += e.data.size;
+          chunks.push(e.data);
+        } else {
           limited = true;
-          if (movie?.state === "recording") movie.stop();
+          if (movie?.state === "recording") {
+            try {
+              movie.stop();
+            } catch {
+              done.resolve();
+            }
+          }
         }
       };
       movie.onstop = () => done.resolve();
@@ -195,7 +218,7 @@ export async function capture(
     function click(c: Click, pre = current) {
       const last = clicks.at(-1);
       if (
-        clicks.length >= 40 ||
+        clicks.length >= RECORDING_MAX_CLICKS ||
         c.at > elapsed() + 20 ||
         (last &&
           (c.at < last.at ||
@@ -258,8 +281,6 @@ export async function capture(
       },
       { capture: true, signal },
     );
-    const timeout = setTimeout(ended, 300000 - elapsed());
-    cleanup.push(() => clearTimeout(timeout));
     const bridge = clickBridge();
     let native = false;
     if (globalClicks && source?.displayId && bridge) {
@@ -298,23 +319,26 @@ export async function capture(
       clearInterval(meter);
     });
     return async () => {
-      const duration = elapsed();
+      const duration = Math.min(
+        RECORDING_MAX_DURATION_MS,
+        Math.max(elapsed(), clicks.at(-1)?.at ?? 0, current?.at ?? 0),
+      );
       controller.abort();
       if (current) add(current);
       await done.promise;
       const frames = selectFrames(candidates);
+      const sampleCount = pcm.length;
+      const audioSegments = segments(pcm, duration);
+      pcm.clear();
       return {
         duration,
         frames,
         clicks,
-        segments: segments(pcm.subarray(0, count), duration),
+        segments: audioSegments,
         failed:
-          failed ||
-          !frames.length ||
-          limited ||
-          duration >= 300000 ||
-          Math.abs(count / 16 - duration) > 1000,
+          failed || audioLimited || !frames.length || audioDriftExceeded(sampleCount, duration),
         limited,
+        audioLimited,
         video: chunks.length ? new Blob(chunks, { type: "video/webm" }) : undefined,
       };
     };

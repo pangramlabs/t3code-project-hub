@@ -67,9 +67,12 @@ export function feedbackMarkdown(
 import type { RecordingBrief } from "./projectHub.ts";
 
 export function recordingTime(ms: number) {
-  return [Math.floor(ms / 60000), Math.floor(ms / 1000) % 60]
-    .map((n) => String(n).padStart(2, "0"))
-    .join(":");
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const mmss = [minutes, seconds].map((n) => String(n).padStart(2, "0")).join(":");
+  return hours > 0 ? `${hours}:${mmss}` : mmss;
 }
 export function nearestPhrase(phrases: RecordingBrief["phrases"], at: number) {
   let distance = Infinity,
