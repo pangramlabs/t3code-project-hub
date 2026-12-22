@@ -15708,6 +15708,10 @@
   "05c20e07375e8110": "Rota adicionada",
   "ecf6d25bd856417f": "Ambiente conectado",
   "3b10ff2dab001152": [["environment"], " agora pode ser acessado via SSH em ", ["host"], "."],
+  "ad3b37d21cb46701": [
+    ["host"],
+    " está pronto via SSH para este aplicativo desktop. Ative o T3 Connect para acessá-lo pelo celular ou outros dispositivos."
+  ],
   "21dd63edce4ce9e5": [["host"], " está pronto por um túnel gerenciado via SSH."],
   "1ccb63be368ad475": [["environment"], " agora tem outra forma de conexão."],
   "51b74d20061e5f02": "CODIGO",
@@ -15742,6 +15746,7 @@
   ],
   "6498bf7f6fb1554a": "Nome de usuário",
   "f625bc5e4ff61842": "Porta",
+  "a1f31cc09ca58c99": "O SSH conecta apenas este aplicativo desktop. Após conectar, ative o T3 Connect para acessar esta máquina pelo celular ou pela web.",
   "c062521c475d6cf9": "Adicionar ambiente",
   "1b623443ebf74d30": "Provedor",
   "f52bb55b43d2db0c": "Identidade",
@@ -18686,8 +18691,8 @@
   "ab9e1df2e5b6ad0b": "O T3 Connect está ativado, mas outros dispositivos não conseguem acessar este ambiente.",
   "62af7bbbac72b205": "O T3 Connect está ativado. A acessibilidade ainda não foi verificada.",
   "fecead165d17a845": "O T3 Connect está dessincronizado. Este ambiente está vinculado só para publicar a atividade dos agentes, então outros dispositivos não podem se conectar. Ative o T3 Connect para corrigir.",
-  "96c9afd98d0a44c0": "Este ambiente foi removido do T3 Connect. Execute `t3 connect link` no host para vinculá-lo novamente.",
-  "a34cfac991ecd766": "Execute `t3 connect link` no host e depois reinicie o T3 Code lá.",
+  "58bf3d0c321d6510": "Este ambiente foi removido do T3 Connect. Execute `t3 connect` no host para vinculá-lo novamente.",
+  "0c510427d61c68ac": "Execute `t3 connect` no host para ativar o T3 Connect e mantê-lo em execução em segundo plano.",
   "6e2e0ba1e1976ebf": "Entre para enviar a atividade às notificações móveis e às Live Activities.",
   "ca17332d83eb1bd3": "Envia a atividade às notificações móveis e às Live Activities sem o T3 Connect.",
   "d7034d415686736e": "Publicar a atividade dos agentes nos clientes móveis",
@@ -20183,6 +20188,48 @@
     },
     " ",
     "/ 30 s"
+  ],
+  "efaff41a23f0871b": "A API da área de transferência está indisponível ao copiar o comando de conexão.",
+  "9dc9b0e844fa11e9": "Falha ao copiar o comando de conexão para a área de transferência.",
+  "e49886f521295c3e": "Comando copiado",
+  "26c921eb28510c75": ["Execute-o em ", ["serverLabel"], " para ativar o T3 Connect."],
+  "94c88a18786b6a00": "Não foi possível copiar o comando",
+  "ed76c496937cf0b5": [
+    ["serverLabel"],
+    " agora pode ser acessado pelo celular e outros dispositivos pelo T3 Connect."
+  ],
+  "fd0da31ba47e6e15": "Ativar T3 Connect",
+  "b37b31e3bae7b08e": [
+    "Acesse ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pelo celular e outros dispositivos"
+  ],
+  "b1c6e24f98e3434f": [
+    "O SSH conecta apenas este aplicativo desktop. Ative o T3 Connect para que seus clientes móveis e web possam acessar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "ed9814feefb07a5f": [
+    "O SSH conecta apenas este aplicativo desktop. Entre na conta e ative o T3 Connect para que seus clientes móveis e web possam acessar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "29d6b2ac04ab5a8b": [
+    "O SSH conecta apenas este aplicativo desktop. Execute isto em ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " para que seus clientes móveis e web possam acessá-lo:"
   ],
   "cabd8a3de13ec801": "Quaisquer arquivos locais",
   "4d6851557ad60082": "Alterações sem commit",

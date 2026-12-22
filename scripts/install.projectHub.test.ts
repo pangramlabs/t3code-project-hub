@@ -918,6 +918,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 
       expect(await NodeFSP.readFile(link, "utf8")).toBe(
         launcherScript(NodePath.join(home, "runtime/versions/1.2.3/t3")),
       );
+      const b3Link = NodePath.join(binDir, "b3");
+      expect(await NodeFSP.readlink(b3Link)).toBe("t3");
+
+      // A user's own unrelated `b3` file is left untouched and never fails the install.
+      await NodeFSP.rm(b3Link);
+      await NodeFSP.writeFile(b3Link, "#!/bin/sh\necho custom-b3\n", { mode: 0o755 });
+      const withForeignB3 = await installOver({ script: "install.sh", home, binDir });
+      expect(withForeignB3.code, withForeignB3.output).toBe(0);
+      expect(await NodeFSP.readFile(b3Link, "utf8")).toBe("#!/bin/sh\necho custom-b3\n");
     } finally {
       await NodeFSP.rm(root, { recursive: true, force: true });
     }

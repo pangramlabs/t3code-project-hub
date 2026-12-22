@@ -15734,6 +15734,10 @@
   "05c20e07375e8110": "Route hinzugefügt",
   "ecf6d25bd856417f": "Umgebung verbunden",
   "3b10ff2dab001152": [["environment"], " ist jetzt über SSH ", ["host"], " erreichbar."],
+  "ad3b37d21cb46701": [
+    ["host"],
+    " ist per SSH für diese Desktop-App bereit. Aktiviere T3 Connect, um die Umgebung vom Telefon oder anderen Geräten aus zu erreichen."
+  ],
   "21dd63edce4ce9e5": [["host"], " ist über einen SSH-verwalteten Tunnel bereit."],
   "1ccb63be368ad475": [["environment"], " hat jetzt eine weitere Verbindungsmöglichkeit."],
   "51b74d20061e5f02": "KOPPLUNGSCODE",
@@ -15768,6 +15772,7 @@
   ],
   "6498bf7f6fb1554a": "Benutzername",
   "f625bc5e4ff61842": "Port",
+  "a1f31cc09ca58c99": "SSH verbindet nur diese Desktop-App. Aktiviere nach dem Verbinden T3 Connect, um diesen Rechner vom Telefon oder im Web zu erreichen.",
   "c062521c475d6cf9": "Umgebung hinzufügen",
   "1b623443ebf74d30": "Anbieter",
   "f52bb55b43d2db0c": "Identität",
@@ -18722,8 +18727,8 @@
   "ab9e1df2e5b6ad0b": "T3 Connect ist aktiv, aber andere Geräte erreichen diese Umgebung nicht.",
   "62af7bbbac72b205": "T3 Connect ist aktiv. Die Erreichbarkeit wurde noch nicht geprüft.",
   "fecead165d17a845": "T3 Connect ist nicht synchron. Diese Umgebung ist nur zum Veröffentlichen der Agentenaktivität verknüpft, daher können sich andere Geräte nicht verbinden. Schalte T3 Connect ein, um das zu reparieren.",
-  "96c9afd98d0a44c0": "Diese Umgebung wurde aus T3 Connect entfernt. Führe `t3 connect link` auf dem Host aus, um sie erneut zu verknüpfen.",
-  "a34cfac991ecd766": "Führe `t3 connect link` auf dem Host aus und starte T3 Code dort neu.",
+  "58bf3d0c321d6510": "Diese Umgebung wurde aus T3 Connect entfernt. Führe `t3 connect` auf dem Host aus, um sie erneut zu verknüpfen.",
+  "0c510427d61c68ac": "Führe `t3 connect` auf dem Host aus, um T3 Connect zu aktivieren und im Hintergrund laufen zu lassen.",
   "6e2e0ba1e1976ebf": "Melde dich an, um Aktivität an mobile Benachrichtigungen und Live-Aktivitäten zu senden.",
   "ca17332d83eb1bd3": "Aktivität ohne T3 Connect an mobile Benachrichtigungen und Live-Aktivitäten senden.",
   "d7034d415686736e": "Agentenaktivität an mobile Clients veröffentlichen",
@@ -20222,6 +20227,47 @@
     },
     " ",
     "/ 30 s"
+  ],
+  "efaff41a23f0871b": "Die Zwischenablage-API ist beim Kopieren des Connect-Befehls nicht verfügbar.",
+  "9dc9b0e844fa11e9": "Der Connect-Befehl konnte nicht in die Zwischenablage kopiert werden.",
+  "e49886f521295c3e": "Befehl kopiert",
+  "26c921eb28510c75": ["Führe ihn auf ", ["serverLabel"], " aus, um T3 Connect zu aktivieren."],
+  "94c88a18786b6a00": "Befehl konnte nicht kopiert werden",
+  "ed76c496937cf0b5": [
+    ["serverLabel"],
+    " ist jetzt über T3 Connect von deinem Telefon und anderen Geräten aus erreichbar."
+  ],
+  "fd0da31ba47e6e15": "T3 Connect aktivieren",
+  "b37b31e3bae7b08e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " vom Telefon und anderen Geräten aus erreichen"
+  ],
+  "b1c6e24f98e3434f": [
+    "SSH verbindet nur diese Desktop-App. Aktiviere T3 Connect, damit Telefon- und Web-Clients ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " erreichen können."
+  ],
+  "ed9814feefb07a5f": [
+    "SSH verbindet nur diese Desktop-App. Melde dich an und aktiviere T3 Connect, damit Telefon- und Web-Clients ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " erreichen können."
+  ],
+  "29d6b2ac04ab5a8b": [
+    "SSH verbindet nur diese Desktop-App. Führe dies auf ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " aus, damit Telefon- und Web-Clients den Host erreichen können:"
   ],
   "cabd8a3de13ec801": "Beliebige lokale Dateien",
   "4d6851557ad60082": "Nicht committete Änderungen",

@@ -411,6 +411,16 @@ else
 fi
 rm -f "$launcher_tmp"
 trap - EXIT
+# Provide a `b3` alias next to `t3` when the slot is free or already points to our `t3`.
+# Because `t3` is an exec wrapper script, `b3` inherits its absolute argv0 and updates with it.
+if [ ! -e "${bin_dir}/b3" ] && [ ! -L "${bin_dir}/b3" ]; then
+  ln -s t3 "${bin_dir}/b3" 2>/dev/null || true
+elif [ -L "${bin_dir}/b3" ]; then
+  b3_target="$(readlink "${bin_dir}/b3" 2>/dev/null || true)"
+  case "$b3_target" in
+    t3 | "${bin_dir}/t3") ln -sf t3 "${bin_dir}/b3" 2>/dev/null || true ;;
+  esac
+fi
 # Pruning keeps what this launcher points at; a background service cannot see bin_dir otherwise.
 launcher="$(CDPATH='' cd -P -- "$bin_dir" && pwd)/t3"
 launchers="${t3_home}/runtime/launchers"

@@ -19,8 +19,10 @@ import { compareExactServiceVersions } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import {
+  applyLiveCloudLink,
   connectSubcommands,
   disconnectCloud,
   headlessFlag,
@@ -42,11 +44,13 @@ export const UpConnectHooks = Context.Reference<{
   readonly hasCloudPublicConfig: boolean;
   readonly linkEnvironmentForConnect: typeof linkEnvironmentForConnect;
   readonly disconnectCloud: typeof disconnectCloud;
+  readonly applyLiveCloudLink?: typeof applyLiveCloudLink;
 }>("@t3tools/server/cli/up/UpConnectHooks", {
   defaultValue: () => ({
     hasCloudPublicConfig,
     linkEnvironmentForConnect,
     disconnectCloud,
+    applyLiveCloudLink,
   }),
 });
 
@@ -242,7 +246,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
   readonly yes: boolean;
   readonly headless: boolean;
 }) {
-  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const { baseDir, serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
   const service = yield* BootService.BootService;
   const connectHooks = yield* UpConnectHooks;
   const baseDirArgs = Option.match(flags.baseDir, {
@@ -346,6 +350,8 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     if (!confirmed) return yield* Console.log("Nothing changed.");
   }
 
+  let liveApplied = false;
+  let unmanagedRunningPid: number | null = null;
   if (routes.connect && !current.connect) {
     const linked = yield* connectHooks.linkEnvironmentForConnect({
       headless: flags.headless,
@@ -355,6 +361,23 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
     yield* Console.log(
       `✓ Signed in to T3 Connect${linked.identity ? ` as ${linked.identity}` : ""}`,
     );
+    const runningBefore = yield* readLiveServerRuntimeState(serverRuntimeStatePath);
+    // An SSH-launched or foreground server holds the T3 home lock so a newly installed or
+    // restarted boot service idles behind it; apply Connect live to that server now.
+    if (Option.isSome(runningBefore) && runningBefore.value.serviceManaged !== true) {
+      unmanagedRunningPid = runningBefore.value.pid;
+      const liveResult = yield* (connectHooks.applyLiveCloudLink ?? applyLiveCloudLink)({
+        publishOnly: false,
+      });
+      if (liveResult.status === "succeeded") {
+        liveApplied = true;
+        yield* Console.log("✓ Applied T3 Connect to the running server (no restart needed).");
+      } else if (liveResult.status === "failed") {
+        yield* Console.warn(
+          `Could not apply T3 Connect live to the running server (PID ${liveResult.pid}). Stop PID ${liveResult.pid} so the background service can take over.`,
+        );
+      }
+    }
   }
   // A running server unlinks live; when that fails, only a restart stops its tunnel.
   const unlinkFailed =
@@ -468,7 +491,15 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
       }
     }
   }
-  if (started && routes.connect && !current.connect) yield* waitForReachability();
+  if ((started || liveApplied) && routes.connect && !current.connect) {
+    if (unmanagedRunningPid !== null && !liveApplied) {
+      yield* Console.warn(
+        `The running server (PID ${unmanagedRunningPid}) is not managed by the background service, so T3 Connect will not come online until PID ${unmanagedRunningPid} stops.`,
+      );
+    } else {
+      yield* waitForReachability();
+    }
+  }
 
   const after = yield* readSetup();
   yield* Console.log(

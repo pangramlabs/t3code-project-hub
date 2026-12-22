@@ -1,4 +1,5 @@
 import {
+  AuthAdministrativeClientScopes,
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
 } from "@t3tools/contracts";
@@ -1409,7 +1410,13 @@ PAIRING_OUT="$STATE_DIR/pair-out.$$"
 PAIRING_ERR="$STATE_DIR/pair-err.$$"
 trap 'rm -f "$PAIRING_OUT" "$PAIRING_ERR"' EXIT
 PAIRING_STATUS=0
-"$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json >"$PAIRING_OUT" 2>"$PAIRING_ERR" || PAIRING_STATUS=$?
+# SSH already proves host OS-user shell ownership, so request relay:configure for 1-click Connect.
+# Fall back to default scopes when an older remote CLI rejects the newer scope flag value.
+"$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" @@T3_SSH_PAIRING_SCOPE_ARGS@@ --json >"$PAIRING_OUT" 2>"$PAIRING_ERR" || PAIRING_STATUS=$?
+if [ "$PAIRING_STATUS" -ne 0 ] && ! grep -Fq 'ServerOwnsDatabaseError' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null && ! grep -Fq 'this CLI would change its database schema' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null && grep -Eq -- '--scope|relay:configure' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null; then
+  PAIRING_STATUS=0
+  "$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json >"$PAIRING_OUT" 2>"$PAIRING_ERR" || PAIRING_STATUS=$?
+fi
 cat "$PAIRING_OUT"
 cat "$PAIRING_ERR" >&2
 if [ "$PAIRING_STATUS" -ne 0 ]; then
@@ -1553,6 +1560,10 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
   });
 }
 
+export const SSH_PAIRING_SCOPE_ARGS = AuthAdministrativeClientScopes.map(
+  (scope) => `--scope ${scope}`,
+).join(" ");
+
 export function buildRemotePairingScript(stateKey: string, input?: RemoteT3RunnerOptions): string {
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
     T3_STATE_KEY: stateKey,
@@ -1560,6 +1571,7 @@ export function buildRemotePairingScript(stateKey: string, input?: RemoteT3Runne
     T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
     T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
+    T3_SSH_PAIRING_SCOPE_ARGS: SSH_PAIRING_SCOPE_ARGS,
   });
 }
 

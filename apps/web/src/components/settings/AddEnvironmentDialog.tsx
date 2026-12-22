@@ -43,6 +43,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { AnimatedHeight } from "../AnimatedHeight";
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { environmentCatalog } from "~/connection/catalog";
 import {
   connectPairing as connectPairingAtom,
@@ -201,7 +202,9 @@ export function AddEnvironmentDialog({
       title: routeTarget ? gt`Route added` : gt`Environment connected`,
       description: routeTarget
         ? gt`${{ environment: routeTarget.label }} can now be reached over SSH ${{ host: target.alias }}.`
-        : gt`${{ host: target.alias }} is ready over an SSH-managed tunnel.`,
+        : hasCloudPublicConfig()
+          ? gt`${{ host: target.alias }} is ready over SSH for this desktop app. Turn on T3 Connect to reach it from your phone or other devices.`
+          : gt`${{ host: target.alias }} is ready over an SSH-managed tunnel.`,
     });
     setIsAddingSavedBackend(false);
   };
@@ -647,6 +650,14 @@ export function AddEnvironmentDialog({
             />
           </label>
         </div>
+        {!routeTarget && hasCloudPublicConfig() ? (
+          <p className="text-2xs text-muted-foreground">
+            <T>
+              SSH connects this desktop app only. After connecting, turn on T3 Connect to reach this
+              machine from your phone or web.
+            </T>
+          </p>
+        ) : null}
         {error || discoveredSshHostsError ? (
           <Alert variant="error">
             <AlertDescription>{error ?? discoveredSshHostsError}</AlertDescription>

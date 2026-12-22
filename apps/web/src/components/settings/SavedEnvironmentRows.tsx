@@ -88,6 +88,7 @@ import {
   shouldShowHubServerSwitchNotice,
   UpstreamServerUpgradeNotice,
 } from "./forkNotice";
+import { SshConnectOnboardingNotice } from "./SshConnectOnboardingNotice";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
@@ -388,6 +389,16 @@ export function SavedBackendListRow({
             <UpstreamServerUpgradeNotice
               serverLabel={environment.label}
               serverVersion={serverVersion}
+            />
+          ) : null}
+          {enabled &&
+          isConnected &&
+          environment.entry.target._tag === "SshConnectionTarget" &&
+          !environment.relayManaged &&
+          hasCloudPublicConfig() ? (
+            <SshConnectOnboardingNotice
+              environmentId={environmentId}
+              serverLabel={environment.label}
             />
           ) : null}
           {diagnosis && diagnosisOpen ? (
@@ -883,12 +894,12 @@ function ConfiguredCloudLinkRow({
       ) : linkRevoked ? (
         <SettingsRow
           title={setting("t3-connect").title}
-          description={gt`This environment was removed from T3 Connect. Run \`t3 connect link\` on the host to link it again.`}
+          description={gt`This environment was removed from T3 Connect. Run \`t3 connect\` on the host to link it again.`}
         />
       ) : (
         <SettingsRow
           title={setting("t3-connect").title}
-          description={gt`Run \`t3 connect link\` on the host, then restart T3 Code there.`}
+          description={gt`Run \`t3 connect\` on the host to turn on T3 Connect and keep it running in the background.`}
         />
       )}
       {signedOut && showSwitch ? null : (

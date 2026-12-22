@@ -25,6 +25,7 @@ import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/enviro
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { clearIssueCommentDraftsEnvironment } from "@t3tools/client-runtime/state/issues";
 import {
+  AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
   type DesktopBridge,
   type DesktopEnvironmentBootstrap,
@@ -385,12 +386,14 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
         try: () => bridge.fetchSshSessionState(bootstrap.httpBaseUrl, bearerToken),
         catch: sshPreparationError,
       });
-      // Stored grants never widen; re-pair tokens missing newer standard scopes.
+      // Stored grants never widen; re-pair tokens missing newer standard scopes
+      // (or relay:configure on Project Hub hosts so 1-click Connect works without manual CLI).
+      const requiredScopes =
+        descriptor.capabilities.projectHub === true && session.permissions !== undefined
+          ? AuthAdministrativeClientScopes
+          : AuthStandardClientScopes;
       const granted = session.permissions ?? session.scopes ?? [];
-      if (
-        session.authenticated &&
-        AuthStandardClientScopes.every((scope) => granted.includes(scope))
-      ) {
+      if (session.authenticated && requiredScopes.every((scope) => granted.includes(scope))) {
         return { bootstrap, bearerToken };
       }
     }

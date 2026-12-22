@@ -1978,7 +1978,7 @@ printf '{"credential":"ADOPTED-CRED"}\\n'
       assert.equal(result.exitCode, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout.trim()), { credential: "ADOPTED-CRED" });
       assert.deepEqual(result.invocations, [
-        `adopted:auth pairing create --base-dir ${result.home}/.t3 --json`,
+        `adopted:auth pairing create --base-dir ${result.home}/.t3 ${SshTunnel.SSH_PAIRING_SCOPE_ARGS} --json`,
       ]);
     }),
   );
@@ -1996,7 +1996,7 @@ printf '{"credential":"ADOPTED-CRED"}\\n'
       assert.equal(result.exitCode, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout.trim()), { credential: "NEWER-CRED" });
       assert.deepEqual(result.invocations, [
-        `newer:auth pairing create --base-dir ${result.home}/.t3 --json`,
+        `newer:auth pairing create --base-dir ${result.home}/.t3 ${SshTunnel.SSH_PAIRING_SCOPE_ARGS} --json`,
       ]);
     }),
   );
@@ -2043,7 +2043,7 @@ printf '{"credential":"ADOPTED-CRED"}\\n'
         assert.equal(failingHelper.exitCode, 0, failingHelper.stderr);
         assert.deepEqual(JSON.parse(failingHelper.stdout.trim()), { credential: "NEWER-CRED" });
         assert.deepEqual(failingHelper.invocations, [
-          `newer:auth pairing create --base-dir ${failingHelper.home}/.t3 --json`,
+          `newer:auth pairing create --base-dir ${failingHelper.home}/.t3 ${SshTunnel.SSH_PAIRING_SCOPE_ARGS} --json`,
         ]);
 
         // An executable candidate with a broken interpreter fails the --version probe and falls back cleanly.
@@ -2059,7 +2059,7 @@ printf '{"credential":"ADOPTED-CRED"}\\n'
         assert.equal(brokenInterpreter.exitCode, 0, brokenInterpreter.stderr);
         assert.deepEqual(JSON.parse(brokenInterpreter.stdout.trim()), { credential: "NEWER-CRED" });
         assert.deepEqual(brokenInterpreter.invocations, [
-          `newer:auth pairing create --base-dir ${brokenInterpreter.home}/.t3 --json`,
+          `newer:auth pairing create --base-dir ${brokenInterpreter.home}/.t3 ${SshTunnel.SSH_PAIRING_SCOPE_ARGS} --json`,
         ]);
 
         // An executable candidate reporting a different CLI version must be rejected so fallback runs.
@@ -2083,7 +2083,7 @@ exit 7
         assert.equal(mismatchedVersion.exitCode, 0, mismatchedVersion.stderr);
         assert.deepEqual(JSON.parse(mismatchedVersion.stdout.trim()), { credential: "NEWER-CRED" });
         assert.deepEqual(mismatchedVersion.invocations, [
-          `newer:auth pairing create --base-dir ${mismatchedVersion.home}/.t3 --json`,
+          `newer:auth pairing create --base-dir ${mismatchedVersion.home}/.t3 ${SshTunnel.SSH_PAIRING_SCOPE_ARGS} --json`,
         ]);
       }),
   );

@@ -1,4 +1,5 @@
 import {
+  AuthRelayConfigureScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
   type EnvironmentConnectReachability,
@@ -7,7 +8,11 @@ import {
   type RelayClientInstallProgressEvent,
   type RelayClientInstallProgressStage,
 } from "@t3tools/contracts";
-import { RelayOkResponse } from "@t3tools/contracts/relay";
+import {
+  RelayEnvironmentLinkChallengeResponse,
+  RelayEnvironmentLinkResponse,
+  RelayOkResponse,
+} from "@t3tools/contracts/relay";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
@@ -25,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
+import type * as Schema from "effect/Schema";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -37,9 +43,14 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
 import * as CliTokenManager from "../cloud/CliTokenManager.ts";
+import {
+  CloudLinkAuthorizationMissingError,
+  CloudLinkOriginInvalidError,
+} from "../cloud/CloudLink.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as HostEnrollment from "../cloud/HostEnrollment.ts";
 import { formatReachabilityFailure, PUBLICATION_WAIT } from "../cloud/ConnectReachability.ts";
+import { parseManagedEndpointLocalOrigin } from "../cloud/linkChecks.ts";
 import { filterRelayResponse } from "../cloud/relayResponse.ts";
 import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
@@ -251,6 +262,7 @@ function formatCloudStatus(
 }
 
 const CLOUD_CLI_LIVE_SERVER_TIMEOUT = Duration.seconds(5);
+const CLOUD_CLI_LIVE_LINK_TIMEOUT = Duration.minutes(2);
 
 const confirmRelayClientInstall = (version: string) =>
   Prompt.run(
@@ -309,6 +321,134 @@ type LiveCloudActionResult =
   | { readonly status: "server-gone" }
   | { readonly status: "succeeded" }
   | { readonly status: "failed"; readonly cause: Cause.Cause<unknown> };
+
+export type LiveCloudLinkResult =
+  | { readonly status: "not-running" }
+  | { readonly status: "succeeded"; readonly serviceManaged: boolean }
+  | {
+      readonly status: "failed";
+      readonly serviceManaged: boolean;
+      readonly pid: number;
+      readonly cause: Cause.Cause<unknown>;
+    };
+
+/**
+ * Links a running server live (signing proof + applying relay config + starting cloudflared),
+ * so CLI linking works immediately even when an SSH-launched server owns the T3 home instead
+ * of a background service.
+ */
+export const applyLiveCloudLink = Effect.fn("cloud.cli.apply_live_link")(function* (options: {
+  readonly publishOnly: boolean;
+}) {
+  const config = yield* ServerConfig.ServerConfig;
+  const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+  if (Option.isNone(runtimeState)) {
+    return { status: "not-running" } satisfies LiveCloudLinkResult;
+  }
+  const serviceManaged = runtimeState.value.serviceManaged === true;
+  const pid = runtimeState.value.pid;
+  const result = yield* Effect.exit(
+    Effect.gen(function* () {
+      const tokens = yield* CliTokenManager.CloudCliTokenManager;
+      const token = yield* tokens.getExisting.pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.fail(new CloudLinkAuthorizationMissingError({})),
+            onSome: Effect.succeed,
+          }),
+        ),
+      );
+      const relayUrl = yield* relayUrlConfig;
+      const parsedOrigin = yield* Effect.try({
+        try: () => parseManagedEndpointLocalOrigin(runtimeState.value.origin),
+        catch: () => new CloudLinkOriginInvalidError({ origin: "local" }),
+      });
+      const managedTunnelsEnabled = !options.publishOnly;
+      const providerKind = managedTunnelsEnabled
+        ? ("cloudflare_tunnel" as const)
+        : ("manual" as const);
+      const httpClient = yield* HttpClient.HttpClient;
+      const postRelay = <A>(
+        url: string,
+        payload: unknown,
+        schema: Schema.Decoder<A>,
+        timeout: Duration.Input,
+      ) =>
+        HttpClientRequest.post(url).pipe(
+          HttpClientRequest.bearerToken(token.accessToken),
+          HttpClientRequest.bodyJson(payload),
+          Effect.flatMap(httpClient.execute),
+          Effect.flatMap(filterRelayResponse),
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
+          Effect.timeout(timeout),
+          withRelayClientTracing,
+        );
+      const challenge = yield* postRelay(
+        `${relayUrl}/v1/client/environment-link-challenges`,
+        {
+          notificationsEnabled: true,
+          liveActivitiesEnabled: true,
+          managedTunnelsEnabled,
+        },
+        RelayEnvironmentLinkChallengeResponse,
+        "10 seconds",
+      );
+      const client = yield* RunningServer.serverClient(runtimeState.value.origin, [
+        AuthRelayConfigureScope,
+        AuthRelayWriteScope,
+      ]);
+      const proof = yield* client.connect.linkProof({
+        headers: {},
+        payload: {
+          challenge: challenge.challenge,
+          relayIssuer: relayUrl,
+          endpoint: {
+            httpBaseUrl: parsedOrigin.httpBaseUrl,
+            wsBaseUrl: parsedOrigin.wsBaseUrl,
+            providerKind,
+          },
+          origin: parsedOrigin.origin,
+        },
+      });
+      const link = yield* postRelay(
+        `${relayUrl}/v1/client/environment-links`,
+        {
+          proof,
+          notificationsEnabled: true,
+          liveActivitiesEnabled: true,
+          managedTunnelsEnabled,
+        },
+        RelayEnvironmentLinkResponse,
+        CLOUD_CLI_LIVE_LINK_TIMEOUT,
+      );
+      yield* client.connect.relayConfig({
+        headers: {},
+        payload: {
+          relayUrl,
+          relayIssuer: link.relayIssuer,
+          cloudUserId: link.cloudUserId,
+          environmentCredential: link.environmentCredential,
+          cloudMintPublicKey: link.cloudMintPublicKey,
+          endpointRuntime: link.endpointRuntime,
+        },
+      });
+      if (options.publishOnly) {
+        yield* client.connect.preferences({
+          headers: {},
+          payload: { publishAgentActivity: true },
+        });
+      }
+    }).pipe(Effect.timeout(CLOUD_CLI_LIVE_LINK_TIMEOUT), Effect.scoped),
+  );
+  return Exit.isSuccess(result)
+    ? ({ status: "succeeded", serviceManaged } satisfies LiveCloudLinkResult)
+    : ({
+        status: "failed",
+        serviceManaged,
+        pid,
+        cause: result.cause,
+      } satisfies LiveCloudLinkResult);
+});
 
 const runLiveCloudUnlink = Effect.fn("cloud.cli.run_live_unlink")(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -665,17 +805,32 @@ const connectLinkCommand = Command.make("link", {
         yield* Console.log("T3 Connect\n");
         const linked = yield* linkEnvironmentForConnect(flags);
         if (linked) {
-          const config = yield* ServerConfig.ServerConfig;
-          const running = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+          const liveResult = yield* applyLiveCloudLink({ publishOnly: flags.publishOnly });
           const purpose = flags.publishOnly
             ? "publish agent activity (no managed tunnel)"
             : "make this machine reachable";
-          const next = Option.isSome(running)
-            ? `A T3 Code server is already running. Restart it to ${purpose}: run \`${yield* resolveHostCliHint("service restart", flags.baseDir)}\` for the background service, or stop the server and start it again.`
-            : flags.publishOnly
+          if (liveResult.status === "succeeded") {
+            yield* Console.log(
+              `✓ Authorized${connectedAs(linked.identity)}\n✓ Applied T3 Connect to the running server (no restart needed).`,
+            );
+            if (!flags.publishOnly) {
+              yield* waitForReachability();
+            }
+          } else if (liveResult.status === "failed") {
+            yield* Effect.logWarning("Could not apply T3 Connect to the running server live.", {
+              cause: Cause.pretty(liveResult.cause),
+            });
+            const serviceRestart = yield* resolveHostCliHint("service restart", flags.baseDir);
+            const next = liveResult.serviceManaged
+              ? `Could not apply live to the running server. Restart the background service to ${purpose}: \`${serviceRestart}\`.`
+              : `Could not apply live to the running server (PID ${liveResult.pid}). It is not managed by the background service, so \`${serviceRestart}\` will not restart it. Stop PID ${liveResult.pid} and start T3 Code again to ${purpose}.`;
+            yield* Console.log(`✓ Authorized${connectedAs(linked.identity)}\n\nNext\n  ${next}`);
+          } else {
+            const next = flags.publishOnly
               ? `Start T3 to ${purpose}.`
-              : `Start the server with \`${yield* resolveHostCliHint("serve", flags.baseDir)}\` to ${purpose}.`;
-          yield* Console.log(`✓ Authorized${connectedAs(linked.identity)}\n\nNext\n  ${next}`);
+              : `Start the server with \`${yield* resolveHostCliHint("serve", flags.baseDir)}\` (or \`${yield* resolveHostCliHint("connect", flags.baseDir)}\`) to ${purpose}.`;
+            yield* Console.log(`✓ Authorized${connectedAs(linked.identity)}\n\nNext\n  ${next}`);
+          }
         }
       }),
     ),

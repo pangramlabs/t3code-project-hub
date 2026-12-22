@@ -15597,6 +15597,10 @@
   "05c20e07375e8110": "Rutten lades till",
   "ecf6d25bd856417f": "Miljön ansluten",
   "3b10ff2dab001152": [["environment"], " kan nu nås via SSH ", ["host"], "."],
+  "ad3b37d21cb46701": [
+    ["host"],
+    " är redo via SSH för den här skrivbordsappen. Slå på T3 Connect för att nå miljön från telefonen eller andra enheter."
+  ],
   "21dd63edce4ce9e5": [["host"], " är redo via en SSH-hanterad tunnel."],
   "1ccb63be368ad475": [["environment"], " har nu ytterligare ett sätt att ansluta."],
   "51b74d20061e5f02": "PARKOPPLINGSKOD",
@@ -15631,6 +15635,7 @@
   ],
   "6498bf7f6fb1554a": "Användarnamn",
   "f625bc5e4ff61842": "Port",
+  "a1f31cc09ca58c99": "SSH ansluter bara den här skrivbordsappen. Efter anslutning, slå på T3 Connect för att nå den här datorn från telefonen eller webben.",
   "c062521c475d6cf9": "Lägg till miljö",
   "1b623443ebf74d30": "Leverantör",
   "f52bb55b43d2db0c": "Identitet",
@@ -18550,8 +18555,8 @@
   "ab9e1df2e5b6ad0b": "T3 Connect är på, men andra enheter kan inte nå den här miljön.",
   "62af7bbbac72b205": "T3 Connect är på. Nåbarheten har inte kontrollerats än.",
   "fecead165d17a845": "T3 Connect är inte synkroniserat. Miljön är bara länkad för att publicera agentaktivitet, så andra enheter kan inte ansluta. Slå på T3 Connect för att reparera det.",
-  "96c9afd98d0a44c0": "Miljön togs bort från T3 Connect. Kör `t3 connect link` på värden för att länka den igen.",
-  "a34cfac991ecd766": "Kör `t3 connect link` på värden och starta sedan om T3 Code där.",
+  "58bf3d0c321d6510": "Den här miljön togs bort från T3 Connect. Kör `t3 connect` på värden för att länka den igen.",
+  "0c510427d61c68ac": "Kör `t3 connect` på värden för att slå på T3 Connect och hålla det igång i bakgrunden.",
   "6e2e0ba1e1976ebf": "Logga in för att skicka aktivitet till mobilaviseringar och liveaktiviteter.",
   "ca17332d83eb1bd3": "Skicka aktivitet till mobilaviseringar och liveaktiviteter utan T3 Connect.",
   "d7034d415686736e": "Publicera agentaktivitet till mobilklienter",
@@ -20047,6 +20052,48 @@
     },
     " ",
     "/ 30 s"
+  ],
+  "efaff41a23f0871b": "Urklipps-API:et är inte tillgängligt vid kopiering av anslutningskommandot.",
+  "9dc9b0e844fa11e9": "Det gick inte att kopiera anslutningskommandot till urklipp.",
+  "e49886f521295c3e": "Kommando kopierat",
+  "26c921eb28510c75": ["Kör det på ", ["serverLabel"], " för att slå på T3 Connect."],
+  "94c88a18786b6a00": "Det gick inte att kopiera kommandot",
+  "ed76c496937cf0b5": [
+    ["serverLabel"],
+    " kan nu nås från din telefon och andra enheter via T3 Connect."
+  ],
+  "fd0da31ba47e6e15": "Slå på T3 Connect",
+  "b37b31e3bae7b08e": [
+    "Nå ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " från telefonen och andra enheter"
+  ],
+  "b1c6e24f98e3434f": [
+    "SSH ansluter bara den här skrivbordsappen. Slå på T3 Connect så att dina mobil- och webbklienter kan nå ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "ed9814feefb07a5f": [
+    "SSH ansluter bara den här skrivbordsappen. Logga in och slå på T3 Connect så att dina mobil- och webbklienter kan nå ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "29d6b2ac04ab5a8b": [
+    "SSH ansluter bara den här skrivbordsappen. Kör detta på ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " så att dina mobil- och webbklienter kan nå den:"
   ],
   "cabd8a3de13ec801": "Alla lokala filer",
   "4d6851557ad60082": "Ej committade ändringar",

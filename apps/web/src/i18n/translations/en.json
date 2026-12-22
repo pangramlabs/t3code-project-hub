@@ -15481,6 +15481,10 @@
   "05c20e07375e8110": "Route added",
   "ecf6d25bd856417f": "Environment connected",
   "3b10ff2dab001152": [["environment"], " can now be reached over SSH ", ["host"], "."],
+  "ad3b37d21cb46701": [
+    ["host"],
+    " is ready over SSH for this desktop app. Turn on T3 Connect to reach it from your phone or other devices."
+  ],
   "21dd63edce4ce9e5": [["host"], " is ready over an SSH-managed tunnel."],
   "1ccb63be368ad475": [["environment"], " now has another way to connect."],
   "51b74d20061e5f02": "PAIRCODE",
@@ -15515,6 +15519,7 @@
   ],
   "6498bf7f6fb1554a": "Username",
   "f625bc5e4ff61842": "Port",
+  "a1f31cc09ca58c99": "SSH connects this desktop app only. After connecting, turn on T3 Connect to reach this machine from your phone or web.",
   "c062521c475d6cf9": "Add environment",
   "1b623443ebf74d30": "Provider",
   "f52bb55b43d2db0c": "Identity",
@@ -18436,8 +18441,8 @@
   "ab9e1df2e5b6ad0b": "T3 Connect is on, but other devices cannot reach this environment.",
   "62af7bbbac72b205": "T3 Connect is on. Reachability has not been checked yet.",
   "fecead165d17a845": "T3 Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn T3 Connect on to repair it.",
-  "96c9afd98d0a44c0": "This environment was removed from T3 Connect. Run `t3 connect link` on the host to link it again.",
-  "a34cfac991ecd766": "Run `t3 connect link` on the host, then restart T3 Code there.",
+  "58bf3d0c321d6510": "This environment was removed from T3 Connect. Run `t3 connect` on the host to link it again.",
+  "0c510427d61c68ac": "Run `t3 connect` on the host to turn on T3 Connect and keep it running in the background.",
   "6e2e0ba1e1976ebf": "Sign in to send activity to mobile notifications and Live Activities.",
   "ca17332d83eb1bd3": "Send activity to mobile notifications and Live Activities without T3 Connect.",
   "d7034d415686736e": "Publish agent activity to mobile clients",
@@ -19933,6 +19938,48 @@
     },
     " ",
     "/ 30 s"
+  ],
+  "efaff41a23f0871b": "Clipboard API is unavailable while copying the connect command.",
+  "9dc9b0e844fa11e9": "Failed to copy the connect command to the clipboard.",
+  "e49886f521295c3e": "Command copied",
+  "26c921eb28510c75": ["Run it on ", ["serverLabel"], " to turn on T3 Connect."],
+  "94c88a18786b6a00": "Could not copy command",
+  "ed76c496937cf0b5": [
+    ["serverLabel"],
+    " is now reachable from your phone and other devices through T3 Connect."
+  ],
+  "fd0da31ba47e6e15": "Turn on T3 Connect",
+  "b37b31e3bae7b08e": [
+    "Reach ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " from your phone and other devices"
+  ],
+  "b1c6e24f98e3434f": [
+    "SSH connects this desktop app only. Turn on T3 Connect so your phone and web clients can reach ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "ed9814feefb07a5f": [
+    "SSH connects this desktop app only. Sign in and turn on T3 Connect so your phone and web clients can reach ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "29d6b2ac04ab5a8b": [
+    "SSH connects this desktop app only. Run this on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " so your phone and web clients can reach it:"
   ],
   "cabd8a3de13ec801": "Any local files",
   "4d6851557ad60082": "Uncommitted changes",
