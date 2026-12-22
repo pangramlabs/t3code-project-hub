@@ -167,3 +167,38 @@ it.effect("accepts long recordings over one hour with >16 KB transcript markdown
     expect(messages[0]!.text).toContain("1:03:28.000");
   }).pipe(Effect.provide(runtime)),
 );
+
+it.effect("rejects recordings whose rendered markdown exceeds the turn input limit on check", () =>
+  Effect.gen(function* () {
+    const { thread, read } = yield* setup;
+    const phrases = Array.from({ length: 12 }, (_, i) => ({
+      start: i * 10_000,
+      end: i * 10_000 + 9_000,
+      text: "x".repeat(10_000),
+    }));
+    const failed = yield* Effect.isFailure(
+      deliverFeedback(
+        {
+          threadId: thread.id,
+          projectId: thread.projectId,
+          action: "check",
+          deliveryId: "7f2c9644-feb5-409e-ad33-da686e322505",
+          images: false,
+          brief: {
+            version: 2,
+            modelSelection: thread.modelSelection,
+            duration: 120_000,
+            phrases,
+            clicks: [],
+            frames: [],
+          },
+        },
+        { isEnabled: () => Effect.succeed(true) },
+        "session",
+        "unused",
+      ),
+    );
+    expect(failed).toBe(true);
+    expect((yield* read).messages).toHaveLength(0);
+  }).pipe(Effect.provide(runtime)),
+);

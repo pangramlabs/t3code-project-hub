@@ -1,4 +1,7 @@
-import { ChatAttachmentId as FeedbackAttachmentId } from "./chatAttachment.ts";
+import {
+  ChatAttachmentId as FeedbackAttachmentId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+} from "./chatAttachment.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -3858,9 +3861,9 @@ export type FeedbackBrief = typeof FeedbackBrief.Type;
 export const RECORDING_MAX_DURATION_MS = 86_400_000;
 export const RECORDING_MAX_PHRASES = 1_500;
 const RECORDING_MAX_PHRASE_LENGTH = 32_768;
-export const RECORDING_MAX_PHRASE_BYTES = 131_072;
+export const RECORDING_MAX_PHRASE_BYTES = PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
 export const RECORDING_MAX_CLICKS = 500;
-export const RECORDING_MAX_MARKDOWN_BYTES = 262_144;
+export const RECORDING_MAX_MARKDOWN_BYTES = PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
 
 const RecordingTime = NonNegativeInt.check(Schema.isLessThanOrEqualTo(RECORDING_MAX_DURATION_MS));
 const RecordingDimension = PositiveInt.check(Schema.isLessThanOrEqualTo(1600));
