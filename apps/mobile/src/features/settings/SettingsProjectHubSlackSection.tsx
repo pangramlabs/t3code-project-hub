@@ -1805,7 +1805,7 @@ export function SettingsProjectHubSlackSection(props: { readonly environmentId: 
                   <NoticeBanner
                     tone="warning"
                     title={gt`Upgrade Slack permissions`}
-                    body={gt`Re-authorize once to unlock @group triggers, custom Hub names & emoji, and the searchable channel picker.`}
+                    body={gt`Re-authorize once to unlock @group triggers, custom Hub names & emoji, image forwarding, and the searchable channel picker.`}
                   />
                   <Button
                     label={gt`Upgrade permissions`}

@@ -1,5 +1,6 @@
 import {
   bucketAnalyticsCount,
+  ChatImageAttachment,
   CommandId,
   type EnvironmentId,
   isOrchestrationV2WorkActive,
@@ -53,6 +54,8 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
@@ -118,6 +121,7 @@ const RECONCILE_RETRY_BASE_MS = 1_000;
 const RECONCILE_RETRY_MAX_MS = 30_000;
 const MAX_BATCH_PROMPT_CHARS = 24_000;
 const MAX_SLACK_THREAD_BATCH_PROMPT_CHARS = 40_000;
+const MAX_COORDINATOR_TURN_ATTACHMENTS = 8;
 const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
 const MAX_BATCH_SOURCE_ID_CHARS = 120;
 const MAX_WORKER_NOTICE_BODY_CHARS = 1_200;
@@ -356,6 +360,7 @@ export interface CoordinatorDispatchPort {
     readonly projectId: ProjectId;
     readonly coordinatorThreadId: ThreadId;
     readonly prompt: string;
+    readonly attachments?: ReadonlyArray<ChatImageAttachment>;
     readonly batchId?: string;
     readonly commandId?: CommandId;
     readonly messageId?: MessageId;
@@ -563,15 +568,20 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
           if (Option.isNone(threadManagementOpt)) {
             return { runId: null };
           }
+          const incomingAttachments = input.attachments ?? [];
+          const shell =
+            input.dispatchModeLimit !== undefined || incomingAttachments.length > 0
+              ? yield* threadManagementOpt.value.getThreadShell(input.coordinatorThreadId).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectHubStorageError({
+                        operation: "coordinator.wake.readMode",
+                        cause,
+                      }),
+                  ),
+                )
+              : null;
           if (input.dispatchModeLimit !== undefined) {
-            const shell = yield* threadManagementOpt.value
-              .getThreadShell(input.coordinatorThreadId)
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProjectHubStorageError({ operation: "coordinator.wake.readMode", cause }),
-                ),
-              );
             const currentMode =
               shell === null || shell.deletedAt !== null
                 ? null
@@ -593,19 +603,20 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
             (input.batchId !== undefined
               ? coordinatorBatchMessageId(input.batchId)
               : MessageId.make(yield* nextUuid()));
-          const sendToCoordinator = threadManagementOpt.value.sendToThread({
-            projectId: input.projectId,
-            commandId,
-            threadId: input.coordinatorThreadId,
-            messageId,
-            text: input.prompt,
-            attachments: [],
-            mode: "auto",
-            createdBy: "system",
-            creationSource: "server",
-          });
-          const guardedSend =
-            input.dispatchModeLimit === undefined
+
+          const buildSend = (text: string, attachments: ReadonlyArray<ChatImageAttachment>) => {
+            const sendToCoordinator = threadManagementOpt.value.sendToThread({
+              projectId: input.projectId,
+              commandId,
+              threadId: input.coordinatorThreadId,
+              messageId,
+              text,
+              attachments,
+              mode: "auto",
+              createdBy: "system",
+              creationSource: "server",
+            });
+            return input.dispatchModeLimit === undefined
               ? sendToCoordinator
               : Ref.make<DispatchModeRefusal | undefined>(undefined).pipe(
                   Effect.flatMap((refused) =>
@@ -618,7 +629,43 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
                     ),
                   ),
                 );
-          const sent = yield* guardedSend.pipe(
+          };
+
+          let effectivePrompt = input.prompt;
+          let effectiveAttachments = incomingAttachments;
+          if (
+            effectiveAttachments.length > 0 &&
+            shell !== null &&
+            isKnownTextOnlyCoordinatorModel(shell.modelSelection.model)
+          ) {
+            const names = effectiveAttachments.map((att) => att.name).join(", ");
+            effectivePrompt = appendNoteToInboxBatchPrompt(
+              effectivePrompt,
+              `Note: ${effectiveAttachments.length} image attachment(s) (${names}) could not be sent because the current Coordinator model (${shell.modelSelection.model}) does not support image inputs.`,
+            );
+            effectiveAttachments = [];
+          }
+
+          const sent = yield* buildSend(effectivePrompt, effectiveAttachments).pipe(
+            Effect.catchIf(
+              (error) => effectiveAttachments.length > 0 && isImageAttachmentRejectionError(error),
+              (error) => {
+                const names = effectiveAttachments.map((att) => att.name).join(", ");
+                const fallbackPrompt = appendNoteToInboxBatchPrompt(
+                  effectivePrompt,
+                  `Note: ${effectiveAttachments.length} image attachment(s) (${names}) could not be sent to the current Coordinator model and were omitted.`,
+                );
+                return Effect.logWarning(
+                  "ProjectHub Coordinator model rejected image attachments; retrying wake text-only",
+                  {
+                    projectId: input.projectId,
+                    coordinatorThreadId: input.coordinatorThreadId,
+                    attachmentCount: effectiveAttachments.length,
+                    error: String(error),
+                  },
+                ).pipe(Effect.andThen(buildSend(fallbackPrompt, [])));
+              },
+            ),
             Effect.mapError(
               (cause) => new ProjectHubStorageError({ operation: "coordinator.wake", cause }),
             ),
@@ -1713,6 +1760,104 @@ type SlackInboxSenderScope =
 
 type SlackInboxSenderRole = "admin" | "operator" | "chat";
 
+const decodeChatImageAttachment = Schema.decodeUnknownOption(ChatImageAttachment);
+
+const isKnownTextOnlyCoordinatorModel = (model: string): boolean =>
+  /text[-_ ]only|codex-spark/i.test(model);
+
+const isImageAttachmentRejectionError = (error: unknown): boolean => {
+  if (error === null || typeof error !== "object") return false;
+  const rec = error as {
+    readonly _tag?: unknown;
+    readonly message?: unknown;
+    readonly detail?: unknown;
+    readonly cause?: unknown;
+  };
+  const tag = typeof rec._tag === "string" ? rec._tag : "";
+  if (
+    tag !== "OrchestratorCommandRejectedError" &&
+    tag !== "OrchestratorProviderAdapterError" &&
+    tag !== "AttachmentClaimError"
+  ) {
+    return false;
+  }
+  const causeText =
+    rec.cause instanceof Error
+      ? rec.cause.message
+      : typeof rec.cause === "string"
+        ? rec.cause
+        : rec.cause !== undefined && rec.cause !== null
+          ? String(rec.cause)
+          : "";
+  const combined = `${typeof rec.message === "string" ? rec.message : ""} ${typeof rec.detail === "string" ? rec.detail : ""} ${causeText}`;
+  return /image|attachment|vision|multimodal/i.test(combined);
+};
+
+const appendNoteToInboxBatchPrompt = (prompt: string, note: string): string => {
+  const closeTag = "</project_inbox_batch>";
+  const idx = prompt.lastIndexOf(closeTag);
+  if (idx !== -1) {
+    return `${prompt.slice(0, idx).trimEnd()}\n${note}\n${closeTag}`;
+  }
+  return `${prompt.trimEnd()}\n\n${note}`;
+};
+
+const readInboxEventImageAttachments = (
+  event: ProjectInboxEvent,
+): ReadonlyArray<ChatImageAttachment> => {
+  if (event.payload === null || typeof event.payload !== "object" || Array.isArray(event.payload)) {
+    return [];
+  }
+  const rawAttachments = (event.payload as { readonly attachments?: unknown }).attachments;
+  if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) {
+    return [];
+  }
+  const parsed: Array<ChatImageAttachment> = [];
+  for (const item of rawAttachments) {
+    const decoded = decodeChatImageAttachment(item);
+    if (Option.isSome(decoded)) {
+      parsed.push(decoded.value);
+    }
+  }
+  return parsed;
+};
+
+const collectBatchImageAttachments = (
+  events: ReadonlyArray<ProjectInboxEvent>,
+  attachmentsDir: string | null,
+): {
+  readonly attachments: ReadonlyArray<ChatImageAttachment>;
+  readonly missingNames: ReadonlyArray<string>;
+  readonly droppedOverflowCount: number;
+} => {
+  const attachments: Array<ChatImageAttachment> = [];
+  const seenIds = new Set<string>();
+  const missingNames: Array<string> = [];
+  let droppedOverflowCount = 0;
+
+  for (const event of events) {
+    if (event.kind !== "user_message") continue;
+    for (const attachment of readInboxEventImageAttachments(event)) {
+      if (seenIds.has(attachment.id)) continue;
+      seenIds.add(attachment.id);
+      if (
+        attachmentsDir !== null &&
+        resolveAttachmentPathById({ attachmentsDir, attachmentId: attachment.id }) === null
+      ) {
+        missingNames.push(sanitizeSlackAttributionName(attachment.name) || "image");
+        continue;
+      }
+      if (attachments.length >= MAX_COORDINATOR_TURN_ATTACHMENTS) {
+        droppedOverflowCount += 1;
+        continue;
+      }
+      attachments.push(attachment);
+    }
+  }
+
+  return { attachments, missingNames, droppedOverflowCount };
+};
+
 const readSlackInboxMetadata = (
   event: ProjectInboxEvent,
 ): {
@@ -1896,6 +2041,14 @@ const formatSlackInboxEventLine = (
   const indentedBody = clipped.text.replaceAll(/\r\n|\r|\n/g, "\n  ");
   let line = `${prefix}${indentedBody}`;
   let truncated = clipped.truncated;
+
+  const eventAttachments = readInboxEventImageAttachments(event);
+  if (eventAttachments.length > 0) {
+    const safeNames = eventAttachments
+      .map((att) => sanitizeSlackAttributionName(att.name) || "image")
+      .join(", ");
+    line = `${line}\n  Attached ${eventAttachments.length === 1 ? "image" : "images"} (${eventAttachments.length}): ${safeNames}`;
+  }
 
   if (slackMeta.recentContext !== null && slackMeta.recentContext.messages.length > 0) {
     const scopeLabel = slackMeta.recentContext.source === "thread" ? "thread" : "channel";
@@ -2604,6 +2757,7 @@ const make = Effect.gen(function* () {
     SlackOutboundMirror.SlackOutboundMirror,
   );
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const remoteProbe =
@@ -3337,12 +3491,33 @@ const make = Effect.gen(function* () {
               }
             }
 
-            const { prompt, includedEventIds, omittedEventIds } = formatInboxBatchPrompt(
+            const {
+              prompt: rawPrompt,
+              includedEventIds,
+              omittedEventIds,
+            } = formatInboxBatchPrompt(
               eligibleEvents,
               existingSlackDestinations !== undefined ? { existingSlackDestinations } : undefined,
             );
             const includedIdSet = new Set(includedEventIds);
             const includedEvents = eligibleEvents.filter((event) => includedIdSet.has(event.id));
+            const attachmentsDir = Option.isSome(serverConfigOpt)
+              ? serverConfigOpt.value.attachmentsDir
+              : null;
+            const batchAttachments = collectBatchImageAttachments(includedEvents, attachmentsDir);
+            let prompt = rawPrompt;
+            if (batchAttachments.missingNames.length > 0) {
+              prompt = appendNoteToInboxBatchPrompt(
+                prompt,
+                `Note: Skipped unavailable Slack image attachment(s) no longer on disk: ${batchAttachments.missingNames.join(", ")}.`,
+              );
+            }
+            if (batchAttachments.droppedOverflowCount > 0) {
+              prompt = appendNoteToInboxBatchPrompt(
+                prompt,
+                `Note: Omitted ${batchAttachments.droppedOverflowCount} additional Slack image attachment(s) beyond the ${MAX_COORDINATOR_TURN_ATTACHMENTS}-image per-turn limit.`,
+              );
+            }
             const includedLimits = eventsWithLimits
               .filter(({ event, limit }) => limit !== null && includedIdSet.has(event.id))
               .map(({ limit }) => limit!);
@@ -3386,6 +3561,9 @@ const make = Effect.gen(function* () {
                 projectId,
                 coordinatorThreadId,
                 prompt,
+                ...(batchAttachments.attachments.length > 0
+                  ? { attachments: batchAttachments.attachments }
+                  : {}),
                 batchId: batch.batchId,
                 commandId,
                 messageId,

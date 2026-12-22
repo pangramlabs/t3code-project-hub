@@ -1,33 +1,37 @@
-import type {
-  ProjectHubSlackAccessPolicy,
-  ProjectHubSlackAccessPolicyMode,
-  ProjectHubSlackCapabilities,
-  ProjectHubSlackConnectionState,
-  ProjectHubSlackCreateLinkCodeResult,
-  ProjectHubSlackDirectory,
-  ProjectHubSlackHubConfig,
-  ProjectHubSlackHubUser,
-  ProjectHubSlackHubUserRole,
-  ProjectHubSlackListDirectoryInput,
-  ProjectHubSlackMirrorOutboxMode,
-  ProjectHubSlackReauthReason,
-  ProjectHubSlackRoutingConflict,
-  ProjectHubSlackStartOAuthInput,
-  ProjectHubSlackStartOAuthResult,
-  ProjectHubSlackStatus,
-  ProjectHubSlackStatusSummary,
-  ProjectHubSlackTransportMode,
-  ProjectHubSlackUpdateHubInput,
-  ProjectHubSlackUpdateUsersInput,
-  ProjectHubSlackUser,
-  ProjectId,
+import {
+  ChatAttachmentId,
+  type ChatImageAttachment,
+  type ProjectHubSlackAccessPolicy,
+  type ProjectHubSlackAccessPolicyMode,
+  type ProjectHubSlackCapabilities,
+  type ProjectHubSlackConnectionState,
+  type ProjectHubSlackCreateLinkCodeResult,
+  type ProjectHubSlackDirectory,
+  type ProjectHubSlackHubConfig,
+  type ProjectHubSlackHubUser,
+  type ProjectHubSlackHubUserRole,
+  type ProjectHubSlackListDirectoryInput,
+  type ProjectHubSlackMirrorOutboxMode,
+  type ProjectHubSlackReauthReason,
+  type ProjectHubSlackRoutingConflict,
+  type ProjectHubSlackStartOAuthInput,
+  type ProjectHubSlackStartOAuthResult,
+  type ProjectHubSlackStatus,
+  type ProjectHubSlackStatusSummary,
+  type ProjectHubSlackTransportMode,
+  type ProjectHubSlackUpdateHubInput,
+  type ProjectHubSlackUpdateUsersInput,
+  type ProjectHubSlackUser,
+  type ProjectId,
 } from "@t3tools/contracts";
 import {
+  RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES,
   RelaySlackDeliveryEnvelope,
   RelaySlackEventProofPayload,
   type RelaySlackEventKind,
   type RelaySlackSubteamAlias,
 } from "@t3tools/contracts/relay";
+import { imageMimeType, isSvgAttachment } from "@t3tools/shared/image";
 import {
   normalizeRelayIssuer,
   RELAY_SLACK_EVENT_TYP,
@@ -41,6 +45,7 @@ import * as Signature from "effect/crypto/Signature";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as FileSystem from "effect/FileSystem";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -53,7 +58,9 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../../config.ts";
 import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_LINK_REVOKED,
@@ -119,7 +126,9 @@ import {
   sanitizeSlackPersonaName,
   SLACK_APP_MANIFEST_YAML,
   type SlackEventsApiEnvelope,
+  type SlackFileMetadata,
   type SlackRoutableHub,
+  type ValidatedSlackInboundEvent,
   unwrapSlackMrkdwn,
   validateInboundSlackEvent,
 } from "./SlackRouting.ts";
@@ -174,16 +183,87 @@ const CHANNEL_CONTEXT_LIMIT = 15;
 const THREAD_CONTEXT_LIMIT = 200;
 const THREAD_REPLIES_PAGE_LIMIT = 100;
 const MAX_THREAD_REPLIES_PAGES = 10;
+const MAX_SLACK_INBOUND_IMAGES = 8;
+const SLACK_IMAGE_DOWNLOAD_CONCURRENCY = 3;
+const SLACK_IMAGE_TOTAL_BUDGET_MS = 10_000;
+const SLACK_FILE_ID_PATTERN = /^F[A-Z0-9]{6,24}$/;
+const SLACK_MISSING_FILES_READ_NOTE =
+  "[Attachment skipped: grant Slack files:read permission to forward images]";
 
 type SlackRecentContextMessage = {
   readonly author: string;
   readonly ts: string;
   readonly text: string;
+  readonly files?: ReadonlyArray<SlackFileMetadata> | undefined;
 };
 
 type SlackRecentContext = {
   readonly source: "channel" | "thread";
   readonly messages: ReadonlyArray<SlackRecentContextMessage>;
+};
+
+type SlackPersistedContextMessage = {
+  readonly author: string;
+  readonly ts: string;
+  readonly text: string;
+};
+
+type SlackPersistedRecentContext = {
+  readonly source: "channel" | "thread";
+  readonly messages: ReadonlyArray<SlackPersistedContextMessage>;
+};
+
+const sanitizeSlackFileName = (raw: string | null | undefined): string => {
+  if (raw === null || raw === undefined) return "attachment";
+  let cleaned = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    cleaned += code <= 0x1f || code === 0x7f ? " " : raw[i]!;
+  }
+  const normalized = scrubInlineSecrets(
+    cleaned
+      .replaceAll(/[/\\[\]<>]/g, " ")
+      .replaceAll(/\s+/g, " ")
+      .trim(),
+  )
+    .slice(0, 120)
+    .trim();
+  return normalized.length > 0 ? normalized : "attachment";
+};
+
+const sanitizeSlackTypeHint = (raw: string | null | undefined): string => {
+  if (raw === null || raw === undefined) return "non-image";
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9.+/_-]/g, "")
+    .slice(0, 64);
+  return cleaned.length > 0 ? cleaned : "non-image";
+};
+
+const formatSlackDownloadSkipReason = (
+  reason: SlackClient.SlackImageDownloadFailureReason,
+): string => {
+  switch (reason) {
+    case "missing_scope":
+      return "missing files:read permission";
+    case "too_large":
+      return "exceeds 10 MiB limit";
+    case "unsupported_media_type":
+      return "unsupported image type";
+    case "invalid_image":
+      return "invalid image content";
+    case "not_found":
+      return "file not found or deleted";
+    case "forbidden":
+      return "not accessible in this thread";
+    case "timeout":
+      return "download timed out";
+    case "rate_limited":
+      return "Slack rate limit";
+    case "upstream_error":
+      return "download failed";
+  }
 };
 
 type FetchRecentSlackContextResult =
@@ -552,9 +632,10 @@ const deriveSlackCapabilities = (
   const customPersona = scopeSet.has("chat:write.customize");
   const userGroups = scopeSet.has("usergroups:read");
   const channelPicker = scopeSet.has("channels:read") && scopeSet.has("groups:read");
+  const filesRead = scopeSet.has("files:read");
   return {
     capabilities: { customPersona, userGroups, channelPicker },
-    needsScopeUpgrade: !(customPersona && userGroups && channelPicker),
+    needsScopeUpgrade: !(customPersona && userGroups && channelPicker && filesRead),
   };
 };
 
@@ -706,6 +787,8 @@ const make = Effect.gen(function* () {
   const managedPolicyOpt = yield* Effect.serviceOption(ManagedPolicy.ManagedPolicy);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const serverEnvOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const fileSystemOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
   const signatureOpt = yield* Effect.serviceOption(Signature.Signature);
   const digestOpt = yield* Effect.serviceOption(Digest.Digest);
   const endpointRuntimeOpt = yield* Effect.serviceOption(
@@ -1674,7 +1757,13 @@ const make = Effect.gen(function* () {
 
         const extractedAll = filtered
           .map((msg) => ({ msg, text: extractHistoryMessageText(msg) }))
-          .filter((entry) => entry.text.length > 0);
+          .filter(
+            (entry) =>
+              entry.text.length > 0 ||
+              (input.source === "thread" &&
+                entry.msg.files !== undefined &&
+                entry.msg.files.length > 0),
+          );
         if (extractedAll.length === 0) {
           return { ok: true as const, context: null };
         }
@@ -1721,7 +1810,16 @@ const make = Effect.gen(function* () {
                 : msg.botId !== null
                   ? `bot:${msg.botId}`
                   : "unknown";
-          return { author, ts: msg.ts, text };
+          const files =
+            input.source === "thread" && msg.files !== undefined && msg.files.length > 0
+              ? msg.files
+              : undefined;
+          return {
+            author,
+            ts: msg.ts,
+            text,
+            ...(files !== undefined ? { files } : {}),
+          };
         });
 
         return {
@@ -1758,6 +1856,398 @@ const make = Effect.gen(function* () {
         return { ok: false };
       }
       return timed.value;
+    },
+  );
+
+  const processInboundSlackFiles = Effect.fn("ProjectHubSlackService.processInboundSlackFiles")(
+    function* (input: {
+      readonly workspace: WorkspaceRow;
+      readonly botToken: SlackClient.SlackApiAuth | null;
+      readonly projectId: ProjectId;
+      readonly event: ValidatedSlackInboundEvent;
+      readonly recentContext: SlackRecentContext | null;
+    }): Effect.fn.Return<{
+      readonly attachments: ReadonlyArray<ChatImageAttachment>;
+      readonly triggerAttachedNames: ReadonlyArray<string>;
+      readonly triggerNotes: ReadonlyArray<string>;
+      readonly recentContext: SlackPersistedRecentContext | null;
+    }> {
+      type IndexedFileRef = {
+        readonly origin: "trigger" | "thread_context";
+        readonly messageTs: string;
+        readonly file: SlackFileMetadata;
+      };
+
+      const rawRefs: Array<IndexedFileRef> = [];
+      const seenFileIds = new Set<string>();
+      const pushRef = (ref: IndexedFileRef) => {
+        if (ref.file.id.length > 0) {
+          if (seenFileIds.has(ref.file.id)) return;
+          seenFileIds.add(ref.file.id);
+        }
+        rawRefs.push(ref);
+      };
+
+      // Priority order: triggering message files first, then newest earlier thread files.
+      for (const file of input.event.files) {
+        pushRef({ origin: "trigger", messageTs: input.event.ts, file });
+      }
+      if (input.recentContext !== null && input.recentContext.source === "thread") {
+        for (let idx = input.recentContext.messages.length - 1; idx >= 0; idx -= 1) {
+          const msg = input.recentContext.messages[idx]!;
+          if (msg.files === undefined) continue;
+          for (const file of msg.files) {
+            pushRef({ origin: "thread_context", messageTs: msg.ts, file });
+          }
+        }
+      }
+
+      const buildPersistedContext = (
+        notesByTs: ReadonlyMap<string, ReadonlyArray<string>>,
+      ): SlackPersistedRecentContext | null => {
+        if (input.recentContext === null) return null;
+        const messages: Array<SlackPersistedContextMessage> = [];
+        for (const msg of input.recentContext.messages) {
+          const notes = notesByTs.get(msg.ts) ?? [];
+          const combinedText = [msg.text, ...notes].filter((part) => part.length > 0).join("\n");
+          if (combinedText.length > 0) {
+            messages.push({ author: msg.author, ts: msg.ts, text: combinedText });
+          }
+        }
+        return messages.length > 0 ? { source: input.recentContext.source, messages } : null;
+      };
+
+      if (rawRefs.length === 0) {
+        return {
+          attachments: [],
+          triggerAttachedNames: [],
+          triggerNotes: [],
+          recentContext: buildPersistedContext(new Map()),
+        };
+      }
+
+      const triggerNotes: Array<string> = [];
+      const contextNotesByTs = new Map<string, Array<string>>();
+      const addOriginNote = (
+        origin: "trigger" | "thread_context",
+        messageTs: string,
+        note: string,
+      ) => {
+        if (origin === "trigger") {
+          triggerNotes.push(note);
+        } else {
+          const existing = contextNotesByTs.get(messageTs) ?? [];
+          existing.push(note);
+          contextNotesByTs.set(messageTs, existing);
+        }
+      };
+
+      type ImageCandidate = {
+        readonly origin: "trigger" | "thread_context";
+        readonly messageTs: string;
+        readonly file: SlackFileMetadata;
+        readonly safeName: string;
+      };
+
+      const candidates: Array<ImageCandidate> = [];
+      for (const ref of rawRefs) {
+        const safeName = sanitizeSlackFileName(ref.file.name);
+        const rawMime = ref.file.mimetype ?? "";
+        if (
+          isSvgAttachment({ name: ref.file.name, mimeType: rawMime }) ||
+          ref.file.filetype?.toLowerCase() === "svg"
+        ) {
+          addOriginNote(
+            ref.origin,
+            ref.messageTs,
+            `[Attachment skipped: ${safeName} (SVG images are not supported)]`,
+          );
+          continue;
+        }
+        const detectedMime =
+          imageMimeType({ name: ref.file.name, mimeType: rawMime }) ??
+          (rawMime.length === 0 && ref.file.filetype !== null
+            ? imageMimeType({ name: `file.${ref.file.filetype}`, mimeType: "" })
+            : null);
+        if (detectedMime === null) {
+          const typeHint =
+            rawMime.length > 0
+              ? sanitizeSlackTypeHint(rawMime.split(";", 1)[0])
+              : ref.file.filetype !== null
+                ? sanitizeSlackTypeHint(ref.file.filetype)
+                : "non-image";
+          addOriginNote(
+            ref.origin,
+            ref.messageTs,
+            `[Attachment skipped: ${safeName} (unsupported file type: ${typeHint})]`,
+          );
+          continue;
+        }
+        if (ref.file.size !== null && ref.file.size > RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES) {
+          addOriginNote(
+            ref.origin,
+            ref.messageTs,
+            `[Attachment skipped: ${safeName} (exceeds 10 MiB limit)]`,
+          );
+          continue;
+        }
+        if (ref.file.size === 0) {
+          addOriginNote(
+            ref.origin,
+            ref.messageTs,
+            `[Attachment skipped: ${safeName} (empty file)]`,
+          );
+          continue;
+        }
+        if (!SLACK_FILE_ID_PATTERN.test(ref.file.id)) {
+          addOriginNote(
+            ref.origin,
+            ref.messageTs,
+            `[Attachment skipped: ${safeName} (invalid file reference)]`,
+          );
+          continue;
+        }
+        if (candidates.length >= MAX_SLACK_INBOUND_IMAGES) {
+          addOriginNote(
+            ref.origin,
+            ref.messageTs,
+            `[Attachment skipped: ${safeName} (max ${MAX_SLACK_INBOUND_IMAGES} images per message)]`,
+          );
+          continue;
+        }
+        candidates.push({
+          origin: ref.origin,
+          messageTs: ref.messageTs,
+          file: ref.file,
+          safeName,
+        });
+      }
+
+      if (candidates.length === 0) {
+        return {
+          attachments: [],
+          triggerAttachedNames: [],
+          triggerNotes,
+          recentContext: buildPersistedContext(contextNotesByTs),
+        };
+      }
+
+      const grantedScopes = parseGrantedScopesJson(input.workspace.granted_scopes_json);
+      if (
+        input.workspace.transport_mode === "relay" &&
+        (grantedScopes === null || !grantedScopes.includes("files:read"))
+      ) {
+        triggerNotes.push(SLACK_MISSING_FILES_READ_NOTE);
+        for (const candidate of candidates) {
+          if (candidate.origin === "thread_context") {
+            addOriginNote(
+              "thread_context",
+              candidate.messageTs,
+              `[Attachment skipped: ${candidate.safeName} (grant Slack files:read permission)]`,
+            );
+          }
+        }
+        return {
+          attachments: [],
+          triggerAttachedNames: [],
+          triggerNotes,
+          recentContext: buildPersistedContext(contextNotesByTs),
+        };
+      }
+
+      if (
+        input.botToken === null ||
+        slackClient.downloadSlackImage === undefined ||
+        Option.isNone(serverConfigOpt) ||
+        Option.isNone(fileSystemOpt)
+      ) {
+        for (const candidate of candidates) {
+          addOriginNote(
+            candidate.origin,
+            candidate.messageTs,
+            `[Attachment skipped: ${candidate.safeName} (image download unavailable)]`,
+          );
+        }
+        return {
+          attachments: [],
+          triggerAttachedNames: [],
+          triggerNotes,
+          recentContext: buildPersistedContext(contextNotesByTs),
+        };
+      }
+
+      const botToken = input.botToken;
+      const downloadSlackImage = slackClient.downloadSlackImage;
+      const attachmentsDir = serverConfigOpt.value.attachmentsDir;
+      const fileSystem = fileSystemOpt.value;
+      const projectConfig = yield* configService
+        .get(input.projectId)
+        .pipe(Effect.orElseSucceed(() => null));
+      const threadSegment = projectConfig?.coordinatorThreadId ?? `slack-${input.projectId}`;
+      const startedAtMs = yield* nowEpochMs;
+      const budgetDeadlineMs = startedAtMs + SLACK_IMAGE_TOTAL_BUDGET_MS;
+
+      let missingScopeSeen = false;
+      let reauthRequiredSeen = false;
+
+      type CandidateOutcome =
+        | {
+            readonly kind: "attached";
+            readonly candidate: ImageCandidate;
+            readonly attachment: ChatImageAttachment;
+          }
+        | { readonly kind: "missing_scope"; readonly candidate: ImageCandidate }
+        | { readonly kind: "reauth_required"; readonly candidate: ImageCandidate }
+        | { readonly kind: "skipped"; readonly candidate: ImageCandidate; readonly reason: string };
+
+      const outcomes = yield* Effect.forEach(
+        candidates,
+        (candidate): Effect.Effect<CandidateOutcome> =>
+          Effect.gen(function* () {
+            if (missingScopeSeen) {
+              return { kind: "missing_scope" as const, candidate };
+            }
+            if (reauthRequiredSeen) {
+              return { kind: "reauth_required" as const, candidate };
+            }
+            const remainingMs = budgetDeadlineMs - (yield* nowEpochMs);
+            if (remainingMs <= 0) {
+              return { kind: "skipped" as const, candidate, reason: "download timed out" };
+            }
+
+            const downloadAttempt = yield* downloadSlackImage({
+              botToken,
+              fileId: candidate.file.id,
+              channelId: input.event.channelId,
+              // Relay requires threadTs on all non-DM channels (C.../G...) and checks file.ims on DMs when omitted.
+              ...(input.event.isDm ? {} : { threadTs: input.event.threadTs }),
+              teamId: input.workspace.team_id,
+              declaredMimeType: candidate.file.mimetype,
+              declaredSizeBytes: candidate.file.size,
+            }).pipe(
+              Effect.map((res) => ({ status: "done" as const, res })),
+              Effect.catchTags({
+                SlackReauthRequiredError: (error) =>
+                  markWorkspaceReauthRequired(input.workspace.team_id, error.reason).pipe(
+                    Effect.as({ status: "reauth" as const }),
+                  ),
+              }),
+              Effect.timeoutOption(Duration.millis(remainingMs)),
+            );
+
+            if (Option.isNone(downloadAttempt)) {
+              return { kind: "skipped" as const, candidate, reason: "download timed out" };
+            }
+            if (downloadAttempt.value.status === "reauth") {
+              reauthRequiredSeen = true;
+              return { kind: "reauth_required" as const, candidate };
+            }
+            const res = downloadAttempt.value.res;
+            if (!res.ok) {
+              if (res.reason === "missing_scope") {
+                missingScopeSeen = true;
+                return { kind: "missing_scope" as const, candidate };
+              }
+              return {
+                kind: "skipped" as const,
+                candidate,
+                reason: formatSlackDownloadSkipReason(res.reason),
+              };
+            }
+
+            const rawAttachmentId = createAttachmentId(threadSegment);
+            if (rawAttachmentId === null) {
+              return { kind: "skipped" as const, candidate, reason: "failed to store image" };
+            }
+            const attachment: ChatImageAttachment = {
+              type: "image",
+              id: ChatAttachmentId.make(rawAttachmentId),
+              name: candidate.safeName,
+              mimeType: res.image.mimeType,
+              sizeBytes: res.image.bytes.byteLength,
+            };
+            const targetPath = resolveAttachmentPath({ attachmentsDir, attachment });
+            if (targetPath === null) {
+              return { kind: "skipped" as const, candidate, reason: "failed to store image" };
+            }
+
+            const persisted = yield* fileSystem
+              .makeDirectory(attachmentsDir, { recursive: true })
+              .pipe(
+                Effect.andThen(fileSystem.writeFile(targetPath, res.image.bytes)),
+                Effect.as(true),
+                Effect.catch((error) =>
+                  Effect.logWarning("ProjectHubSlackService failed to persist Slack image", {
+                    projectId: input.projectId,
+                    fileId: candidate.file.id,
+                    error: String(error),
+                  }).pipe(Effect.as(false)),
+                ),
+              );
+            if (!persisted) {
+              return { kind: "skipped" as const, candidate, reason: "failed to store image" };
+            }
+            return { kind: "attached" as const, candidate, attachment };
+          }),
+        { concurrency: SLACK_IMAGE_DOWNLOAD_CONCURRENCY },
+      );
+
+      const attachments: Array<ChatImageAttachment> = [];
+      const triggerAttachedNames: Array<string> = [];
+      let addedMissingScopeTriggerNote = false;
+      let addedReauthTriggerNote = false;
+
+      for (const outcome of outcomes) {
+        if (outcome.kind === "attached") {
+          attachments.push(outcome.attachment);
+          if (outcome.candidate.origin === "trigger") {
+            triggerAttachedNames.push(outcome.candidate.safeName);
+          } else {
+            addOriginNote(
+              "thread_context",
+              outcome.candidate.messageTs,
+              `[Attached image: ${outcome.candidate.safeName}]`,
+            );
+          }
+        } else if (outcome.kind === "missing_scope") {
+          if (!addedMissingScopeTriggerNote) {
+            addedMissingScopeTriggerNote = true;
+            triggerNotes.push(SLACK_MISSING_FILES_READ_NOTE);
+          }
+          if (outcome.candidate.origin === "thread_context") {
+            addOriginNote(
+              "thread_context",
+              outcome.candidate.messageTs,
+              `[Attachment skipped: ${outcome.candidate.safeName} (grant Slack files:read permission)]`,
+            );
+          }
+        } else if (outcome.kind === "reauth_required") {
+          if (!addedReauthTriggerNote) {
+            addedReauthTriggerNote = true;
+            triggerNotes.push("[Attachment skipped: Slack reauthorization required]");
+          }
+          if (outcome.candidate.origin === "thread_context") {
+            addOriginNote(
+              "thread_context",
+              outcome.candidate.messageTs,
+              `[Attachment skipped: ${outcome.candidate.safeName} (Slack reauthorization required)]`,
+            );
+          }
+        } else {
+          addOriginNote(
+            outcome.candidate.origin,
+            outcome.candidate.messageTs,
+            `[Attachment skipped: ${outcome.candidate.safeName} (${outcome.reason})]`,
+          );
+        }
+      }
+
+      return {
+        attachments,
+        triggerAttachedNames,
+        triggerNotes,
+        recentContext: buildPersistedContext(contextNotesByTs),
+      };
     },
   );
 
@@ -2149,6 +2639,7 @@ const make = Effect.gen(function* () {
         isDm: event.isDm,
         boundProjectId: null,
         enabledHubs: allowedEnabledHubs,
+        hasFiles: event.files.length > 0,
       });
       const isExplicitAuthorizedRoute =
         crossHubDecision.kind === "route" &&
@@ -2198,6 +2689,7 @@ const make = Effect.gen(function* () {
       isDm: event.isDm,
       boundProjectId: isUnauthorizedBoundThread ? null : boundProjectId,
       enabledHubs: allowedEnabledHubs,
+      hasFiles: event.files.length > 0,
     });
 
     if (decision.kind === "command") {
@@ -2523,7 +3015,29 @@ const make = Effect.gen(function* () {
               : {}),
           })
         : null;
-    const recentContext = contextResult !== null && contextResult.ok ? contextResult.context : null;
+    const rawRecentContext =
+      contextResult !== null && contextResult.ok ? contextResult.context : null;
+    const processedFiles = yield* processInboundSlackFiles({
+      workspace,
+      botToken,
+      projectId: decision.projectId,
+      event,
+      recentContext: rawRecentContext,
+    });
+    const recentContext = processedFiles.recentContext;
+    const messageTextParts: Array<string> = [];
+    if (decision.body.length > 0) {
+      messageTextParts.push(decision.body);
+    } else if (processedFiles.triggerAttachedNames.length > 0) {
+      messageTextParts.push(
+        `[Shared ${processedFiles.triggerAttachedNames.length === 1 ? "image" : `${processedFiles.triggerAttachedNames.length} images`}: ${processedFiles.triggerAttachedNames.join(", ")}]`,
+      );
+    }
+    if (processedFiles.triggerNotes.length > 0) {
+      messageTextParts.push(...processedFiles.triggerNotes);
+    }
+    const finalMessageText =
+      messageTextParts.length > 0 ? messageTextParts.join("\n") : "[Shared attachment]";
 
     // Atomically deduplicate on (team_id, channel_id, ts) inside ProjectInboxService.enqueueIfUnseen
     // so dual app_mention + message.channels events commit exactly once.
@@ -2531,11 +3045,22 @@ const make = Effect.gen(function* () {
     const sourceId = `slack:${event.channelId}:${event.ts}`;
     const committedAt = yield* nowIso;
     const payload = {
-      text: decision.body,
+      text: finalMessageText,
       author:
         senderAuth.displayName.trim().length > 0
           ? `${senderAuth.displayName} (${event.userId})`
           : event.userId,
+      ...(processedFiles.attachments.length > 0
+        ? {
+            attachments: processedFiles.attachments.map((att) => ({
+              type: att.type,
+              id: att.id,
+              name: att.name,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+            })),
+          }
+        : {}),
       slack: {
         teamId: event.teamId,
         channelId: event.channelId,

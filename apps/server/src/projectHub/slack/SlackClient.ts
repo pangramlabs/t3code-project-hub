@@ -1,17 +1,26 @@
 import * as NodeWS from "@effect/platform-node/NodeWS";
+import { RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES } from "@t3tools/contracts/relay";
+import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as Stream from "effect/Stream";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { encodeJson, scrubInlineSecrets } from "../projectHubUtils.ts";
 import { scrubSlackBlocks, type SlackBlock, type SlackInteractiveEnvelope } from "./SlackBlocks.ts";
-import type { SlackEventsApiEnvelope } from "./SlackRouting.ts";
+import {
+  parseSlackFiles,
+  type SlackEventsApiEnvelope,
+  type SlackFileMetadata,
+} from "./SlackRouting.ts";
 
 const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
 const MAX_RATE_LIMIT_RETRIES = 3;
@@ -19,6 +28,21 @@ const DEFAULT_RETRY_AFTER_SECONDS = 2;
 const MAX_RETRY_AFTER_SECONDS = 60;
 const DEFAULT_LIVENESS_WATCHDOG_MS = 45_000;
 const SOCKET_OPEN_TIMEOUT_MS = 10_000;
+const SLACK_FILES_INFO_MAX_BODY_BYTES = 256 * 1024;
+const SLACK_IMAGE_DOWNLOAD_TIMEOUT = Duration.seconds(8);
+const ALLOWED_SLACK_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+const SLACK_REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+const PUBLIC_DNS_HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const SLACK_FILE_REDIRECT_HOST_SUFFIXES = [
+  ".slack.com",
+  ".slack-edge.com",
+  ".slack-files.com",
+] as const;
 
 export type SlackApiAuth =
   | string
@@ -95,7 +119,32 @@ export interface SlackHistoryMessage {
   readonly sourceTeam: string | null;
   readonly subtype: string | null;
   readonly attachments: ReadonlyArray<SlackHistoryAttachment>;
+  readonly files?: ReadonlyArray<SlackFileMetadata> | undefined;
 }
+
+export interface SlackDownloadedImage {
+  readonly bytes: Uint8Array;
+  readonly mimeType: string;
+}
+
+export type SlackImageDownloadFailureReason =
+  | "missing_scope"
+  | "not_found"
+  | "forbidden"
+  | "unsupported_media_type"
+  | "too_large"
+  | "invalid_image"
+  | "timeout"
+  | "rate_limited"
+  | "upstream_error";
+
+export type SlackImageDownloadResult =
+  | { readonly ok: true; readonly image: SlackDownloadedImage }
+  | {
+      readonly ok: false;
+      readonly reason: SlackImageDownloadFailureReason;
+      readonly detail?: string | undefined;
+    };
 
 export interface SlackConversationsHistoryResult {
   readonly messages: ReadonlyArray<SlackHistoryMessage>;
@@ -275,6 +324,15 @@ export class SlackClient extends Context.Service<
       readonly livenessTimeoutMs?: number | undefined;
       readonly pingIntervalMs?: number | undefined;
     }) => Effect.Effect<SlackSocketSessionOutcome, SlackClientError>;
+    readonly downloadSlackImage?: (input: {
+      readonly botToken: SlackApiAuth;
+      readonly fileId: string;
+      readonly channelId: string;
+      readonly threadTs?: string | undefined;
+      readonly teamId?: string | undefined;
+      readonly declaredMimeType?: string | null | undefined;
+      readonly declaredSizeBytes?: number | null | undefined;
+    }) => Effect.Effect<SlackImageDownloadResult, SlackReauthRequiredError>;
   }
 >()("t3/projectHub/slack/SlackClient") {}
 
@@ -295,6 +353,122 @@ const isAllowedSlackSocketUrl = (rawUrl: string): boolean => {
     return false;
   }
 };
+
+/** Strict SSRF guard for Slack private image downloads (`https://files.slack.com` only). */
+function isAllowedSlackFileDownloadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.hostname.toLowerCase() !== "files.slack.com") return false;
+    if (parsed.username !== "" || parsed.password !== "" || parsed.port !== "") return false;
+    return parsed.pathname.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+/** Strict SSRF guard for at most 1 Slack-owned HTTPS redirect hop (never sends Authorization). */
+function isAllowedSlackFileRedirectUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username !== "" || parsed.password !== "" || parsed.port !== "") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host.length === 0 || host.length > 253) return false;
+    if (!PUBLIC_DNS_HOSTNAME_PATTERN.test(host)) return false;
+    if (!SLACK_FILE_REDIRECT_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+    return parsed.pathname.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+function resolveAllowedSlackFileRedirectUrl(location: string, baseUrl: string): string | null {
+  try {
+    const resolved = new URL(location, baseUrl).toString();
+    return isAllowedSlackFileRedirectUrl(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeAllowedSlackImageMime(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const base = raw.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const normalized = base === "image/jpg" ? "image/jpeg" : base;
+  return ALLOWED_SLACK_IMAGE_MIME_TYPES.has(normalized) ? normalized : null;
+}
+
+class DownloadBodyTooLarge extends Schema.TaggedError<DownloadBodyTooLarge>()(
+  "DownloadBodyTooLarge",
+  {},
+) {}
+
+class DownloadBodyReadError extends Schema.TaggedError<DownloadBodyReadError>()(
+  "DownloadBodyReadError",
+  { cause: Schema.Defect() },
+) {}
+
+const isDownloadBodyTooLarge = Schema.is(DownloadBodyTooLarge);
+
+const withoutRedirects = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }));
+
+const cancelHttpResponse = (response: HttpClientResponse.HttpClientResponse): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const webResponse = HttpClientResponse.toWeb(response);
+    if (Option.isSome(webResponse)) {
+      const body = webResponse.value.body;
+      return body === null
+        ? Effect.void
+        : Effect.promise(() => body.cancel().catch(() => undefined));
+    }
+    return Effect.scoped(Stream.toPull(response.stream)).pipe(Effect.asVoid, Effect.ignore);
+  });
+
+const readCappedResponseBody = (
+  response: HttpClientResponse.HttpClientResponse,
+  maxBytes: number,
+): Effect.Effect<Uint8Array, DownloadBodyTooLarge | DownloadBodyReadError> =>
+  Effect.suspend(() => {
+    const declaredLength = Number(response.headers["content-length"] ?? "0");
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return cancelHttpResponse(response).pipe(
+        Effect.andThen(Effect.fail(new DownloadBodyTooLarge({}))),
+      );
+    }
+    const chunks: Array<Uint8Array> = [];
+    let total = 0;
+    return response.stream.pipe(
+      Stream.runForEach((chunk) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          return Effect.fail(new DownloadBodyTooLarge({}));
+        }
+        chunks.push(chunk);
+        return Effect.void;
+      }),
+      Effect.catchIf(
+        (error) =>
+          !isDownloadBodyTooLarge(error) &&
+          error._tag === "HttpClientError" &&
+          error.reason._tag === "EmptyBodyError",
+        () => Effect.void,
+      ),
+      Effect.mapError((error) =>
+        isDownloadBodyTooLarge(error) ? error : new DownloadBodyReadError({ cause: error }),
+      ),
+      Effect.map(() => {
+        const body = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return body;
+      }),
+    );
+  });
 
 const rawDataToString = (data: NodeWS.RawData): string => {
   if (typeof data === "string") return data;
@@ -353,6 +527,7 @@ const parseHistoryMessages = (raw: unknown): ReadonlyArray<SlackHistoryMessage> 
       !Array.isArray(rec.bot_profile)
         ? (rec.bot_profile as Record<string, unknown>)
         : null;
+    const files = parseSlackFiles(rec.files);
     messages.push({
       ts,
       user: readOptionalNonEmptyString(rec.user),
@@ -365,6 +540,7 @@ const parseHistoryMessages = (raw: unknown): ReadonlyArray<SlackHistoryMessage> 
       sourceTeam: readOptionalNonEmptyString(rec.source_team),
       subtype: readOptionalNonEmptyString(rec.subtype),
       attachments: parseHistoryAttachments(rec.attachments),
+      ...(files.length > 0 ? { files } : {}),
     });
   }
   return messages;
@@ -1271,6 +1447,310 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
       }),
     ).pipe(Effect.withTracerEnabled(false));
 
+  const downloadSlackImage: NonNullable<SlackClient["Service"]["downloadSlackImage"]> =
+    Effect.fnUntraced(function* (input) {
+      if (
+        input.declaredSizeBytes !== null &&
+        input.declaredSizeBytes !== undefined &&
+        input.declaredSizeBytes > RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES
+      ) {
+        return { ok: false as const, reason: "too_large" as const };
+      }
+      if (
+        input.declaredMimeType !== null &&
+        input.declaredMimeType !== undefined &&
+        input.declaredMimeType.trim().length > 0 &&
+        normalizeAllowedSlackImageMime(input.declaredMimeType) === null
+      ) {
+        return { ok: false as const, reason: "unsupported_media_type" as const };
+      }
+
+      const relayAuth =
+        typeof input.botToken !== "string" && input.botToken.mode === "relay"
+          ? input.botToken
+          : null;
+      const directToken =
+        typeof input.botToken === "string"
+          ? input.botToken
+          : input.botToken.mode === "socket_mode"
+            ? input.botToken.botToken
+            : null;
+
+      const execute = Effect.gen(function* (): Effect.fn.Return<
+        SlackImageDownloadResult,
+        SlackReauthRequiredError
+      > {
+        if (relayAuth !== null) {
+          const relayBase = relayAuth.relayBaseUrl.replace(/\/+$/, "");
+          const url = `${relayBase}/v1/server/slack/files/download`;
+          const payload = {
+            fileId: input.fileId,
+            channelId: input.channelId,
+            ...(input.threadTs !== undefined && input.threadTs.length > 0
+              ? { threadTs: input.threadTs }
+              : {}),
+          };
+          const requestResult = yield* HttpClientRequest.post(url).pipe(
+            HttpClientRequest.setHeader(
+              "authorization",
+              `Bearer ${relayAuth.environmentCredential}`,
+            ),
+            HttpClientRequest.setHeader("accept", "image/*, application/json"),
+            HttpClientRequest.bodyJson(payload),
+            Effect.result,
+          );
+          if (Result.isFailure(requestResult)) {
+            return { ok: false, reason: "upstream_error", detail: "request_encode_failed" };
+          }
+          const responseResult = yield* withoutRedirects(
+            httpClient.execute(requestResult.success),
+          ).pipe(Effect.result);
+          if (Result.isFailure(responseResult)) {
+            return { ok: false, reason: "upstream_error", detail: "relay_request_failed" };
+          }
+          const response = responseResult.success;
+          if (response.status === 401) {
+            const errJson = yield* response.json.pipe(Effect.orElseSucceed(() => null));
+            const rec =
+              errJson !== null && typeof errJson === "object" && !Array.isArray(errJson)
+                ? (errJson as Record<string, unknown>)
+                : null;
+            const code = readOptionalNonEmptyString(rec?.code);
+            const reason = readOptionalNonEmptyString(rec?.reason) ?? undefined;
+            if (code === "slack_reauth_required") {
+              return yield* new SlackReauthRequiredError({
+                operation: "files.download",
+                ...(reason !== undefined ? { reason } : {}),
+              });
+            }
+            return { ok: false, reason: "forbidden", detail: reason ?? code ?? "unauthorized" };
+          }
+          if (response.status === 403) {
+            const errJson = yield* response.json.pipe(Effect.orElseSucceed(() => null));
+            const rec =
+              errJson !== null && typeof errJson === "object" && !Array.isArray(errJson)
+                ? (errJson as Record<string, unknown>)
+                : null;
+            const reason = readOptionalNonEmptyString(rec?.reason) ?? "";
+            if (reason.includes("missing_scope") || reason.includes("files:read")) {
+              return { ok: false, reason: "missing_scope" };
+            }
+            return { ok: false, reason: "forbidden", detail: reason || undefined };
+          }
+          if (response.status === 404) {
+            yield* cancelHttpResponse(response);
+            return { ok: false, reason: "not_found" };
+          }
+          if (response.status === 413) {
+            yield* cancelHttpResponse(response);
+            return { ok: false, reason: "too_large" };
+          }
+          if (response.status === 415) {
+            yield* cancelHttpResponse(response);
+            return { ok: false, reason: "unsupported_media_type" };
+          }
+          if (response.status === 429) {
+            yield* cancelHttpResponse(response);
+            return { ok: false, reason: "rate_limited" };
+          }
+          if (response.status === 400) {
+            yield* cancelHttpResponse(response);
+            return { ok: false, reason: "invalid_image" };
+          }
+          if (response.status < 200 || response.status >= 300) {
+            yield* cancelHttpResponse(response);
+            return { ok: false, reason: "upstream_error", detail: `http_${response.status}` };
+          }
+          const bytesResult = yield* readCappedResponseBody(
+            response,
+            RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES,
+          ).pipe(Effect.result);
+          if (Result.isFailure(bytesResult)) {
+            return isDownloadBodyTooLarge(bytesResult.failure)
+              ? { ok: false, reason: "too_large" }
+              : { ok: false, reason: "upstream_error", detail: "read_failed" };
+          }
+          const bytes = bytesResult.success;
+          if (bytes.byteLength === 0) {
+            return { ok: false, reason: "invalid_image", detail: "empty_body" };
+          }
+          const verifiedMime = imageMimeTypeFromBytes(bytes);
+          if (verifiedMime === null || !ALLOWED_SLACK_IMAGE_MIME_TYPES.has(verifiedMime)) {
+            return { ok: false, reason: "invalid_image", detail: "magic_byte_mismatch" };
+          }
+          return { ok: true, image: { bytes, mimeType: verifiedMime } };
+        }
+
+        // BYO Socket Mode path: call files.info, enforce strict fail-closed host/size/MIME/team guards,
+        // and follow at most 1 Slack-owned HTTPS redirect hop with Authorization stripped.
+        const token = directToken ?? "";
+        const infoQuery = new URLSearchParams({ file: input.fileId }).toString();
+        const infoReq = HttpClientRequest.get(`${apiBaseUrl}/files.info?${infoQuery}`).pipe(
+          HttpClientRequest.setHeader("authorization", `Bearer ${token}`),
+          HttpClientRequest.setHeader("accept", "application/json"),
+        );
+        const infoResResult = yield* withoutRedirects(httpClient.execute(infoReq)).pipe(
+          Effect.result,
+        );
+        if (Result.isFailure(infoResResult)) {
+          return { ok: false, reason: "upstream_error", detail: "files_info_request_failed" };
+        }
+        const infoRes = infoResResult.success;
+        if (infoRes.status === 429) {
+          yield* cancelHttpResponse(infoRes);
+          return { ok: false, reason: "rate_limited" };
+        }
+        if (infoRes.status < 200 || infoRes.status >= 300) {
+          yield* cancelHttpResponse(infoRes);
+          return {
+            ok: false,
+            reason: "upstream_error",
+            detail: `files_info_http_${infoRes.status}`,
+          };
+        }
+        const infoRawResult = yield* readCappedResponseBody(
+          infoRes,
+          SLACK_FILES_INFO_MAX_BODY_BYTES,
+        ).pipe(Effect.result);
+        if (Result.isFailure(infoRawResult)) {
+          return { ok: false, reason: "upstream_error", detail: "files_info_read_failed" };
+        }
+        const infoJson = decodeSocketFrame(new TextDecoder().decode(infoRawResult.success));
+        if (infoJson === null) {
+          return { ok: false, reason: "upstream_error", detail: "invalid_files_info_json" };
+        }
+        if (infoJson.ok !== true) {
+          const slackErr = readOptionalNonEmptyString(infoJson.error) ?? "files_info_failed";
+          if (slackErr === "missing_scope") {
+            return { ok: false, reason: "missing_scope" };
+          }
+          if (slackErr === "file_not_found" || slackErr === "file_deleted") {
+            return { ok: false, reason: "not_found" };
+          }
+          if (
+            slackErr === "token_revoked" ||
+            slackErr === "invalid_auth" ||
+            slackErr === "account_inactive" ||
+            slackErr === "not_authed"
+          ) {
+            return { ok: false, reason: "forbidden", detail: slackErr };
+          }
+          return { ok: false, reason: "upstream_error", detail: slackErr };
+        }
+
+        const fileRec =
+          infoJson.file !== null &&
+          typeof infoJson.file === "object" &&
+          !Array.isArray(infoJson.file)
+            ? (infoJson.file as Record<string, unknown>)
+            : null;
+        if (fileRec === null || readOptionalNonEmptyString(fileRec.id) !== input.fileId) {
+          return { ok: false, reason: "forbidden", detail: "file_id_mismatch" };
+        }
+        const fileUserTeam = readOptionalNonEmptyString(fileRec.user_team);
+        const fileSourceTeam = readOptionalNonEmptyString(fileRec.source_team);
+        if (
+          fileRec.is_external === true ||
+          (input.teamId !== undefined &&
+            ((fileUserTeam !== null && fileUserTeam !== input.teamId) ||
+              (fileSourceTeam !== null && fileSourceTeam !== input.teamId)))
+        ) {
+          return { ok: false, reason: "forbidden", detail: "external_workspace_file" };
+        }
+
+        if (normalizeAllowedSlackImageMime(readOptionalNonEmptyString(fileRec.mimetype)) === null) {
+          return { ok: false, reason: "unsupported_media_type" };
+        }
+        if (typeof fileRec.size === "number") {
+          if (!Number.isFinite(fileRec.size) || fileRec.size <= 0) {
+            return { ok: false, reason: "invalid_image", detail: "empty_file" };
+          }
+          if (fileRec.size > RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES) {
+            return { ok: false, reason: "too_large" };
+          }
+        }
+
+        const downloadUrl =
+          readOptionalNonEmptyString(fileRec.url_private_download) ??
+          readOptionalNonEmptyString(fileRec.url_private);
+        if (downloadUrl === null || !isAllowedSlackFileDownloadUrl(downloadUrl)) {
+          return { ok: false, reason: "forbidden", detail: "disallowed_download_host" };
+        }
+
+        const initialReq = HttpClientRequest.get(downloadUrl).pipe(
+          HttpClientRequest.setHeader("authorization", `Bearer ${token}`),
+        );
+        const initialResResult = yield* withoutRedirects(httpClient.execute(initialReq)).pipe(
+          Effect.result,
+        );
+        if (Result.isFailure(initialResResult)) {
+          return { ok: false, reason: "upstream_error", detail: "download_request_failed" };
+        }
+        let finalRes = initialResResult.success;
+        if (SLACK_REDIRECT_STATUSES.has(finalRes.status)) {
+          const location = readOptionalNonEmptyString(finalRes.headers.location);
+          yield* cancelHttpResponse(finalRes);
+          if (location === null) {
+            return { ok: false, reason: "upstream_error", detail: "missing_redirect_location" };
+          }
+          const resolvedRedirectUrl = resolveAllowedSlackFileRedirectUrl(location, downloadUrl);
+          if (resolvedRedirectUrl === null) {
+            return { ok: false, reason: "forbidden", detail: "disallowed_redirect_host" };
+          }
+          // Strip Authorization on the single allowed Slack CDN redirect hop.
+          const redirectReq = HttpClientRequest.get(resolvedRedirectUrl);
+          const redirectResResult = yield* withoutRedirects(httpClient.execute(redirectReq)).pipe(
+            Effect.result,
+          );
+          if (Result.isFailure(redirectResResult)) {
+            return { ok: false, reason: "upstream_error", detail: "redirect_request_failed" };
+          }
+          finalRes = redirectResResult.success;
+          if (SLACK_REDIRECT_STATUSES.has(finalRes.status)) {
+            yield* cancelHttpResponse(finalRes);
+            return { ok: false, reason: "upstream_error", detail: "too_many_redirects" };
+          }
+        }
+
+        if (finalRes.status === 429) {
+          yield* cancelHttpResponse(finalRes);
+          return { ok: false, reason: "rate_limited" };
+        }
+        if (finalRes.status < 200 || finalRes.status >= 300) {
+          yield* cancelHttpResponse(finalRes);
+          return {
+            ok: false,
+            reason: "upstream_error",
+            detail: `download_http_${finalRes.status}`,
+          };
+        }
+        const bytesResult = yield* readCappedResponseBody(
+          finalRes,
+          RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES,
+        ).pipe(Effect.result);
+        if (Result.isFailure(bytesResult)) {
+          return isDownloadBodyTooLarge(bytesResult.failure)
+            ? { ok: false, reason: "too_large" }
+            : { ok: false, reason: "upstream_error", detail: "download_read_failed" };
+        }
+        const bytes = bytesResult.success;
+        if (bytes.byteLength === 0) {
+          return { ok: false, reason: "invalid_image", detail: "empty_body" };
+        }
+        const verifiedMime = imageMimeTypeFromBytes(bytes);
+        if (verifiedMime === null || !ALLOWED_SLACK_IMAGE_MIME_TYPES.has(verifiedMime)) {
+          return { ok: false, reason: "invalid_image", detail: "magic_byte_mismatch" };
+        }
+        return { ok: true, image: { bytes, mimeType: verifiedMime } };
+      }).pipe(Effect.withTracerEnabled(false));
+
+      const timed = yield* execute.pipe(Effect.timeoutOption(SLACK_IMAGE_DOWNLOAD_TIMEOUT));
+      if (Option.isNone(timed)) {
+        return { ok: false as const, reason: "timeout" as const };
+      }
+      return timed.value;
+    });
+
   return SlackClient.of({
     authTest,
     botsInfo,
@@ -1287,6 +1767,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     addReaction,
     removeReaction,
     runSocketSession,
+    downloadSlackImage,
   });
 });
 

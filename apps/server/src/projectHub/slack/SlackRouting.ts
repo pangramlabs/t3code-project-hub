@@ -29,6 +29,7 @@ oauth_config:
       - groups:read
       - users:read
       - usergroups:read
+      - files:read
 settings:
   event_subscriptions:
     bot_events:
@@ -266,6 +267,69 @@ export function parseLinkCommand(rawText: string, botUserId: string): string | n
   return match?.[1] ? match[1].toUpperCase() : null;
 }
 
+export interface SlackFileMetadata {
+  readonly id: string;
+  readonly name: string;
+  readonly mimetype: string | null;
+  readonly filetype: string | null;
+  readonly size: number | null;
+  readonly mode: string | null;
+  readonly urlPrivateDownload: string | null;
+  readonly urlPrivate: string | null;
+}
+
+const MAX_PARSED_SLACK_FILES_PER_MESSAGE = 20;
+
+function readOptionalTrimmedString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function parseSlackFiles(rawFiles: unknown): ReadonlyArray<SlackFileMetadata> {
+  if (!Array.isArray(rawFiles)) return [];
+  const files: Array<SlackFileMetadata> = [];
+  for (const entry of rawFiles) {
+    if (files.length >= MAX_PARSED_SLACK_FILES_PER_MESSAGE) break;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const id = readOptionalTrimmedString(rec.id) ?? "";
+    const name =
+      readOptionalTrimmedString(rec.name) ?? readOptionalTrimmedString(rec.title) ?? "attachment";
+    const mimetype = readOptionalTrimmedString(rec.mimetype);
+    const filetype = readOptionalTrimmedString(rec.filetype);
+    const size =
+      typeof rec.size === "number" && Number.isFinite(rec.size) && rec.size >= 0
+        ? Math.trunc(rec.size)
+        : null;
+    const mode = readOptionalTrimmedString(rec.mode);
+    const urlPrivateDownload = readOptionalTrimmedString(rec.url_private_download);
+    const urlPrivate = readOptionalTrimmedString(rec.url_private);
+    if (
+      id.length === 0 &&
+      mimetype === null &&
+      filetype === null &&
+      urlPrivateDownload === null &&
+      urlPrivate === null &&
+      readOptionalTrimmedString(rec.name) === null &&
+      readOptionalTrimmedString(rec.title) === null
+    ) {
+      continue;
+    }
+    files.push({
+      id,
+      name,
+      mimetype,
+      filetype,
+      size,
+      mode,
+      urlPrivateDownload,
+      urlPrivate,
+    });
+  }
+  return files;
+}
+
 export interface SlackEventsApiEnvelope {
   readonly team_id?: string | undefined;
   readonly api_app_id?: string | undefined;
@@ -279,6 +343,7 @@ export interface SlackEventsApiEnvelope {
         readonly bot_id?: string | undefined;
         readonly bot_profile?: unknown;
         readonly text?: string | undefined;
+        readonly files?: ReadonlyArray<unknown> | undefined;
         readonly channel?: string | undefined;
         readonly channel_type?: string | undefined;
         readonly ts?: string | undefined;
@@ -299,6 +364,7 @@ export interface PinnedSlackWorkspaceIdentity {
 
 export interface ValidatedSlackInboundEvent {
   readonly eventType: "app_mention" | "message";
+  readonly subtype: string | null;
   readonly teamId: string;
   readonly appId: string;
   readonly channelId: string;
@@ -308,6 +374,7 @@ export interface ValidatedSlackInboundEvent {
   readonly ts: string;
   readonly threadTs: string;
   readonly rawText: string;
+  readonly files: ReadonlyArray<SlackFileMetadata>;
 }
 
 export type SlackInboundValidationResult =
@@ -338,7 +405,7 @@ export function validateInboundSlackEvent(
   if (event.type !== "app_mention" && event.type !== "message") {
     return { ok: false, reason: "unsupported_event_type" };
   }
-  if (event.subtype !== undefined && event.subtype !== "") {
+  if (event.subtype !== undefined && event.subtype !== "" && event.subtype !== "file_share") {
     return { ok: false, reason: "unsupported_subtype" };
   }
   if (
@@ -376,10 +443,15 @@ export function validateInboundSlackEvent(
   const threadTs =
     typeof event.thread_ts === "string" && event.thread_ts.length > 0 ? event.thread_ts : event.ts;
 
+  const subtype =
+    typeof event.subtype === "string" && event.subtype.length > 0 ? event.subtype : null;
+  const files = parseSlackFiles(event.files);
+
   return {
     ok: true,
     event: {
       eventType: event.type,
+      subtype,
       teamId: workspace.teamId,
       appId: workspace.appId,
       channelId: event.channel,
@@ -389,6 +461,7 @@ export function validateInboundSlackEvent(
       ts: event.ts,
       threadTs,
       rawText: typeof event.text === "string" ? event.text : "",
+      files,
     },
   };
 }
@@ -658,7 +731,9 @@ export function resolveSlackRoute(input: {
   readonly isDm: boolean;
   readonly boundProjectId: ProjectId | null;
   readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
+  readonly hasFiles?: boolean | undefined;
 }): SlackRouteDecision {
+  const allowEmptyBody = input.hasFiles === true;
   const { stripped, mentionedBot } = stripLeadingBotMention(input.rawText, input.botUserId);
 
   if (/^help$/i.test(stripped)) {
@@ -704,7 +779,7 @@ export function resolveSlackRoute(input: {
       const cleanedBody = unwrapSlackMrkdwn(
         stripMatchedSubteamMentions(stripped, new Set([matchedHub.aliasSubteamId!])),
       );
-      if (cleanedBody.length === 0) {
+      if (cleanedBody.length === 0 && !allowEmptyBody) {
         return {
           kind: "empty_message",
           projectId: matchedHub.projectId,
@@ -738,7 +813,7 @@ export function resolveSlackRoute(input: {
     if (mentionedBot) {
       if (leadingChannelTag !== null) {
         const body = unwrapSlackMrkdwn(leadingChannelTag.body);
-        if (body.length === 0) {
+        if (body.length === 0 && !allowEmptyBody) {
           return {
             kind: "empty_message",
             projectId: leadingChannelTag.hub.projectId,
@@ -760,7 +835,7 @@ export function resolveSlackRoute(input: {
       if (matches.length === 1) {
         const matched = matches[0]!;
         const body = unwrapSlackMrkdwn(matched.body);
-        if (body.length === 0) {
+        if (body.length === 0 && !allowEmptyBody) {
           return {
             kind: "empty_message",
             projectId: matched.hub.projectId,
@@ -797,7 +872,7 @@ export function resolveSlackRoute(input: {
         };
       }
       const body = unwrapSlackMrkdwn(stripped);
-      if (body.length === 0) {
+      if (body.length === 0 && !allowEmptyBody) {
         return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
       }
       return {
@@ -812,7 +887,7 @@ export function resolveSlackRoute(input: {
     if (leadingChannelTag !== null) {
       if (leadingChannelTag.hub.projectId === boundHub.projectId) {
         const body = unwrapSlackMrkdwn(leadingChannelTag.body);
-        if (body.length === 0) {
+        if (body.length === 0 && !allowEmptyBody) {
           return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
         }
         return {
@@ -840,7 +915,7 @@ export function resolveSlackRoute(input: {
       );
       if (boundMatch !== undefined) {
         const body = unwrapSlackMrkdwn(boundMatch.body);
-        if (body.length === 0) {
+        if (body.length === 0 && !allowEmptyBody) {
           return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
         }
         return {
@@ -861,7 +936,7 @@ export function resolveSlackRoute(input: {
       };
     }
     const body = unwrapSlackMrkdwn(stripped);
-    if (body.length === 0) {
+    if (body.length === 0 && !allowEmptyBody) {
       return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
     }
     return {
@@ -879,7 +954,7 @@ export function resolveSlackRoute(input: {
   const leadingChannelTag = findLeadingHomeChannelMatch(stripped, input.enabledHubs);
   if (leadingChannelTag !== null) {
     const body = unwrapSlackMrkdwn(leadingChannelTag.body);
-    if (body.length === 0) {
+    if (body.length === 0 && !allowEmptyBody) {
       return {
         kind: "empty_message",
         projectId: leadingChannelTag.hub.projectId,
@@ -902,7 +977,7 @@ export function resolveSlackRoute(input: {
   if (prefixMatches.length === 1) {
     const matched = prefixMatches[0]!;
     const body = unwrapSlackMrkdwn(matched.body);
-    if (body.length === 0) {
+    if (body.length === 0 && !allowEmptyBody) {
       return {
         kind: "empty_message",
         projectId: matched.hub.projectId,
@@ -949,7 +1024,7 @@ export function resolveSlackRoute(input: {
   // Precedence (3): Channel default (`home`).
   if (channelHomeHub !== undefined) {
     const body = unwrapSlackMrkdwn(stripped);
-    if (body.length === 0) {
+    if (body.length === 0 && !allowEmptyBody) {
       return {
         kind: "empty_message",
         projectId: channelHomeHub.projectId,
@@ -969,7 +1044,7 @@ export function resolveSlackRoute(input: {
   if (input.enabledHubs.length === 1) {
     const onlyHub = input.enabledHubs[0]!;
     const body = unwrapSlackMrkdwn(stripped);
-    if (body.length === 0) {
+    if (body.length === 0 && !allowEmptyBody) {
       return { kind: "empty_message", projectId: onlyHub.projectId, handle: onlyHub.handle };
     }
     return {

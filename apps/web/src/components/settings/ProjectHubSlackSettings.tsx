@@ -1900,7 +1900,7 @@ function ProjectHubSlackEnvironmentPanel({
                       <span>
                         <T>
                           Re-authorize once to unlock @group triggers, custom Hub names &amp; emoji,
-                          and the searchable channel picker.
+                          image forwarding, and the searchable channel picker.
                         </T>
                       </span>
                       <Button

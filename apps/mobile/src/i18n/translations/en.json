@@ -16538,7 +16538,7 @@
   "6ee5c87429089f7b": ["Search collaborators for ", ["project"]],
   "7a6121e35a3dc7a7": "Could not update collaborator role.",
   "70d71a389bd2c97b": "Upgrade Slack permissions",
-  "5002ec22c9b3676e": "Re-authorize once to unlock @group triggers, custom Hub names & emoji, and the searchable channel picker.",
+  "3061e9a4514c4ce9": "Re-authorize once to unlock @group triggers, custom Hub names & emoji, image forwarding, and the searchable channel picker.",
   "a3967fc2b7b8ef95": "Upgrade permissions",
   "12bc645bd8cae274": "Refresh directory",
   "52daa4bdac70aa00": "Environment admins can message any enabled Hub and approve ordinary Outbox actions.",

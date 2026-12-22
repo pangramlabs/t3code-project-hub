@@ -26840,7 +26840,7 @@
   "932a0938da847934": "No matching channels where the bot is a member.",
   "f3b27cc27fe35651": "Select a connected environment to configure Project Hub Slack settings.",
   "95aaf967b4ab3629": "Upgrade Slack permissions",
-  "fc925523a92d9962": "Re-authorize once to unlock @group triggers, custom Hub names & emoji, and the searchable channel picker.",
+  "5d1f7752873e26b3": "Re-authorize once to unlock @group triggers, custom Hub names & emoji, image forwarding, and the searchable channel picker.",
   "88a59cf128e36a32": "Upgrade permissions",
   "f5209829d1f9f9d2": "Your Slack account is authorized automatically when you connect. Search workspace members below to add additional environment admins.",
   "e68a44ef11526908": "Search workspace people to add…",
