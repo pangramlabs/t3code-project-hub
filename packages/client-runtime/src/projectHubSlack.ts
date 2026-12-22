@@ -55,15 +55,19 @@ function resolveHubAccessUserGroupIds(hub: ProjectHubSlackHubConfig): ReadonlyAr
 }
 
 export function createSlackHubDraft(hub: ProjectHubSlackHubConfig): SlackHubSettingsDraft {
+  const accessPolicyMode = resolveHubAccessPolicyMode(hub);
+  const homeChannelId = hub.homeChannelId ?? "";
   return {
     enabled: hub.enabled,
     handle: hub.handle ?? "",
-    homeChannelId: hub.homeChannelId ?? "",
+    homeChannelId,
     mirrorOutboxMode: hub.mirrorOutboxMode,
-    accessPolicyMode: resolveHubAccessPolicyMode(hub),
+    accessPolicyMode,
     includeGuests: resolveHubIncludeGuests(hub),
     accessUserGroupIds: resolveHubAccessUserGroupIds(hub),
-    sharedHomeChannel: hub.sharedHomeChannel === true,
+    sharedHomeChannel:
+      hub.sharedHomeChannel === true ||
+      (accessPolicyMode === "shared_channel" && homeChannelId.trim().length > 0),
     aliasSubteamId: hub.aliasSubteamId ?? "",
     personaName: hub.personaName ?? "",
     personaEmoji: hub.personaEmoji ?? "",
@@ -109,6 +113,15 @@ function normalizeSlackTextDraft(raw: string): string | null {
   return raw.trim() || null;
 }
 
+export function resolveEffectiveSharedHomeChannel(
+  draft: Pick<SlackHubSettingsDraft, "accessPolicyMode" | "homeChannelId" | "sharedHomeChannel">,
+): boolean {
+  const normalizedHomeChannel = normalizeSlackUpperIdDraft(draft.homeChannelId);
+  if (normalizedHomeChannel === null) return false;
+  if (draft.accessPolicyMode === "shared_channel") return true;
+  return draft.sharedHomeChannel;
+}
+
 export function isSlackHubDraftDirty(
   hub: ProjectHubSlackHubConfig,
   draft: SlackHubSettingsDraft,
@@ -122,6 +135,7 @@ export function isSlackHubDraftDirty(
   const savedSubteam = hub.aliasSubteamId ?? null;
   const savedPersonaName = hub.personaName ?? null;
   const savedPersonaEmoji = hub.personaEmoji ?? null;
+  const effectiveSharedHomeChannel = resolveEffectiveSharedHomeChannel(draft);
 
   return (
     draft.enabled !== hub.enabled ||
@@ -134,7 +148,7 @@ export function isSlackHubDraftDirty(
       draft.includeGuests !== savedGuests) ||
     (draft.accessPolicyMode === "selected" &&
       !sameStringList(draft.accessUserGroupIds, savedGroups)) ||
-    draft.sharedHomeChannel !== savedShared ||
+    effectiveSharedHomeChannel !== savedShared ||
     normalizeSlackUpperIdDraft(draft.aliasSubteamId) !== savedSubteam ||
     normalizeSlackTextDraft(draft.personaName) !== savedPersonaName ||
     normalizeSlackTextDraft(draft.personaEmoji) !== savedPersonaEmoji
@@ -172,7 +186,8 @@ export function buildSlackHubUpdatePayload(
       draft.includeGuests !== savedGuests) ||
     (draft.accessPolicyMode === "selected" &&
       !sameStringList(draft.accessUserGroupIds, savedGroups));
-  const sharedChanged = draft.sharedHomeChannel !== (hub.sharedHomeChannel === true);
+  const effectiveSharedHomeChannel = resolveEffectiveSharedHomeChannel(draft);
+  const sharedChanged = effectiveSharedHomeChannel !== (hub.sharedHomeChannel === true);
   const nextSubteam = normalizeSlackUpperIdDraft(draft.aliasSubteamId);
   const subteamChanged = nextSubteam !== (hub.aliasSubteamId ?? null);
   const nextPersonaName = normalizeSlackTextDraft(draft.personaName);
@@ -190,7 +205,7 @@ export function buildSlackHubUpdatePayload(
       ? { accessPolicy: buildSlackHubAccessPolicyFromDraft(draft) }
       : {}),
     ...(supportsErgonomics || sharedChanged
-      ? { sharedHomeChannel: normalizedChannel !== null && draft.sharedHomeChannel }
+      ? { sharedHomeChannel: effectiveSharedHomeChannel }
       : {}),
     ...(supportsErgonomics || subteamChanged ? { aliasSubteamId: nextSubteam } : {}),
     ...(supportsErgonomics || personaNameChanged ? { personaName: nextPersonaName } : {}),

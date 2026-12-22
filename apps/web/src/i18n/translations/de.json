@@ -26193,11 +26193,9 @@
   "2507ad05ecc28301": ["Slack-Operator ", ["userId"], " entfernen"],
   "b8d8ee2e4a77ab66": "Slack-Benutzer-ID (z. B. U0123456789)",
   "b7945e8623ef9b97": "Slack-Benutzer-ID",
-  "a1f68cc0174a4a56": "Anzeigename (optional)",
   "90d1527efccc70ef": "Anzeigename des Operators",
   "3a069e29e30b737f": "Hub deaktiviert",
   "edc1b4371931bc0a": "Slack aktivieren",
-  "f90d73d622ff411d": "Heimkanal-ID (optional)",
   "d1e6ada01d7cd534": "Ihre Sitzung hat keine Berechtigung, die Slack-Einstellungen von Project Hub anzuzeigen.",
   "04846d1981b2758f": "Status der Slack-Bridge konnte nicht geladen werden",
   "4511671a75f1c165": "Bei kopiertem Serverzustand pausiert",
@@ -26260,9 +26258,6 @@
     },
     " Versuche"
   ],
-  "c40f17b503c93564": "Es sind noch keine Slack-Operatoren autorisiert. Erstellen Sie einen Verknüpfungscode oder fügen Sie unten eine Slack-Benutzer-ID hinzu.",
-  "c681c6a03e8899d3": "Operator hinzufügen",
-  "d0dd0384ce558a0b": "Verbinden Sie eine Umgebung, um die Project-Hub-Slack-Einstellungen zu konfigurieren.",
   "e05682fd36bc217f": "Slack",
   "2c43128b48688a43": "Slack-aktivierte Project Hubs",
   "2c7b1bb4e90cff13": [
@@ -26278,7 +26273,6 @@
   "e0f611f162e599a8": ["Outbox-Spiegelung für ", ["project"]],
   "692699ae8d55ee26": "Outbox-Spiegelung",
   "a9a0c05a55e4a2b1": ["Standard: ", ["slug"]],
-  "f47a9343b0ef0c59": "Wählen Sie aus, welche Project Hubs Slack-Nachrichten annehmen. Nachrichten werden automatisch nach Projektname oder Slug weitergeleitet (z. B. project-name: oder #project-name), oder Sie können optional ein eigenes Handle oder einen Standardkanal festlegen.",
   "4612307f1501fd59": "Namenskonflikt: eigenes Handle festlegen",
   "1828b37cfe4e0e75": "Eigenes Handle (optional)",
   "e01d7a2a8190aa91": "In dieser Umgebung gibt es noch keine Project Hubs. Aktivieren Sie zuerst Project Hub für ein Projekt, um es mit Slack zu verbinden.",
@@ -26346,7 +26340,6 @@
   ],
   "aa77bbd0e65831b0": "Slack-Status wird geladen…",
   "cb7d2cbffd31dd1b": "Erweitert / Selbst gehostet (Socket Mode)",
-  "2543655df54b5176": "Aktiv",
   "a9ca63011344f18d": [
     "Workspace: ",
     {
@@ -26372,8 +26365,6 @@
       "v": "v"
     }
   ],
-  "ab3c73bf669eb44c": "Dein Slack-Konto wird beim Verbinden automatisch autorisiert. Füge weitere Teammitglieder unten per Slack-Benutzer-ID hinzu.",
-  "32729ba403aff516": "Es sind noch keine Slack-Operatoren autorisiert. Füge unten eine Slack-Benutzer-ID hinzu.",
   "05807f0c4520daf0": "Neueste",
   "359c0eb4411d6529": "Älteste",
   "4424f8e449421033": "Zuweisung des Workers aufheben und Aufgabe auf Bereit zurücksetzen",
@@ -26411,7 +26402,6 @@
   "ff51a1eca6400c2a": "Systemereignis",
   "b57c837d57184ad6": ["Workspace-ID: ", ["teamId"]],
   "73e34b2541674fd2": "Verbinde deine eigene Slack-App über Socket Mode, um Project Hub Coordinators Nachrichten zu senden und Antworten im selben Slack-Thread zu erhalten.",
-  "47a13e8738a1d3f2": "Nur aufgeführte Slack-Nutzer können Coordinators Nachrichten senden. Nachrichten von allen anderen werden ignoriert.",
   "7357c642b318b724": [
     "Verbunden von ",
     {
@@ -26496,8 +26486,6 @@
     ]
   ],
   "537844fa0202bdd3": "Umgebungsadmins (alle Hubs)",
-  "1def48c0508a42b4": "Projektmitarbeiter (nur Chat)",
-  "706a0f629bcd96c3": "Im 1-Klick-Modus können Mitarbeiter in Slack-Threads chatten, die du für diesen Hub startest (und überall im selbst gehosteten Socket Mode).",
   "df229218eeaa2ce5": ["Mitarbeiter ", ["userId"], " aus ", ["project"], " entfernen"],
   "fbf4382f3e7c8caa": ["Slack-Benutzer-ID des Mitarbeiters für ", ["project"]],
   "7f879e9053679146": "Name (optional)",
@@ -27151,89 +27139,6 @@
     },
     ") fortgesetzt."
   ],
-  "96c9afd98d0a44c0": "Diese Umgebung wurde aus T3 Connect entfernt. Führe `t3 connect link` auf dem Host aus, um sie erneut zu verknüpfen.",
-  "a34cfac991ecd766": "Führe `t3 connect link` auf dem Host aus und starte T3 Code dort neu.",
-  "db1ce23d34a34c76": "Schutzschalter zurückgesetzt und Posteingangsverarbeitung fortgesetzt",
-  "a8b4e5dc27eda700": "Schutzschalter-Zähler zurückgesetzt",
-  "03acbacb11be7c1d": "Schutzschalter konnte nicht zurückgesetzt werden",
-  "dce3431668c7a0f4": "Circuit-Breaker-Limit gespeichert",
-  "1f8b7b1972828def": "Circuit-Breaker-Limit konnte nicht gespeichert werden",
-  "dc43882444a31f59": "Koordinator-Schutzschalter",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Autonome Weckvorgänge sind pausiert, bis das Stundenfenster abkühlt.",
-  "1c655004699d0451": "Koordinator-Schutzschalter",
-  "dc58d6d4ae7532d5": "Ausgelöst (Pausiert)",
-  "2318c789571868d5": "Endlosschleifenschutz",
-  "8909311009492cdf": "Aufeinanderfolgende Fehler",
-  "15d70f4bfe89fb2c": "Begrenzt autonome Koordinator-Weckvorgänge pro rollierender Stunde, um Endlosschleifen zu verhindern.",
   "1d8e06620291f12a": "Operator",
   "53853197e3a1cb0a": ["Startkanal löschen für ", ["project"]],
   "e578125693fcd0e6": "Kanäle durchsuchen…",

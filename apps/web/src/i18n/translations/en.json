@@ -25808,11 +25808,9 @@
   "2507ad05ecc28301": ["Remove Slack operator ", ["userId"]],
   "b8d8ee2e4a77ab66": "Slack User ID (e.g. U0123456789)",
   "b7945e8623ef9b97": "Slack User ID",
-  "a1f68cc0174a4a56": "Display name (optional)",
   "90d1527efccc70ef": "Operator display name",
   "3a069e29e30b737f": "Hub disabled",
   "edc1b4371931bc0a": "Enable Slack",
-  "f90d73d622ff411d": "Home channel ID (optional)",
   "d1e6ada01d7cd534": "Your session does not have permission to view Project Hub Slack settings.",
   "04846d1981b2758f": "Could not load Slack bridge status",
   "4511671a75f1c165": "Paused on copied server state",
@@ -25875,9 +25873,6 @@
     },
     " attempts remaining"
   ],
-  "c40f17b503c93564": "No Slack operators are authorized yet. Generate a link code or add a Slack user ID below.",
-  "c681c6a03e8899d3": "Add operator",
-  "d0dd0384ce558a0b": "Connect an environment to configure Project Hub Slack settings.",
   "e05682fd36bc217f": "Slack",
   "2c43128b48688a43": "Slack-enabled Project Hubs",
   "2c7b1bb4e90cff13": [
@@ -25894,7 +25889,6 @@
   "e0f611f162e599a8": ["Outbox mirroring for ", ["project"]],
   "692699ae8d55ee26": "Outbox mirroring",
   "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
-  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
   "4612307f1501fd59": "Name collision: set a custom handle",
   "1828b37cfe4e0e75": "Custom handle (optional)",
   "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack.",
@@ -25962,7 +25956,6 @@
   ],
   "aa77bbd0e65831b0": "Loading Slack status…",
   "cb7d2cbffd31dd1b": "Advanced / Self-hosted (Socket Mode)",
-  "2543655df54b5176": "Active",
   "a9ca63011344f18d": [
     "Workspace: ",
     {
@@ -25988,8 +25981,6 @@
       "v": "v"
     }
   ],
-  "ab3c73bf669eb44c": "Your Slack account is authorized automatically when you connect. Add additional teammates by Slack User ID below.",
-  "32729ba403aff516": "No Slack operators are authorized yet. Add a Slack user ID below.",
   "05807f0c4520daf0": "Newest",
   "359c0eb4411d6529": "Oldest",
   "4424f8e449421033": "Unassign worker and return task to Ready",
@@ -26027,7 +26018,6 @@
   "ff51a1eca6400c2a": "System event",
   "b57c837d57184ad6": ["Workspace ID: ", ["teamId"]],
   "73e34b2541674fd2": "Connect your own Slack app over Socket Mode to message Project Hub Coordinators and get replies in the same Slack thread.",
-  "47a13e8738a1d3f2": "Only listed Slack users can message Coordinators. Messages from everyone else are ignored.",
   "7357c642b318b724": [
     "Connected by ",
     {
@@ -26113,8 +26103,6 @@
     ]
   ],
   "537844fa0202bdd3": "Environment admins (all Hubs)",
-  "1def48c0508a42b4": "Project collaborators (chat only)",
-  "706a0f629bcd96c3": "In 1-click mode, collaborators can chat inside Slack threads you start for this Hub (and anywhere in self-hosted Socket Mode).",
   "df229218eeaa2ce5": ["Remove collaborator ", ["userId"], " from ", ["project"]],
   "fbf4382f3e7c8caa": ["Collaborator Slack User ID for ", ["project"]],
   "7f879e9053679146": "Name (optional)",
@@ -26775,89 +26763,6 @@
     },
     ")."
   ],
-  "96c9afd98d0a44c0": "This environment was removed from T3 Connect. Run `t3 connect link` on the host to link it again.",
-  "a34cfac991ecd766": "Run `t3 connect link` on the host, then restart T3 Code there.",
-  "db1ce23d34a34c76": "Circuit breaker reset and inbox drain resumed",
-  "a8b4e5dc27eda700": "Circuit breaker counters reset",
-  "03acbacb11be7c1d": "Failed to reset circuit breaker",
-  "dce3431668c7a0f4": "Circuit breaker limit saved",
-  "1f8b7b1972828def": "Failed to save circuit breaker limit",
-  "dc43882444a31f59": "Coordinator Circuit Breaker",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Autonomous wakeups are paused until the hourly window cools down.",
-  "1c655004699d0451": "Coordinator Circuit Breaker",
-  "dc58d6d4ae7532d5": "Tripped (Paused)",
-  "2318c789571868d5": "Tight-loop guard",
-  "8909311009492cdf": "Consecutive failures",
-  "15d70f4bfe89fb2c": "Caps autonomous coordinator wakeups per rolling hour to prevent runaway loops.",
   "1d8e06620291f12a": "Operator",
   "53853197e3a1cb0a": ["Clear home channel for ", ["project"]],
   "e578125693fcd0e6": "Search channels…",

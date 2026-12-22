@@ -1182,4 +1182,96 @@ describe("SettingsProjectHubRouteScreen", () => {
       fetchedAt: "2026-12-22T20:00:00.000Z",
     };
   });
+
+  it("auto-refreshes status and directory after permission upgrade, keeps raw ID chips when absent from directory, and locks shared channel switch under shared_channel policy on mobile", async () => {
+    mocks.slackDirectory = {
+      users: [],
+      userGroups: [{ id: "S09OTHER01", handle: "other-group", name: "Other", userCount: 1 }],
+      channels: [{ id: "C09OTHER01", name: "other-channel", isPrivate: false }],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+
+    using screen = await renderScreen({
+      slackStatus: makeSlackStatus({
+        configured: true,
+        enabled: true,
+        transportMode: "relay",
+        relayAvailable: true,
+        tunnelReachable: true,
+        connectionState: "connected",
+        teamId: "T05PANGRAM",
+        teamName: "Pangram",
+        needsScopeUpgrade: true,
+        capabilities: {
+          customPersona: false,
+          userGroups: false,
+          channelPicker: false,
+        },
+        hubs: [
+          {
+            projectId: PROJECT_ID,
+            projectTitle: "T3 Code",
+            hubEnabled: true,
+            enabled: true,
+            handle: "t3",
+            homeChannelId: "C99MISSING1",
+            mirrorOutboxMode: "correlated_only",
+            users: [],
+            accessPolicy: { mode: "shared_channel", includeGuests: false },
+            sharedHomeChannel: true,
+            aliasSubteamId: "S99MISSING1",
+            personaName: null,
+            personaEmoji: null,
+          },
+        ],
+      }),
+    });
+
+    // Opus P2-3: Configured IDs absent from directory still render as removable chips.
+    expect(screen.container.textContent).toContain("C99MISSING1");
+    expect(screen.container.textContent).toContain("S99MISSING1");
+
+    // Opus P2-1: Shared Hub channel switch is checked and disabled under shared_channel mode.
+    const sharedSwitch = screen.container.querySelector<HTMLInputElement>(
+      'input[aria-label="Shared Hub channel for T3 Code"]',
+    );
+    expect(sharedSwitch?.checked).toBe(true);
+    expect(sharedSwitch?.disabled).toBe(true);
+
+    // Opus P2-2: Click Upgrade permissions while connected -> AppState active refreshes status -> capabilities turn on -> force-refreshes directory!
+    await screen.clickButton("Upgrade permissions");
+    mocks.slackStatus = {
+      ...mocks.slackStatus!,
+      connectionState: "connected",
+      needsScopeUpgrade: false,
+      capabilities: {
+        customPersona: true,
+        userGroups: true,
+        channelPicker: true,
+      },
+    };
+    await act(async () => {
+      for (const listener of mocks.appStateListeners) {
+        listener("active");
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      mocks.commandCalls.some(
+        (call) =>
+          call.name === "slackListDirectory" &&
+          typeof call.input === "object" &&
+          call.input !== null &&
+          (call.input as { readonly refresh?: boolean }).refresh === true,
+      ),
+    ).toBe(true);
+
+    mocks.slackDirectory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+  });
 });

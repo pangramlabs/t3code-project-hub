@@ -189,7 +189,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubSlackDisconnect]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackCreateLinkCode]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackUpdateUsers]: AuthAccessWriteScope,
-  [WS_METHODS.projectHubSlackUpdateHub]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubSlackUpdateHub]: AuthAccessWriteScope,
   [WS_METHODS.projectHubVoiceOpen]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubVoiceConfirm]: AuthOrchestrationOperateScope,
 } as const;
@@ -270,7 +270,8 @@ export function clientRpcRequiredScopes(
     method === WS_METHODS.projectHubSlackConnect ||
     method === WS_METHODS.projectHubSlackDisconnect ||
     method === WS_METHODS.projectHubSlackCreateLinkCode ||
-    method === WS_METHODS.projectHubSlackUpdateUsers
+    method === WS_METHODS.projectHubSlackUpdateUsers ||
+    method === WS_METHODS.projectHubSlackUpdateHub
   ) {
     return [AuthAccessWriteScope, AuthSettingsWriteScope];
   }

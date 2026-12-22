@@ -1,13 +1,24 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthAccessWriteScope,
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
+  clientRpcRequiredScopes,
+  ProjectId,
+  RpcScopeAuthorization,
+  ThreadId,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as NodeOS from "node:os";
 
+import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
@@ -41,6 +52,8 @@ interface RecordedPost {
 const makeHarness = (options: {
   readonly suffix: string;
   readonly posts?: Array<RecordedPost>;
+  readonly authTestTeamId?: () => string;
+  readonly chatPostMessage?: SlackClient.SlackClient["Service"]["chatPostMessage"];
   readonly usersInfo?: SlackClient.SlackClient["Service"]["usersInfo"];
   readonly usergroupsUsersList?: SlackClient.SlackClient["Service"]["usergroupsUsersList"];
   readonly usersList?: SlackClient.SlackClient["Service"]["usersList"];
@@ -90,7 +103,7 @@ const makeHarness = (options: {
         SlackClient.SlackClient.of({
           authTest: () =>
             Effect.succeed({
-              teamId: "T01TEAM",
+              teamId: options.authTestTeamId ? options.authTestTeamId() : "T01TEAM",
               teamName: "Pangram Labs",
               botUserId: "U01BOT",
               botId: "B01BOT",
@@ -125,18 +138,20 @@ const makeHarness = (options: {
             : {}),
           openSocketConnection: () =>
             Effect.succeed({ url: "wss://wss-primary.slack.com/link/?ticket=fake" }),
-          chatPostMessage: (input) =>
-            Effect.sync(() => {
-              postSeq += 1;
-              options.posts?.push({
-                channel: input.channel,
-                threadTs: input.threadTs,
-                text: input.text,
-                username: input.username,
-                iconEmoji: input.iconEmoji,
-              });
-              return { channel: input.channel, ts: `1733690000.000${postSeq}` };
-            }),
+          chatPostMessage:
+            options.chatPostMessage ??
+            ((input) =>
+              Effect.sync(() => {
+                postSeq += 1;
+                options.posts?.push({
+                  channel: input.channel,
+                  threadTs: input.threadTs,
+                  text: input.text,
+                  username: input.username,
+                  iconEmoji: input.iconEmoji,
+                });
+                return { channel: input.channel, ts: `1733690000.000${postSeq}` };
+              })),
           chatUpdate: (input) => Effect.succeed({ channel: input.channel, ts: input.ts }),
           addReaction: () => Effect.void,
           removeReaction: () => Effect.void,
@@ -942,4 +957,840 @@ it.effect(
         }),
       ),
     ),
+);
+
+it.effect(
+  "P1-1: enforces users.info verification and channel/guest policy boundaries for explicit collaborators and operator Outbox buttons",
+  () => {
+    let operatorLookupMode: "ok" | "deleted" | "stranger" | "error" = "deleted";
+    const posts: Array<RecordedPost> = [];
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const growthId = ProjectId.make("project-growth");
+
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C09GROWTH1",
+        sharedHomeChannel: true,
+        aliasSubteamId: "S09HUBGRP1",
+        accessPolicy: { mode: "shared_channel", includeGuests: false },
+      });
+      // Explicit guest collaborator + explicit operator collaborator.
+      yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: growthId,
+        userId: "U09GST001",
+        displayName: "Guest Collab",
+        role: "chat",
+      });
+      yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: growthId,
+        userId: "U02OPER01",
+        displayName: "Oper Collab",
+        role: "operator",
+      });
+
+      // (a) Explicit guest collaborator cannot invoke shared_channel Hub from another channel via subteam alias.
+      const crossChannelSubteam = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U09GST001",
+          channel: "C09OTHER1",
+          ts: "1733695000.000100",
+          text: "<!subteam^S09HUBGRP1|@hub-growth> bypass shared channel",
+        },
+      });
+      expect(crossChannelSubteam.outcome).toBe("ignored_unauthorized_hub");
+
+      // Nor inside the shared home channel when includeGuests = false (users.info marks guest).
+      const inChannelGuest = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U09GST001",
+          channel: "C09GROWTH1",
+          ts: "1733695000.000200",
+          text: "<@U01BOT> guest inside home channel",
+        },
+      });
+      expect(inChannelGuest.outcome).toBe("ignored_unauthorized_hub");
+
+      // Even non-guest explicit operator cannot bypass shared_channel boundary from another channel.
+      const operWrongChannel = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U02OPER01",
+          channel: "C09OTHER1",
+          ts: "1733695000.000300",
+          text: "<!subteam^S09HUBGRP1|@hub-growth> from outside home channel",
+        },
+      });
+      expect(operWrongChannel.outcome).toBe("ignored_unauthorized_hub");
+
+      expect(yield* inbox.listRecent(growthId, 10)).toHaveLength(0);
+
+      // (b) Publish an Outbox card in C09GROWTH1 and verify operator button clicks run users.info fail-closed.
+      const ownerMsg = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GROWTH1",
+          ts: "1733695000.000400",
+          text: "<@U01BOT> start rollout",
+        },
+      });
+      expect(ownerMsg.outcome).toBe("enqueued");
+      if (ownerMsg.outcome !== "enqueued") throw new Error("expected enqueued");
+
+      const outboxMsg = yield* outbox.publish({
+        projectId: growthId,
+        level: "attention",
+        title: "Approve rollout?",
+        body: "Choose option.",
+        replyToInboxEventId: ownerMsg.inboxEventId,
+        slackReplyEligible: true,
+        options: [
+          { id: "go", label: "Go", recommended: true },
+          { id: "hold", label: "Hold" },
+        ],
+      });
+      const delivery = yield* mirror.deliverOutboxMessage(outboxMsg);
+      expect(delivery.delivered).toBe(true);
+      if (!delivery.delivered) throw new Error("expected delivered");
+
+      const outboundRows = yield* db.sql<{ readonly action_handles_json: string | null }>`
+        SELECT action_handles_json FROM hub_slack_messages
+        WHERE outbox_id = ${outboxMsg.id} AND direction = 'outbound'
+        LIMIT 1
+      `;
+      const handles = parseStoredActionHandles(outboundRows[0]?.action_handles_json ?? null);
+      const goHandle = Object.entries(handles?.handles ?? {}).find(([, id]) => id === "go")?.[0];
+      expect(goHandle).toBeDefined();
+
+      // Deleted operator -> blocked fail-closed.
+      operatorLookupMode = "deleted";
+      const deletedClick = yield* slack.handleInteractiveEnvelope({
+        type: "block_actions",
+        team: { id: "T01TEAM" },
+        api_app_id: "A01APP",
+        user: { id: "U02OPER01" },
+        channel: { id: delivery.channelId },
+        message: { ts: delivery.ts },
+        actions: [{ type: "button", action_id: "b3_outbox_opt:0", value: goHandle! }],
+      });
+      expect(deletedClick.outcome).toBe("ignored_unauthorized");
+
+      // Stranger operator -> blocked fail-closed (fresh user id so cache doesn't mask).
+      yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: growthId,
+        userId: "U02OPER02",
+        displayName: "Stranger Oper",
+        role: "operator",
+      });
+      operatorLookupMode = "stranger";
+      const strangerClick = yield* slack.handleInteractiveEnvelope({
+        type: "block_actions",
+        team: { id: "T01TEAM" },
+        api_app_id: "A01APP",
+        user: { id: "U02OPER02" },
+        channel: { id: delivery.channelId },
+        message: { ts: delivery.ts },
+        actions: [{ type: "button", action_id: "b3_outbox_opt:0", value: goHandle! }],
+      });
+      expect(strangerClick.outcome).toBe("ignored_unauthorized");
+
+      // users.info lookup error -> blocked fail-closed (not cached, so succeeds once healthy).
+      yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: growthId,
+        userId: "U02OPER03",
+        displayName: "Flaky Oper",
+        role: "operator",
+      });
+      operatorLookupMode = "error";
+      const errorClick = yield* slack.handleInteractiveEnvelope({
+        type: "block_actions",
+        team: { id: "T01TEAM" },
+        api_app_id: "A01APP",
+        user: { id: "U02OPER03" },
+        channel: { id: delivery.channelId },
+        message: { ts: delivery.ts },
+        actions: [{ type: "button", action_id: "b3_outbox_opt:0", value: goHandle! }],
+      });
+      expect(errorClick.outcome).toBe("ignored_unauthorized");
+
+      // Once users.info succeeds, operator button click is accepted.
+      operatorLookupMode = "ok";
+      const okClick = yield* slack.handleInteractiveEnvelope({
+        type: "block_actions",
+        team: { id: "T01TEAM" },
+        api_app_id: "A01APP",
+        user: { id: "U02OPER03" },
+        channel: { id: delivery.channelId },
+        message: { ts: delivery.ts },
+        actions: [{ type: "button", action_id: "b3_outbox_opt:0", value: goHandle! }],
+      });
+      expect(okClick.outcome).toBe("answered");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          suffix: "p1-1-users-info-policy",
+          posts,
+          usersInfo: (input) => {
+            if (input.user === "U09GST001") {
+              return Effect.succeed({
+                id: input.user,
+                displayName: "Guest",
+                teamId: "T01TEAM",
+                isRestricted: true,
+              });
+            }
+            if (input.user.startsWith("U02OPER")) {
+              if (operatorLookupMode === "error") {
+                return Effect.fail(
+                  new SlackClient.SlackClientError({
+                    operation: "users.info",
+                    slackError: "internal_error",
+                  }),
+                );
+              }
+              return Effect.succeed({
+                id: input.user,
+                displayName: "Oper",
+                teamId: "T01TEAM",
+                deleted: operatorLookupMode === "deleted",
+                isStranger: operatorLookupMode === "stranger",
+              });
+            }
+            return Effect.succeed({
+              id: input.user,
+              displayName: "Ben",
+              teamId: "T01TEAM",
+            });
+          },
+        }),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "P1-2: explicit target for an owner_only Hub rejects silently instead of falling back to an authorized workspace_members Hub",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const growthId = ProjectId.make("project-growth");
+      const infraId = ProjectId.make("project-infra");
+
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* config.upsert({
+        projectId: infraId,
+        goal: "Infra",
+        coordinatorThreadId: ThreadId.make("thread-infra"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C09GROWTH1",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "owner_only" },
+      });
+      yield* slack.updateHub({
+        projectId: infraId,
+        enabled: true,
+        handle: "infra",
+        accessPolicy: { mode: "workspace_members", includeGuests: false },
+      });
+
+      // Subteam alias targeting owner_only Growth -> ignored_unauthorized, Infra gets 0 messages.
+      const subteamAttempt = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U02TEAMM1",
+          channel: "C09GEN001",
+          ts: "1733696000.000100",
+          text: "<!subteam^S09GROWTH1|@hub-growth> hello",
+        },
+      });
+      expect(subteamAttempt).toEqual({ outcome: "ignored_unauthorized" });
+
+      // Channel tag targeting Growth's home channel -> ignored_unauthorized, Infra gets 0 messages.
+      const channelTagAttempt = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02TEAMM1",
+          channel: "C09GEN001",
+          ts: "1733696000.000200",
+          text: "<@U01BOT> <#C09GROWTH1|growth-general> hello",
+        },
+      });
+      expect(channelTagAttempt).toEqual({ outcome: "ignored_unauthorized" });
+
+      // Handle prefix targeting Growth -> ignored_unauthorized, Infra gets 0 messages.
+      const handleAttempt = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02TEAMM1",
+          channel: "C09GEN001",
+          ts: "1733696000.000300",
+          text: "<@U01BOT> growth: hello",
+        },
+      });
+      expect(handleAttempt).toEqual({ outcome: "ignored_unauthorized" });
+
+      expect(yield* inbox.listRecent(infraId, 10)).toHaveLength(0);
+      expect(yield* inbox.listRecent(growthId, 10)).toHaveLength(0);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarness({ suffix: "p1-2-no-fallback-to-other-hub" }))),
+);
+
+it.effect(
+  "P1-3: preserves last_delivered_ts across ordinary replies and failed thread fetches so missed teammate replies are never skipped",
+  () => {
+    let failReplies = false;
+    const repliesCalls: Array<{ readonly oldest?: string | undefined; readonly latest: string }> =
+      [];
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const growthId = ProjectId.make("project-growth");
+
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        accessPolicy: { mode: "owner_only" },
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+
+      // 1. Owner mentions Hub in existing thread root .000100 at .000200 -> full fetch succeeds -> cursor = .000200.
+      const turn1 = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts: "1733697000.000200",
+          thread_ts: "1733697000.000100",
+          text: "<@U01BOT> growth: check this thread",
+        },
+      });
+      expect(turn1.outcome).toBe("enqueued");
+
+      // 2. Ignored teammate reply at .000300.
+      const ignored = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U02TEAMM1",
+          channel: "C09GEN001",
+          ts: "1733697000.000300",
+          thread_ts: "1733697000.000100",
+          text: "Important teammate context at 000300",
+        },
+      });
+      expect(ignored.outcome).toBe("ignored_unauthorized");
+
+      // 3. Ordinary owner reply at .000400 (no @bot mention, no history fetch) MUST NOT advance cursor!
+      const ordinaryReply = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts: "1733697000.000400",
+          thread_ts: "1733697000.000100",
+          text: "Thanks, checking now",
+        },
+      });
+      expect(ordinaryReply.outcome).toBe("enqueued");
+
+      const cursorAfterOrdinary = yield* db.sql<{ readonly last_delivered_ts: string | null }>`
+        SELECT last_delivered_ts FROM hub_slack_threads
+        WHERE channel_id = 'C09GEN001' AND thread_ts = '1733697000.000100'
+      `;
+      expect(cursorAfterOrdinary[0]?.last_delivered_ts).toBe("1733697000.000200");
+
+      // 4. Failed conversations.replies on explicit owner mention at .000450 MUST NOT advance cursor!
+      failReplies = true;
+      const failedFetchTurn = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts: "1733697000.000450",
+          thread_ts: "1733697000.000100",
+          text: "<@U01BOT> retry catch-up",
+        },
+      });
+      expect(failedFetchTurn.outcome).toBe("enqueued");
+      const cursorAfterFailure = yield* db.sql<{ readonly last_delivered_ts: string | null }>`
+        SELECT last_delivered_ts FROM hub_slack_threads
+        WHERE channel_id = 'C09GEN001' AND thread_ts = '1733697000.000100'
+      `;
+      expect(cursorAfterFailure[0]?.last_delivered_ts).toBe("1733697000.000200");
+
+      // 5. Next explicit owner mention at .000500 succeeds -> fetches from oldest=.000200 and delivers .000300!
+      failReplies = false;
+      const catchUpTurn = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts: "1733697000.000500",
+          thread_ts: "1733697000.000100",
+          text: "<@U01BOT> what did Alex say?",
+        },
+      });
+      expect(catchUpTurn.outcome).toBe("enqueued");
+      if (catchUpTurn.outcome !== "enqueued") throw new Error("expected enqueued");
+
+      expect(repliesCalls.at(-1)).toEqual({
+        oldest: "1733697000.000200",
+        latest: "1733697000.000500",
+      });
+      const events = yield* inbox.listRecent(growthId, 10);
+      const evt = events.find((e) => e.id === catchUpTurn.inboxEventId);
+      const recentMessages = (
+        evt?.payload as {
+          readonly slack?: {
+            readonly recentContext?: {
+              readonly messages: ReadonlyArray<{ readonly ts: string; readonly text: string }>;
+            };
+          };
+        }
+      )?.slack?.recentContext?.messages;
+      expect(recentMessages?.some((m) => m.ts === "1733697000.000300")).toBe(true);
+
+      const cursorAfterSuccess = yield* db.sql<{ readonly last_delivered_ts: string | null }>`
+        SELECT last_delivered_ts FROM hub_slack_threads
+        WHERE channel_id = 'C09GEN001' AND thread_ts = '1733697000.000100'
+      `;
+      expect(cursorAfterSuccess[0]?.last_delivered_ts).toBe("1733697000.000500");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          suffix: "p1-3-cursor-coverage",
+          conversationsReplies: (input) => {
+            repliesCalls.push({ oldest: input.oldest, latest: input.latest });
+            if (failReplies) {
+              return Effect.fail(
+                new SlackClient.SlackClientError({
+                  operation: "conversations.replies",
+                  slackError: "internal_error",
+                }),
+              );
+            }
+            return Effect.succeed({
+              messages: [
+                {
+                  ts: "1733697000.000100",
+                  user: "U01OWNER1",
+                  botId: null,
+                  username: null,
+                  text: "Thread root",
+                  team: "T01TEAM",
+                  userTeam: null,
+                  sourceTeam: null,
+                  subtype: null,
+                  attachments: [],
+                },
+                {
+                  ts: "1733697000.000300",
+                  user: "U02TEAMM1",
+                  botId: null,
+                  username: null,
+                  text: "Important teammate context at 000300",
+                  team: "T01TEAM",
+                  userTeam: null,
+                  sourceTeam: null,
+                  subtype: null,
+                  attachments: [],
+                },
+              ],
+            });
+          },
+        }),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "P1-4: requires AuthAccessWriteScope and AuthSettingsWriteScope for projectHub.slackUpdateHub",
+  () =>
+    Effect.gen(function* () {
+      const input = {
+        projectId: ProjectId.make("project-growth"),
+        accessPolicy: { mode: "workspace_members" as const, includeGuests: true },
+      };
+      const clientScopes = clientRpcRequiredScopes(WS_METHODS.projectHubSlackUpdateHub, input);
+      expect(clientScopes).toEqual([AuthAccessWriteScope, AuthSettingsWriteScope]);
+      expect(RpcAuthorization.requiredScopeForRpcMethod(WS_METHODS.projectHubSlackUpdateHub)).toBe(
+        AuthAccessWriteScope,
+      );
+
+      // Server RpcScopeAuthorization rejects an orchestration:operate-only principal and an access:write-only principal.
+      const rpcCtx = {
+        rpc: { _tag: WS_METHODS.projectHubSlackUpdateHub } as never,
+        payload: input,
+        headers: {} as never,
+        client: {} as never,
+        requestId: {} as never,
+        remoteParentSpan: undefined,
+      };
+      const operateOnlyExit = yield* Effect.exit(
+        Effect.gen(function* () {
+          const auth = yield* RpcScopeAuthorization;
+          return yield* auth(Effect.succeed("ok" as never), rpcCtx);
+        }).pipe(Effect.provide(RpcAuthorization.layer([AuthOrchestrationOperateScope]))),
+      );
+      expect(Exit.isFailure(operateOnlyExit)).toBe(true);
+
+      const accessOnlyExit = yield* Effect.exit(
+        Effect.gen(function* () {
+          const auth = yield* RpcScopeAuthorization;
+          return yield* auth(Effect.succeed("ok" as never), rpcCtx);
+        }).pipe(Effect.provide(RpcAuthorization.layer([AuthAccessWriteScope]))),
+      );
+      expect(Exit.isFailure(accessOnlyExit)).toBe(true);
+
+      const authorizedResult = yield* Effect.gen(function* () {
+        const auth = yield* RpcScopeAuthorization;
+        return yield* auth(Effect.succeed("ok" as never), rpcCtx);
+      }).pipe(
+        Effect.provide(RpcAuthorization.layer([AuthAccessWriteScope, AuthSettingsWriteScope])),
+      );
+      expect(authorizedResult).toBe("ok");
+    }),
+);
+
+it.effect(
+  "P1-5: resets broad Hub access policy and workspace bindings on disconnect(clearTokens) so Team B starts owner_only",
+  () => {
+    let currentTeamId = "T01TEAMA";
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const growthId = ProjectId.make("project-growth");
+
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C09TEAMA1",
+        sharedHomeChannel: true,
+        aliasSubteamId: "S09TEAMA1",
+        accessPolicy: { mode: "workspace_members", includeGuests: true },
+      });
+
+      // Disconnect Team A with clearTokens: true -> resets policy + channel/subteam bindings.
+      yield* slack.disconnect({ clearTokens: true });
+
+      // Connect Team B.
+      currentTeamId = "T02TEAMB";
+      const statusB = yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      const hubB = statusB.hubs.find((h) => h.projectId === growthId);
+      expect(hubB?.accessPolicy).toEqual({ mode: "owner_only" });
+      expect(hubB?.sharedHomeChannel).toBe(false);
+      expect(hubB?.homeChannelId).toBeNull();
+      expect(hubB?.aliasSubteamId).toBeNull();
+
+      // Team B member cannot invoke previously workspace_members Hub!
+      const teamBAttempt = yield* slack.handleEventsApiEnvelope({
+        team_id: "T02TEAMB",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02TEAMB1",
+          channel: "C09TEAMB1",
+          ts: "1733698000.000100",
+          text: "<@U01BOT> growth: hello from Team B",
+        },
+      });
+      expect(teamBAttempt).toEqual({ outcome: "ignored_unauthorized" });
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          suffix: "p1-5-reset-on-disconnect-and-team-switch",
+          authTestTeamId: () => currentTeamId,
+          usersInfo: (input) =>
+            Effect.succeed({
+              id: input.user,
+              displayName: input.user,
+              teamId: currentTeamId,
+            }),
+        }),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "P2-1: retries outbound chat.postMessage without custom persona when BYO Slack app returns missing_scope",
+  () => {
+    const attempts: Array<{
+      readonly username?: string | undefined;
+      readonly iconEmoji?: string | undefined;
+    }> = [];
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const growthId = ProjectId.make("project-growth");
+
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C09GROWTH1",
+        mirrorOutboxMode: "attention",
+        personaName: "Growth Bot",
+        personaEmoji: ":rocket:",
+      });
+
+      const outboxMsg = yield* outbox.publish({
+        projectId: growthId,
+        level: "attention",
+        title: "Alert",
+        body: "Something needs attention.",
+        slackReplyEligible: true,
+      });
+      const result = yield* mirror.deliverOutboxMessage(outboxMsg);
+      expect(result.delivered).toBe(true);
+      expect(attempts).toEqual([
+        { username: "Growth Bot", iconEmoji: ":rocket:" },
+        { username: undefined, iconEmoji: undefined },
+      ]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          suffix: "p2-1-persona-missing-scope-fallback",
+          chatPostMessage: (input) => {
+            attempts.push({ username: input.username, iconEmoji: input.iconEmoji });
+            if (input.username !== undefined || input.iconEmoji !== undefined) {
+              return Effect.fail(
+                new SlackClient.SlackClientError({
+                  operation: "chat.postMessage",
+                  slackError: "missing_scope",
+                }),
+              );
+            }
+            return Effect.succeed({ channel: input.channel, ts: "1733699000.000100" });
+          },
+        }),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "P2-2, P2-3, P2-4: validates sharedHomeChannel=false under shared_channel, refreshes subteam aliases across Hub disable/re-enable, and upserts hub_slack_hubs on collaborator add",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const growthId = ProjectId.make("project-growth");
+      const infraId = ProjectId.make("project-infra");
+
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* config.upsert({
+        projectId: infraId,
+        goal: "Infra",
+        coordinatorThreadId: ThreadId.make("thread-infra"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+
+      // P2-4: Adding collaborator BEFORE first updateHub initializes hub_slack_hubs row with access_policy_mode='selected'.
+      const afterCollab = yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: growthId,
+        userId: "U02BOB01",
+        displayName: "Bob",
+        role: "chat",
+      });
+      expect(afterCollab.hubs.find((h) => h.projectId === growthId)?.accessPolicy).toEqual({
+        mode: "selected",
+        userGroupIds: [],
+      });
+
+      // P2-2 (server): Explicitly passing sharedHomeChannel: false under shared_channel with a home channel fails validation.
+      const invalidSharedExit = yield* Effect.exit(
+        slack.updateHub({
+          projectId: growthId,
+          enabled: true,
+          handle: "growth",
+          homeChannelId: "C09GROWTH1",
+          sharedHomeChannel: false,
+          accessPolicy: { mode: "shared_channel", includeGuests: false },
+        }),
+      );
+      expect(Exit.isFailure(invalidSharedExit)).toBe(true);
+
+      // P2-3: Disable Growth -> save Infra -> re-enable Growth -> @hub-growth routes cleanly!
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "owner_only" },
+      });
+      yield* config.updateExisting({ projectId: growthId, enabled: false });
+      yield* slack.updateHub({
+        projectId: infraId,
+        enabled: true,
+        handle: "infra",
+      });
+      yield* config.updateExisting({ projectId: growthId, enabled: true });
+
+      const reenabledHit = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts: "1733699500.000100",
+          text: "<!subteam^S09GROWTH1|@hub-growth> welcome back",
+        },
+      });
+      expect(reenabledHit.outcome).toBe("enqueued");
+      if (reenabledHit.outcome === "enqueued") {
+        expect(reenabledHit.projectId).toBe(growthId);
+      }
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarness({ suffix: "p2-2-3-4-validation-aliases-upsert" }))),
 );

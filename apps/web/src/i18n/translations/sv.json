@@ -25947,11 +25947,9 @@
   "2507ad05ecc28301": ["Ta bort Slack-operatör ", ["userId"]],
   "b8d8ee2e4a77ab66": "Slack-användar-ID (t.ex. U0123456789)",
   "b7945e8623ef9b97": "Slack-användar-ID",
-  "a1f68cc0174a4a56": "Visningsnamn (valfritt)",
   "90d1527efccc70ef": "Operatörens visningsnamn",
   "3a069e29e30b737f": "Hub inaktiverad",
   "edc1b4371931bc0a": "Aktivera Slack",
-  "f90d73d622ff411d": "Hemkanal-ID (valfritt)",
   "d1e6ada01d7cd534": "Din session saknar behörighet att visa Project Hubs Slack-inställningar.",
   "04846d1981b2758f": "Kunde inte läsa in status för Slack-bryggan",
   "4511671a75f1c165": "Pausad på kopierat servertillstånd",
@@ -26014,9 +26012,6 @@
     },
     " försök kvar"
   ],
-  "c40f17b503c93564": "Inga Slack-operatörer är auktoriserade ännu. Skapa en länkkod eller lägg till ett Slack-användar-ID nedan.",
-  "c681c6a03e8899d3": "Lägg till operatör",
-  "d0dd0384ce558a0b": "Anslut en miljö för att konfigurera Project Hubs Slack-inställningar.",
   "e05682fd36bc217f": "Slack",
   "2c43128b48688a43": "Slack-aktiverade Project Hubs",
   "2c7b1bb4e90cff13": [
@@ -26032,7 +26027,6 @@
   "e0f611f162e599a8": ["Outbox-spegling för ", ["project"]],
   "692699ae8d55ee26": "Outbox-spegling",
   "a9a0c05a55e4a2b1": ["Standard: ", ["slug"]],
-  "f47a9343b0ef0c59": "Välj vilka Project Hubs som tar emot Slack-meddelanden. Meddelanden dirigeras automatiskt efter projektnamn eller slug (till exempel project-name: eller #project-name), eller så kan du ange ett valfritt anpassat handle eller en hemkanal.",
   "4612307f1501fd59": "Namnkonflikt: ange ett anpassat handle",
   "1828b37cfe4e0e75": "Anpassat handle (valfritt)",
   "e01d7a2a8190aa91": "Det finns inga Project Hubs i den här miljön ännu. Aktivera Project Hub på ett projekt först för att ansluta det till Slack.",
@@ -26100,7 +26094,6 @@
   ],
   "aa77bbd0e65831b0": "Läser in Slack-status…",
   "cb7d2cbffd31dd1b": "Avancerat / Egen drift (Socket Mode)",
-  "2543655df54b5176": "Aktiv",
   "a9ca63011344f18d": [
     "Arbetsyta: ",
     {
@@ -26126,8 +26119,6 @@
       "v": "v"
     }
   ],
-  "ab3c73bf669eb44c": "Ditt Slack-konto auktoriseras automatiskt när du ansluter. Lägg till fler teammedlemmar med Slack-användar-ID nedan.",
-  "32729ba403aff516": "Inga Slack-operatörer är auktoriserade ännu. Lägg till ett Slack-användar-ID nedan.",
   "05807f0c4520daf0": "Nyast",
   "359c0eb4411d6529": "Äldst",
   "4424f8e449421033": "Avtilldela arbetare och återställ uppgiften till Redo",
@@ -26165,7 +26156,6 @@
   "ff51a1eca6400c2a": "Systemhändelse",
   "b57c837d57184ad6": ["Arbetsyte-ID: ", ["teamId"]],
   "73e34b2541674fd2": "Anslut din egen Slack-app via Socket Mode för att skicka meddelanden till Project Hub-koordinatorer och få svar i samma Slack-tråd.",
-  "47a13e8738a1d3f2": "Endast listade Slack-användare kan skicka meddelanden till koordinatorer. Meddelanden från alla andra ignoreras.",
   "7357c642b318b724": [
     "Ansluten av ",
     {
@@ -26251,8 +26241,6 @@
     ]
   ],
   "537844fa0202bdd3": "Miljöadministratörer (alla Hubbar)",
-  "1def48c0508a42b4": "Projektmedarbetare (endast chatt)",
-  "706a0f629bcd96c3": "I 1-klicksläge kan medarbetare chatta i Slack-trådar som du startar för den här Hubben (och var som helst i egenvärdad Socket Mode).",
   "df229218eeaa2ce5": ["Ta bort medarbetare ", ["userId"], " från ", ["project"]],
   "fbf4382f3e7c8caa": ["Slack-användar-ID för medarbetare i ", ["project"]],
   "7f879e9053679146": "Namn (valfritt)",
@@ -26905,89 +26893,6 @@
     },
     ")."
   ],
-  "96c9afd98d0a44c0": "Miljön togs bort från T3 Connect. Kör `t3 connect link` på värden för att länka den igen.",
-  "a34cfac991ecd766": "Kör `t3 connect link` på värden och starta sedan om T3 Code där.",
-  "db1ce23d34a34c76": "Kretsbrytare återställd och inkorgstömning återupptagen",
-  "a8b4e5dc27eda700": "Kretsbrytarens räknare återställda",
-  "03acbacb11be7c1d": "Det gick inte att återställa kretsbrytaren",
-  "dce3431668c7a0f4": "Gräns för kretsbrytare sparad",
-  "1f8b7b1972828def": "Kunde inte spara gräns för kretsbrytare",
-  "dc43882444a31f59": "Koordinatorns kretsbrytare",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Autonoma väckningar är pausade tills timfönstret kylts ned.",
-  "1c655004699d0451": "Koordinatorns kretsbrytare",
-  "dc58d6d4ae7532d5": "Utlöst (Pausad)",
-  "2318c789571868d5": "Loopskydd",
-  "8909311009492cdf": "Fel i följd",
-  "15d70f4bfe89fb2c": "Begränsar autonoma koordinatorväckningar per rullande timme för att förhindra loopar.",
   "1d8e06620291f12a": "Operatör",
   "53853197e3a1cb0a": ["Rensa hemkanal för ", ["project"]],
   "e578125693fcd0e6": "Sök kanaler…",

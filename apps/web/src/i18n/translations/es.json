@@ -26128,11 +26128,9 @@
   "2507ad05ecc28301": ["Eliminar operador de Slack ", ["userId"]],
   "b8d8ee2e4a77ab66": "ID de usuario de Slack (p. ej. U0123456789)",
   "b7945e8623ef9b97": "ID de usuario de Slack",
-  "a1f68cc0174a4a56": "Nombre visible (opcional)",
   "90d1527efccc70ef": "Nombre visible del operador",
   "3a069e29e30b737f": "Hub deshabilitado",
   "edc1b4371931bc0a": "Habilitar Slack",
-  "f90d73d622ff411d": "ID del canal principal (opcional)",
   "d1e6ada01d7cd534": "Tu sesión no tiene permiso para ver la configuración de Slack de Project Hub.",
   "04846d1981b2758f": "No se pudo cargar el estado del puente de Slack",
   "4511671a75f1c165": "En pausa por estado de servidor copiado",
@@ -26195,9 +26193,6 @@
     },
     " intentos"
   ],
-  "c40f17b503c93564": "Aún no hay operadores de Slack autorizados. Genera un código de enlace o agrega un ID de usuario de Slack abajo.",
-  "c681c6a03e8899d3": "Agregar operador",
-  "d0dd0384ce558a0b": "Conecta un entorno para configurar los ajustes de Slack de Project Hub.",
   "e05682fd36bc217f": "Slack",
   "2c43128b48688a43": "Project Hubs habilitados para Slack",
   "2c7b1bb4e90cff13": [
@@ -26213,7 +26208,6 @@
   "e0f611f162e599a8": ["Espejo de Outbox para ", ["project"]],
   "692699ae8d55ee26": "Espejo de Outbox",
   "a9a0c05a55e4a2b1": ["Predeterminado: ", ["slug"]],
-  "f47a9343b0ef0c59": "Elige qué Project Hubs aceptan mensajes de Slack. Los mensajes se enrutan automáticamente por nombre de proyecto o slug (por ejemplo, project-name: o #project-name), o puedes establecer un alias personalizado o canal principal opcional.",
   "4612307f1501fd59": "Conflicto de nombre: establece un alias personalizado",
   "1828b37cfe4e0e75": "Alias personalizado (opcional)",
   "e01d7a2a8190aa91": "Todavía no hay Project Hubs en este entorno. Habilita Project Hub en un proyecto primero para conectarlo a Slack.",
@@ -26281,7 +26275,6 @@
   ],
   "aa77bbd0e65831b0": "Cargando estado de Slack…",
   "cb7d2cbffd31dd1b": "Avanzado / Autohospedado (Socket Mode)",
-  "2543655df54b5176": "Activo",
   "a9ca63011344f18d": [
     "Espacio de trabajo: ",
     {
@@ -26307,8 +26300,6 @@
       "v": "v"
     }
   ],
-  "ab3c73bf669eb44c": "Tu cuenta de Slack se autoriza automáticamente al conectarte. Agrega más compañeros de equipo por su ID de usuario de Slack a continuación.",
-  "32729ba403aff516": "Aún no hay operadores de Slack autorizados. Agrega un ID de usuario de Slack a continuación.",
   "05807f0c4520daf0": "Más recientes",
   "359c0eb4411d6529": "Más antiguos",
   "4424f8e449421033": "Desasignar worker y devolver la tarea a Lista",
@@ -26346,7 +26337,6 @@
   "ff51a1eca6400c2a": "Evento del sistema",
   "b57c837d57184ad6": ["ID del espacio de trabajo: ", ["teamId"]],
   "73e34b2541674fd2": "Conecta tu propia app de Slack mediante Socket Mode para enviar mensajes a los coordinadores de Project Hub y recibir respuestas en el mismo hilo de Slack.",
-  "47a13e8738a1d3f2": "Solo los usuarios de Slack incluidos en la lista pueden enviar mensajes a los coordinadores. Los mensajes de los demás se ignoran.",
   "7357c642b318b724": [
     "Conectado por ",
     {
@@ -26432,8 +26422,6 @@
     ]
   ],
   "537844fa0202bdd3": "Administradores del entorno (todos los Hubs)",
-  "1def48c0508a42b4": "Colaboradores del proyecto (solo chat)",
-  "706a0f629bcd96c3": "En el modo de 1 clic, los colaboradores pueden chatear dentro de los hilos de Slack que inicies para este Hub (y en cualquier lugar en Socket Mode autoalojado).",
   "df229218eeaa2ce5": ["Quitar al colaborador ", ["userId"], " de ", ["project"]],
   "fbf4382f3e7c8caa": ["ID de usuario de Slack del colaborador para ", ["project"]],
   "7f879e9053679146": "Nombre (opcional)",
@@ -27086,89 +27074,6 @@
     },
     ")."
   ],
-  "96c9afd98d0a44c0": "Este entorno se quitó de T3 Connect. Ejecuta `t3 connect link` en el host para volver a vincularlo.",
-  "a34cfac991ecd766": "Ejecuta `t3 connect link` en el host y después reinicia T3 Code allí.",
-  "db1ce23d34a34c76": "Disyuntor restablecido y drenaje de bandeja reanudado",
-  "a8b4e5dc27eda700": "Contadores del disyuntor restablecidos",
-  "03acbacb11be7c1d": "No se pudo restablecer el disyuntor",
-  "dce3431668c7a0f4": "Límite del disyuntor guardado",
-  "1f8b7b1972828def": "No se pudo guardar el límite del disyuntor",
-  "dc43882444a31f59": "Disyuntor del Coordinador",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "Las activaciones autónomas están pausadas hasta que expire la ventana horaria.",
-  "1c655004699d0451": "Disyuntor del Coordinador",
-  "dc58d6d4ae7532d5": "Activado (Pausado)",
-  "2318c789571868d5": "Protección contra bucles",
-  "8909311009492cdf": "Fallos consecutivos",
-  "15d70f4bfe89fb2c": "Limita las activaciones autónomas del coordinador por hora móvil para evitar bucles.",
   "1d8e06620291f12a": "Operador",
   "53853197e3a1cb0a": ["Borrar canal principal de ", ["project"]],
   "e578125693fcd0e6": "Buscar canales…",

@@ -9,6 +9,7 @@ import {
   filterSlackDirectoryUsers,
   findHubRoutingConflicts,
   isSlackHubDraftDirty,
+  resolveEffectiveSharedHomeChannel,
   SLACK_ACCESS_POLICY_MODES,
   SLACK_HUB_USER_ROLES,
   slackHubDraftSignature,
@@ -48,7 +49,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { m as resolveMessage } from "../../i18n/messages";
@@ -376,6 +377,9 @@ function HubSlackConfigRow({
   const savedEffectiveTag = hub.handle ?? derivedSlug;
   const activeTag = normalizedHandle ?? derivedSlug;
   const isDirty = isSlackHubDraftDirty(hub, draft);
+  const sharedChannelRequired =
+    draft.accessPolicyMode === "shared_channel" && normalizedHomeChannelId !== null;
+  const effectiveSharedHomeChannel = resolveEffectiveSharedHomeChannel(draft);
 
   const directoryChannels = directory?.channels ?? [];
   const directoryGroups = directory?.userGroups ?? [];
@@ -485,15 +489,17 @@ function HubSlackConfigRow({
           </label>
           {directoryChannels.length > 0 ? (
             <div className="flex flex-col gap-1">
-              {selectedChannel ? (
+              {normalizedHomeChannelId !== null ? (
                 <div className="flex items-center justify-between gap-1 rounded-md border border-input bg-background px-2.5 py-1 text-xs">
                   <span className="inline-flex min-w-0 items-center gap-1 truncate text-foreground">
-                    {selectedChannel.isPrivate ? (
+                    {selectedChannel?.isPrivate ? (
                       <LockIcon className="size-3 shrink-0 text-muted-foreground" />
                     ) : (
                       <HashIcon className="size-3 shrink-0 text-muted-foreground" />
                     )}
-                    <span className="truncate">{selectedChannel.name}</span>
+                    <span className="truncate">
+                      {selectedChannel ? selectedChannel.name : normalizedHomeChannelId}
+                    </span>
                   </span>
                   <button
                     type="button"
@@ -521,7 +527,7 @@ function HubSlackConfigRow({
                   onChange={(event) => setChannelQuery(event.currentTarget.value)}
                 />
               )}
-              {!selectedChannel && channelQuery.trim().length > 0 ? (
+              {normalizedHomeChannelId === null && channelQuery.trim().length > 0 ? (
                 <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
                   {filteredChannels.length > 0 ? (
                     filteredChannels.map((channel) => (
@@ -652,8 +658,8 @@ function HubSlackConfigRow({
             </span>
           </div>
           <Switch
-            checked={draft.sharedHomeChannel}
-            disabled={!canEdit || saving}
+            checked={effectiveSharedHomeChannel}
+            disabled={!canEdit || saving || sharedChannelRequired}
             aria-label={gt`Shared Hub channel for ${{ project: hub.projectTitle }}`}
             onCheckedChange={(checked) =>
               setDraft((prev) => ({ ...prev, sharedHomeChannel: Boolean(checked) }))
@@ -711,11 +717,12 @@ function HubSlackConfigRow({
               </label>
               {directoryGroups.length > 0 ? (
                 <div className="flex flex-col gap-1">
-                  {selectedAliasGroup ? (
+                  {normalizedAliasGroupId !== null ? (
                     <div className="flex items-center justify-between gap-1 rounded-md border border-input bg-background px-2.5 py-1 text-xs">
                       <span className="truncate font-medium text-foreground">
-                        {`@${selectedAliasGroup.handle}`}
-                        {selectedAliasGroup.name ? ` · ${selectedAliasGroup.name}` : ""}
+                        {selectedAliasGroup
+                          ? `@${selectedAliasGroup.handle}${selectedAliasGroup.name ? ` · ${selectedAliasGroup.name}` : ""}`
+                          : normalizedAliasGroupId}
                       </span>
                       <button
                         type="button"
@@ -737,7 +744,7 @@ function HubSlackConfigRow({
                       onChange={(event) => setAliasGroupQuery(event.currentTarget.value)}
                     />
                   )}
-                  {!selectedAliasGroup && aliasGroupQuery.trim().length > 0 ? (
+                  {normalizedAliasGroupId === null && aliasGroupQuery.trim().length > 0 ? (
                     <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
                       {filteredAliasGroups.length > 0 ? (
                         filteredAliasGroups.map((group) => (
@@ -1179,6 +1186,7 @@ function ProjectHubSlackEnvironmentPanel({
     null,
   );
   const [pendingAuthorizeUrl, setPendingAuthorizeUrl] = useState<string | null>(null);
+  const [awaitingUpgrade, setAwaitingUpgrade] = useState(false);
   const [advancedOpenOverride, setAdvancedOpenOverride] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(canRead);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1208,6 +1216,13 @@ function ProjectHubSlackEnvironmentPanel({
     setStatus(next);
     if (next.connectionState !== "connecting") {
       setPendingAuthorizeUrl(null);
+    }
+    if (
+      !next.configured ||
+      next.connectionState === "disconnected" ||
+      next.needsScopeUpgrade === false
+    ) {
+      setAwaitingUpgrade(false);
     }
     if (!next.configured || next.connectionState === "disconnected") {
       setDirectory(null);
@@ -1308,13 +1323,35 @@ function ProjectHubSlackEnvironmentPanel({
     status?.connectionState === "connected" &&
     !status.copiedStateBlocked &&
     status.policyDeniedBy === null;
+  const isDirectoryResetState = !status?.configured || status.connectionState === "disconnected";
+  const capabilitiesKey = status?.capabilities
+    ? `${status.capabilities.customPersona ? 1 : 0}:${status.capabilities.userGroups ? 1 : 0}:${status.capabilities.channelPicker ? 1 : 0}`
+    : null;
+  const prevDirectoryCapabilitiesRef = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly capabilitiesKey: string | null;
+  } | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Slack workspace directory for searchable people/group/channel pickers once connected
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Slack workspace directory once connected and force-refreshes when granted capabilities change
   useEffect(() => {
-    if (!isDirectoryEligible) return;
+    if (!isDirectoryEligible) {
+      if (isDirectoryResetState) {
+        prevDirectoryCapabilitiesRef.current = null;
+      }
+      return;
+    }
+    const prev = prevDirectoryCapabilitiesRef.current;
+    const forceRefresh =
+      prev !== null &&
+      prev.environmentId === environmentId &&
+      prev.capabilitiesKey !== capabilitiesKey;
+    prevDirectoryCapabilitiesRef.current = { environmentId, capabilitiesKey };
     let active = true;
     void (async () => {
-      const result = await runListDirectory({ environmentId, input: {} });
+      const result = await runListDirectory({
+        environmentId,
+        input: forceRefresh ? { refresh: true } : {},
+      });
       if (!active) return;
       if (result._tag === "Success") {
         setDirectory(result.value);
@@ -1323,7 +1360,13 @@ function ProjectHubSlackEnvironmentPanel({
     return () => {
       active = false;
     };
-  }, [environmentId, isDirectoryEligible, runListDirectory]);
+  }, [
+    capabilitiesKey,
+    environmentId,
+    isDirectoryEligible,
+    isDirectoryResetState,
+    runListDirectory,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clear displayed one-time link code when its server expiry passes
   useEffect(() => {
@@ -1341,9 +1384,9 @@ function ProjectHubSlackEnvironmentPanel({
   const isRelayConnecting =
     status?.transportMode === "relay" && status.connectionState === "connecting";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls server status and refreshes on tab focus while an external Slack OAuth browser flow is in flight
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls server status while connecting and refreshes on tab focus while an external Slack OAuth or scope-upgrade flow is in flight
   useEffect(() => {
-    if (!canRead || !isRelayConnecting) return;
+    if (!canRead || (!isRelayConnecting && !awaitingUpgrade)) return;
     let active = true;
     const poll = async () => {
       const result = await runGetStatus({ environmentId, input: {} });
@@ -1352,20 +1395,29 @@ function ProjectHubSlackEnvironmentPanel({
       if (result.value.connectionState !== "connecting") {
         setPendingAuthorizeUrl(null);
       }
+      if (
+        !result.value.configured ||
+        result.value.connectionState === "disconnected" ||
+        result.value.needsScopeUpgrade === false
+      ) {
+        setAwaitingUpgrade(false);
+      }
     };
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 2_500);
+    const timer = isRelayConnecting
+      ? window.setInterval(() => {
+          void poll();
+        }, 2_500)
+      : null;
     const onFocus = () => {
       void poll();
     };
     window.addEventListener("focus", onFocus);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [canRead, environmentId, isRelayConnecting, runGetStatus]);
+  }, [awaitingUpgrade, canRead, environmentId, isRelayConnecting, runGetStatus]);
 
   const openExternalAuthorizeUrl = async (url: string) => {
     try {
@@ -1376,6 +1428,7 @@ function ProjectHubSlackEnvironmentPanel({
   };
 
   const handleStartOAuth = async () => {
+    const wasConnected = status?.connectionState === "connected";
     setBusyAction("start-oauth");
     setActionError(null);
     const returnSurface =
@@ -1389,6 +1442,9 @@ function ProjectHubSlackEnvironmentPanel({
     setBusyAction(null);
     if (result._tag === "Success") {
       applyStatus(result.value.status);
+      if (wasConnected && result.value.status.needsScopeUpgrade !== false) {
+        setAwaitingUpgrade(true);
+      }
       setPendingAuthorizeUrl(result.value.authorizeUrl);
       await openExternalAuthorizeUrl(result.value.authorizeUrl);
     } else {
@@ -1406,6 +1462,7 @@ function ProjectHubSlackEnvironmentPanel({
     setBusyAction(null);
     if (result._tag === "Success") {
       setPendingAuthorizeUrl(null);
+      setAwaitingUpgrade(false);
       applyStatus(result.value);
     } else {
       reportError(gt`Could not cancel Slack connection`, squashAtomCommandFailure(result));

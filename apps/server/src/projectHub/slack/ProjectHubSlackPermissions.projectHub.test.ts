@@ -116,7 +116,18 @@ const makeHarnessLayer = (options: {
             options.conversationsReplies ?? (() => Effect.succeed({ messages: [] })),
           usersInfo:
             options.usersInfo ??
-            ((input) => Effect.succeed({ id: input.user, displayName: input.user })),
+            ((input) =>
+              Effect.succeed({
+                id: input.user,
+                displayName: input.user,
+                teamId: options.authTestTeamId ? options.authTestTeamId() : "T01TEAM",
+                deleted: false,
+                isBot: false,
+                isAppUser: false,
+                isStranger: false,
+                isRestricted: false,
+                isUltraRestricted: false,
+              })),
           openSocketConnection: () =>
             Effect.succeed({ url: "wss://wss-primary.slack.com/link/?ticket=fake" }),
           chatPostMessage: (input) =>

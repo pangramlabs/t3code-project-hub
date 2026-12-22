@@ -24441,11 +24441,9 @@
   "2507ad05ecc28301": ["移除 Slack 操作员 ", ["userId"]],
   "b8d8ee2e4a77ab66": "Slack 用户 ID（例如 U0123456789）",
   "b7945e8623ef9b97": "Slack 用户 ID",
-  "a1f68cc0174a4a56": "显示名称（可选）",
   "90d1527efccc70ef": "操作员显示名称",
   "3a069e29e30b737f": "Hub 已禁用",
   "edc1b4371931bc0a": "启用 Slack",
-  "f90d73d622ff411d": "默认频道 ID（可选）",
   "d1e6ada01d7cd534": "您的会话无权查看 Project Hub Slack 设置。",
   "04846d1981b2758f": "无法加载 Slack 桥接状态",
   "4511671a75f1c165": "在复制的服务器状态下已暂停",
@@ -24508,9 +24506,6 @@
     },
     " 次尝试"
   ],
-  "c40f17b503c93564": "尚未授权任何 Slack 操作员。请生成绑定码或在下方添加 Slack 用户 ID。",
-  "c681c6a03e8899d3": "添加操作员",
-  "d0dd0384ce558a0b": "请连接一个环境以配置 Project Hub Slack 设置。",
   "e05682fd36bc217f": "Slack",
   "2c43128b48688a43": "已启用 Slack 的 Project Hub",
   "2c7b1bb4e90cff13": [
@@ -24526,7 +24521,6 @@
   "e0f611f162e599a8": [["project"], " 的 Outbox 镜像"],
   "692699ae8d55ee26": "Outbox 镜像",
   "a9a0c05a55e4a2b1": ["默认：", ["slug"]],
-  "f47a9343b0ef0c59": "选择哪些 Project Hub 接受 Slack 消息。消息会根据项目名称或 slug 自动路由（例如 project-name: 或 #project-name），您也可以设置可选的自定义别名或默认频道。",
   "4612307f1501fd59": "名称冲突：请设置自定义别名",
   "1828b37cfe4e0e75": "自定义别名（可选）",
   "e01d7a2a8190aa91": "此环境尚未创建任何 Project Hub。请先在项目中启用 Project Hub，再将其连接到 Slack。",
@@ -24594,7 +24588,6 @@
   ],
   "aa77bbd0e65831b0": "正在加载 Slack 状态…",
   "cb7d2cbffd31dd1b": "高级 / 自托管 (Socket Mode)",
-  "2543655df54b5176": "已启用",
   "a9ca63011344f18d": [
     "工作区：",
     {
@@ -24619,8 +24612,6 @@
       "v": "v"
     }
   ],
-  "ab3c73bf669eb44c": "连接后系统会自动授权你的 Slack 账号。请在下方通过 Slack 用户 ID 添加其他团队成员。",
-  "32729ba403aff516": "尚未授权任何 Slack 操作员。请在下方添加 Slack 用户 ID。",
   "05807f0c4520daf0": "最新",
   "359c0eb4411d6529": "最早",
   "4424f8e449421033": "取消分配 Worker 并将任务返回到就绪状态",
@@ -24658,7 +24649,6 @@
   "ff51a1eca6400c2a": "系统事件",
   "b57c837d57184ad6": ["工作区 ID：", ["teamId"]],
   "73e34b2541674fd2": "通过 Socket Mode 连接您自己的 Slack 应用，以便向 Project Hub 协调器发送消息并在同一 Slack 线程中接收回复。",
-  "47a13e8738a1d3f2": "仅列表中的 Slack 用户可以向协调器发送消息，其他人的消息将被忽略。",
   "7357c642b318b724": [
     "由 ",
     {
@@ -24740,8 +24730,6 @@
     ]
   ],
   "537844fa0202bdd3": "环境管理员（所有 Hub）",
-  "1def48c0508a42b4": "项目协作者（仅限聊天）",
-  "706a0f629bcd96c3": "在一键模式下，协作者可以在你为此 Hub 开启的 Slack 讨论串中聊天（在自托管 Socket Mode 下可在任意位置聊天）。",
   "df229218eeaa2ce5": ["从 ", ["project"], " 移除协作者 ", ["userId"]],
   "fbf4382f3e7c8caa": [["project"], " 的协作者 Slack 用户 ID"],
   "7f879e9053679146": "名称（可选）",
@@ -25392,89 +25380,6 @@
     },
     "）自动恢复。"
   ],
-  "96c9afd98d0a44c0": "此环境已从 T3 Connect 移除。请在主机上运行 `t3 connect link` 重新关联。",
-  "a34cfac991ecd766": "请在主机上运行 `t3 connect link`，然后在那里重启 T3 Code。",
-  "db1ce23d34a34c76": "熔断器已重置并恢复收件箱处理",
-  "a8b4e5dc27eda700": "熔断器计数已重置",
-  "03acbacb11be7c1d": "重置熔断器失败",
-  "dce3431668c7a0f4": "熔断器上限已保存",
-  "1f8b7b1972828def": "保存熔断器上限失败",
-  "dc43882444a31f59": "协调器熔断器",
-  "2f92de4ab667feb6": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes). Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "2288da5289280130": [
-    "Paused by tight-loop guard (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rapid repeated wakes)."
-  ],
-  "d7e03a63bb3271aa": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures. Auto-resumes in ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    ")."
-  ],
-  "fdff8cb97fece128": [
-    "Paused after ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " consecutive wake failures."
-  ],
-  "30784c9da5a89f21": [
-    "Autonomous wakeups are paused. Auto-resumes in",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (at",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")."
-  ],
-  "0916dcc7fec0d452": "自主唤醒已暂停，直至当前小时窗口冷却。",
-  "1c655004699d0451": "协调器熔断器",
-  "dc58d6d4ae7532d5": "已触发（已暂停）",
-  "2318c789571868d5": "死循环保护",
-  "8909311009492cdf": "连续失败",
-  "15d70f4bfe89fb2c": "限制滚动一小时内的协调器自主唤醒次数，防止失控循环。",
   "1d8e06620291f12a": "操作员",
   "53853197e3a1cb0a": ["清除 ", ["project"], " 的主频道"],
   "e578125693fcd0e6": "搜索频道…",

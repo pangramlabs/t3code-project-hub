@@ -987,3 +987,103 @@ export function resolveSlackRoute(input: {
     enabledHubs: input.enabledHubs,
   };
 }
+
+export type ExplicitSlackHubTarget =
+  | { readonly kind: "command" }
+  | {
+      readonly kind: "single";
+      readonly projectId: ProjectId;
+      readonly matchedBy: "subteam_alias" | "channel_tag" | "explicit_prefix";
+    }
+  | {
+      readonly kind: "ambiguous";
+      readonly projectIds: ReadonlyArray<ProjectId>;
+    }
+  | { readonly kind: "none" };
+
+/**
+ * Resolves any explicit Hub target (`<!subteam^S...>`, leading `<#C...>`, or explicit
+ * handle/project-name prefix) against ALL enabled Hubs before per-sender authorization filtering,
+ * so addressing an unauthorized Hub never silently falls back to another Hub.
+ */
+export function resolveExplicitSlackHubTarget(input: {
+  readonly rawText: string;
+  readonly botUserId: string;
+  readonly channelId: string;
+  readonly boundProjectId: ProjectId | null;
+  readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
+}): ExplicitSlackHubTarget {
+  const { stripped, mentionedBot } = stripLeadingBotMention(input.rawText, input.botUserId);
+
+  if (
+    /^help$/i.test(stripped) ||
+    /^hubs$/i.test(stripped) ||
+    /^home\s+off$/i.test(stripped) ||
+    /^home\s+[#@]?([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$/i.test(stripped) ||
+    /^home$/i.test(stripped) ||
+    /^link\s+([A-Za-z0-9-]+)$/i.test(stripped)
+  ) {
+    return { kind: "command" };
+  }
+  const multiWordHomeSetMatch = /^home\s+(.+)$/i.exec(stripped);
+  if (
+    multiWordHomeSetMatch?.[1] !== undefined &&
+    matchSlackHubsByTarget(input.enabledHubs, multiWordHomeSetMatch[1]).length > 0
+  ) {
+    return { kind: "command" };
+  }
+
+  const mentionedSubteamIds = extractSubteamIds(input.rawText);
+  if (mentionedSubteamIds.length > 0) {
+    const subteamIdSet = new Set(mentionedSubteamIds);
+    const matchedSubteamHubs = input.enabledHubs.filter(
+      (hub) =>
+        hub.aliasSubteamId !== null &&
+        hub.aliasSubteamId !== undefined &&
+        subteamIdSet.has(hub.aliasSubteamId),
+    );
+    if (matchedSubteamHubs.length === 1) {
+      return {
+        kind: "single",
+        projectId: matchedSubteamHubs[0]!.projectId,
+        matchedBy: "subteam_alias",
+      };
+    }
+    if (matchedSubteamHubs.length > 1) {
+      return {
+        kind: "ambiguous",
+        projectIds: matchedSubteamHubs.map((hub) => hub.projectId),
+      };
+    }
+  }
+
+  const leadingChannelTag = findLeadingHomeChannelMatch(stripped, input.enabledHubs);
+  if (leadingChannelTag !== null) {
+    return {
+      kind: "single",
+      projectId: leadingChannelTag.hub.projectId,
+      matchedBy: "channel_tag",
+    };
+  }
+
+  const channelHomeHub = input.enabledHubs.find((hub) => hub.homeChannelId === input.channelId);
+  const explicitOnly = input.boundProjectId !== null ? !mentionedBot : channelHomeHub !== undefined;
+  const prefixMatches = findBestPrefixMatches(stripped, input.enabledHubs, {
+    explicitOnly,
+  });
+  if (prefixMatches.length === 1) {
+    return {
+      kind: "single",
+      projectId: prefixMatches[0]!.hub.projectId,
+      matchedBy: "explicit_prefix",
+    };
+  }
+  if (prefixMatches.length > 1) {
+    return {
+      kind: "ambiguous",
+      projectIds: prefixMatches.map((candidate) => candidate.hub.projectId),
+    };
+  }
+
+  return { kind: "none" };
+}

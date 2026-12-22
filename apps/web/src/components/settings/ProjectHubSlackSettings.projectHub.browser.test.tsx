@@ -578,4 +578,107 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
       fetchedAt: "2026-12-22T20:00:00.000Z",
     };
   });
+
+  it("auto-refreshes status and directory after permission upgrade, keeps raw ID chips when absent from directory, and locks shared channel switch under shared_channel policy", async () => {
+    state.calls = [];
+    state.pendingUpdateUsersGate = null;
+    state.directory = {
+      users: [],
+      userGroups: [{ id: "S09OTHER01", handle: "other-group", name: "Other", userCount: 1 }],
+      channels: [{ id: "C09OTHER01", name: "other-channel", isPrivate: false }],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+    state.status = {
+      configured: true,
+      enabled: true,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "connected",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      appId: "A05B3HUB",
+      botUserId: "U05BOT",
+      installedByUserId: "U05BEN",
+      reauthReason: null,
+      needsScopeUpgrade: true,
+      capabilities: {
+        customPersona: false,
+        userGroups: false,
+        channelPicker: false,
+      },
+      appTokenLast4: null,
+      botTokenLast4: null,
+      numConnections: 0,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-22T20:00:00.000Z",
+      users: [],
+      hubs: [
+        {
+          projectId: projectAlpha,
+          projectTitle: "Alpha Hub",
+          hubEnabled: true,
+          enabled: true,
+          handle: "alpha",
+          homeChannelId: "C99MISSING1",
+          mirrorOutboxMode: "correlated_only",
+          users: [],
+          accessPolicy: { mode: "shared_channel", includeGuests: false },
+          sharedHomeChannel: true,
+          aliasSubteamId: "S99MISSING1",
+          personaName: null,
+          personaEmoji: null,
+        },
+      ],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3 Project Hub\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    // Opus P2-3: Configured IDs absent from directory still render as removable chips.
+    await expect.element(screen.getByText("C99MISSING1")).toBeVisible();
+    await expect.element(screen.getByText("S99MISSING1")).toBeVisible();
+
+    // Opus P2-1: Shared Hub channel switch is checked and disabled under shared_channel mode.
+    const sharedSwitch = screen.getByLabelText("Shared Hub channel for Alpha Hub");
+    await expect.element(sharedSwitch).toBeDisabled();
+    await expect.element(sharedSwitch).toHaveAttribute("aria-checked", "true");
+
+    // Opus P2-2: Click Upgrade permissions while connected -> window focus refreshes status -> capabilities turn on -> force-refreshes directory!
+    await screen.getByRole("button", { name: "Upgrade permissions" }).click();
+    state.status = {
+      ...state.status,
+      needsScopeUpgrade: false,
+      capabilities: {
+        customPersona: true,
+        userGroups: true,
+        channelPicker: true,
+      },
+    };
+    window.dispatchEvent(new Event("focus"));
+
+    await expect
+      .poll(() =>
+        state.calls.some(
+          (call) =>
+            call.name === "listDirectory" &&
+            typeof call.input === "object" &&
+            call.input !== null &&
+            (call.input as { readonly refresh?: boolean }).refresh === true,
+        ),
+      )
+      .toBe(true);
+
+    state.directory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+  });
 });

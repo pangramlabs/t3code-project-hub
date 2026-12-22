@@ -936,12 +936,13 @@ it.live(
           expect(updated.hubs[0]?.handle).toBe("alpha");
           expect(updated.hubs[0]?.homeChannelId).toBe("C01HOME01");
 
-          // Disconnect clears local workspace + notifies relay, while preserving Hub handle/homeChannelId.
+          // Disconnect clears local workspace + workspace-scoped channel/policy bindings, while preserving Hub handle.
           const afterDisconnect = yield* slack.disconnect({ clearTokens: true });
           expect(afterDisconnect.connectionState).toBe("disconnected");
           expect(afterDisconnect.teamId).toBeNull();
           expect(afterDisconnect.hubs[0]?.handle).toBe("alpha");
-          expect(afterDisconnect.hubs[0]?.homeChannelId).toBe("C01HOME01");
+          expect(afterDisconnect.hubs[0]?.homeChannelId).toBeNull();
+          expect(afterDisconnect.hubs[0]?.accessPolicy).toEqual({ mode: "owner_only" });
           expect(
             relay.requests.some(
               (req) => req.method === "DELETE" && req.path === "/v1/server/slack/installation",

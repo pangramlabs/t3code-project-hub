@@ -1066,22 +1066,47 @@ const make = Effect.gen(function* () {
       const personaIconEmoji = allowCustomPersona
         ? sanitizeSlackPersonaEmoji(hubRow.persona_emoji)
         : null;
-      const posted = yield* slackClient
+      const hasPersonaFields = personaUsername !== null || personaIconEmoji !== null;
+      const basePostInput = {
+        botToken: active.botToken,
+        channel: destination.channelId,
+        ...(destination.kind === "thread" ? { threadTs: destination.threadTs } : {}),
+        text: card.rendered.text,
+        blocks: card.rendered.blocks,
+        unfurlLinks: false,
+        unfurlMedia: false,
+      };
+      let posted = yield* slackClient
         .chatPostMessage({
-          botToken: active.botToken,
-          channel: destination.channelId,
-          ...(destination.kind === "thread" ? { threadTs: destination.threadTs } : {}),
-          text: card.rendered.text,
-          blocks: card.rendered.blocks,
+          ...basePostInput,
           ...(personaUsername !== null ? { username: personaUsername } : {}),
           ...(personaIconEmoji !== null ? { iconEmoji: personaIconEmoji } : {}),
-          unfurlLinks: false,
-          unfurlMedia: false,
         })
         .pipe(
           Effect.map((receipt) => ({ ok: true as const, receipt })),
           Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
         );
+
+      // Existing BYO Socket Mode apps may lack chat:write.customize; retry once without persona fields.
+      if (
+        !posted.ok &&
+        hasPersonaFields &&
+        !SlackClient.isSlackReauthRequiredError(posted.error) &&
+        posted.error.slackError === "missing_scope"
+      ) {
+        yield* Effect.logWarning(
+          "SlackOutboundMirror chat.postMessage returned missing_scope with custom persona; retrying without username/icon_emoji",
+          {
+            projectId: message.projectId,
+            outboxId: message.id,
+            channelId: destination.channelId,
+          },
+        );
+        posted = yield* slackClient.chatPostMessage(basePostInput).pipe(
+          Effect.map((receipt) => ({ ok: true as const, receipt })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
+      }
 
       if (!posted.ok) {
         if (SlackClient.isSlackReauthRequiredError(posted.error)) {
