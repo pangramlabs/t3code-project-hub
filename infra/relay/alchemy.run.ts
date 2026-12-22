@@ -21,6 +21,8 @@ import { SharedArtifactsBucket } from "./src/shares/SharedArtifactObjects.ts";
 import { ManagedEndpointZone, RelayApiZone, RelayDeploymentConfig } from "./src/zone.ts";
 import * as RelayWorker from "./src/worker.ts";
 
+const stateKmsKeyId = process.env.RELAY_STATE_KMS_KEY_ID?.trim();
+
 export default Alchemy.Stack(
   "T3CodeRelay",
   {
@@ -31,10 +33,10 @@ export default Alchemy.Stack(
       Planetscale.providers(),
       PreviewTunnelSweepProvider(),
     ),
-    // Secrets are sealed client-side under infra/state-key's KMS key before they reach the store.
-    state: Cloudflare.state().pipe(
-      Layer.provide(AWS.stateEncryption({ kmsKeyId: "alias/t3code-alchemy-state" })),
-    ),
+    // Fork relay-prod uses unencrypted Cloudflare state unless RELAY_STATE_KMS_KEY_ID is configured.
+    state: stateKmsKeyId
+      ? Cloudflare.state().pipe(Layer.provide(AWS.stateEncryption({ kmsKeyId: stateKmsKeyId })))
+      : Cloudflare.state(),
   },
   Effect.gen(function* () {
     const { stage } = yield* Alchemy.Stack;

@@ -12,6 +12,31 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.17-nightly.20261222.51 — 2026-12-22
+
+Unified Slack ergonomics with native @hub autocomplete, per-Hub personas, full-thread context, and searchable pickers; unlimited Record for agent with unblocked Send; 1-click B3 Connect on SSH devboxes; Coordinator wakes when worker threads pause awaiting input; and Upstream T3 Code 0.1.17 sync.
+
+### New
+
+- **Slack native @hub autocomplete & per-Hub personas**: Tag Project Hubs with Slack User Group handles (`@hub-*`), customize each Hub's Slack display name and emoji, and configure Shared Hub Channels plus fail-closed 4-mode access policies (`Owner only`, `Selected people & groups`, `Shared channel`, or `Workspace members`) with `Chat` and `Operator` roles.
+- **Zero-UID Slack pickers (Web & Mobile)**: Search workspace people, User Groups, and channels directly in Hub Slack settings instead of pasting raw Slack IDs, with a 1-click permission upgrade banner for existing installs.
+- **Worker awaiting-input wakes**: Project Coordinators are now notified automatically when a worker thread pauses awaiting an approval, question, or secret prompt instead of stalling silently.
+- **1-click B3 Connect on SSH devboxes**: Desktop SSH-added devboxes now support turning on B3 Connect directly from the app, live-applying `t3 connect` / `b3 connect` without a server restart, and installing a `b3` CLI alias alongside `t3`.
+
+### Improved
+
+- **Record for agent without the 5-minute cutoff**: Record long walkthroughs without silent cutoffs, with full-thread recording support and clearer error details when speech-to-text fails.
+- **Full Slack thread context**: Tagging your own Project Hub in any Slack thread now pulls the full thread history (including intervening teammate replies on follow-up mentions) regardless of who can invoke the Hub.
+- **Onboarding & loop-protection clarity**: Added a 30-second mental model primer on `b3hub.dev/start`, consistent B3 Account / B3 Connect branding across all 11 locales, and plain-language Coordinator loop-protection alerts.
+- **Upstream T3 Code 0.1.17 sync**: Merged the latest upstream T3 Code improvements while keeping Project Hub seams isolated.
+
+### Fixed
+
+- **Record for agent Send button**: Unblocked Send whenever captured frames or typed notes are present (even if transcription fails), preserving user-typed notes across retries.
+- **Coordinator "For me" visibility for inline visuals**: Automated Coordinator wake turns that display an `html_render` visual now stay visible in `"For me"` view across Web and Mobile instead of collapsing into background pills.
+- **Premature delegated completion wakes**: Suppressed spurious `thread_completed` inbox wakes on intermediate turns of active multi-turn delegated tasks.
+- **Slack thread-route lockouts**: Fixed Relay routing so new Slack mentions no longer lock a thread to a personal install with zero enabled Hubs.
+
 ## v0.1.16-nightly.20261218.50 — 2026-12-18
 
 Record for agent on desktop skips the screen picker and records your whole screen.
