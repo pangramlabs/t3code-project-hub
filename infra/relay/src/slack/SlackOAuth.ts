@@ -297,6 +297,7 @@ export class SlackOAuthUpstreamError extends Schema.TaggedError<SlackOAuthUpstre
 const isSlackOAuthUpstreamError = Schema.is(SlackOAuthUpstreamError);
 const isSlackOAuthConflictError = Schema.is(SlackOAuthConflictError);
 const isSlackOAuthUnauthorizedError = Schema.is(SlackOAuthUnauthorizedError);
+const isSlackOAuthReauthRequiredError = Schema.is(SlackOAuthReauthRequiredError);
 
 export class SlackOAuthPersistenceError extends Schema.TaggedError<SlackOAuthPersistenceError>()(
   "SlackOAuthPersistenceError",
@@ -1699,15 +1700,62 @@ const make = Effect.gen(function* () {
     });
 
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-    yield* db
-      .update(relaySlackInstallations)
-      .set({
-        homeChannelsJson: deduped,
-        hasEnabledHubs: deduped.length > 0 ? true : null,
-        updatedAt: nowIso,
-      })
-      .where(eq(relaySlackInstallations.installationId, installation.installationId))
-      .pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+    yield* transactions
+      .withTransaction(
+        Effect.gen(function* () {
+          const lockedWorkspaces = yield* db
+            .select({ status: relaySlackWorkspaces.status })
+            .from(relaySlackWorkspaces)
+            .where(eq(relaySlackWorkspaces.teamId, installation.teamId))
+            .for("update");
+          if (lockedWorkspaces[0]?.status !== "active") {
+            return yield* new SlackOAuthReauthRequiredError({
+              reason: "installation_reauth_required",
+            });
+          }
+
+          const stillLinked = yield* hasActiveOwnerLink({
+            ownerUserId: installation.ownerUserId,
+            environmentId: caller.environmentId,
+            environmentPublicKey: caller.environmentPublicKey,
+          });
+          if (!stillLinked) {
+            return yield* new SlackOAuthReauthRequiredError({ reason: "relay_unlinked" });
+          }
+
+          const updated = yield* db
+            .update(relaySlackInstallations)
+            .set({
+              homeChannelsJson: deduped,
+              hasEnabledHubs: deduped.length > 0 ? true : null,
+              updatedAt: nowIso,
+            })
+            .where(
+              and(
+                eq(relaySlackInstallations.installationId, installation.installationId),
+                eq(relaySlackInstallations.teamId, installation.teamId),
+                eq(relaySlackInstallations.slackUserId, installation.slackUserId),
+                eq(relaySlackInstallations.ownerUserId, installation.ownerUserId),
+                eq(relaySlackInstallations.environmentId, caller.environmentId),
+                eq(relaySlackInstallations.environmentPublicKey, caller.environmentPublicKey),
+                eq(relaySlackInstallations.status, "active"),
+              ),
+            )
+            .returning({ installationId: relaySlackInstallations.installationId });
+          if (updated.length === 0) {
+            return yield* new SlackOAuthReauthRequiredError({
+              reason: "installation_reauth_required",
+            });
+          }
+        }),
+      )
+      .pipe(
+        Effect.mapError((cause) =>
+          isSlackOAuthReauthRequiredError(cause)
+            ? cause
+            : new SlackOAuthPersistenceError({ cause }),
+        ),
+      );
 
     return { ok: true, channelIds: deduped };
   });
@@ -1813,18 +1861,50 @@ const make = Effect.gen(function* () {
     const { appliedShared, appliedAliases, conflicts } = yield* transactions
       .withTransaction(
         Effect.gen(function* () {
-          yield* db.execute(
-            sql`SELECT team_id FROM relay_slack_workspaces WHERE team_id = ${installation.teamId} FOR UPDATE`,
-          );
+          const lockedWorkspaces = yield* db
+            .select({ status: relaySlackWorkspaces.status })
+            .from(relaySlackWorkspaces)
+            .where(eq(relaySlackWorkspaces.teamId, installation.teamId))
+            .for("update");
+          if (lockedWorkspaces[0]?.status !== "active") {
+            return yield* new SlackOAuthReauthRequiredError({
+              reason: "installation_reauth_required",
+            });
+          }
 
-          yield* db
+          const stillLinked = yield* hasActiveOwnerLink({
+            ownerUserId: installation.ownerUserId,
+            environmentId: caller.environmentId,
+            environmentPublicKey: caller.environmentPublicKey,
+          });
+          if (!stillLinked) {
+            return yield* new SlackOAuthReauthRequiredError({ reason: "relay_unlinked" });
+          }
+
+          const updated = yield* db
             .update(relaySlackInstallations)
             .set({
               hasEnabledHubs,
               homeChannelsJson: [...dedupedHome],
               updatedAt: nowIso,
             })
-            .where(eq(relaySlackInstallations.installationId, installation.installationId));
+            .where(
+              and(
+                eq(relaySlackInstallations.installationId, installation.installationId),
+                eq(relaySlackInstallations.teamId, installation.teamId),
+                eq(relaySlackInstallations.slackUserId, installation.slackUserId),
+                eq(relaySlackInstallations.ownerUserId, installation.ownerUserId),
+                eq(relaySlackInstallations.environmentId, caller.environmentId),
+                eq(relaySlackInstallations.environmentPublicKey, caller.environmentPublicKey),
+                eq(relaySlackInstallations.status, "active"),
+              ),
+            )
+            .returning({ installationId: relaySlackInstallations.installationId });
+          if (updated.length === 0) {
+            return yield* new SlackOAuthReauthRequiredError({
+              reason: "installation_reauth_required",
+            });
+          }
 
           const nextConflicts: Array<RelaySlackRoutingConflict> = [];
           const nextShared: Array<string> = [];
@@ -2012,7 +2092,13 @@ const make = Effect.gen(function* () {
           };
         }),
       )
-      .pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+      .pipe(
+        Effect.mapError((cause) =>
+          isSlackOAuthReauthRequiredError(cause)
+            ? cause
+            : new SlackOAuthPersistenceError({ cause }),
+        ),
+      );
 
     return {
       ok: true,

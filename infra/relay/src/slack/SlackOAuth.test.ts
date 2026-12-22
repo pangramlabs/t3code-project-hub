@@ -1458,4 +1458,264 @@ describe("SlackOAuth", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "fails closed when an OAuth callback switches installation identity while syncRouting is verifying private channels (R2 P1)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:30:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+
+          let markVerifyStarted!: () => void;
+          const verifyStarted = new Promise<void>((resolve) => {
+            markVerifyStarted = resolve;
+          });
+          let releaseVerify!: () => void;
+          const verifyGate = new Promise<void>((resolve) => {
+            releaseVerify = resolve;
+          });
+
+          const httpLayer = makeMockHttpClientLayer(async (req) => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/oauth.v2.access")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  app_id: TEST_SLACK_APP_ID,
+                  access_token: "xoxb-user-b-token",
+                  scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+                  bot_user_id: "U_BOT_1",
+                  is_enterprise_install: false,
+                  team: { id: "T_RACE_ID", name: "Race Identity Workspace" },
+                  authed_user: { id: "U_USER_B" },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (url.pathname.endsWith("/users.info")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  user: { id: "U_USER_B", profile: { display_name: "user-b" } },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (url.pathname.endsWith("/users.conversations")) {
+              const userParam = url.searchParams.get("user");
+              if (userParam === "U_USER_A") {
+                markVerifyStarted();
+                await verifyGate;
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "G0USERAPRIV", name: "user-a-private", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              if (userParam === "U_USER_B") {
+                return new Response(JSON.stringify({ ok: true, channels: [] }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                });
+              }
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  channels: [{ id: "G0USERAPRIV", name: "user-a-private", is_private: true }],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          });
+
+          const testLayer = SlackOAuth.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_owner",
+            environmentId: "env-shared",
+            environmentPublicKey: "pub-shared",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_RACE_ID",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-race-id",
+            slackUserId: "U_USER_A",
+            ownerUserId: "user_owner",
+            environmentId: "env-shared",
+            environmentPublicKey: "pub-shared",
+            hasEnabledHubs: null,
+          }).pipe(Effect.provide(testLayer));
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-shared", environmentPublicKey: "pub-shared" };
+
+          const syncFiber = yield* Effect.forkChild(
+            Effect.flip(
+              oauth.syncRouting({
+                caller,
+                hasEnabledHubs: true,
+                homeChannelIds: ["G0USERAPRIV"],
+                sharedChannelIds: ["G0USERAPRIV"],
+                subteamAliases: [{ subteamId: "S0RACEID01" }],
+              }),
+            ),
+          );
+          yield* Effect.promise(() => verifyStarted);
+
+          // Concurrently complete an OAuth callback switching inst-race-id from U_USER_A to U_USER_B (nonmember).
+          const started = yield* oauth.startOAuth({
+            caller,
+            userId: "user_owner",
+            clientAttemptId: "attempt-switch-user-b",
+            returnSurface: "desktop",
+          });
+          const launchToken = new URL(started.authorizeUrl).searchParams.get("t") ?? "";
+          const auth = yield* oauth.authorize({ launchToken });
+          const state = new URL(auth.redirectUrl).searchParams.get("state") ?? "";
+          const callbackResult = yield* oauth.callback({
+            code: "code-user-b",
+            state,
+            csrfNonce: auth.csrfNonce,
+            error: undefined,
+          });
+          expect(callbackResult.outcome).toBe("connected");
+
+          releaseVerify();
+          const syncError = yield* Fiber.join(syncFiber);
+          expect(syncError._tag).toBe("SlackOAuthReauthRequiredError");
+
+          const [inst] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-race-id"));
+          expect(inst?.slackUserId).toBe("U_USER_B");
+          expect(inst?.homeChannelsJson).toEqual([]);
+          expect(inst?.hasEnabledHubs).toBeNull();
+          expect(yield* db.select().from(relaySlackChannelRoutes)).toHaveLength(0);
+          expect(yield* db.select().from(relaySlackAliasRoutes)).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed when an installation is revoked/unlinked while syncRouting is in flight (R2 P2)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:35:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+
+          let markVerifyStarted!: () => void;
+          const verifyStarted = new Promise<void>((resolve) => {
+            markVerifyStarted = resolve;
+          });
+          let releaseVerify!: () => void;
+          const verifyGate = new Promise<void>((resolve) => {
+            releaseVerify = resolve;
+          });
+
+          const httpLayer = makeMockHttpClientLayer(async (req) => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/users.conversations")) {
+              markVerifyStarted();
+              await verifyGate;
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  channels: [{ id: "C0SHAREDREV", name: "shared-rev", is_private: false }],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          });
+
+          const testLayer = Layer.mergeAll(SlackOAuth.layer, EnvironmentLinks.layer).pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-rev-race",
+            environmentPublicKey: "pub-rev-race",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_RACE_REV",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-rev-race",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-rev-race",
+            environmentPublicKey: "pub-rev-race",
+            hasEnabledHubs: null,
+          }).pipe(Effect.provide(testLayer));
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const envLinks = yield* EnvironmentLinks.EnvironmentLinks.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-rev-race", environmentPublicKey: "pub-rev-race" };
+
+          const syncFiber = yield* Effect.forkChild(
+            Effect.flip(
+              oauth.syncRouting({
+                caller,
+                hasEnabledHubs: true,
+                homeChannelIds: ["C0SHAREDREV"],
+                sharedChannelIds: ["C0SHAREDREV"],
+                subteamAliases: [{ subteamId: "S0RACEREV1" }],
+              }),
+            ),
+          );
+          yield* Effect.promise(() => verifyStarted);
+
+          // Concurrently unlink/revoke the environment while verifyInstallationChannels is paused.
+          yield* envLinks.revokeForUser({ userId: "user_ben", environmentId: "env-rev-race" });
+
+          const [revokedBeforeRelease] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-rev-race"));
+          expect(revokedBeforeRelease?.status).toBe("reauth_required");
+
+          releaseVerify();
+          const syncError = yield* Fiber.join(syncFiber);
+          expect(syncError._tag).toBe("SlackOAuthReauthRequiredError");
+
+          const [instAfter] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-rev-race"));
+          expect(instAfter?.status).toBe("reauth_required");
+          expect(instAfter?.homeChannelsJson).toEqual([]);
+          expect(instAfter?.hasEnabledHubs).toBeNull();
+          expect(yield* db.select().from(relaySlackChannelRoutes)).toHaveLength(0);
+          expect(yield* db.select().from(relaySlackAliasRoutes)).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
