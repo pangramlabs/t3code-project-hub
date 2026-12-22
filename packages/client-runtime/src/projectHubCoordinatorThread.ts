@@ -113,7 +113,9 @@ export interface CoordinatorPromptInput {
 export interface CoordinatorWorkItemLike {
   readonly itemType?: string | undefined;
   readonly label?: string | undefined;
+  readonly tone?: string | undefined;
   readonly toolTitle?: string | undefined;
+  readonly toolLifecycleStatus?: string | undefined;
   readonly toolData?: unknown;
   readonly structuredPayload?: OrchestrationV2TurnItem | undefined;
   readonly projectedItem?: { readonly item: OrchestrationV2TurnItem } | undefined;
@@ -127,6 +129,7 @@ export type CoordinatorTurnReason =
   | "inbox_human_input"
   | "coordinator_notified_user"
   | "sent_user_message"
+  | "rendered_html"
   | "active_turn"
   | "steered_for_me_run"
   | "system_notification"
@@ -173,6 +176,8 @@ export interface CoordinatorTurnClassificationInput {
   readonly hasPendingUserAction?: boolean | undefined;
   /** Keep visible when a turn explicitly sent a message to the user via `send_to_user`. */
   readonly hasSentUserMessage?: boolean | undefined;
+  /** Keep visible when a turn rendered an inline HTML visual via `html_render`. */
+  readonly hasRenderedHtml?: boolean | undefined;
   /** Keep visible while this turn or its run is actively streaming/running. */
   readonly isActive?: boolean | undefined;
 }
@@ -804,9 +809,12 @@ function normalizeToolBaseName(rawName: string): string {
     trimmed.lastIndexOf("/"),
   );
   const afterSep = sepIdx >= 0 ? trimmed.slice(sepIdx + 1) : trimmed;
-  if (afterSep === "project_hub" || afterSep === "tool_call") return afterSep;
+  if (afterSep === "project_hub" || afterSep === "tool_call" || afterSep === "html_render") {
+    return afterSep;
+  }
   if (afterSep.endsWith("_project_hub")) return "project_hub";
   if (afterSep.endsWith("_tool_call")) return "tool_call";
+  if (afterSep.endsWith("_html_render")) return "html_render";
   return afterSep;
 }
 
@@ -840,10 +848,117 @@ function isProjectHubNotifyUserCall(toolName: string | null | undefined, input: 
   return false;
 }
 
+function isHtmlRenderToolCall(toolName: string | null | undefined, input: unknown): boolean {
+  if (!toolName) return false;
+  const baseName = normalizeToolBaseName(toolName);
+  if (baseName === "html_render") return true;
+  if (baseName === "tool_call") {
+    const record = parseToolInputRecord(input);
+    const wrappedName = typeof record?.name === "string" ? record.name : null;
+    return wrappedName !== null && normalizeToolBaseName(wrappedName) === "html_render";
+  }
+  return false;
+}
+
+function isHtmlRenderOrWrapperTool(toolName: string | null | undefined, input: unknown): boolean {
+  if (!toolName) return false;
+  if (isHtmlRenderToolCall(toolName, input)) return true;
+  const baseName = normalizeToolBaseName(toolName);
+  return baseName === "tool_call" || baseName === "execute";
+}
+
+function outputIndicatesToolError(output: unknown, toolName: string | null | undefined): boolean {
+  if (output === undefined || output === null) return false;
+  const compact = compactDynamicToolOutput(output, toolName);
+  if (compact?.isError === true) return true;
+  const record = asRecord(output);
+  if (record !== null) {
+    if (
+      record.isError === true ||
+      record.is_error === true ||
+      record._tag === "OrchestratorMcpFailure" ||
+      record.error != null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function toolOutputHasHtmlRender(output: unknown, toolName: string | null | undefined): boolean {
+  if (output === undefined || output === null) return false;
+  if (outputIndicatesToolError(output, toolName)) return false;
+  const compact = compactDynamicToolOutput(output, toolName);
+  return compact !== undefined && !compact.isError && compact.htmlRender !== undefined;
+}
+
 function toolOutputNotifiesUser(output: unknown, toolName: string | null | undefined): boolean {
   if (output === undefined || output === null) return false;
   const compact = compactDynamicToolOutput(output, toolName);
   return compact !== undefined && !compact.isError && compact.outboxMessage !== undefined;
+}
+
+/**
+ * Returns true if a work-log item successfully rendered an inline HTML visual (`html_render`)
+ * for the user. Failed, cancelled, or in-progress calls return false.
+ */
+export function workItemRendersHtml(item: CoordinatorWorkItemLike): boolean {
+  if (item.tone === "error") return false;
+  if (item.toolLifecycleStatus !== undefined && item.toolLifecycleStatus !== "completed") {
+    return false;
+  }
+
+  const payload = item.structuredPayload ?? item.projectedItem?.item;
+  if (payload !== undefined) {
+    if (payload.type !== "dynamic_tool") return false;
+    if (payload.status !== undefined && payload.status !== "completed") return false;
+    if (outputIndicatesToolError(payload.output, payload.toolName)) return false;
+    if (payload.output !== undefined && payload.output !== null) {
+      return (
+        isHtmlRenderOrWrapperTool(payload.toolName, payload.input) &&
+        toolOutputHasHtmlRender(payload.output, payload.toolName)
+      );
+    }
+    return (
+      isHtmlRenderToolCall(payload.toolName, payload.input) &&
+      (payload.status === "completed" || item.toolLifecycleStatus === "completed")
+    );
+  }
+
+  const data = asRecord(item.toolData);
+  if (data === null) return false;
+  if (data.isError === true || data.is_error === true || data.error != null) return false;
+  const dataStatus = typeof data.status === "string" ? data.status.toLowerCase() : undefined;
+  if (
+    dataStatus !== undefined &&
+    dataStatus !== "completed" &&
+    dataStatus !== "succeeded" &&
+    dataStatus !== "success"
+  ) {
+    return false;
+  }
+  const dataToolName =
+    typeof data.server === "string" && typeof data.tool === "string"
+      ? `${data.server}.${data.tool}`
+      : typeof data.toolName === "string"
+        ? data.toolName
+        : (item.toolTitle ?? item.label);
+  const dataInput = data.arguments ?? data.input ?? data.rawInput;
+  const dataOutput = data.output ?? data.rawOutput ?? data.result;
+  if (outputIndicatesToolError(dataOutput, dataToolName)) return false;
+  if (dataOutput !== undefined && dataOutput !== null) {
+    return (
+      isHtmlRenderOrWrapperTool(dataToolName, dataInput) &&
+      toolOutputHasHtmlRender(dataOutput, dataToolName)
+    );
+  }
+  return (
+    isHtmlRenderToolCall(dataToolName, dataInput) &&
+    (item.toolLifecycleStatus === "completed" ||
+      dataStatus === "completed" ||
+      dataStatus === "succeeded" ||
+      dataStatus === "success")
+  );
 }
 
 /**
@@ -904,6 +1019,8 @@ export function classifyCoordinatorTurn(
   const notifiedUser =
     input.hasPendingUserAction === true || (input.workItems?.some(workItemNotifiesUser) ?? false);
   const sentUserMessage = input.hasSentUserMessage === true;
+  const renderedHtml =
+    input.hasRenderedHtml === true || (input.workItems?.some(workItemRendersHtml) ?? false);
   const isActive = input.isActive === true;
   const entryIds = input.entryIds ?? [input.id];
   const createdAt = input.createdAt ?? null;
@@ -938,6 +1055,17 @@ export function classifyCoordinatorTurn(
           createdAt,
           visibility: "for_me",
           reason: "sent_user_message",
+          parsedPrompt,
+          notifiedUser,
+          entryIds,
+        };
+      }
+      if (renderedHtml) {
+        return {
+          id: input.id,
+          createdAt,
+          visibility: "for_me",
+          reason: "rendered_html",
           parsedPrompt,
           notifiedUser,
           entryIds,
@@ -989,6 +1117,18 @@ export function classifyCoordinatorTurn(
       };
     }
 
+    if (renderedHtml) {
+      return {
+        id: input.id,
+        createdAt,
+        visibility: "for_me",
+        reason: "rendered_html",
+        parsedPrompt,
+        notifiedUser,
+        entryIds,
+      };
+    }
+
     if (isActive) {
       return {
         id: input.id,
@@ -1027,14 +1167,17 @@ export function classifyCoordinatorTurn(
     return {
       id: input.id,
       createdAt,
-      visibility: notifiedUser || sentUserMessage || isActive ? "for_me" : "background",
+      visibility:
+        notifiedUser || sentUserMessage || renderedHtml || isActive ? "for_me" : "background",
       reason: notifiedUser
         ? "coordinator_notified_user"
         : sentUserMessage
           ? "sent_user_message"
-          : isActive
-            ? "active_turn"
-            : "agent_message",
+          : renderedHtml
+            ? "rendered_html"
+            : isActive
+              ? "active_turn"
+              : "agent_message",
       parsedPrompt: null,
       notifiedUser,
       entryIds,
@@ -1045,14 +1188,17 @@ export function classifyCoordinatorTurn(
     return {
       id: input.id,
       createdAt,
-      visibility: notifiedUser || sentUserMessage || isActive ? "for_me" : "background",
+      visibility:
+        notifiedUser || sentUserMessage || renderedHtml || isActive ? "for_me" : "background",
       reason: notifiedUser
         ? "coordinator_notified_user"
         : sentUserMessage
           ? "sent_user_message"
-          : isActive
-            ? "active_turn"
-            : "scheduled_automation",
+          : renderedHtml
+            ? "rendered_html"
+            : isActive
+              ? "active_turn"
+              : "scheduled_automation",
       parsedPrompt: null,
       notifiedUser,
       entryIds,
@@ -1067,14 +1213,17 @@ export function classifyCoordinatorTurn(
     return {
       id: input.id,
       createdAt,
-      visibility: notifiedUser || sentUserMessage || isActive ? "for_me" : "background",
+      visibility:
+        notifiedUser || sentUserMessage || renderedHtml || isActive ? "for_me" : "background",
       reason: notifiedUser
         ? "coordinator_notified_user"
         : sentUserMessage
           ? "sent_user_message"
-          : isActive
-            ? "active_turn"
-            : "agent_message",
+          : renderedHtml
+            ? "rendered_html"
+            : isActive
+              ? "active_turn"
+              : "agent_message",
       parsedPrompt: null,
       notifiedUser,
       entryIds,

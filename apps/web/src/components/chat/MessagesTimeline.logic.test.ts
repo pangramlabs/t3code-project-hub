@@ -4774,4 +4774,164 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
     expect(rows.map((row) => row.id)).toContain("sent-daily-1");
     expect(rows.map((row) => row.id)).toContain("a-inbox-sent");
   });
+
+  it("preserves quiet inbox and delegated wake runs in For me mode when they render html_render, while collapsing failed renders and artifact-only runs", () => {
+    const artifactRunId = RunId.make("run-inbox-artifact");
+    const failedRenderRunId = RunId.make("run-inbox-render-fail");
+    const inboxRenderRunId = RunId.make("run-inbox-html-render");
+    const wakeRenderRunId = RunId.make("run-wake-html-render");
+    const wakeNotifItem = {
+      type: "notification",
+      id: TurnItemId.make("notif-wake-render"),
+      runId: wakeRenderRunId,
+      source: {
+        kind: "delegated_task",
+        taskIds: [NodeId.make("node:delegated-task:html-1")],
+      },
+      outcome: "completed",
+      summary: 'Delegated task "Build chart" finished',
+    } as unknown as OrchestrationV2TurnItem;
+
+    const timelineEntries: ReadonlyArray<TimelineEntry> = [
+      messageEntry(
+        "u-artifact",
+        "user",
+        makeInbox("task_completed", '{"seq":41,"title":"Publish spec"}'),
+        "2026-12-04T10:00:00Z",
+        artifactRunId,
+        serverSystem,
+      ),
+      {
+        kind: "work",
+        id: "w-artifact",
+        createdAt: "2026-12-04T10:00:02Z",
+        entry: {
+          id: "w-artifact",
+          createdAt: "2026-12-04T10:00:02Z",
+          label: "project_artifact",
+          tone: "tool",
+          runId: artifactRunId,
+          toolTitle: "t3-code.project_artifact",
+          toolLifecycleStatus: "completed",
+          toolData: { toolName: "t3-code.project_artifact", input: { action: "publish" } },
+        },
+      },
+      messageEntry(
+        "a-artifact",
+        "assistant",
+        "Published spec.",
+        "2026-12-04T10:00:05Z",
+        artifactRunId,
+      ),
+      messageEntry(
+        "u-failed-render",
+        "user",
+        makeInbox("timer_fired", '{"title":"Render retry"}'),
+        "2026-12-04T10:01:00Z",
+        failedRenderRunId,
+        serverSystem,
+      ),
+      {
+        kind: "work",
+        id: "w-failed-render",
+        createdAt: "2026-12-04T10:01:02Z",
+        entry: {
+          id: "w-failed-render",
+          createdAt: "2026-12-04T10:01:02Z",
+          label: "html_render",
+          tone: "error",
+          runId: failedRenderRunId,
+          toolTitle: "t3-code.html_render",
+          toolLifecycleStatus: "failed",
+          toolData: {
+            toolName: "t3-code.html_render",
+            output: { isError: true, error: "Invalid HTML" },
+          },
+        },
+      },
+      messageEntry(
+        "a-failed-render",
+        "assistant",
+        "Render failed.",
+        "2026-12-04T10:01:05Z",
+        failedRenderRunId,
+      ),
+      messageEntry(
+        "u-inbox-render",
+        "user",
+        makeInbox("task_completed", '{"seq":42,"title":"Visualize metrics"}'),
+        "2026-12-04T10:02:00Z",
+        inboxRenderRunId,
+        serverSystem,
+      ),
+      {
+        kind: "html-render",
+        id: "html-render-inbox-1",
+        createdAt: "2026-12-04T10:02:02Z",
+        runId: inboxRenderRunId,
+        htmlRender: { attachmentId: "att-inbox-1", title: "Metrics", height: 320 },
+      },
+      messageEntry(
+        "a-inbox-render",
+        "assistant",
+        "Here is the chart.",
+        "2026-12-04T10:02:05Z",
+        inboxRenderRunId,
+      ),
+      {
+        kind: "work",
+        id: "notif-wake-render",
+        createdAt: "2026-12-04T10:03:00Z",
+        entry: {
+          id: "notif-wake-render",
+          createdAt: "2026-12-04T10:03:00Z",
+          label: 'Delegated task "Build chart" finished',
+          tone: "info",
+          runId: wakeRenderRunId,
+          itemType: "notification",
+          structuredPayload: wakeNotifItem,
+          projectedItem: {
+            position: 1,
+            visibility: "local",
+            sourceThreadId: ThreadId.make("thread-coord"),
+            sourceItemId: TurnItemId.make("notif-wake-render"),
+            item: wakeNotifItem,
+          },
+        },
+      },
+      {
+        kind: "html-render",
+        id: "html-render-wake-1",
+        createdAt: "2026-12-04T10:03:02Z",
+        runId: wakeRenderRunId,
+        htmlRender: { attachmentId: "att-wake-1", title: "Worker Chart", height: 360 },
+      },
+      messageEntry(
+        "a-wake-render",
+        "assistant",
+        "Worker chart rendered above.",
+        "2026-12-04T10:03:05Z",
+        wakeRenderRunId,
+      ),
+    ];
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+
+    const rowIds = rows.map((row) => row.id);
+    expect(rowIds).toContain("coordinator-bg-group:u-failed-render");
+    expect(rowIds).not.toContain("u-artifact");
+    expect(rowIds).not.toContain("u-failed-render");
+    expect(rowIds).toContain("u-inbox-render");
+    expect(rowIds).toContain("html-render-inbox-1");
+    expect(rowIds).toContain("a-inbox-render");
+    expect(rowIds).toContain("notif-wake-render");
+    expect(rowIds).toContain("html-render-wake-1");
+    expect(rowIds).toContain("a-wake-render");
+  });
 });

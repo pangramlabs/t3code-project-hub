@@ -83,6 +83,7 @@ export function classifyMobileFeedCoordinatorTurns(
     entryIds: Array<string>;
     hasPendingUserAction: boolean;
     hasSentUserMessage: boolean;
+    hasRenderedHtml: boolean;
     hasStreamingMessage: boolean;
     hasInProgressActivity: boolean;
   }> = [];
@@ -103,6 +104,7 @@ export function classifyMobileFeedCoordinatorTurns(
         entryIds: [entry.id, entry.message.id],
         hasPendingUserAction: false,
         hasSentUserMessage: false,
+        hasRenderedHtml: false,
         hasStreamingMessage: false,
         hasInProgressActivity: false,
       };
@@ -125,6 +127,9 @@ export function classifyMobileFeedCoordinatorTurns(
         if (activity.projectedItem.item.type !== "notification") {
           workItems.push({
             ...activity.workEntry,
+            toolLifecycleStatus:
+              activity.workEntry.toolLifecycleStatus ??
+              (activity.status === "failure" ? "failed" : activity.lifecycleStatus),
             projectedItem: activity.projectedItem,
           });
         }
@@ -142,6 +147,7 @@ export function classifyMobileFeedCoordinatorTurns(
         entryIds,
         hasPendingUserAction: false,
         hasSentUserMessage: false,
+        hasRenderedHtml: false,
         hasStreamingMessage: false,
         hasInProgressActivity,
       };
@@ -162,6 +168,8 @@ export function classifyMobileFeedCoordinatorTurns(
       }
     } else if (entry.type === "sent-message") {
       current.hasSentUserMessage = true;
+    } else if (entry.type === "html-render") {
+      current.hasRenderedHtml = true;
     } else if (entry.type === "activity-group") {
       for (const activity of entry.activities) {
         if (activity.live === true || activity.lifecycleStatus === "inProgress") {
@@ -169,6 +177,9 @@ export function classifyMobileFeedCoordinatorTurns(
         }
         current.workItems.push({
           ...activity.workEntry,
+          toolLifecycleStatus:
+            activity.workEntry.toolLifecycleStatus ??
+            (activity.status === "failure" ? "failed" : activity.lifecycleStatus),
           projectedItem: activity.projectedItem,
         });
       }
@@ -194,6 +205,7 @@ export function classifyMobileFeedCoordinatorTurns(
       entryIds: turn.entryIds,
       hasPendingUserAction: turn.hasPendingUserAction,
       hasSentUserMessage: turn.hasSentUserMessage,
+      hasRenderedHtml: turn.hasRenderedHtml,
       isActive,
     };
   });

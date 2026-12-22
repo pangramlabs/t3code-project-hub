@@ -20,6 +20,7 @@ import {
   parseDelegatedTaskNotification,
   toggleCoordinatorBackgroundGroupExpansion,
   workItemNotifiesUser,
+  workItemRendersHtml,
   type CoordinatorWorkItemLike,
 } from "./projectHubCoordinatorThread.ts";
 
@@ -574,6 +575,221 @@ describe("projectHubCoordinatorThread", () => {
     });
   });
 
+  describe("workItemRendersHtml", () => {
+    const validHtmlRender = {
+      attachmentId: "att-html-1",
+      title: "Metrics Dashboard",
+      height: 360,
+    };
+
+    it("detects successful direct, MCP-prefixed, and tool_call html_render calls while rejecting failures and non-render tools", () => {
+      const cases: ReadonlyArray<[string, CoordinatorWorkItemLike, boolean]> = [
+        [
+          "direct dynamic_tool html_render with valid output",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "html_render",
+              input: { title: "Metrics Dashboard", html: "<div>ok</div>" },
+              output: { htmlRender: validHtmlRender },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          true,
+        ],
+        [
+          "mcp__t3-code__html_render in projectedItem with MCP text content block",
+          {
+            projectedItem: {
+              item: {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "mcp__t3-code__html_render",
+                input: { title: "Metrics Dashboard" },
+                output: {
+                  content: [
+                    { type: "text", text: JSON.stringify({ htmlRender: validHtmlRender }) },
+                  ],
+                },
+              } as NonNullable<CoordinatorWorkItemLike["structuredPayload"]>,
+            },
+          },
+          true,
+        ],
+        [
+          "t3-code.html_render completed with omitted output",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "t3-code.html_render",
+              input: { title: "Metrics Dashboard" },
+              outputOmitted: true,
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          true,
+        ],
+        [
+          "deferred tool_call wrapper invoking html_render with valid output",
+          {
+            toolTitle: "t3-code.tool_call",
+            toolLifecycleStatus: "completed",
+            toolData: {
+              toolName: "t3-code.tool_call",
+              arguments: JSON.stringify({
+                name: "html_render",
+                arguments: { title: "Metrics Dashboard", html: "<div>ok</div>" },
+              }),
+              output: { htmlRender: validHtmlRender },
+            },
+          },
+          true,
+        ],
+        [
+          "deferred tool_call wrapper invoking html_render with completed status and no output",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "tool_call",
+              input: { name: "html_render", arguments: { title: "Chart", html: "<svg/>" } },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          true,
+        ],
+        [
+          "OpenCode execute wrapper returning htmlRender output",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "execute",
+              input: { code: "await html_render({ html: '<div/>' })" },
+              output: { htmlRender: validHtmlRender },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          true,
+        ],
+        [
+          "failed html_render with isError: true output",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "html_render",
+              input: { title: "Broken" },
+              output: { isError: true, error: "Page too large" },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
+        ],
+        [
+          "failed html_render with isError: true even if htmlRender present",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "mcp__t3-code__html_render",
+              input: { title: "Broken" },
+              output: { isError: true, htmlRender: validHtmlRender },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
+        ],
+        [
+          "failed html_render with status: failed",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "failed",
+              toolName: "t3-code.html_render",
+              input: { title: "Broken" },
+              output: { htmlRender: validHtmlRender },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
+        ],
+        [
+          "failed html_render via toolLifecycleStatus: failed",
+          {
+            toolLifecycleStatus: "failed",
+            toolData: {
+              toolName: "t3-code.html_render",
+              arguments: { title: "Broken" },
+            },
+          },
+          false,
+        ],
+        [
+          "failed html_render via tone: error",
+          {
+            tone: "error",
+            toolLifecycleStatus: "completed",
+            toolData: {
+              toolName: "t3-code.html_render",
+              arguments: { title: "Broken" },
+            },
+          },
+          false,
+        ],
+        [
+          "in-progress html_render without completion",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "running",
+              toolName: "html_render",
+              input: { title: "Loading" },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
+        ],
+        [
+          "html_preview is agent-only and does not promote turn",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "html_preview",
+              input: { html: "<div>preview</div>" },
+              output: { width: 728, contentHeight: 300 },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
+        ],
+        [
+          "project_artifact publish alone stays background",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "project_artifact",
+              input: { action: "publish", slug: "report", title: "Report" },
+              output: { artifact: { id: "art-1", slug: "report" } },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
+        ],
+        [
+          "tool_call wrapping project_artifact stays background",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              status: "completed",
+              toolName: "tool_call",
+              input: { name: "project_artifact", arguments: { action: "publish" } },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
+        ],
+      ];
+
+      for (const [name, item, expected] of cases) {
+        expect(workItemRendersHtml(item), name).toBe(expected);
+      }
+    });
+  });
+
   describe("classifyCoordinatorTurn & grouping", () => {
     it("classifies human, guest, human-inbox, notify_user, and quiet background turns accurately", () => {
       const human = classifyCoordinatorTurn({
@@ -1048,6 +1264,169 @@ describe("projectHubCoordinatorThread", () => {
       });
 
       expect(collapsed.map((row) => row.id)).toEqual(["coordinator-bg-group:u2", "guest-1"]);
+    });
+
+    it("keeps automated wake turns with successful html_render visible in For me while folding artifact-only and failed html_render turns", () => {
+      const makeInbox = (kind: string, payload: string) =>
+        `<project_inbox_batch>\nYou have 1 coalesced project event to process:\n- [${kind}] (source=board:1, at=2026-12-04T12:00:00Z): ${payload}\n</project_inbox_batch>`;
+      const delegatedNotification = {
+        source: {
+          kind: "delegated_task" as const,
+          taskIds: [NodeId.make("node:delegated-task:render-1")],
+        },
+        outcome: "completed" as const,
+        summary: "Delegated task finished: Generate chart",
+      };
+      const htmlRenderOutput = {
+        htmlRender: { attachmentId: "att-chart-1", title: "Chart", height: 320 },
+      };
+
+      const turns = classifyCoordinatorTurns([
+        {
+          id: "u-artifact-only",
+          runId: "r-artifact",
+          userMessage: {
+            role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
+            text: makeInbox("task_completed", '{"seq":10,"title":"Draft doc"}'),
+          },
+          workItems: [
+            {
+              structuredPayload: {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "project_artifact",
+                input: { action: "publish", slug: "draft-doc" },
+              } as CoordinatorWorkItemLike["structuredPayload"],
+            },
+            {
+              structuredPayload: {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "project_board",
+                input: { action: "post", body: "Published draft" },
+              } as CoordinatorWorkItemLike["structuredPayload"],
+            },
+            {
+              structuredPayload: {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "project_memory",
+                input: { action: "write", relPath: "MEMORY.md" },
+              } as CoordinatorWorkItemLike["structuredPayload"],
+            },
+          ],
+          entryIds: ["u-artifact-only", "a-artifact-only"],
+        },
+        {
+          id: "u-failed-render",
+          runId: "r-failed-render",
+          delegatedNotification,
+          workItems: [
+            {
+              structuredPayload: {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "mcp__t3-code__html_render",
+                input: { title: "Chart" },
+                output: { isError: true, error: "Viewport height rejected" },
+              } as CoordinatorWorkItemLike["structuredPayload"],
+            },
+          ],
+          entryIds: ["u-failed-render", "a-failed-render"],
+        },
+        {
+          id: "notif-projected-render",
+          runId: "r-projected-render",
+          delegatedNotification,
+          hasRenderedHtml: true,
+          entryIds: ["notif-projected-render", "html-render-1", "a-projected-render"],
+        },
+        {
+          id: "u-inbox-direct-render",
+          runId: "r-direct-render",
+          userMessage: {
+            role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
+            text: makeInbox("task_completed", '{"seq":11,"title":"Benchmark"}'),
+          },
+          workItems: [
+            {
+              structuredPayload: {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "t3-code.html_render",
+                input: { title: "Benchmark" },
+                output: htmlRenderOutput,
+              } as CoordinatorWorkItemLike["structuredPayload"],
+            },
+          ],
+          entryIds: ["u-inbox-direct-render", "a-inbox-direct-render"],
+        },
+        {
+          id: "u-inbox-toolcall-render",
+          runId: "r-toolcall-render",
+          userMessage: {
+            role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
+            text: makeInbox("timer_fired", '{"title":"Visual check"}'),
+          },
+          workItems: [
+            {
+              toolTitle: "t3-code.tool_call",
+              toolLifecycleStatus: "completed",
+              toolData: {
+                toolName: "t3-code.tool_call",
+                arguments: { name: "html_render", arguments: { title: "Summary" } },
+                output: htmlRenderOutput,
+              },
+            },
+          ],
+          entryIds: ["u-inbox-toolcall-render", "a-inbox-toolcall-render"],
+        },
+      ]);
+
+      expect(turns.map((turn) => [turn.id, turn.visibility, turn.reason])).toEqual([
+        ["u-artifact-only", "background", "inbox_background"],
+        ["u-failed-render", "background", "delegated_task_wake"],
+        ["notif-projected-render", "for_me", "rendered_html"],
+        ["u-inbox-direct-render", "for_me", "rendered_html"],
+        ["u-inbox-toolcall-render", "for_me", "rendered_html"],
+      ]);
+
+      type Row = { readonly id: string; readonly anchor?: boolean };
+      const rows: ReadonlyArray<Row> = [
+        { id: "u-artifact-only", anchor: true },
+        { id: "a-artifact-only" },
+        { id: "u-failed-render", anchor: true },
+        { id: "a-failed-render" },
+        { id: "notif-projected-render", anchor: true },
+        { id: "html-render-1" },
+        { id: "a-projected-render" },
+        { id: "u-inbox-direct-render", anchor: true },
+        { id: "a-inbox-direct-render" },
+        { id: "u-inbox-toolcall-render", anchor: true },
+        { id: "a-inbox-toolcall-render" },
+      ];
+
+      const collapsed = collapseCoordinatorBackgroundRows({
+        rows,
+        turns,
+        expandedGroupIds: new Set(),
+        getAnchorTurnId: (row) => (row.anchor ? row.id : null),
+        createGroupRow: ({ group }) => ({ id: group.id }),
+      });
+
+      expect(collapsed.map((row) => row.id)).toEqual([
+        "coordinator-bg-group:u-failed-render",
+        "notif-projected-render",
+        "html-render-1",
+        "a-projected-render",
+        "u-inbox-direct-render",
+        "a-inbox-direct-render",
+        "u-inbox-toolcall-render",
+        "a-inbox-toolcall-render",
+      ]);
     });
   });
 });

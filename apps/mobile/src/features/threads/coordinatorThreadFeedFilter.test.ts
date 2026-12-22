@@ -549,6 +549,204 @@ describe("coordinatorThreadFeedFilter", () => {
     ]);
   });
 
+  it("preserves quiet inbox and delegated wake runs in For me mode when they emit an html-render row, while collapsing artifact-only and failed render runs", () => {
+    const artifactRunId = RunId.make("run-mobile-artifact");
+    const failedRenderRunId = RunId.make("run-mobile-render-fail");
+    const inboxRenderRunId = RunId.make("run-mobile-inbox-render");
+    const wakeRenderRunId = RunId.make("run-mobile-wake-render");
+    const wakeNotifItem = {
+      type: "notification",
+      id: "notif-mobile-wake-render",
+      runId: wakeRenderRunId,
+      source: { kind: "delegated_task", taskIds: [NodeId.make("node:delegated-task:m-1")] },
+      outcome: "completed",
+      summary: 'Delegated task "Render chart" finished',
+    } as unknown as OrchestrationV2TurnItem;
+    const failedRenderItem = {
+      type: "dynamic_tool",
+      status: "failed",
+      toolName: "mcp__t3-code__html_render",
+      input: { title: "Broken" },
+      output: { isError: true, error: "Bad HTML" },
+    } as unknown as OrchestrationV2TurnItem;
+    const artifactItem = {
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "project_artifact",
+      input: { action: "publish", slug: "notes" },
+    } as unknown as OrchestrationV2TurnItem;
+
+    const rawFeed: ReadonlyArray<ThreadFeedEntry> = [
+      userEntry("u-artifact", bgInbox("task_completed", '{"seq":1,"title":"Notes"}'), {
+        ...SERVER_SYSTEM,
+        runId: artifactRunId,
+      }),
+      {
+        type: "activity-group",
+        id: "w-artifact",
+        createdAt: "2026-12-04T12:00:01Z",
+        runId: artifactRunId,
+        activities: [
+          {
+            id: "w-artifact",
+            createdAt: "2026-12-04T12:00:01Z",
+            runId: artifactRunId,
+            attemptId: null,
+            summary: "project_artifact",
+            detail: null,
+            canExpand: false,
+            fetchesDetail: false,
+            getFullDetail: () => null,
+            getCopyText: () => "",
+            icon: "wrench",
+            logo: null,
+            toolLike: true,
+            prominent: false,
+            status: "success",
+            lifecycleStatus: "completed",
+            workEntry: {
+              id: "w-artifact",
+              createdAt: "2026-12-04T12:00:01Z",
+              label: "project_artifact",
+              tone: "tool",
+              structuredPayload: artifactItem,
+            },
+            projectedItem: {
+              position: 1,
+              visibility: "local",
+              sourceThreadId: THREAD_ID,
+              sourceItemId: "w-artifact" as never,
+              item: artifactItem,
+            },
+          },
+        ],
+      },
+      assistantEntry("a-artifact", "Saved artifact.", { runId: artifactRunId }),
+      userEntry("u-failed-render", bgInbox("timer_fired", '{"title":"Retry"}'), {
+        ...SERVER_SYSTEM,
+        runId: failedRenderRunId,
+      }),
+      {
+        type: "activity-group",
+        id: "w-failed-render",
+        createdAt: "2026-12-04T12:01:01Z",
+        runId: failedRenderRunId,
+        activities: [
+          {
+            id: "w-failed-render",
+            createdAt: "2026-12-04T12:01:01Z",
+            runId: failedRenderRunId,
+            attemptId: null,
+            summary: "html_render",
+            detail: null,
+            canExpand: false,
+            fetchesDetail: false,
+            getFullDetail: () => null,
+            getCopyText: () => "",
+            icon: "wrench",
+            logo: null,
+            toolLike: true,
+            prominent: false,
+            status: "failure",
+            lifecycleStatus: "failed",
+            workEntry: {
+              id: "w-failed-render",
+              createdAt: "2026-12-04T12:01:01Z",
+              label: "html_render",
+              tone: "error",
+              structuredPayload: failedRenderItem,
+            },
+            projectedItem: {
+              position: 2,
+              visibility: "local",
+              sourceThreadId: THREAD_ID,
+              sourceItemId: "w-failed-render" as never,
+              item: failedRenderItem,
+            },
+          },
+        ],
+      },
+      assistantEntry("a-failed-render", "Render failed.", { runId: failedRenderRunId }),
+      userEntry("u-inbox-render", bgInbox("task_completed", '{"seq":2,"title":"Chart"}'), {
+        ...SERVER_SYSTEM,
+        runId: inboxRenderRunId,
+      }),
+      {
+        type: "html-render",
+        id: "html-render-mobile-1",
+        createdAt: "2026-12-04T12:02:02Z",
+        runId: inboxRenderRunId,
+        render: { attachmentId: "att-mobile-1", title: "Dashboard", height: 320 },
+      },
+      assistantEntry("a-inbox-render", "Chart shown above.", { runId: inboxRenderRunId }),
+      {
+        type: "activity-group",
+        id: "notif-mobile-wake-render",
+        createdAt: "2026-12-04T12:03:00Z",
+        runId: wakeRenderRunId,
+        activities: [
+          {
+            id: "notif-mobile-wake-render",
+            createdAt: "2026-12-04T12:03:00Z",
+            runId: wakeRenderRunId,
+            attemptId: null,
+            summary: 'Delegated task "Render chart" finished',
+            detail: null,
+            canExpand: false,
+            fetchesDetail: false,
+            getFullDetail: () => null,
+            getCopyText: () => 'Delegated task "Render chart" finished',
+            icon: "agent",
+            logo: null,
+            toolLike: false,
+            prominent: false,
+            status: "success",
+            lifecycleStatus: "completed",
+            workEntry: {
+              id: "notif-mobile-wake-render",
+              createdAt: "2026-12-04T12:03:00Z",
+              label: 'Delegated task "Render chart" finished',
+              tone: "info",
+              itemType: "notification",
+              structuredPayload: wakeNotifItem,
+            },
+            projectedItem: {
+              position: 3,
+              visibility: "local",
+              sourceThreadId: THREAD_ID,
+              sourceItemId: "notif-mobile-wake-render" as never,
+              item: wakeNotifItem,
+            },
+          },
+        ],
+      },
+      {
+        type: "html-render",
+        id: "html-render-mobile-2",
+        createdAt: "2026-12-04T12:03:02Z",
+        runId: wakeRenderRunId,
+        render: { attachmentId: "att-mobile-2", title: "Worker Dashboard", height: 360 },
+      },
+      assistantEntry("a-wake-render", "Worker visual ready.", { runId: wakeRenderRunId }),
+    ];
+
+    const filtered = applyCoordinatorFilterToThreadFeed({
+      rawFeed,
+      presentedFeed: rawFeed,
+      viewMode: "for_me",
+      expandedGroupIds: new Set(),
+    });
+    expect(filtered.map((row) => row.id)).toEqual([
+      "coordinator-bg-group:u-failed-render",
+      "u-inbox-render",
+      "html-render-mobile-1",
+      "a-inbox-render",
+      "notif-mobile-wake-render",
+      "html-render-mobile-2",
+      "a-wake-render",
+    ]);
+  });
+
   it("resolves folded Coordinator automated prompt row IDs for jump-to-message expansion", () => {
     const rawFeed: ReadonlyArray<ThreadFeedEntry> = [
       userEntry("u-human", "Hello", { createdBy: "user", creationSource: "mobile" }),

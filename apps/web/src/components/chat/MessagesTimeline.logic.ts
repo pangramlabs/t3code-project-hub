@@ -3104,6 +3104,7 @@ function classifyWebTimelineCoordinatorTurns(input: {
     entryIds: Array<string>;
     hasPendingUserAction: boolean;
     hasSentUserMessage: boolean;
+    hasRenderedHtml: boolean;
     hasStreamingMessage: boolean;
     hasInProgressWork: boolean;
   }> = [];
@@ -3124,6 +3125,7 @@ function classifyWebTimelineCoordinatorTurns(input: {
         entryIds: [entry.id, entry.message.id],
         hasPendingUserAction: false,
         hasSentUserMessage: false,
+        hasRenderedHtml: false,
         hasStreamingMessage: false,
         hasInProgressWork: false,
       };
@@ -3148,6 +3150,7 @@ function classifyWebTimelineCoordinatorTurns(input: {
         entryIds: [entry.id],
         hasPendingUserAction: false,
         hasSentUserMessage: false,
+        hasRenderedHtml: false,
         hasStreamingMessage: false,
         hasInProgressWork: entry.entry.toolLifecycleStatus === "inProgress",
       };
@@ -3168,6 +3171,8 @@ function classifyWebTimelineCoordinatorTurns(input: {
       }
     } else if (entry.kind === "sent-message") {
       current.hasSentUserMessage = true;
+    } else if (entry.kind === "html-render") {
+      current.hasRenderedHtml = true;
     } else if (entry.kind === "work") {
       current.workItems.push(entry.entry);
       if (entry.entry.toolLifecycleStatus === "inProgress") {
@@ -3202,6 +3207,7 @@ function classifyWebTimelineCoordinatorTurns(input: {
       entryIds: turn.entryIds,
       hasPendingUserAction: turn.hasPendingUserAction,
       hasSentUserMessage: turn.hasSentUserMessage,
+      hasRenderedHtml: turn.hasRenderedHtml,
       isActive,
     };
   });
