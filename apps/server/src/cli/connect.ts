@@ -469,6 +469,9 @@ export const isLiveManagedTunnelActive = Effect.fn("cloud.cli.is_live_managed_tu
     const config = yield* ServerConfig.ServerConfig;
     const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
     if (Option.isNone(runtimeState)) return false;
+    const hasLiveConnectorProcess =
+      runtimeState.value.connectTunnel !== undefined &&
+      isProcessAlive(runtimeState.value.connectTunnel.pid);
     const linkState = yield* RunningServer.serverClient(runtimeState.value.origin, [
       AuthRelayReadScope,
     ]).pipe(
@@ -478,15 +481,28 @@ export const isLiveManagedTunnelActive = Effect.fn("cloud.cli.is_live_managed_tu
       Effect.orElseSucceed(() => null),
     );
     if (linkState !== null) {
+      if (
+        !linkState.linked ||
+        linkState.linkRevoked === true ||
+        linkState.managedTunnelActive !== true
+      ) {
+        return false;
+      }
+      // `managedTunnelActive` reflects persisted config, not whether cloudflared actually started.
+      if (
+        linkState.reachability?.status === "unreachable" &&
+        (linkState.reachability.cause === "connector_not_running" ||
+          linkState.reachability.cause === "not_linked")
+      ) {
+        return false;
+      }
       return (
-        linkState.linked && linkState.linkRevoked !== true && linkState.managedTunnelActive === true
+        hasLiveConnectorProcess ||
+        linkState.reachability?.status === "reachable" ||
+        (typeof linkState.tunnelHostname === "string" && linkState.tunnelHostname.length > 0)
       );
     }
-    return (
-      runtimeState.value.connectTunnel !== undefined &&
-      isProcessAlive(runtimeState.value.connectTunnel.pid) &&
-      (yield* hasManagedLink())
-    );
+    return hasLiveConnectorProcess && (yield* hasManagedLink());
   },
 );
 

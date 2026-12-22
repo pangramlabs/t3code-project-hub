@@ -385,6 +385,17 @@ describe("CLI live B3 Connect application for SSH-launched servers", () => {
                         managedTunnelActive: liveTunnelActive,
                         publishAgentActivity: false,
                         holdWebhooksWhileOffline: false,
+                        ...(liveTunnelActive
+                          ? {
+                              tunnelHostname: "devbox.b3tunnels.test",
+                              reachability: {
+                                status: "reachable",
+                                checkedAt: "2026-12-22T19:30:00.000Z",
+                                readyConnections: 4,
+                                protocol: "quic",
+                              },
+                            }
+                          : {}),
                       }),
                     );
                     return;
@@ -525,6 +536,156 @@ describe("CLI live B3 Connect application for SSH-launched servers", () => {
             const third = yield* runConnectOnce();
             expect(third.exitCode).toBe(0);
             expect(events).toEqual(["link-state:active"]);
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "reconciles an unmanaged server when managedTunnelActive is persisted but connector_not_running",
+        () =>
+          Effect.gen(function* () {
+            const events: Array<string> = [];
+            let connectorRunning = false;
+            const fs = yield* FileSystem.FileSystem;
+            const baseDir = yield* fs.makeTempDirectoryScoped({
+              prefix: "t3-connect-connector-not-running-",
+            });
+
+            const config = yield* resolveCliAuthConfig(
+              { baseDir: Option.some(baseDir) },
+              Option.none(),
+            ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+            yield* CliState.setCliDesiredCloudLink(true, "managed").pipe(
+              Effect.provide(
+                ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config))),
+              ),
+            );
+
+            const server = yield* Effect.acquireRelease(
+              Effect.callback<NodeHttp.Server>((resume) => {
+                const listening = NodeHttp.createServer((request, response) => {
+                  response.writeHead(200, { "content-type": "application/json" });
+                  if (request.url === "/api/connect/link-state") {
+                    events.push(`link-state:${connectorRunning ? "running" : "down"}`);
+                    response.end(
+                      JSON.stringify({
+                        linked: true,
+                        linkRevoked: false,
+                        cloudUserId: "user_123",
+                        relayUrl: "https://relay.b3hub.test",
+                        relayIssuer: "https://relay.b3hub.test",
+                        managedTunnelActive: true,
+                        publishAgentActivity: false,
+                        holdWebhooksWhileOffline: false,
+                        reachability: connectorRunning
+                          ? {
+                              status: "reachable",
+                              checkedAt: "2026-12-22T19:30:00.000Z",
+                              readyConnections: 4,
+                              protocol: "quic",
+                            }
+                          : {
+                              status: "unreachable",
+                              checkedAt: "2026-12-22T19:30:00.000Z",
+                              cause: "connector_not_running",
+                              reason: "The tunnel client (cloudflared) is not running.",
+                              hint: null,
+                              fix: "Restart T3 Code. If it stays down, check the server log for relay client errors.",
+                            },
+                        ...(connectorRunning ? { tunnelHostname: "devbox.b3tunnels.test" } : {}),
+                      }),
+                    );
+                    return;
+                  }
+                  if (request.url === "/api/connect/reachability") {
+                    events.push("reachability");
+                    response.end(
+                      JSON.stringify({
+                        status: "reachable",
+                        checkedAt: "2026-12-22T19:30:00.000Z",
+                        readyConnections: 4,
+                        protocol: "quic",
+                      }),
+                    );
+                    return;
+                  }
+                  response.end(JSON.stringify({ ok: true }));
+                });
+                listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+              }),
+              (listening) => Effect.sync(() => listening.close()),
+            );
+            const address = server.address();
+            if (address === null || typeof address === "string") {
+              return yield* Effect.die(new Error("Expected TCP address"));
+            }
+
+            // Unmanaged running server with no live connectTunnel PID in server-runtime.json.
+            const runtimeState = yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: undefined },
+              port: address.port,
+            });
+            yield* persistServerRuntimeState({
+              path: `${baseDir}/userdata/server-runtime.json`,
+              state: { ...runtimeState, pid: process.pid },
+            });
+
+            const bootService = BootService.BootService.of({
+              status: Effect.succeed({
+                supported: true,
+                installed: true,
+                current: true,
+                unitPath: "/home/me/.config/systemd/user/t3code.service",
+                logPath: "/home/me/.t3/userdata/logs/boot-service.log",
+              }),
+              withStopped: (operation) => operation,
+              restart: Effect.succeed("restarted" as const),
+              install: () => Effect.die("unused"),
+              uninstall: Effect.succeed(false),
+            });
+
+            const previousExitCode = process.exitCode;
+            process.exitCode = 0;
+            const output = yield* Command.runWith(connectCommand, { version: packageJson.version })(
+              ["--base-dir", baseDir],
+            ).pipe(
+              Effect.andThen(TestConsole.logLines),
+              Effect.map((lines) => lines.join("\n")),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  process.exitCode = previousExitCode;
+                }),
+              ),
+              Effect.provideService(BootService.BootService, bootService),
+              Effect.provideService(UpConnectHooks, {
+                hasCloudPublicConfig: true,
+                linkEnvironmentForConnect: () =>
+                  CliState.setCliDesiredCloudLink(true, "managed").pipe(
+                    Effect.tap(() => Effect.sync(() => events.push("link"))),
+                    Effect.as({ identity: "bradley@example.com" } as const),
+                  ),
+                applyLiveCloudLink: () =>
+                  Effect.sync(() => {
+                    events.push("apply-live");
+                    connectorRunning = true;
+                    return { status: "succeeded" as const, serviceManaged: false };
+                  }),
+                disconnectCloud: () => Effect.succeed({ status: "succeeded" as const }),
+              }),
+              Effect.provideService(HostProcess.Environment, {}),
+              Effect.provide(
+                Layer.mergeAll(
+                  ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+                  Layer.fresh(TestConsole.layer),
+                  FetchHttpClient.layer,
+                ),
+              ),
+            );
+
+            expect(events).toEqual(["link-state:down", "link", "apply-live", "reachability"]);
+            expect(output).toContain(
+              "Applied T3 Connect to the running server (no restart needed).",
+            );
+            expect(output).toContain("T3 Connect is reachable.");
           }).pipe(Effect.scoped),
       );
 
