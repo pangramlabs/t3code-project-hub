@@ -7371,18 +7371,19 @@ const make = Effect.gen(function* () {
               }
               // Safety net: if a run settles while a pending question/approval/secret card is still
               // open (e.g. message-mode question or missed opening event), notify once via dedupeKey.
+              const pendingRuntimeRequest = shell.pendingRuntimeRequest ?? null;
               if (
-                shell.pendingRuntimeRequest !== null &&
-                isHumanAwaitingRuntimeRequestKind(shell.pendingRuntimeRequest.kind)
+                pendingRuntimeRequest !== null &&
+                isHumanAwaitingRuntimeRequestKind(pendingRuntimeRequest.kind)
               ) {
                 yield* enqueueThreadAwaitingInput({
                   projectionStore,
                   threadId: event.threadId,
-                  requestId: shell.pendingRuntimeRequest.id,
-                  requestKind: shell.pendingRuntimeRequest.kind,
+                  requestId: pendingRuntimeRequest.id,
+                  requestKind: pendingRuntimeRequest.kind,
                   runId: event.payload.id,
-                  blocking: shell.pendingRuntimeRequest.blocking,
-                  userOnly: shell.pendingRuntimeRequest.userOnly === true,
+                  blocking: pendingRuntimeRequest.blocking,
+                  userOnly: pendingRuntimeRequest.userOnly === true,
                   shell,
                 });
               }
