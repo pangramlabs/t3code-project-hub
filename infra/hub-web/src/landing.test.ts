@@ -165,7 +165,7 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(remoteStep).toContain("~/.local/bin/b3 → t3");
     expect(remoteStep).toContain("b3 connect");
     expect(remoteStep).toContain("t3 connect");
-    expect(remoteStep).toContain("live-applies immediately");
+    expect(remoteStep).toContain("applies live");
     expect(remoteStep).toContain("Already running upstream t3 on this devbox?");
     expect(remoteStep).toContain("t3code.service");
     expect(remoteStep).toContain(

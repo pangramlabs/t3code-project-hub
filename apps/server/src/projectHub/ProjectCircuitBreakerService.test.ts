@@ -518,7 +518,8 @@ it.effect(
             msg.title.includes("loop protection"),
           );
           expect(tightLoopAlert).toBeDefined();
-          expect(tightLoopAlert!.body).toContain("5 rapid repeated wakeups in 3m");
+          expect(tightLoopAlert!.body).toContain("5 rapid repeated wakeups in 3 minutes");
+          expect(tightLoopAlert!.body).not.toContain("message the Coordinator directly");
           expect(tightLoopAlert!.body).toContain("prevent a runaway loop from burning usage");
           expect(tightLoopAlert!.body).toContain("auto-resumes in");
           expect(tightLoopAlert!.body).toContain(tightLoopSnapshot.circuitBreaker.cooldownUntil!);
@@ -568,6 +569,9 @@ it.effect(
           expect(failureAlert).toBeDefined();
           expect(failureAlert!.body).toContain("5 consecutive wakeup failures");
           expect(failureAlert!.body).toContain("burning usage");
+          expect(failureAlert!.body).toContain("Check the Coordinator thread's last error");
+          expect(failureAlert!.body).not.toContain("If this burst looks normal");
+          expect(failureAlert!.body).not.toContain("message the Coordinator directly");
           expect(failureAlert!.body).toContain(failureSnapshot.circuitBreaker.cooldownUntil!);
 
           // Reset clears consecutive failures immediately; raising maxWakesPerHour unblocks hourly trips.
@@ -888,7 +892,7 @@ it.effect(
           const alerts = yield* outbox.list(projectId);
           const loopAlert = alerts.find((m) => m.title.includes("loop protection"));
           expect(loopAlert).toBeDefined();
-          expect(loopAlert!.body).toContain("5 rapid repeated wakeups in 3m");
+          expect(loopAlert!.body).toContain("5 rapid repeated wakeups in 3 minutes");
           expect(loopAlert!.body).not.toContain("0 rapid repeated wakeups");
 
           // Clear trip and reset for included-only batch classification test.
