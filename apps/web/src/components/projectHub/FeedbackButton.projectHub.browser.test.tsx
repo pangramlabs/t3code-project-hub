@@ -8,6 +8,7 @@ import {
   CloudSpeechError,
   EnvironmentId,
   EnvironmentRequestInvalidError,
+  type ModelSelection,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -18,6 +19,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { environmentCatalog } from "../../connection/catalog";
+import { chooseAudioDestination } from "../../speech/voiceConsent";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
@@ -65,6 +67,7 @@ function makeCaptureResult(options?: { frames?: Sample[]; segments?: number }) {
 
 function setupHarness(options?: {
   localVoiceSupported?: boolean;
+  modelSelection?: ModelSelection;
   audioGrant?: {
     readonly id: string;
     readonly destination: {
@@ -130,7 +133,7 @@ function setupHarness(options?: {
         projectId,
         title: "Coordinator",
         archivedAt: null,
-        modelSelection: {
+        modelSelection: options?.modelSelection ?? {
           instanceId: ProviderInstanceId.make("devReplay"),
           model: "showcase",
         },
@@ -348,5 +351,83 @@ describe("FeedbackButton transcription failure recovery", () => {
     await userEvent.click(sendButton);
     await expect.element(page.getByText("Sent")).toBeVisible();
     expect(app.uploadFeedbackFrame).not.toHaveBeenCalled();
+  });
+
+  it("keeps Send disabled and shows the text-only hint for non-image models even when frames exist", async () => {
+    using app = setupHarness({
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.3-codex-spark",
+      },
+    });
+    app.readPreparedConnection.mockReturnValue(null);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    await startAndStopRecording(screen, app.capture);
+
+    await expect.element(page.getByText("Images omitted for this model.")).toBeVisible();
+    await expect
+      .element(page.getByText("Check Settings → Voice or type a note above before sending."))
+      .toBeInTheDocument();
+    const sendButton = page.getByRole("button", { name: "Send" });
+    await expect.element(sendButton).toBeDisabled();
+
+    await userEvent.type(page.getByRole("textbox"), "Fix the text-only model flow");
+    await expect.element(sendButton).toBeEnabled();
+
+    await userEvent.click(sendButton);
+    await expect.element(page.getByText("Sent")).toBeVisible();
+    expect(app.uploadFeedbackFrame).not.toHaveBeenCalled();
+    const sendPayload = app.sendFeedback.mock.calls[1]![0].input;
+    expect(sendPayload.images).toBe(false);
+  });
+
+  it("preserves user-typed notes when Retry succeeds and shows the updated retry destination", async () => {
+    using app = setupHarness({ localVoiceSupported: false });
+    app.readPreparedConnection.mockReturnValue({
+      environmentId: envId,
+      httpBaseUrl: "http://127.0.0.1:3773",
+      target: { _tag: "PrimaryConnectionTarget" },
+    } as never);
+    app.runEnvironmentSpeech.mockRejectedValueOnce(
+      new EnvironmentRequestInvalidError({
+        code: "invalid_request",
+        reason: "speech_unavailable",
+        traceId: "trace-retry-preserve",
+      }),
+    );
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    await startAndStopRecording(screen, app.capture);
+
+    await userEvent.type(page.getByRole("textbox"), "Keep this manual note");
+
+    chooseAudioDestination({ kind: "cloud", environmentId: envId, provider: "openai" });
+    const pendingRetry = Promise.withResolvers<{ readonly text: string }>();
+    app.runEnvironmentSpeech.mockImplementationOnce(() => pendingRetry.promise);
+
+    await userEvent.click(page.getByRole("button", { name: "Retry transcription" }));
+    await expect.element(page.getByText("Transcribing on openai via Devbox…")).toBeVisible();
+
+    pendingRetry.resolve({ text: "Spoken retry transcript" });
+    await expect.element(page.getByRole("heading", { name: "Review recording" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox"))
+      .toHaveValue("Keep this manual note\nSpoken retry transcript");
+    expect(page.getByRole("alert").query()).toBeNull();
   });
 });

@@ -220,7 +220,10 @@ function rememberPreference(key: string, value: string) {
   }
 }
 type Control = { sent: boolean; toggle: () => void; quickStart: () => void };
-type Phase = DeliveryState | { phase: "setup" | "starting" | "recording" | "processing" | "sent" };
+type Phase =
+  | DeliveryState
+  | { phase: "setup" | "starting" | "recording" | "sent" }
+  | { phase: "processing"; host?: string | undefined };
 type Result = Awaited<ReturnType<Awaited<ReturnType<typeof capture>>>>;
 type Frame = Sample & { url: string };
 function Recorder({
@@ -250,13 +253,16 @@ function Recorder({
   const supported = env?.serverConfig?.environment.capabilities.feedbackV2;
   const activeChoice = useAudioChoice();
   const [choice] = useState(activeChoice);
-  const cloud =
-    choice &&
-    choice !== "off" &&
-    choice.destination.kind === "cloud" &&
-    choice.destination.environmentId === environmentId
-      ? choice.destination
+  const cloudFor = (selected: typeof activeChoice) =>
+    selected &&
+    selected !== "off" &&
+    selected.destination.kind === "cloud" &&
+    selected.destination.environmentId === environmentId
+      ? selected.destination
       : null;
+  const cloud = cloudFor(choice);
+  const transcriptionLabel = (selectedCloud: ReturnType<typeof cloudFor>) =>
+    selectedCloud ? selectedCloud.provider + " via " + env?.label : env?.label;
   const key =
     "feedback:mode:" +
     environmentId +
@@ -351,7 +357,9 @@ function Recorder({
     return { ...f, url };
   }
   async function transcribe(r: Result, review: boolean, useActiveChoice = false) {
-    set({ phase: "processing" });
+    const effectiveChoice = useActiveChoice ? activeChoice : choice;
+    const effectiveCloud = cloudFor(effectiveChoice);
+    set({ phase: "processing", host: transcriptionLabel(effectiveCloud) });
     fail(
       r.audioLimited
         ? gt`Recording stopped because the audio buffer reached its memory limit.`
@@ -363,14 +371,6 @@ function Recorder({
     setTranscriptionProgress(total > 0 ? { done: initialDone, total } : null);
     const quotes: RecordingBrief["phrases"][number][] = [];
     const options = { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechRemoveFillerWords: false };
-    const effectiveChoice = useActiveChoice ? activeChoice : choice;
-    const effectiveCloud =
-      effectiveChoice &&
-      effectiveChoice !== "off" &&
-      effectiveChoice.destination.kind === "cloud" &&
-      effectiveChoice.destination.environmentId === environmentId
-        ? effectiveChoice.destination
-        : null;
     const prepared = readPreparedConnectionImpl(environmentId);
     const consent =
       effectiveCloud && effectiveChoice && effectiveChoice !== "off"
@@ -445,7 +445,7 @@ function Recorder({
     const stop = finish.current;
     if (!stop) return;
     finish.current = null;
-    set({ phase: "processing" });
+    set({ phase: "processing", host: transcriptionLabel(cloud) });
     const r = await stop();
     if (abort.signal.aborted) return;
     movie(r.video);
@@ -544,7 +544,7 @@ function Recorder({
     brief &&
     !over &&
     !encoding &&
-    (phrases.some((p) => p.text.trim()) || frames.length > 0)
+    (phrases.some((p) => p.text.trim()) || images)
   );
   async function deliver() {
     if (!brief || !recipient || !ready) return;
@@ -646,7 +646,8 @@ function Recorder({
   const omitted = recipient && !feedbackImages(recipient.modelSelection) && (
     <p>{gt`Images omitted for this model.`}</p>
   );
-  const transcription = cloud ? cloud.provider + " via " + env?.label : env?.label;
+  const transcription = transcriptionLabel(cloud);
+  const processingHost = state.phase === "processing" ? state.host : transcription;
   const dot = <span className="inline-block size-2.5 shrink-0 rounded-full bg-destructive" />;
   if (state.phase !== "setup" && state.phase !== "review" && !(sending && state.fromReview))
     return (
@@ -706,7 +707,7 @@ function Recorder({
           )
         ) : (
           <span>
-            {gt`Transcribing on ${{ host: transcription ?? "" }}…`}
+            {gt`Transcribing on ${{ host: processingHost ?? "" }}…`}
             {transcriptionProgress && transcriptionProgress.total > 1 && (
               <span className="ml-1 font-mono text-muted-foreground">
                 {transcriptionProgress.done}/{transcriptionProgress.total}
@@ -912,7 +913,7 @@ function Recorder({
                   onClick={() => void transcribe(result, true, true)}
                 >{gt`Retry transcription`}</Button>
                 <span className="text-xs text-muted-foreground">
-                  {frames.length > 0
+                  {images
                     ? gt`Check Settings → Voice, type a note above, or send the captured frames as-is.`
                     : gt`Check Settings → Voice or type a note above before sending.`}
                 </span>

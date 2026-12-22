@@ -6,8 +6,10 @@ import * as Ref from "effect/Ref";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import {
   makeThread,
@@ -15,6 +17,9 @@ import {
   TEST_MODEL_SELECTION,
 } from "../../testkit/PersistenceFixtures.ts";
 import { layerWithRegistry } from "../../testkit/ProviderReplayHarness.ts";
+import { recordPendingUploadOwner } from "../assets/AttachmentUpload.ts";
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import { createPendingAttachmentId } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -168,36 +173,96 @@ it.effect("accepts long recordings over one hour with >16 KB transcript markdown
   }).pipe(Effect.provide(runtime)),
 );
 
-it.effect("accepts a frame-only recording brief when narration is empty", () =>
+// Minimal valid JPEG header (SOI + SOF0 1280x720 + EOI) for frame attachment verification.
+const MINIMAL_JPEG_1280x720 = new Uint8Array([
+  0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x02, 0xd0, 0x05, 0x00, 0xff, 0xd9,
+]);
+
+it.effect("accepts a frame-only recording brief with images when narration is empty", () =>
   Effect.gen(function* () {
     const { thread, read } = yield* setup;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const attachmentId = createPendingAttachmentId(".jpg");
+    const attachmentPath = resolveAttachmentRelativePath({
+      attachmentsDir,
+      relativePath: `${attachmentId}.jpg`,
+    })!;
+    yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+    yield* fs.writeFile(attachmentPath, MINIMAL_JPEG_1280x720);
+    recordPendingUploadOwner({
+      attachmentsDir,
+      attachmentId,
+      owner: "session",
+      nowMs: yield* Clock.currentTimeMillis,
+    });
+
     const accepted = yield* deliverFeedback(
       {
         threadId: thread.id,
         projectId: thread.projectId,
         action: "send",
         deliveryId: "7f2c9644-feb5-409e-ad33-da686e322506",
-        images: false,
+        images: true,
         brief: {
           version: 2,
           modelSelection: thread.modelSelection,
           duration: 3_000,
           phrases: [{ start: 0, end: 3_000, text: "" }],
           clicks: [{ at: 1_500, x: 0.4, y: 0.6 }],
-          frames: [{ at: 1_000, width: 1280, height: 720, sizeBytes: 12_345 }],
+          frames: [
+            {
+              at: 1_000,
+              width: 1280,
+              height: 720,
+              sizeBytes: MINIMAL_JPEG_1280x720.byteLength,
+              attachmentId,
+            },
+          ],
         },
       },
       { isEnabled: () => Effect.succeed(true) },
       "session",
-      "unused",
+      attachmentsDir,
     );
     expect(accepted).toBe(true);
     const messages = (yield* read).messages;
     expect(messages).toHaveLength(1);
     expect(messages[0]!.text).toContain("(no audio transcript)");
-    expect(messages[0]!.text).toContain("00:01.000 · F01 · scene");
+    expect(messages[0]!.text).toContain("00:01.000 · F01.jpg · scene");
     expect(messages[0]!.text).toContain("00:01.500 · click 1 at (0.400, 0.600)");
     expect(messages[0]!.text).not.toContain("quote 1");
+    expect(messages[0]!.attachments).toHaveLength(1);
+  }).pipe(Effect.provide(runtime)),
+);
+
+it.effect("rejects a frame-only recording brief without text when images is false", () =>
+  Effect.gen(function* () {
+    const { thread, read } = yield* setup;
+    const failed = yield* Effect.isFailure(
+      deliverFeedback(
+        {
+          threadId: thread.id,
+          projectId: thread.projectId,
+          action: "check",
+          deliveryId: "7f2c9644-feb5-409e-ad33-da686e322508",
+          images: false,
+          brief: {
+            version: 2,
+            modelSelection: thread.modelSelection,
+            duration: 3_000,
+            phrases: [{ start: 0, end: 3_000, text: "   " }],
+            clicks: [{ at: 1_500, x: 0.4, y: 0.6 }],
+            frames: [{ at: 1_000, width: 1280, height: 720, sizeBytes: 12_345 }],
+          },
+        },
+        { isEnabled: () => Effect.succeed(true) },
+        "session",
+        "unused",
+      ),
+    );
+    expect(failed).toBe(true);
+    expect((yield* read).messages).toHaveLength(0);
   }).pipe(Effect.provide(runtime)),
 );
 

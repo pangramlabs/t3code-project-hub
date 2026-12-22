@@ -317,16 +317,49 @@ it("scrubs secrets and bounds length in raw transcription error details", () => 
   expect(scrubTranscriptionErrorDetail("x".repeat(300)).length).toBe(200);
 });
 
-it("seeds an editable note phrase on empty transcription while preserving user notes on retry", () => {
+it("seeds an editable note phrase on empty transcription and preserves user notes on retry", () => {
   expect(seedReviewPhrases([], [], 4200)).toEqual([{ start: 0, end: 4200, text: "" }]);
   expect(seedReviewPhrases([{ start: 0, end: 4200, text: "Typed note" }], [], 4200)).toEqual([
     { start: 0, end: 4200, text: "Typed note" },
   ]);
   expect(
     seedReviewPhrases(
+      [{ start: 0, end: 4200, text: "   " }],
+      [{ start: 0, end: 1500, text: "Transcribed speech" }],
+      4200,
+    ),
+  ).toEqual([{ start: 0, end: 1500, text: "Transcribed speech" }]);
+  expect(
+    seedReviewPhrases(
       [{ start: 0, end: 4200, text: "Typed note" }],
+      [
+        { start: 0, end: 1500, text: "First spoken clip" },
+        { start: 1500, end: 3000, text: "Second spoken clip" },
+      ],
+      4200,
+    ),
+  ).toEqual([
+    { start: 0, end: 1500, text: "Typed note\nFirst spoken clip" },
+    { start: 1500, end: 3000, text: "Second spoken clip" },
+  ]);
+  expect(
+    seedReviewPhrases(
+      [{ start: 0, end: 4200, text: "Typed note\nTranscribed speech" }],
       [{ start: 0, end: 4200, text: "Transcribed speech" }],
       4200,
     ),
-  ).toEqual([{ start: 0, end: 4200, text: "Transcribed speech" }]);
+  ).toEqual([{ start: 0, end: 4200, text: "Typed note\nTranscribed speech" }]);
+  expect(
+    seedReviewPhrases(
+      [{ start: 0, end: 1500, text: "Edited first clip" }],
+      [
+        { start: 0, end: 1500, text: "Raw first clip" },
+        { start: 1500, end: 3000, text: "Second spoken clip" },
+      ],
+      4200,
+    ),
+  ).toEqual([
+    { start: 0, end: 1500, text: "Edited first clip" },
+    { start: 1500, end: 3000, text: "Second spoken clip" },
+  ]);
 });

@@ -44,7 +44,11 @@ export const deliverFeedback = Effect.fn("FeedbackService.deliver")(
       { messageIds: [messageId] },
     );
     const recording = "version" in brief ? brief : null;
-    if (recording && !recording.phrases.some((p) => p.text.trim()) && recording.frames.length === 0)
+    if (
+      recording &&
+      !recording.phrases.some((p) => p.text.trim()) &&
+      (!input.images || recording.frames.length === 0)
+    )
       return yield* invalid();
     const text =
       "version" in brief

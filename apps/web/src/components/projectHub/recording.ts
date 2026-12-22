@@ -184,9 +184,39 @@ export function seedReviewPhrases(
   quotes: RecordingBrief["phrases"],
   duration: number,
 ): RecordingBrief["phrases"] {
-  if (quotes.length > 0) return quotes;
-  if (current.some((p) => p.text.trim())) return current;
-  return [{ start: 0, end: duration, text: "" }];
+  if (quotes.length === 0) {
+    if (current.some((p) => p.text.trim())) return current;
+    return [{ start: 0, end: duration, text: "" }];
+  }
+
+  const singlePlaceholder =
+    current.length === 1 && current[0]!.start === 0 && current[0]!.end === duration
+      ? current[0]!
+      : null;
+  if (singlePlaceholder) {
+    const note = singlePlaceholder.text.trim();
+    if (!note) return quotes;
+    const [first, ...rest] = quotes;
+    const firstText = first!.text.trim();
+    const mergedText =
+      !firstText || note.includes(firstText)
+        ? singlePlaceholder.text
+        : firstText.includes(note)
+          ? first!.text
+          : `${note}\n${first!.text}`;
+    return [{ ...first!, text: mergedText }, ...rest];
+  }
+
+  const existingBySpan = new Map<string, string>();
+  for (const phrase of current) {
+    if (phrase.text.trim()) {
+      existingBySpan.set(`${phrase.start}:${phrase.end}`, phrase.text);
+    }
+  }
+  return quotes.map((quote) => {
+    const preserved = existingBySpan.get(`${quote.start}:${quote.end}`);
+    return preserved !== undefined ? { ...quote, text: preserved } : quote;
+  });
 }
 
 const PCM_SAMPLE_RATE = 16_000;
