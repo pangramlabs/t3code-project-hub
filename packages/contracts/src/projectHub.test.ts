@@ -34,7 +34,11 @@ import {
   ProjectHubMemoryWriteInput,
   ProjectHubOutboxListInput,
   ProjectHubOutboxListResult,
+  ProjectHubSlackAccessPolicy,
+  ProjectHubSlackDirectory,
+  ProjectHubSlackHubConfig,
   ProjectHubSlackStatus,
+  ProjectHubSlackStatusSummary,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
   ProjectHubTimerResumeInput,
@@ -1058,5 +1062,80 @@ describe("ProjectHubSlackStatus wire compatibility", () => {
     expect(relayDecoded.tunnelReachable).toBe(true);
     expect(relayDecoded.installedByUserId).toBe("U_BEN");
     expect(relayDecoded.reauthReason).toBe("tokens_revoked");
+  });
+
+  it("decodes Slack ergonomics access policies, hub fields, capabilities, directory, and status summary", () => {
+    const decodePolicy = Schema.decodeUnknownSync(ProjectHubSlackAccessPolicy);
+    const decodePolicyExit = Schema.decodeUnknownExit(ProjectHubSlackAccessPolicy);
+    expect(decodePolicy({ mode: "owner_only" })).toEqual({ mode: "owner_only" });
+    expect(decodePolicy({ mode: "selected", userGroupIds: ["S01234567"] })).toEqual({
+      mode: "selected",
+      userGroupIds: ["S01234567"],
+    });
+    expect(decodePolicy({ mode: "shared_channel", includeGuests: false })).toEqual({
+      mode: "shared_channel",
+      includeGuests: false,
+    });
+    expect(decodePolicy({ mode: "workspace_members", includeGuests: true })).toEqual({
+      mode: "workspace_members",
+      includeGuests: true,
+    });
+    expect(decodePolicyExit({ mode: "shared_channel" })._tag).toBe("Failure");
+    expect(decodePolicyExit({ mode: "selected" })._tag).toBe("Failure");
+
+    const decodeHub = Schema.decodeUnknownSync(ProjectHubSlackHubConfig);
+    expect(
+      decodeHub({
+        projectId: "proj-1",
+        projectTitle: "Growth",
+        hubEnabled: true,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C01234567",
+        mirrorOutboxMode: "correlated_only",
+        accessPolicy: { mode: "shared_channel", includeGuests: false },
+        sharedHomeChannel: true,
+        aliasSubteamId: "S01234567",
+        personaName: "Growth Experiments",
+        personaEmoji: ":chart_with_upwards_trend:",
+      }),
+    ).toMatchObject({
+      sharedHomeChannel: true,
+      aliasSubteamId: "S01234567",
+      personaName: "Growth Experiments",
+    });
+
+    const decodeDirectory = Schema.decodeUnknownSync(ProjectHubSlackDirectory);
+    expect(
+      decodeDirectory({
+        users: [
+          {
+            userId: "U_BEN",
+            displayName: "Ben",
+            realName: "Ben G",
+            handle: "ben",
+            avatarUrl: "https://avatars.slack-edge.com/ben.png",
+            isGuest: false,
+          },
+        ],
+        userGroups: [{ id: "S01234567", handle: "hub-growth", name: "Growth Hub", userCount: 1 }],
+        channels: [{ id: "C01234567", name: "growth-general", isPrivate: false }],
+        fetchedAt: "2026-12-22T19:00:00.000Z",
+      }).channels,
+    ).toHaveLength(1);
+
+    const decodeSummary = Schema.decodeUnknownSync(ProjectHubSlackStatusSummary);
+    expect(
+      decodeSummary({
+        connected: true,
+        transportMode: "relay",
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C01234567",
+        sharedHomeChannel: true,
+        aliasSubteamId: "S01234567",
+        accessPolicyMode: "shared_channel",
+      }).accessPolicyMode,
+    ).toBe("shared_channel");
   });
 });

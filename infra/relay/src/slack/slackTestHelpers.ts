@@ -275,6 +275,7 @@ export const seedSlackWorkspaceAndInstallation = Effect.fn("test.seedSlackInstal
     readonly teamName?: string;
     readonly botUserId?: string;
     readonly botToken?: string;
+    readonly scopes?: string;
     readonly installationId: string;
     readonly slackUserId: string;
     readonly ownerUserId: string;
@@ -282,6 +283,7 @@ export const seedSlackWorkspaceAndInstallation = Effect.fn("test.seedSlackInstal
     readonly environmentPublicKey: string;
     readonly dmChannelId?: string | null;
     readonly homeChannelIds?: ReadonlyArray<string>;
+    readonly hasEnabledHubs?: boolean;
     readonly status?: "active" | "reauth_required";
   },
 ) {
@@ -303,6 +305,7 @@ export const seedSlackWorkspaceAndInstallation = Effect.fn("test.seedSlackInstal
       botTokenIv: encrypted.ivBase64,
       tokenKeyVersion: encrypted.keyVersion,
       scopes:
+        input.scopes ??
         "app_mentions:read,chat:write,im:history,reactions:write,channels:history,groups:history,users:read",
       status: "active",
       installedAt: nowIso,
@@ -320,6 +323,7 @@ export const seedSlackWorkspaceAndInstallation = Effect.fn("test.seedSlackInstal
     status: input.status ?? "active",
     dmChannelId: input.dmChannelId ?? null,
     homeChannelsJson: input.homeChannelIds ?? [],
+    hasEnabledHubs: input.hasEnabledHubs ?? true,
     createdAt: nowIso,
     updatedAt: nowIso,
   });

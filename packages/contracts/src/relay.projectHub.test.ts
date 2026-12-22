@@ -7,6 +7,11 @@ import {
   MAX_RELAY_CHILD_TITLE_LENGTH,
   RelayAgentActivityPublishRequest,
   RelayAgentActivityState,
+  RELAY_SLACK_ALLOWED_API_METHODS,
+  RelaySlackDirectoryResponse,
+  RelaySlackStatusResponse,
+  RelaySlackSyncRoutingRequest,
+  RelaySlackSyncRoutingResponse,
   relayChoiceNotificationBody,
   sanitizeRelayChildrenSummary,
 } from "./relay.ts";
@@ -246,5 +251,74 @@ describe("agent activity children summary", () => {
         waitingCount: 0,
       }),
     ).toBe("2 agents working");
+  });
+});
+
+describe("Slack relay ergonomics contracts", () => {
+  it("allows usergroups.users.list and decodes routing sync, capabilities, and directory payloads", () => {
+    expect(RELAY_SLACK_ALLOWED_API_METHODS).toContain("usergroups.users.list");
+
+    const decodeRoutingReq = Schema.decodeUnknownSync(RelaySlackSyncRoutingRequest);
+    const decodeRoutingRes = Schema.decodeUnknownSync(RelaySlackSyncRoutingResponse);
+    const decodeStatus = Schema.decodeUnknownSync(RelaySlackStatusResponse);
+    const decodeDirectory = Schema.decodeUnknownSync(RelaySlackDirectoryResponse);
+
+    expect(
+      decodeRoutingReq({
+        hasEnabledHubs: true,
+        homeChannelIds: ["C01234567"],
+        sharedChannelIds: ["C01234567"],
+        subteamAliases: [{ subteamId: "S01234567", projectId: "proj-1" }],
+      }).subteamAliases,
+    ).toEqual([{ subteamId: "S01234567", projectId: "proj-1" }]);
+
+    expect(
+      decodeRoutingRes({
+        ok: true,
+        hasEnabledHubs: true,
+        homeChannelIds: ["C01234567"],
+        sharedChannelIds: [],
+        subteamAliases: [],
+        conflicts: [
+          {
+            kind: "shared_channel",
+            key: "C01234567",
+            reason: "Already claimed by another installation.",
+          },
+        ],
+      }).conflicts,
+    ).toHaveLength(1);
+
+    const status = decodeStatus({
+      connected: true,
+      installation: {
+        installationId: "inst-1",
+        teamId: "T1",
+        teamName: "Pangram Labs",
+        appId: "A1",
+        botUserId: "U_BOT",
+        slackUserId: "U_BEN",
+        status: "active",
+        dmChannelId: "D1",
+        homeChannelIds: ["C01234567"],
+        completedAttemptId: "att-1",
+        updatedAt: "2026-12-22T19:00:00.000Z",
+        grantedScopes: ["app_mentions:read", "chat:write"],
+        capabilities: { customPersona: false, userGroups: false, channelPicker: false },
+        needsScopeUpgrade: true,
+        hasEnabledHubs: true,
+      },
+    });
+    expect(status.installation?.needsScopeUpgrade).toBe(true);
+
+    expect(
+      decodeDirectory({
+        users: [],
+        userGroups: [],
+        channels: [],
+        fetchedAt: "2026-12-22T19:00:00.000Z",
+        truncated: false,
+      }).truncated,
+    ).toBe(false);
   });
 });

@@ -1971,6 +1971,8 @@ export const RelayShareSyncHintRequest = Schema.Struct({
 export type RelayShareSyncHintRequest = typeof RelayShareSyncHintRequest.Type;
 
 export const MAX_RELAY_SLACK_HOME_CHANNELS = 50;
+export const MAX_RELAY_SLACK_SHARED_CHANNELS = 50;
+export const MAX_RELAY_SLACK_SUBTEAM_ALIASES = 50;
 
 export const RELAY_SLACK_ALLOWED_API_METHODS = [
   "chat.postMessage",
@@ -1980,6 +1982,7 @@ export const RELAY_SLACK_ALLOWED_API_METHODS = [
   "conversations.history",
   "conversations.replies",
   "users.info",
+  "usergroups.users.list",
 ] as const;
 
 export const RelaySlackAllowedApiMethod = Schema.Literals(RELAY_SLACK_ALLOWED_API_METHODS);
@@ -2013,6 +2016,19 @@ export const RelaySlackOAuthStartResponse = Schema.Struct({
 });
 export type RelaySlackOAuthStartResponse = typeof RelaySlackOAuthStartResponse.Type;
 
+export const RelaySlackCapabilities = Schema.Struct({
+  customPersona: Schema.Boolean,
+  userGroups: Schema.Boolean,
+  channelPicker: Schema.Boolean,
+});
+export type RelaySlackCapabilities = typeof RelaySlackCapabilities.Type;
+
+export const RelaySlackSubteamAlias = Schema.Struct({
+  subteamId: TrimmedNonEmptyString,
+  projectId: Schema.optional(ProjectId),
+});
+export type RelaySlackSubteamAlias = typeof RelaySlackSubteamAlias.Type;
+
 export const RelaySlackInstallationSummary = Schema.Struct({
   installationId: TrimmedNonEmptyString,
   teamId: TrimmedNonEmptyString,
@@ -2025,6 +2041,12 @@ export const RelaySlackInstallationSummary = Schema.Struct({
   homeChannelIds: Schema.Array(TrimmedNonEmptyString),
   completedAttemptId: Schema.NullOr(TrimmedNonEmptyString),
   updatedAt: IsoDateTime,
+  grantedScopes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  capabilities: Schema.optional(RelaySlackCapabilities),
+  needsScopeUpgrade: Schema.optional(Schema.Boolean),
+  hasEnabledHubs: Schema.optional(Schema.Boolean),
+  sharedChannelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  subteamAliases: Schema.optional(Schema.Array(RelaySlackSubteamAlias)),
 });
 export type RelaySlackInstallationSummary = typeof RelaySlackInstallationSummary.Type;
 
@@ -2046,6 +2068,71 @@ export const RelaySlackSyncChannelsResponse = Schema.Struct({
   channelIds: Schema.Array(TrimmedNonEmptyString),
 });
 export type RelaySlackSyncChannelsResponse = typeof RelaySlackSyncChannelsResponse.Type;
+
+export const RelaySlackSyncRoutingRequest = Schema.Struct({
+  hasEnabledHubs: Schema.Boolean,
+  homeChannelIds: Schema.Array(TrimmedNonEmptyString).check(
+    Schema.isMaxLength(MAX_RELAY_SLACK_HOME_CHANNELS),
+  ),
+  sharedChannelIds: Schema.Array(TrimmedNonEmptyString).check(
+    Schema.isMaxLength(MAX_RELAY_SLACK_SHARED_CHANNELS),
+  ),
+  subteamAliases: Schema.Array(RelaySlackSubteamAlias).check(
+    Schema.isMaxLength(MAX_RELAY_SLACK_SUBTEAM_ALIASES),
+  ),
+});
+export type RelaySlackSyncRoutingRequest = typeof RelaySlackSyncRoutingRequest.Type;
+
+export const RelaySlackRoutingConflict = Schema.Struct({
+  kind: Schema.Literals(["shared_channel", "subteam_alias"]),
+  key: TrimmedNonEmptyString,
+  reason: TrimmedNonEmptyString,
+});
+export type RelaySlackRoutingConflict = typeof RelaySlackRoutingConflict.Type;
+
+export const RelaySlackSyncRoutingResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  hasEnabledHubs: Schema.Boolean,
+  homeChannelIds: Schema.Array(TrimmedNonEmptyString),
+  sharedChannelIds: Schema.Array(TrimmedNonEmptyString),
+  subteamAliases: Schema.Array(RelaySlackSubteamAlias),
+  conflicts: Schema.Array(RelaySlackRoutingConflict),
+});
+export type RelaySlackSyncRoutingResponse = typeof RelaySlackSyncRoutingResponse.Type;
+
+export const RelaySlackDirectoryUser = Schema.Struct({
+  userId: TrimmedNonEmptyString,
+  displayName: Schema.String,
+  realName: Schema.String,
+  handle: Schema.String,
+  avatarUrl: Schema.NullOr(Schema.String),
+  isGuest: Schema.Boolean,
+});
+export type RelaySlackDirectoryUser = typeof RelaySlackDirectoryUser.Type;
+
+export const RelaySlackDirectoryUserGroup = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  handle: Schema.String,
+  name: Schema.String,
+  userCount: NonNegativeInt,
+});
+export type RelaySlackDirectoryUserGroup = typeof RelaySlackDirectoryUserGroup.Type;
+
+export const RelaySlackDirectoryChannel = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: Schema.String,
+  isPrivate: Schema.Boolean,
+});
+export type RelaySlackDirectoryChannel = typeof RelaySlackDirectoryChannel.Type;
+
+export const RelaySlackDirectoryResponse = Schema.Struct({
+  users: Schema.Array(RelaySlackDirectoryUser),
+  userGroups: Schema.Array(RelaySlackDirectoryUserGroup),
+  channels: Schema.Array(RelaySlackDirectoryChannel),
+  fetchedAt: IsoDateTime,
+  truncated: Schema.optional(Schema.Boolean),
+});
+export type RelaySlackDirectoryResponse = typeof RelaySlackDirectoryResponse.Type;
 
 export const RelaySlackEventProofPayload = Schema.Struct({
   ...RelaySignedJwtRegisteredClaims,
@@ -2083,6 +2170,9 @@ export const RelaySlackDeliveryEnvelope = Schema.Union([
     slackUserId: TrimmedNonEmptyString,
     slackUserDisplayName: Schema.NullOr(Schema.String),
     installedAt: IsoDateTime,
+    grantedScopes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    capabilities: Schema.optional(RelaySlackCapabilities),
+    needsScopeUpgrade: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("revoked"),
@@ -2519,6 +2609,24 @@ const RelaySlackServerGroup = HttpApiGroup.make("slackServer")
       success: RelaySlackSyncChannelsResponse,
       error: RelaySlackServerErrors,
     }).annotate(OpenApi.Summary, "Sync allowed Slack home channel IDs for outbound proxying"),
+    HttpApiEndpoint.put("syncSlackRouting", "/v1/server/slack/routing", {
+      payload: RelaySlackSyncRoutingRequest,
+      success: RelaySlackSyncRoutingResponse,
+      error: RelaySlackServerErrors,
+    }).annotate(
+      OpenApi.Summary,
+      "Sync enabled Hub state, home channels, shared Hub channels, and subteam aliases",
+    ),
+    HttpApiEndpoint.get("getSlackDirectory", "/v1/server/slack/directory", {
+      query: Schema.Struct({
+        refresh: Schema.optional(Schema.String),
+      }),
+      success: RelaySlackDirectoryResponse,
+      error: RelaySlackServerErrors,
+    }).annotate(
+      OpenApi.Summary,
+      "List active workspace users, user groups, and bot channels for Slack Hub settings",
+    ),
     HttpApiEndpoint.post("proxySlackApi", "/v1/server/slack/api/:method", {
       params: Schema.Struct({
         method: TrimmedNonEmptyString,

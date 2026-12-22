@@ -15,6 +15,7 @@ import {
 import * as SlackApiProxy from "./SlackApiProxy.ts";
 import { SlackDeliveryQueueSender, type SlackDeliveryJob } from "./SlackDeliveryQueue.ts";
 import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
+import * as SlackOAuth from "./SlackOAuth.ts";
 import {
   makeMockHttpClientLayer,
   makeSignerLayer,
@@ -359,5 +360,416 @@ describe("SlackApiProxy", () => {
         expect(queued.some((j) => j.envelope.kind === "revoked")).toBe(true);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "sanitizes custom persona fields gated on chat:write.customize, promotes provisional routes, and gates usergroups.users.list on usergroups:read",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const slackCalls: Array<{
+            readonly method: string;
+            readonly url: string;
+            readonly bodyText: string;
+          }> = [];
+
+          // Pure sanitization checks.
+          expect(
+            SlackApiProxy.sanitizeSlackPersonaUsername(`  Growth\u0000\nHub ${"x".repeat(100)}`),
+          ).toHaveLength(80);
+          expect(SlackApiProxy.sanitizeSlackPersonaUsername("\u0007   ")).toBeUndefined();
+          expect(SlackApiProxy.sanitizeSlackPersonaIconEmoji(":chart_with_upwards_trend:")).toBe(
+            ":chart_with_upwards_trend:",
+          );
+          expect(SlackApiProxy.sanitizeSlackPersonaIconEmoji(":UPPER:")).toBeUndefined();
+          expect(SlackApiProxy.sanitizeSlackPersonaIconEmoji("not-an-emoji")).toBeUndefined();
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            slackCalls.push({ method: req.method, url: req.url, bodyText: req.bodyText });
+            if (req.url.endsWith("/chat.postMessage")) {
+              return new Response(
+                JSON.stringify({ ok: true, channel: "C_ENG", ts: "1800000000.2000" }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (req.url.includes("/usergroups.users.list?")) {
+              return new Response(JSON.stringify({ ok: true, users: ["U_BEN", "U_ALEX"] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          });
+
+          const testLayer = SlackApiProxy.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_core",
+            environmentId: "env-core",
+            environmentPublicKey: "pub-core",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_enh",
+            environmentId: "env-enh",
+            environmentPublicKey: "pub-enh",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_CORE",
+            scopes: SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(","),
+            installationId: "inst-core",
+            slackUserId: "U_CORE",
+            ownerUserId: "user_core",
+            environmentId: "env-core",
+            environmentPublicKey: "pub-core",
+            dmChannelId: "D_CORE",
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_ENH",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-enh",
+            slackUserId: "U_ENH",
+            ownerUserId: "user_enh",
+            environmentId: "env-enh",
+            environmentPublicKey: "pub-enh",
+            dmChannelId: "D_ENH",
+          }).pipe(Effect.provide(testLayer));
+
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_ENH",
+            channelId: "C_ENG",
+            threadTs: "1800000000.1000",
+            installationId: "inst-enh",
+            environmentId: "env-enh",
+            authorizedMessageTsJson: ["1800000000.1000"],
+            confirmedAt: null,
+            lastInboundAt: "2026-12-22T18:59:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-22T19:00:00.000Z",
+          });
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const coreCaller = { environmentId: "env-core", environmentPublicKey: "pub-core" };
+          const enhCaller = { environmentId: "env-enh", environmentPublicKey: "pub-enh" };
+
+          // 1. Core 7-scope workspace strips username & icon_emoji cleanly and blocks usergroups.users.list.
+          const corePost = yield* proxy.proxy({
+            caller: coreCaller,
+            method: "chat.postMessage",
+            body: {
+              channel: "D_CORE",
+              text: "hi",
+              username: "Growth Hub",
+              icon_emoji: ":rocket:",
+              icon_url: "https://evil.example/a.png",
+            },
+          });
+          expect(corePost.status).toBe(200);
+          expect(JSON.parse(slackCalls.at(-1)?.bodyText ?? "{}")).toEqual({
+            channel: "D_CORE",
+            text: "hi",
+          });
+
+          const coreUg = yield* proxy.proxy({
+            caller: coreCaller,
+            method: "usergroups.users.list",
+            body: { usergroup: "S0GROWTH01" },
+          });
+          expect(coreUg.status).toBe(403);
+
+          // 2. Enhanced workspace forwards sanitized username & valid icon_emoji, strips invalid emoji & icon_url,
+          //    and promotes the provisional thread route to confirmed_at != null!
+          const enhPost = yield* proxy.proxy({
+            caller: enhCaller,
+            method: "chat.postMessage",
+            body: {
+              channel: "C_ENG",
+              thread_ts: "1800000000.1000",
+              text: "hello from persona",
+              username: "  Growth\n\u0007 Experiments  ",
+              icon_emoji: ":rocket:",
+              icon_url: "https://evil.example/a.png",
+            },
+          });
+          expect(enhPost.status).toBe(200);
+          expect(JSON.parse(slackCalls.at(-1)?.bodyText ?? "{}")).toEqual({
+            channel: "C_ENG",
+            thread_ts: "1800000000.1000",
+            text: "hello from persona",
+            username: "Growth Experiments",
+            icon_emoji: ":rocket:",
+          });
+          const [promoted] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.1000"));
+          expect(promoted?.confirmedAt).toBe("2026-12-22T19:00:00.000Z");
+
+          // Invalid icon_emoji is omitted cleanly without failing the reply.
+          const invalidEmojiPost = yield* proxy.proxy({
+            caller: enhCaller,
+            method: "chat.postMessage",
+            body: {
+              channel: "D_ENH",
+              text: "still sends",
+              icon_emoji: "NOT_VALID",
+            },
+          });
+          expect(invalidEmojiPost.status).toBe(200);
+          expect(JSON.parse(slackCalls.at(-1)?.bodyText ?? "{}")).toEqual({
+            channel: "D_ENH",
+            text: "still sends",
+          });
+
+          // 3. usergroups.users.list validates usergroup ID pattern (400) and succeeds (200) when granted.
+          const badUg = yield* proxy.proxy({
+            caller: enhCaller,
+            method: "usergroups.users.list",
+            body: { usergroup: "not-a-subteam" },
+          });
+          expect(badUg.status).toBe(400);
+
+          const okUg = yield* proxy.proxy({
+            caller: enhCaller,
+            method: "usergroups.users.list",
+            body: { usergroup: "S0GROWTH01" },
+          });
+          expect(okUg.status).toBe(200);
+          expect(okUg.body).toEqual({ ok: true, users: ["U_BEN", "U_ALEX"] });
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "getDirectory filters bots/deleted/strangers/foreign-team users, scopes private channels per caller, and honors 5m cache + 1/m refresh cap",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          let usersListCalls = 0;
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/users.list")) {
+              usersListCalls += 1;
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  members: [
+                    {
+                      id: "U_BEN",
+                      team_id: "T_DIR",
+                      name: "ben",
+                      real_name: "Ben G",
+                      deleted: false,
+                      is_bot: false,
+                      is_app_user: false,
+                      is_stranger: false,
+                      is_restricted: false,
+                      is_ultra_restricted: false,
+                      profile: {
+                        display_name: "Ben",
+                        real_name: "Ben G",
+                        image_72: "https://avatars.slack-edge.com/ben.png",
+                      },
+                    },
+                    {
+                      id: "U_GUEST",
+                      team_id: "T_DIR",
+                      name: "contractor",
+                      real_name: "Guest User",
+                      is_restricted: true,
+                      profile: { display_name: "Guest User" },
+                    },
+                    { id: "USLACKBOT", team_id: "T_DIR", name: "slackbot" },
+                    { id: "U_DEL", team_id: "T_DIR", name: "gone", deleted: true },
+                    { id: "U_BOT", team_id: "T_DIR", name: "bot", is_bot: true },
+                    { id: "U_APP", team_id: "T_DIR", name: "app", is_app_user: true },
+                    { id: "U_STRANGER", team_id: "T_DIR", name: "ext", is_stranger: true },
+                    {
+                      id: "U_CONNECT",
+                      team_id: "T_OTHER_ORG",
+                      name: "partner",
+                      is_stranger: false,
+                    },
+                  ],
+                  response_metadata: { next_cursor: "" },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (url.pathname.endsWith("/usergroups.list")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  usergroups: [
+                    {
+                      id: "S0GROWTH01",
+                      handle: "hub-growth",
+                      name: "Growth Hub",
+                      user_count: 2,
+                      date_delete: 0,
+                    },
+                    {
+                      id: "S0DELETED1",
+                      handle: "old-hub",
+                      name: "Old Hub",
+                      user_count: 0,
+                      date_delete: 1700000000,
+                    },
+                  ],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (url.pathname.endsWith("/users.conversations")) {
+              const userParam = url.searchParams.get("user");
+              if (userParam === "U_BEN") {
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "G0BENPRIV1", name: "ben-private", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              if (userParam === "U_ELYAS") {
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "G0ELYASPRV", name: "elyas-private", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  channels: [
+                    { id: "C0GROWTH01", name: "growth-general", is_private: false },
+                    {
+                      id: "C0EXTSHARE",
+                      name: "ext-partner",
+                      is_private: false,
+                      is_ext_shared: true,
+                    },
+                    { id: "C0ARCHIVED", name: "old", is_private: false, is_archived: true },
+                    { id: "G0BENPRIV1", name: "ben-private", is_private: true },
+                    { id: "G0ELYASPRV", name: "elyas-private", is_private: true },
+                  ],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ ok: false, error: "unexpected" }), {
+              status: 500,
+            });
+          });
+
+          const testLayer = SlackApiProxy.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_DIR",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_DIR",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-elyas",
+            slackUserId: "U_ELYAS",
+            ownerUserId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          }).pipe(Effect.provide(testLayer));
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const benCaller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+          const elyasCaller = { environmentId: "env-elyas", environmentPublicKey: "pub-elyas" };
+
+          const benDir = yield* proxy.getDirectory({ caller: benCaller });
+          expect(benDir.users).toEqual([
+            {
+              userId: "U_BEN",
+              displayName: "Ben",
+              realName: "Ben G",
+              handle: "ben",
+              avatarUrl: "https://avatars.slack-edge.com/ben.png",
+              isGuest: false,
+            },
+            {
+              userId: "U_GUEST",
+              displayName: "Guest User",
+              realName: "Guest User",
+              handle: "contractor",
+              avatarUrl: null,
+              isGuest: true,
+            },
+          ]);
+          expect(benDir.userGroups).toEqual([
+            { id: "S0GROWTH01", handle: "hub-growth", name: "Growth Hub", userCount: 2 },
+          ]);
+          // Ben sees public growth-general + Ben's private channel, NEVER Elyas's private channel or ext-shared/archived.
+          expect(benDir.channels.map((c) => c.id)).toEqual(["G0BENPRIV1", "C0GROWTH01"]);
+          expect(usersListCalls).toBe(1);
+
+          // Elyas shares the cached team users.list (no new users.list call) but sees ONLY Elyas's private channel!
+          const elyasDir = yield* proxy.getDirectory({ caller: elyasCaller });
+          expect(usersListCalls).toBe(1);
+          expect(elyasDir.channels.map((c) => c.id)).toEqual(["G0ELYASPRV", "C0GROWTH01"]);
+
+          // ?refresh=1 bypasses cache once, then is capped for 1 minute.
+          yield* proxy.getDirectory({ caller: benCaller, refresh: true });
+          expect(usersListCalls).toBe(2);
+          yield* TestClock.adjust(Duration.seconds(30));
+          yield* proxy.getDirectory({ caller: benCaller, refresh: true });
+          expect(usersListCalls).toBe(2);
+          yield* TestClock.adjust(Duration.seconds(35));
+          yield* proxy.getDirectory({ caller: benCaller, refresh: true });
+          expect(usersListCalls).toBe(3);
+
+          // After 5 minutes, cache expires naturally.
+          yield* TestClock.adjust(Duration.minutes(6));
+          yield* proxy.getDirectory({ caller: benCaller });
+          expect(usersListCalls).toBe(4);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

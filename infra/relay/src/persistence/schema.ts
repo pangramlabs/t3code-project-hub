@@ -395,6 +395,7 @@ export const relaySlackInstallations = pgTable(
       .notNull()
       .default([])
       .$type<ReadonlyArray<string>>(),
+    hasEnabledHubs: boolean("has_enabled_hubs").notNull().default(false),
     completedAttemptId: varchar("completed_attempt_id", { length: 128 }),
     lastOfflineNoticeAt: varchar("last_offline_notice_at", { length: 64 }),
     createdAt: varchar("created_at", { length: 64 }).notNull(),
@@ -427,6 +428,7 @@ export const relaySlackThreadRoutes = pgTable(
       .notNull()
       .default([])
       .$type<ReadonlyArray<string>>(),
+    confirmedAt: varchar("confirmed_at", { length: 64 }),
     lastInboundAt: varchar("last_inbound_at", { length: 64 }),
     lastOfflineNoticeAt: varchar("last_offline_notice_at", { length: 64 }),
     expiresAt: varchar("expires_at", { length: 64 }).notNull(),
@@ -435,6 +437,69 @@ export const relaySlackThreadRoutes = pgTable(
     primaryKey({ columns: [table.teamId, table.channelId, table.threadTs] }),
     index("idx_relay_slack_thread_routes_installation").on(table.installationId),
     index("idx_relay_slack_thread_routes_expires").on(table.expiresAt),
+  ],
+);
+
+export const relaySlackChannelRoutes = pgTable(
+  "relay_slack_channel_routes",
+  {
+    teamId: varchar("team_id", { length: 64 }).notNull(),
+    channelId: varchar("channel_id", { length: 64 }).notNull(),
+    installationId: varchar("installation_id", { length: 36 })
+      .notNull()
+      .references(() => relaySlackInstallations.installationId, { onDelete: "cascade" }),
+    environmentId: varchar("environment_id", { length: 191 }).notNull(),
+    updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.teamId, table.channelId] }),
+    index("idx_relay_slack_channel_routes_installation").on(table.installationId),
+  ],
+);
+
+export const relaySlackAliasRoutes = pgTable(
+  "relay_slack_alias_routes",
+  {
+    teamId: varchar("team_id", { length: 64 }).notNull(),
+    aliasType: varchar("alias_type", { length: 32 }).notNull().$type<"subteam">(),
+    aliasKey: varchar("alias_key", { length: 64 }).notNull(),
+    installationId: varchar("installation_id", { length: 36 })
+      .notNull()
+      .references(() => relaySlackInstallations.installationId, { onDelete: "cascade" }),
+    environmentId: varchar("environment_id", { length: 191 }).notNull(),
+    projectId: varchar("project_id", { length: 191 }),
+    updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.teamId, table.aliasType, table.aliasKey] }),
+    index("idx_relay_slack_alias_routes_installation").on(table.installationId),
+  ],
+);
+
+// Per-installation read/reply grants when an explicit Hub tag (`<!subteam^>` / `<#C...>`)
+// targets another installation inside a thread already owned by a different installation.
+export const relaySlackThreadGrants = pgTable(
+  "relay_slack_thread_grants",
+  {
+    teamId: varchar("team_id", { length: 64 }).notNull(),
+    channelId: varchar("channel_id", { length: 64 }).notNull(),
+    threadTs: varchar("thread_ts", { length: 64 }).notNull(),
+    installationId: varchar("installation_id", { length: 36 })
+      .notNull()
+      .references(() => relaySlackInstallations.installationId, { onDelete: "cascade" }),
+    authorizedMessageTsJson: jsonb("authorized_message_ts_json")
+      .notNull()
+      .default([])
+      .$type<ReadonlyArray<string>>(),
+    lastInboundAt: varchar("last_inbound_at", { length: 64 }).notNull(),
+    expiresAt: varchar("expires_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.teamId, table.channelId, table.threadTs, table.installationId],
+    }),
+    index("idx_relay_slack_thread_grants_installation").on(table.installationId),
+    index("idx_relay_slack_thread_grants_expires").on(table.expiresAt),
   ],
 );
 

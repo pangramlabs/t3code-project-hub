@@ -2844,7 +2844,7 @@ export const ProjectHubSlackUser = Schema.Struct({
 });
 export type ProjectHubSlackUser = typeof ProjectHubSlackUser.Type;
 
-export const ProjectHubSlackHubUserRole = Schema.Literals(["chat"]);
+export const ProjectHubSlackHubUserRole = Schema.Literals(["chat", "operator"]);
 export type ProjectHubSlackHubUserRole = typeof ProjectHubSlackHubUserRole.Type;
 
 export const ProjectHubSlackHubUser = Schema.Struct({
@@ -2856,6 +2856,91 @@ export const ProjectHubSlackHubUser = Schema.Struct({
 });
 export type ProjectHubSlackHubUser = typeof ProjectHubSlackHubUser.Type;
 
+export const ProjectHubSlackAccessPolicyMode = Schema.Literals([
+  "owner_only",
+  "selected",
+  "shared_channel",
+  "workspace_members",
+]);
+export type ProjectHubSlackAccessPolicyMode = typeof ProjectHubSlackAccessPolicyMode.Type;
+
+export const ProjectHubSlackAccessPolicy = Schema.Union([
+  Schema.Struct({
+    mode: Schema.Literal("owner_only"),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("selected"),
+    userGroupIds: Schema.Array(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("shared_channel"),
+    includeGuests: Schema.Boolean,
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("workspace_members"),
+    includeGuests: Schema.Boolean,
+  }),
+]);
+export type ProjectHubSlackAccessPolicy = typeof ProjectHubSlackAccessPolicy.Type;
+
+export const ProjectHubSlackCapabilities = Schema.Struct({
+  customPersona: Schema.Boolean,
+  userGroups: Schema.Boolean,
+  channelPicker: Schema.Boolean,
+});
+export type ProjectHubSlackCapabilities = typeof ProjectHubSlackCapabilities.Type;
+
+export const ProjectHubSlackDirectoryUser = Schema.Struct({
+  userId: TrimmedNonEmptyString,
+  displayName: Schema.String,
+  realName: Schema.String,
+  handle: Schema.String,
+  avatarUrl: Schema.NullOr(Schema.String),
+  isGuest: Schema.Boolean,
+});
+export type ProjectHubSlackDirectoryUser = typeof ProjectHubSlackDirectoryUser.Type;
+
+export const ProjectHubSlackDirectoryUserGroup = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  handle: Schema.String,
+  name: Schema.String,
+  userCount: NonNegativeInt,
+});
+export type ProjectHubSlackDirectoryUserGroup = typeof ProjectHubSlackDirectoryUserGroup.Type;
+
+export const ProjectHubSlackDirectoryChannel = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: Schema.String,
+  isPrivate: Schema.Boolean,
+});
+export type ProjectHubSlackDirectoryChannel = typeof ProjectHubSlackDirectoryChannel.Type;
+
+export const ProjectHubSlackDirectory = Schema.Struct({
+  users: Schema.Array(ProjectHubSlackDirectoryUser),
+  userGroups: Schema.Array(ProjectHubSlackDirectoryUserGroup),
+  channels: Schema.Array(ProjectHubSlackDirectoryChannel),
+  fetchedAt: IsoDateTime,
+  truncated: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubSlackDirectory = typeof ProjectHubSlackDirectory.Type;
+
+export const ProjectHubSlackListDirectoryInput = Schema.Struct({
+  refresh: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubSlackListDirectoryInput = typeof ProjectHubSlackListDirectoryInput.Type;
+
+export const ProjectHubSlackStatusSummary = Schema.Struct({
+  connected: Schema.Boolean,
+  transportMode: ProjectHubSlackTransportMode,
+  enabled: Schema.Boolean,
+  handle: Schema.NullOr(TrimmedNonEmptyString),
+  homeChannelId: Schema.NullOr(TrimmedNonEmptyString),
+  sharedHomeChannel: Schema.optional(Schema.Boolean),
+  aliasSubteamId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  accessPolicyMode: ProjectHubSlackAccessPolicyMode,
+});
+export type ProjectHubSlackStatusSummary = typeof ProjectHubSlackStatusSummary.Type;
+
 export const ProjectHubSlackHubConfig = Schema.Struct({
   projectId: ProjectId,
   projectTitle: Schema.String,
@@ -2864,8 +2949,13 @@ export const ProjectHubSlackHubConfig = Schema.Struct({
   handle: Schema.NullOr(TrimmedNonEmptyString),
   homeChannelId: Schema.NullOr(TrimmedNonEmptyString),
   mirrorOutboxMode: ProjectHubSlackMirrorOutboxMode,
-  // Older servers omit per-Hub collaborators; keep optional so clients can detect support.
+  // Older servers omit per-Hub collaborators and ergonomics fields; keep optional for compatibility.
   users: Schema.optional(Schema.Array(ProjectHubSlackHubUser)),
+  accessPolicy: Schema.optional(ProjectHubSlackAccessPolicy),
+  sharedHomeChannel: Schema.optional(Schema.Boolean),
+  aliasSubteamId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  personaName: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  personaEmoji: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
 });
 export type ProjectHubSlackHubConfig = typeof ProjectHubSlackHubConfig.Type;
 
@@ -2924,6 +3014,9 @@ export const ProjectHubSlackStatus = Schema.Struct({
   reauthReason: Schema.NullOr(ProjectHubSlackReauthReason).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  grantedScopes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  capabilities: Schema.optional(ProjectHubSlackCapabilities),
+  needsScopeUpgrade: Schema.optional(Schema.Boolean),
   appTokenLast4: Schema.NullOr(Schema.String),
   botTokenLast4: Schema.NullOr(Schema.String),
   numConnections: NonNegativeInt,
@@ -2998,6 +3091,11 @@ export const ProjectHubSlackUpdateHubInput = Schema.Struct({
   handle: Schema.optional(Schema.NullOr(Schema.String)),
   homeChannelId: Schema.optional(Schema.NullOr(Schema.String)),
   mirrorOutboxMode: Schema.optional(ProjectHubSlackMirrorOutboxMode),
+  accessPolicy: Schema.optional(ProjectHubSlackAccessPolicy),
+  sharedHomeChannel: Schema.optional(Schema.Boolean),
+  aliasSubteamId: Schema.optional(Schema.NullOr(Schema.String)),
+  personaName: Schema.optional(Schema.NullOr(Schema.String)),
+  personaEmoji: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type ProjectHubSlackUpdateHubInput = typeof ProjectHubSlackUpdateHubInput.Type;
 

@@ -1,3 +1,4 @@
+import { ProjectId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { and, eq } from "drizzle-orm";
@@ -17,8 +18,11 @@ import * as HookInbox from "../hooks/HookInbox.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import {
   relayEnvironmentLinks,
+  relaySlackAliasRoutes,
+  relaySlackChannelRoutes,
   relaySlackInstallations,
   relaySlackOAuthStates,
+  relaySlackThreadGrants,
   relaySlackThreadRoutes,
   relaySlackWorkspaces,
 } from "../persistence/schema.ts";
@@ -860,6 +864,339 @@ describe("SlackOAuth", () => {
           expect(yield* db.select().from(relaySlackInstallations)).toHaveLength(0);
           expect(yield* db.select().from(relaySlackWorkspaces)).toHaveLength(0);
           expect(queued).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "supports capability-based core vs enhanced scopes without breaking 7-scope installs",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+
+          // Pure scope validation invariants.
+          expect(
+            SlackOAuth.validateGrantedBotScopes(SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(",")),
+          ).toEqual([...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES]);
+          expect(
+            SlackOAuth.validateGrantedBotScopes(SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")),
+          ).toEqual([...SlackOAuth.RELAY_SLACK_BOT_SCOPES]);
+          expect(
+            SlackOAuth.validateGrantedBotScopes(
+              `${SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(",")},chat:write.customize`,
+            ),
+          ).toEqual([...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES, "chat:write.customize"]);
+          expect(
+            SlackOAuth.validateGrantedBotScopes(
+              `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},usergroups:write`,
+            ),
+          ).toBeNull();
+          expect(
+            SlackOAuth.validateGrantedBotScopes(
+              SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.slice(0, 6).join(","),
+            ),
+          ).toBeNull();
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+
+          // 1. Legacy 7-scope installation remains active and reports needsScopeUpgrade: true.
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_LEGACY",
+            scopes: SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(","),
+            installationId: "inst-legacy",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            hasEnabledHubs: false,
+          }).pipe(Effect.provide(makeSignerLayer(config)));
+
+          let nextOAuthScopes = [
+            ...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES,
+            "chat:write.customize",
+            "channels:read",
+          ].join(",");
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            if (req.url.endsWith("/oauth.v2.access")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  app_id: TEST_SLACK_APP_ID,
+                  access_token: "xoxb-upgraded",
+                  scope: nextOAuthScopes,
+                  bot_user_id: "U_BOT_1",
+                  team: { id: "T_LEGACY", name: "Pangram Labs" },
+                  authed_user: { id: "U_BEN" },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          });
+
+          const testLayer = SlackOAuth.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+
+          const legacyStatus = yield* oauth.getStatus({ caller });
+          expect(legacyStatus.connected).toBe(true);
+          expect(legacyStatus.installation?.grantedScopes).toEqual([
+            ...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES,
+          ]);
+          expect(legacyStatus.installation?.capabilities).toEqual({
+            customPersona: false,
+            userGroups: false,
+            channelPicker: false,
+          });
+          expect(legacyStatus.installation?.needsScopeUpgrade).toBe(true);
+
+          // 2. Partial enhanced re-auth reflects exact granted capabilities.
+          const startPartial = yield* oauth.startOAuth({
+            caller,
+            userId: "user_ben",
+            clientAttemptId: "att-partial",
+            returnSurface: "web",
+          });
+          const authPartial = yield* oauth.authorize({
+            launchToken: new URL(startPartial.authorizeUrl).searchParams.get("t") ?? "",
+          });
+          yield* oauth.callback({
+            code: "c-partial",
+            state: new URL(authPartial.redirectUrl).searchParams.get("state") ?? "",
+            csrfNonce: authPartial.csrfNonce,
+            error: undefined,
+          });
+          const partialStatus = yield* oauth.getStatus({ caller });
+          expect(partialStatus.installation?.capabilities).toEqual({
+            customPersona: true,
+            userGroups: false,
+            channelPicker: true,
+          });
+          expect(partialStatus.installation?.needsScopeUpgrade).toBe(true);
+
+          // 3. Full 11-scope re-auth sets needsScopeUpgrade: false.
+          nextOAuthScopes = SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",");
+          const startFull = yield* oauth.startOAuth({
+            caller,
+            userId: "user_ben",
+            clientAttemptId: "att-full",
+            returnSurface: "web",
+          });
+          const authFull = yield* oauth.authorize({
+            launchToken: new URL(startFull.authorizeUrl).searchParams.get("t") ?? "",
+          });
+          yield* oauth.callback({
+            code: "c-full",
+            state: new URL(authFull.redirectUrl).searchParams.get("state") ?? "",
+            csrfNonce: authFull.csrfNonce,
+            error: undefined,
+          });
+          const fullStatus = yield* oauth.getStatus({ caller });
+          expect(fullStatus.installation?.capabilities).toEqual({
+            customPersona: true,
+            userGroups: true,
+            channelPicker: true,
+          });
+          expect(fullStatus.installation?.needsScopeUpgrade).toBe(false);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "syncRouting enforces exclusive channel/alias claims, private-channel user membership, and prunes expired thread grants",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-22T19:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            const url = new URL(req.url);
+            if (url.pathname.endsWith("/users.conversations")) {
+              const userParam = url.searchParams.get("user");
+              if (userParam === "U_BEN") {
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "G0BENPRIV1", name: "ben-private", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              if (userParam === "U_ELYAS") {
+                return new Response(
+                  JSON.stringify({
+                    ok: true,
+                    channels: [{ id: "G0ELYASPRV", name: "elyas-private", is_private: true }],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                );
+              }
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  channels: [
+                    { id: "C0GROWTH01", name: "growth-general", is_private: false },
+                    { id: "G0BENPRIV1", name: "ben-private", is_private: true },
+                    { id: "G0ELYASPRV", name: "elyas-private", is_private: true },
+                  ],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          });
+
+          const testLayer = SlackOAuth.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_ROUTE",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            hasEnabledHubs: false,
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_ROUTE",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            installationId: "inst-elyas",
+            slackUserId: "U_ELYAS",
+            ownerUserId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+            hasEnabledHubs: false,
+          }).pipe(Effect.provide(testLayer));
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const benCaller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+          const elyasCaller = { environmentId: "env-elyas", environmentPublicKey: "pub-elyas" };
+
+          // Ben cannot claim Elyas's private channel even though the bot is in it.
+          const foreignPrivErr = yield* Effect.flip(
+            oauth.syncRouting({
+              caller: benCaller,
+              hasEnabledHubs: true,
+              homeChannelIds: ["G0ELYASPRV"],
+              sharedChannelIds: [],
+              subteamAliases: [],
+            }),
+          );
+          expect(foreignPrivErr._tag).toBe("SlackOAuthForbiddenError");
+
+          // Ben can claim public C0GROWTH01 + own private G0BENPRIV1 + subteam S0GROWTH01.
+          const benSynced = yield* oauth.syncRouting({
+            caller: benCaller,
+            hasEnabledHubs: true,
+            homeChannelIds: ["C0GROWTH01", "G0BENPRIV1"],
+            sharedChannelIds: ["C0GROWTH01"],
+            subteamAliases: [{ subteamId: "S0GROWTH01", projectId: ProjectId.make("proj-growth") }],
+          });
+          expect(benSynced.conflicts).toEqual([]);
+          expect(benSynced.sharedChannelIds).toEqual(["C0GROWTH01"]);
+          expect(benSynced.subteamAliases).toEqual([
+            { subteamId: "S0GROWTH01", projectId: ProjectId.make("proj-growth") },
+          ]);
+
+          const benStatus = yield* oauth.getStatus({ caller: benCaller });
+          expect(benStatus.installation?.hasEnabledHubs).toBe(true);
+          expect(benStatus.installation?.sharedChannelIds).toEqual(["C0GROWTH01"]);
+          expect(benStatus.installation?.subteamAliases).toEqual([
+            { subteamId: "S0GROWTH01", projectId: ProjectId.make("proj-growth") },
+          ]);
+
+          // Elyas trying to steal C0GROWTH01 and S0GROWTH01 gets conflicts without hijacking Ben's routes,
+          // while Elyas's own non-conflicting private channel and subteam still apply cleanly.
+          const elyasSynced = yield* oauth.syncRouting({
+            caller: elyasCaller,
+            hasEnabledHubs: true,
+            homeChannelIds: ["G0ELYASPRV"],
+            sharedChannelIds: ["C0GROWTH01", "G0ELYASPRV"],
+            subteamAliases: [
+              { subteamId: "S0GROWTH01", projectId: ProjectId.make("proj-hijack") },
+              { subteamId: "S0ELYAS001", projectId: ProjectId.make("proj-elyas") },
+            ],
+          });
+          expect(elyasSynced.sharedChannelIds).toEqual(["G0ELYASPRV"]);
+          expect(elyasSynced.subteamAliases).toEqual([
+            { subteamId: "S0ELYAS001", projectId: ProjectId.make("proj-elyas") },
+          ]);
+          expect(elyasSynced.conflicts.map((c) => `${c.kind}:${c.key}`)).toEqual([
+            "shared_channel:C0GROWTH01",
+            "subteam_alias:S0GROWTH01",
+          ]);
+
+          // Ben's claims remain owned by inst-ben.
+          const [channelRow] = yield* db
+            .select()
+            .from(relaySlackChannelRoutes)
+            .where(eq(relaySlackChannelRoutes.channelId, "C0GROWTH01"));
+          expect(channelRow?.installationId).toBe("inst-ben");
+          const [aliasRow] = yield* db
+            .select()
+            .from(relaySlackAliasRoutes)
+            .where(eq(relaySlackAliasRoutes.aliasKey, "S0GROWTH01"));
+          expect(aliasRow?.installationId).toBe("inst-ben");
+
+          // Expired thread grants are pruned cleanly alongside expired routes.
+          yield* db.insert(relaySlackThreadGrants).values({
+            teamId: "T_ROUTE",
+            channelId: "C0GROWTH01",
+            threadTs: "1800000000.0001",
+            installationId: "inst-elyas",
+            authorizedMessageTsJson: ["1800000000.0002"],
+            lastInboundAt: "2026-12-22T18:00:00.000Z",
+            expiresAt: "2026-12-22T18:30:00.000Z",
+          });
+          yield* oauth.pruneExpired;
+          expect(yield* db.select().from(relaySlackThreadGrants)).toHaveLength(0);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

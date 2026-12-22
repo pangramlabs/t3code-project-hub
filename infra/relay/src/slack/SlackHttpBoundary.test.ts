@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as Etag from "effect/http/Etag";
+import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -74,6 +75,37 @@ describe("Slack HTTP boundary", () => {
                 { status: 200, headers: { "content-type": "application/json" } },
               );
             }
+            if (req.url.includes("/users.list")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  members: [
+                    {
+                      id: "U_BEN",
+                      team_id: "T_HTTP",
+                      name: "ben",
+                      profile: { display_name: "Ben" },
+                    },
+                  ],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (req.url.includes("/usergroups.list")) {
+              return new Response(JSON.stringify({ ok: true, usergroups: [] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            if (req.url.includes("/users.conversations")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  channels: [{ id: "C0HTTP0001", name: "growth-general", is_private: false }],
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
             return new Response(JSON.stringify({ ok: true }), {
               status: 202,
               headers: { "content-type": "application/json" },
@@ -130,13 +162,20 @@ describe("Slack HTTP boundary", () => {
           );
 
           const send = (request: Request) =>
-            httpEffect.pipe(
-              Effect.provideService(
-                HttpServerRequest.HttpServerRequest,
-                HttpServerRequest.fromWeb(request),
-              ),
-              Effect.map((response) => HttpServerResponse.toWeb(response)),
-            );
+            Effect.gen(function* () {
+              let handled!: Response;
+              yield* HttpEffect.toHandled(httpEffect, (_req, response) =>
+                Effect.sync(() => {
+                  handled = HttpServerResponse.toWeb(response);
+                }),
+              ).pipe(
+                Effect.provideService(
+                  HttpServerRequest.HttpServerRequest,
+                  HttpServerRequest.fromWeb(request),
+                ),
+              );
+              return handled;
+            });
 
           // 1. Start OAuth via server endpoint.
           const startRes = yield* send(
@@ -316,6 +355,47 @@ describe("Slack HTTP boundary", () => {
             ),
           );
           expect(conflictCbRes.status).toBe(409);
+
+          // 4d. PUT /v1/server/slack/routing and GET /v1/server/slack/directory work over HTTP boundary.
+          const routingRes = yield* send(
+            new Request("https://relay.b3hub.dev/v1/server/slack/routing", {
+              method: "PUT",
+              headers: {
+                authorization: "Bearer t3env_test",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                hasEnabledHubs: true,
+                homeChannelIds: ["C0HTTP0001"],
+                sharedChannelIds: ["C0HTTP0001"],
+                subteamAliases: [{ subteamId: "S0HTTP0001" }],
+              }),
+            }),
+          );
+          expect(routingRes.status).toBe(200);
+          const routingJson = (yield* Effect.promise(() => routingRes.json())) as {
+            readonly hasEnabledHubs: boolean;
+            readonly sharedChannelIds: ReadonlyArray<string>;
+            readonly conflicts: ReadonlyArray<unknown>;
+          };
+          expect(routingJson.hasEnabledHubs).toBe(true);
+          expect(routingJson.sharedChannelIds).toEqual(["C0HTTP0001"]);
+          expect(routingJson.conflicts).toEqual([]);
+
+          const dirRes = yield* send(
+            new Request("https://relay.b3hub.dev/v1/server/slack/directory?refresh=1", {
+              method: "GET",
+              headers: { authorization: "Bearer t3env_test" },
+            }),
+          );
+          expect(dirRes.status).toBe(200);
+          expect(dirRes.headers.get("cache-control")).toContain("no-store");
+          const dirJson = (yield* Effect.promise(() => dirRes.json())) as {
+            readonly users: ReadonlyArray<{ readonly userId: string }>;
+            readonly channels: ReadonlyArray<{ readonly id: string }>;
+          };
+          expect(dirJson.users.map((u) => u.userId)).toEqual(["U_BEN"]);
+          expect(dirJson.channels.map((c) => c.id)).toEqual(["C0HTTP0001"]);
 
           // 5. Proxy enforces 64 KiB body cap (413) and method allowlist (403).
           const oversizedProxyRes = yield* send(
