@@ -450,6 +450,46 @@ export const applyLiveCloudLink = Effect.fn("cloud.cli.apply_live_link")(functio
       } satisfies LiveCloudLinkResult);
 });
 
+// A revoked link can still have a live connector.
+const hasManagedLink = Effect.fn("cli.mcp.hasManagedLink")(function* () {
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  return (
+    Option.isSome(yield* secrets.get(CLOUD_LINKED_USER_ID)) &&
+    Option.isSome(yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG)) &&
+    Option.isNone(yield* secrets.get(CLOUD_LINK_REVOKED))
+  );
+});
+
+/**
+ * Checks whether the running server already has an active managed T3 Connect tunnel so
+ * retries after a failed live-apply still reconcile it while healthy links stay untouched.
+ */
+export const isLiveManagedTunnelActive = Effect.fn("cloud.cli.is_live_managed_tunnel_active")(
+  function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+    if (Option.isNone(runtimeState)) return false;
+    const linkState = yield* RunningServer.serverClient(runtimeState.value.origin, [
+      AuthRelayReadScope,
+    ]).pipe(
+      Effect.flatMap((client) => client.connect.linkState({ headers: {} })),
+      Effect.timeout(CLOUD_CLI_LIVE_SERVER_TIMEOUT),
+      Effect.scoped,
+      Effect.orElseSucceed(() => null),
+    );
+    if (linkState !== null) {
+      return (
+        linkState.linked && linkState.linkRevoked !== true && linkState.managedTunnelActive === true
+      );
+    }
+    return (
+      runtimeState.value.connectTunnel !== undefined &&
+      isProcessAlive(runtimeState.value.connectTunnel.pid) &&
+      (yield* hasManagedLink())
+    );
+  },
+);
+
 const runLiveCloudUnlink = Effect.fn("cloud.cli.run_live_unlink")(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const runtimeState = yield* readPersistedServerRuntimeState(config.serverRuntimeStatePath);
@@ -825,6 +865,9 @@ const connectLinkCommand = Command.make("link", {
               ? `Could not apply live to the running server. Restart the background service to ${purpose}: \`${serviceRestart}\`.`
               : `Could not apply live to the running server (PID ${liveResult.pid}). It is not managed by the background service, so \`${serviceRestart}\` will not restart it. Stop PID ${liveResult.pid} and start T3 Code again to ${purpose}.`;
             yield* Console.log(`✓ Authorized${connectedAs(linked.identity)}\n\nNext\n  ${next}`);
+            yield* Effect.sync(() => {
+              process.exitCode = 1;
+            });
           } else {
             const next = flags.publishOnly
               ? `Start T3 to ${purpose}.`
@@ -836,16 +879,6 @@ const connectLinkCommand = Command.make("link", {
     ),
   ),
 );
-
-// A revoked link can still have a live connector.
-const hasManagedLink = Effect.fn("cli.mcp.hasManagedLink")(function* () {
-  const secrets = yield* ServerSecretStore.ServerSecretStore;
-  return (
-    Option.isSome(yield* secrets.get(CLOUD_LINKED_USER_ID)) &&
-    Option.isSome(yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG)) &&
-    Option.isNone(yield* secrets.get(CLOUD_LINK_REVOKED))
-  );
-});
 
 const mcpUrlCommand = Command.make("url", {
   ...projectLocationFlags,

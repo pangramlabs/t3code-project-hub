@@ -7,6 +7,7 @@ import { AuthRelayConfigureScope, AuthRelayWriteScope } from "@t3tools/contracts
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, expect, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -20,6 +21,7 @@ import { Command } from "effect/cli";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BootService from "../cloud/bootService.ts";
 import * as CliState from "../cloud/CliState.ts";
 import * as CliTokenManager from "../cloud/CliTokenManager.ts";
@@ -30,7 +32,7 @@ import {
 } from "../serverRuntimeState.ts";
 import { resolveCliAuthConfig } from "./config.ts";
 import { applyLiveCloudLink } from "./connect.ts";
-import { UpConnectHooks, upCommand } from "./up.ts";
+import { connectCommand, UpConnectHooks, upCommand } from "./up.ts";
 
 describe("CLI live B3 Connect application for SSH-launched servers", () => {
   it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
@@ -347,11 +349,278 @@ describe("CLI live B3 Connect application for SSH-launched servers", () => {
               ),
             );
 
-            expect(events).toEqual(["link", "apply-live", "service-install", "reachability"]);
+            expect(events).toEqual(["link", "service-install", "apply-live", "reachability"]);
             expect(output).toContain(
               "Applied T3 Connect to the running server (no restart needed).",
             );
             expect(output).toContain("T3 Connect is reachable.");
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "retries live-apply and reachability on subsequent `t3 connect` after a failed first live-apply, then preserves a healthy link",
+        () =>
+          Effect.gen(function* () {
+            const events: Array<string> = [];
+            let liveTunnelActive = false;
+            let liveApplyAttempt = 0;
+            let serviceInstalled = false;
+            const fs = yield* FileSystem.FileSystem;
+            const baseDir = yield* fs.makeTempDirectoryScoped({
+              prefix: "t3-connect-retry-live-apply-",
+            });
+            const server = yield* Effect.acquireRelease(
+              Effect.callback<NodeHttp.Server>((resume) => {
+                const listening = NodeHttp.createServer((request, response) => {
+                  response.writeHead(200, { "content-type": "application/json" });
+                  if (request.url === "/api/connect/link-state") {
+                    events.push(`link-state:${liveTunnelActive ? "active" : "inactive"}`);
+                    response.end(
+                      JSON.stringify({
+                        linked: liveTunnelActive,
+                        linkRevoked: false,
+                        cloudUserId: liveTunnelActive ? "user_123" : null,
+                        relayUrl: liveTunnelActive ? "https://relay.b3hub.test" : null,
+                        relayIssuer: liveTunnelActive ? "https://relay.b3hub.test" : null,
+                        managedTunnelActive: liveTunnelActive,
+                        publishAgentActivity: false,
+                        holdWebhooksWhileOffline: false,
+                      }),
+                    );
+                    return;
+                  }
+                  if (request.url === "/api/connect/reachability") {
+                    events.push("reachability");
+                    response.end(
+                      JSON.stringify({
+                        status: "reachable",
+                        checkedAt: "2026-12-22T19:30:00.000Z",
+                        readyConnections: 4,
+                        protocol: "quic",
+                      }),
+                    );
+                    return;
+                  }
+                  response.end(JSON.stringify({ ok: true }));
+                });
+                listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+              }),
+              (listening) => Effect.sync(() => listening.close()),
+            );
+            const address = server.address();
+            if (address === null || typeof address === "string") {
+              return yield* Effect.die(new Error("Expected TCP address"));
+            }
+
+            const runtimeState = yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: undefined },
+              port: address.port,
+            });
+            yield* persistServerRuntimeState({
+              path: `${baseDir}/userdata/server-runtime.json`,
+              state: { ...runtimeState, pid: process.pid },
+            });
+
+            const bootService = BootService.BootService.of({
+              status: Effect.sync(() => ({
+                supported: true,
+                installed: serviceInstalled,
+                current: serviceInstalled,
+                unitPath: "/home/me/.config/systemd/user/t3code.service",
+                logPath: "/home/me/.t3/userdata/logs/boot-service.log",
+              })),
+              withStopped: (operation) => operation,
+              restart: Effect.succeed("restarted" as const),
+              install: () =>
+                Effect.sync(() => {
+                  serviceInstalled = true;
+                  events.push("service-install");
+                  return {
+                    program: ["t3", "__service-launcher"],
+                    baseDir,
+                    logPath: "/home/me/.t3/userdata/logs/boot-service.log",
+                    unitPath: "/home/me/.config/systemd/user/t3code.service",
+                  };
+                }),
+              uninstall: Effect.succeed(false),
+            });
+
+            const runConnectOnce = () =>
+              Effect.gen(function* () {
+                const previousExitCode = process.exitCode;
+                process.exitCode = 0;
+                return yield* Command.runWith(connectCommand, { version: packageJson.version })([
+                  "--base-dir",
+                  baseDir,
+                ]).pipe(
+                  Effect.andThen(TestConsole.logLines),
+                  Effect.map((lines) => ({
+                    output: lines.join("\n"),
+                    exitCode: Number(process.exitCode ?? 0),
+                  })),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      process.exitCode = previousExitCode;
+                    }),
+                  ),
+                  Effect.provideService(BootService.BootService, bootService),
+                  Effect.provideService(UpConnectHooks, {
+                    hasCloudPublicConfig: true,
+                    linkEnvironmentForConnect: () =>
+                      CliState.setCliDesiredCloudLink(true, "managed").pipe(
+                        Effect.tap(() => Effect.sync(() => events.push("link"))),
+                        Effect.as({ identity: "bradley@example.com" } as const),
+                      ),
+                    applyLiveCloudLink: () =>
+                      Effect.sync(() => {
+                        liveApplyAttempt += 1;
+                        if (liveApplyAttempt === 1) {
+                          events.push("apply-live:fail");
+                          return {
+                            status: "failed" as const,
+                            serviceManaged: false,
+                            pid: process.pid,
+                            cause: Cause.die(new Error("transient relay outage")),
+                          };
+                        }
+                        events.push("apply-live:ok");
+                        liveTunnelActive = true;
+                        return { status: "succeeded" as const, serviceManaged: false };
+                      }),
+                    disconnectCloud: () => Effect.succeed({ status: "succeeded" as const }),
+                  }),
+                  Effect.provideService(HostProcess.Environment, {}),
+                  Effect.provide(
+                    Layer.mergeAll(
+                      ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+                      Layer.fresh(TestConsole.layer),
+                      FetchHttpClient.layer,
+                    ),
+                  ),
+                );
+              });
+
+            // 1. First attempt persists cli-desired-cloud-link, installs service, then fails live-apply.
+            const first = yield* runConnectOnce();
+            expect(first.exitCode).toBe(1);
+            expect(events).toEqual(["link", "service-install", "apply-live:fail"]);
+
+            // 2. Retry checks the unmanaged server's live state, reconciles live, and checks reachability.
+            events.length = 0;
+            const second = yield* runConnectOnce();
+            expect(second.exitCode).toBe(0);
+            expect(events).toEqual([
+              "link-state:inactive",
+              "link",
+              "apply-live:ok",
+              "reachability",
+            ]);
+            expect(second.output).toContain(
+              "Applied T3 Connect to the running server (no restart needed).",
+            );
+            expect(second.output).toContain("T3 Connect is reachable.");
+
+            // 3. Subsequent run sees the healthy active managed tunnel and preserves it untouched.
+            events.length = 0;
+            const third = yield* runConnectOnce();
+            expect(third.exitCode).toBe(0);
+            expect(events).toEqual(["link-state:active"]);
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "does not expose an unmanaged server via applyLiveCloudLink when service reconciliation fails from publish_only",
+        () =>
+          Effect.gen(function* () {
+            const events: Array<string> = [];
+            const fs = yield* FileSystem.FileSystem;
+            const baseDir = yield* fs.makeTempDirectoryScoped({
+              prefix: "t3-up-publish-only-rollback-",
+            });
+            yield* fs.writeFileString(`${baseDir}/service.env`, "T3CODE_LAN=false\n");
+
+            const config = yield* resolveCliAuthConfig(
+              { baseDir: Option.some(baseDir) },
+              Option.none(),
+            ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+            yield* CliState.setCliDesiredCloudLink(true, "publish_only").pipe(
+              Effect.provide(
+                ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config))),
+              ),
+            );
+
+            const runtimeState = yield* makePersistedServerRuntimeState({
+              config: { host: "127.0.0.1", devUrl: undefined },
+              port: 43210,
+            });
+            yield* persistServerRuntimeState({
+              path: `${baseDir}/userdata/server-runtime.json`,
+              state: { ...runtimeState, pid: process.pid },
+            });
+
+            const bootService = BootService.BootService.of({
+              status: Effect.succeed({
+                supported: true,
+                installed: true,
+                current: false,
+                unitPath: "/home/me/.config/systemd/user/t3code.service",
+                logPath: "/home/me/.t3/userdata/logs/boot-service.log",
+              }),
+              withStopped: (operation) => operation,
+              restart: Effect.succeed("skipped" as const),
+              install: () =>
+                Effect.sync(() => events.push("service-install:fail")).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new BootService.BootServicePrerequisiteError({
+                        problem: "user-manager-unavailable",
+                      }),
+                    ),
+                  ),
+                ),
+              uninstall: Effect.succeed(false),
+            });
+
+            yield* Command.runWith(upCommand, { version: packageJson.version })([
+              "--base-dir",
+              baseDir,
+              "--connect",
+            ]).pipe(
+              Effect.provideService(BootService.BootService, bootService),
+              Effect.provideService(UpConnectHooks, {
+                hasCloudPublicConfig: true,
+                linkEnvironmentForConnect: () =>
+                  CliState.setCliDesiredCloudLink(true, "managed").pipe(
+                    Effect.tap(() => Effect.sync(() => events.push("link"))),
+                    Effect.as({ identity: "bradley@example.com" } as const),
+                  ),
+                applyLiveCloudLink: () =>
+                  Effect.sync(() => {
+                    events.push("apply-live");
+                    return { status: "succeeded" as const, serviceManaged: false };
+                  }),
+                disconnectCloud: () => Effect.succeed({ status: "succeeded" as const }),
+              }),
+              Effect.provideService(HostProcess.Environment, {}),
+              Effect.provide(
+                Layer.mergeAll(
+                  ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+                  Layer.fresh(TestConsole.layer),
+                  FetchHttpClient.layer,
+                ),
+              ),
+            );
+
+            expect(events).toEqual(["link", "service-install:fail"]);
+            const persisted = yield* Effect.all({
+              desired: CliState.readCliDesiredCloudLink,
+              mode: CliState.readCliDesiredLinkMode,
+            }).pipe(
+              Effect.provide(
+                ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config))),
+              ),
+            );
+            expect(persisted).toEqual({ desired: true, mode: "publish_only" });
           }).pipe(Effect.scoped),
       );
     },

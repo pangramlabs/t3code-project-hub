@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { TunnelLimitAlert } from "../cloud/TunnelUsage";
 import {
   resolveSshConnectOnboardingMode,
   SSH_HOST_CONNECT_COMMAND,
@@ -54,6 +55,23 @@ describe("SshConnectOnboardingAlert", () => {
 
     await userEvent.click(page.getByRole("button", { name: "Turn on T3 Connect" }));
     expect(onEnable).toHaveBeenCalledOnce();
+  });
+
+  it("renders tunnel-limit feedback below the alert when the relay rejects at the cap", async () => {
+    const onManageTunnels = vi.fn();
+    await using screen = await render(
+      <SshConnectOnboardingAlert
+        mode="enable"
+        serverLabel="devbox"
+        tunnelUsage={<TunnelLimitAlert onManageTunnels={onManageTunnels} />}
+      />,
+    );
+
+    await expect
+      .element(screen.getByText(/You're out of tunnels \(they cost us money\)\./))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Manage tunnels" }));
+    expect(onManageTunnels).toHaveBeenCalledOnce();
   });
 
   it("prompts to sign in when signed out", async () => {

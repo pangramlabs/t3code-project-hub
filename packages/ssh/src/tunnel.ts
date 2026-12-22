@@ -1411,9 +1411,9 @@ PAIRING_ERR="$STATE_DIR/pair-err.$$"
 trap 'rm -f "$PAIRING_OUT" "$PAIRING_ERR"' EXIT
 PAIRING_STATUS=0
 # SSH already proves host OS-user shell ownership, so request relay:configure for 1-click Connect.
-# Fall back to default scopes when an older remote CLI rejects the newer scope flag value.
+# Fall back to default scopes only when an older remote CLI rejects the --scope flag or choice.
 "$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" @@T3_SSH_PAIRING_SCOPE_ARGS@@ --json >"$PAIRING_OUT" 2>"$PAIRING_ERR" || PAIRING_STATUS=$?
-if [ "$PAIRING_STATUS" -ne 0 ] && ! grep -Fq 'ServerOwnsDatabaseError' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null && ! grep -Fq 'this CLI would change its database schema' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null && grep -Eq -- '--scope|relay:configure' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null; then
+if [ "$PAIRING_STATUS" -ne 0 ] && ! grep -Fq 'ServerOwnsDatabaseError' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null && ! grep -Fq 'this CLI would change its database schema' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null && grep -Eiq -- '(unrecognized|unknown|unsupported)[[:space:]]+(flag|option).*--scope|invalid[[:space:]]+(value|choice).*--scope|received[[:space:]]+unknown[[:space:]]+argument.*--scope' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null; then
   PAIRING_STATUS=0
   "$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json >"$PAIRING_OUT" 2>"$PAIRING_ERR" || PAIRING_STATUS=$?
 fi

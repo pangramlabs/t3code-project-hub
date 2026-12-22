@@ -19944,10 +19944,6 @@
   "e49886f521295c3e": "Command copied",
   "26c921eb28510c75": ["Run it on ", ["serverLabel"], " to turn on T3 Connect."],
   "94c88a18786b6a00": "Could not copy command",
-  "ed76c496937cf0b5": [
-    ["serverLabel"],
-    " is now reachable from your phone and other devices through T3 Connect."
-  ],
   "fd0da31ba47e6e15": "Turn on T3 Connect",
   "b37b31e3bae7b08e": [
     "Reach ",

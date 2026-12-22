@@ -20,10 +20,14 @@ const TARGET: DesktopSshEnvironmentTarget = {
 function makeHubBridge(
   calls: string[],
   options: {
+    readonly environmentId?: EnvironmentId;
     readonly savedTokenPermissions: ReadonlyArray<string>;
+    readonly pairedTokenScopes?: ReadonlyArray<string>;
     readonly projectHub: boolean;
   },
 ): DesktopBridge {
+  const environmentId = options.environmentId ?? EnvironmentId.make("environment-hub-ssh");
+  const pairedTokenScopes = options.pairedTokenScopes ?? AuthAdministrativeClientScopes;
   return {
     getClientPlatform: () => "linux",
     getLocalEnvironmentEnabled: () => true,
@@ -51,7 +55,7 @@ function makeHubBridge(
     fetchSshEnvironmentDescriptor: async () => {
       calls.push("descriptor");
       return {
-        environmentId: EnvironmentId.make("environment-hub-ssh"),
+        environmentId,
         label: "devbox",
         platform: { os: "linux", arch: "x64" },
         serverVersion: "0.1.16-nightly.20261222.51",
@@ -68,7 +72,7 @@ function makeHubBridge(
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "Bearer",
         expires_in: 3_600,
-        scope: AuthAdministrativeClientScopes.join(" "),
+        scope: pairedTokenScopes.join(" "),
       };
     },
   } as unknown as DesktopBridge;
@@ -123,6 +127,56 @@ describe("prepareDesktopSshEnvironment relay:configure upgrade", () => {
 
         expect(prepared.bearerToken).toBe("admin-ssh-token");
         expect(calls).toEqual(["ensure:reuse", "descriptor", "session"]);
+      }),
+  );
+
+  it.effect(
+    "does not repeatedly re-pair on reconnect after a Project Hub host returns a standard token without relay:configure",
+    () =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("environment-hub-ssh-no-relay-configure");
+        const firstCalls: string[] = [];
+        const first = yield* prepareDesktopSshEnvironment(
+          makeHubBridge(firstCalls, {
+            environmentId,
+            savedTokenPermissions: AuthStandardClientScopes,
+            pairedTokenScopes: AuthStandardClientScopes,
+            projectHub: true,
+          }),
+          {
+            target: TARGET,
+            expectedEnvironmentId: environmentId,
+            bearerToken: "legacy-ssh-token",
+          },
+        );
+
+        expect(first.bearerToken).toBe("upgraded-admin-bearer-token");
+        expect(firstCalls).toEqual([
+          "ensure:reuse",
+          "descriptor",
+          "session",
+          "ensure:pair",
+          "descriptor",
+          "token",
+        ]);
+
+        const reconnectCalls: string[] = [];
+        const second = yield* prepareDesktopSshEnvironment(
+          makeHubBridge(reconnectCalls, {
+            environmentId,
+            savedTokenPermissions: AuthStandardClientScopes,
+            pairedTokenScopes: AuthStandardClientScopes,
+            projectHub: true,
+          }),
+          {
+            target: TARGET,
+            expectedEnvironmentId: environmentId,
+            bearerToken: first.bearerToken,
+          },
+        );
+
+        expect(second.bearerToken).toBe(first.bearerToken);
+        expect(reconnectCalls).toEqual(["ensure:reuse", "descriptor", "session"]);
       }),
   );
 });

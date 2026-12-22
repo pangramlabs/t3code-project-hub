@@ -122,4 +122,45 @@ exit 1
       assert.equal(result.invocations.length, 1);
     }),
   );
+
+  it.effect("does not silently fall back on Permission denied for relay:configure", () =>
+    Effect.gen(function* () {
+      const result = yield* runPairingScript(`#!/bin/sh
+set -eu
+if [ "$1" = "__ssh-helper" ]; then
+  exit 1
+fi
+printf '%s\\n' "$*" >> "$HOME/invocations"
+printf 'Permission denied for relay:configure\\n' >&2
+exit 1
+`);
+      assert.notEqual(result.exitCode, 0);
+      assert.include(result.stderr, "Permission denied for relay:configure");
+      assert.equal(result.invocations.length, 1);
+    }),
+  );
+
+  it.effect(
+    "falls back to default scopes when an older remote CLI reports an unrecognized --scope flag",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* runPairingScript(`#!/bin/sh
+set -eu
+if [ "$1" = "__ssh-helper" ]; then
+  exit 1
+fi
+printf '%s\\n' "$*" >> "$HOME/invocations"
+case "$*" in
+  *--scope*)
+    printf 'Unrecognized flag: --scope in command auth pairing create\\n' >&2
+    exit 1
+    ;;
+esac
+printf '{"credential":"OLDER-CLI-CRED"}\\n'
+`);
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout.trim()), { credential: "OLDER-CLI-CRED" });
+        assert.equal(result.invocations.length, 2);
+      }),
+  );
 });

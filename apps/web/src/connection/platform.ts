@@ -26,6 +26,7 @@ import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/cl
 import { clearIssueCommentDraftsEnvironment } from "@t3tools/client-runtime/state/issues";
 import {
   AuthAdministrativeClientScopes,
+  AuthRelayConfigureScope,
   AuthStandardClientScopes,
   type DesktopBridge,
   type DesktopEnvironmentBootstrap,
@@ -296,6 +297,13 @@ export const provisionDesktopSshEnvironment = Effect.fn(
   );
 });
 
+// Per-app-session record of SSH hosts whose fresh pairing did not grant relay:configure,
+// so reconnects reuse the standard token instead of re-pairing on every attempt.
+const sshRelayConfigureDeclinedHosts = new Set<string>();
+
+const sshRelayConfigureHostKey = (environmentId: EnvironmentId, serverVersion: string) =>
+  `${environmentId}\0${serverVersion}`;
+
 const authenticateDesktopSshEnvironment = Effect.fn(
   "web.connectionPlatform.ssh.authenticateDesktop",
 )(function* (
@@ -344,6 +352,15 @@ const authenticateDesktopSshEnvironment = Effect.fn(
       });
     },
   });
+  const relayConfigureHostKey = sshRelayConfigureHostKey(
+    descriptor.environmentId,
+    descriptor.serverVersion,
+  );
+  if (access.scope.split(/\s+/u).includes(AuthRelayConfigureScope)) {
+    sshRelayConfigureDeclinedHosts.delete(relayConfigureHostKey);
+  } else if (descriptor.capabilities.projectHub === true) {
+    sshRelayConfigureDeclinedHosts.add(relayConfigureHostKey);
+  }
   return {
     environmentId: descriptor.environmentId,
     label: descriptor.label,
@@ -387,9 +404,13 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
         catch: sshPreparationError,
       });
       // Stored grants never widen; re-pair tokens missing newer standard scopes
-      // (or relay:configure on Project Hub hosts so 1-click Connect works without manual CLI).
+      // (or relay:configure on Project Hub hosts unless fresh pairing already omitted it).
       const requiredScopes =
-        descriptor.capabilities.projectHub === true && session.permissions !== undefined
+        descriptor.capabilities.projectHub === true &&
+        session.permissions !== undefined &&
+        !sshRelayConfigureDeclinedHosts.has(
+          sshRelayConfigureHostKey(descriptor.environmentId, descriptor.serverVersion),
+        )
           ? AuthAdministrativeClientScopes
           : AuthStandardClientScopes;
       const granted = session.permissions ?? session.scopes ?? [];

@@ -1,7 +1,7 @@
 import { AuthRelayWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { msg, T, useGT, Var } from "gt-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import type { T3ConnectTurnOn } from "~/cloud/t3ConnectState";
@@ -13,6 +13,7 @@ import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { T3ConnectTunnelUsage } from "./T3ConnectTunnelUsage";
 
 export const SSH_HOST_CONNECT_COMMAND = "t3 connect";
 
@@ -45,6 +46,7 @@ export function SshConnectOnboardingAlert({
   serverLabel,
   isEnabling = false,
   operationError = null,
+  tunnelUsage = null,
   onEnable,
   onSignIn,
 }: {
@@ -52,6 +54,7 @@ export function SshConnectOnboardingAlert({
   readonly serverLabel: string;
   readonly isEnabling?: boolean;
   readonly operationError?: string | null;
+  readonly tunnelUsage?: ReactNode;
   readonly onEnable?: () => void;
   readonly onSignIn?: () => void;
 }) {
@@ -79,7 +82,7 @@ export function SshConnectOnboardingAlert({
   });
 
   return (
-    <div className="mt-2">
+    <div className="mt-2 flex flex-col gap-2">
       <Alert variant="info" controlAlignment="first-line">
         <AlertTitle>
           <T>
@@ -144,6 +147,7 @@ export function SshConnectOnboardingAlert({
           )}
         </AlertAction>
       </Alert>
+      {tunnelUsage}
     </div>
   );
 }
@@ -163,6 +167,7 @@ export function SshConnectOnboardingNotice({
     managedTunnelActive,
     publishAgentActivity,
     operationError,
+    tunnelLimit,
     needsRelayConfiguration,
     reconcileCloudState,
   } = useCloudLinkController(environmentId);
@@ -196,7 +201,7 @@ export function SshConnectOnboardingNotice({
       toastManager.add({
         type: "success",
         title: gt`T3 Connect linked`,
-        description: gt`${{ serverLabel }} is now reachable from your phone and other devices through T3 Connect.`,
+        description: gt`This environment is available through T3 Connect.`,
       });
     }
     setIsEnabling(false);
@@ -208,6 +213,7 @@ export function SshConnectOnboardingNotice({
       serverLabel={serverLabel}
       isEnabling={isEnabling}
       operationError={operationError}
+      tunnelUsage={tunnelLimit !== null ? <T3ConnectTunnelUsage tunnelLimit={tunnelLimit} /> : null}
       onEnable={() => void handleEnable()}
       onSignIn={openAuthPrompt}
     />
