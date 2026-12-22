@@ -221,6 +221,7 @@ const decodeBootstrapReceiptPayload = (
 
 export interface ProjectHubSnapshotOptions {
   readonly includeCrossProjectEvents?: boolean | undefined;
+  readonly includeAwaitingInputEvents?: boolean | undefined;
 }
 
 export type ProjectHubDispatchModeLimit = {
@@ -231,17 +232,22 @@ export type ProjectHubDispatchModeLimit = {
 const projectInboxForSnapshot = (
   events: ReadonlyArray<ProjectInboxEvent>,
   options?: ProjectHubSnapshotOptions,
-): ReadonlyArray<ProjectInboxEvent> =>
-  options?.includeCrossProjectEvents === false
-    ? events.map((event) =>
-        event.kind === "cross_project_message"
-          ? {
-              ...event,
-              kind: "manual_wake" as const,
-            }
-          : event,
-      )
-    : events;
+): ReadonlyArray<ProjectInboxEvent> => {
+  const downgradeCrossProject = options?.includeCrossProjectEvents === false;
+  const downgradeAwaitingInput = options?.includeAwaitingInputEvents === false;
+  if (!downgradeCrossProject && !downgradeAwaitingInput) {
+    return events;
+  }
+  return events.map((event) =>
+    (downgradeCrossProject && event.kind === "cross_project_message") ||
+    (downgradeAwaitingInput && event.kind === "thread_awaiting_input")
+      ? {
+          ...event,
+          kind: "manual_wake" as const,
+        }
+      : event,
+  );
+};
 
 export type ConsumeReviewRoundResult =
   | { readonly enforced: false }

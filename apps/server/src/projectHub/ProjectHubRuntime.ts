@@ -26,7 +26,8 @@ import {
   type ProviderRequestKind,
   type RunId,
   RuntimeMode,
-  type ThreadId,
+  ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { delegatedTaskRuns } from "../orchestration-v2/RestartBackgroundNote.ts";
@@ -1284,6 +1285,7 @@ const PROTECTED_INBOX_PAYLOAD_KEYS = new Set<string>([
   "threadId",
   "requestId",
   "requestKind",
+  "blocking",
   "linkedTaskSeq",
   "bootstrap",
   "index",
@@ -2041,8 +2043,14 @@ export function formatInboxBatchPrompt(
   const hasCrossProjectMessage = orderedEvents.some(
     (event) => event.kind === "cross_project_message",
   );
-  const hasThreadAwaitingInput = orderedEvents.some(
+  const awaitingInputEvents = orderedEvents.filter(
     (event) => event.kind === "thread_awaiting_input",
+  );
+  const hasBlockingThreadAwaitingInput = awaitingInputEvents.some(
+    (event) => readPayloadRecord(event.payload).blocking !== false,
+  );
+  const hasNonBlockingThreadAwaitingInput = awaitingInputEvents.some(
+    (event) => readPayloadRecord(event.payload).blocking === false,
   );
   const hasArtifactComment = orderedEvents.some(
     (event) =>
@@ -2092,9 +2100,14 @@ export function formatInboxBatchPrompt(
           'For inline artifact comments: reply directly in the margin thread via `project_artifact` (`action: "reply_comment"`, `anchorId`, `body`), resolve via `resolve_comment`, and/or publish `v(N+1)` via `publish`.',
         ]
       : []),
-    ...(hasThreadAwaitingInput
+    ...(hasBlockingThreadAwaitingInput
       ? [
-          'For `thread_awaiting_input` events: a worker thread is paused waiting on human input, approval, or a secret. Surface it to the user via `project_hub` `notify_user` (`level: "attention"`) with a clickable link to the paused thread (`threadId`), what it is waiting on (`requestKind` and `summary`), and clear next steps so it does not stay silently stalled.',
+          'For blocking `thread_awaiting_input` events (`blocking: true`): a worker thread is paused waiting on human input, approval, or a secret. Inspect full request details via `t3_pending_request` / `t3_thread_read` if needed, and surface it to the user via `project_hub` `notify_user` (`level: "attention"`) with a clickable link to the paused thread (`threadId`), what it is waiting on (`requestKind` and `summary`), and clear next steps so it does not stay silently stalled.',
+        ]
+      : []),
+    ...(hasNonBlockingThreadAwaitingInput
+      ? [
+          "For non-blocking `thread_awaiting_input` events (`blocking: false`): a worker thread asked a question while still working (it is not stalled or blocked awaiting input). Inspect details via `t3_pending_request` / `t3_thread_read` if needed, and surface it via `project_hub` `notify_user` only if human input is needed without describing the worker as stalled.",
         ]
       : []),
     ...(hasCrossProjectMessage
@@ -2223,15 +2236,12 @@ export function formatInboxBatchPrompt(
   };
 }
 
-const MAX_AWAITING_INPUT_SUMMARY_CHARS = 240;
-
 type ThreadAwaitingInputRequestKind =
   | ProviderRequestKind
   | "user_input"
   | "secret_request"
   | "link_request"
-  | "handoff_request"
-  | "feedback_request";
+  | "handoff_request";
 
 const isHumanAwaitingRuntimeRequestKind = (
   kind: OrchestrationV2RuntimeRequest["kind"],
@@ -2249,78 +2259,31 @@ const normalizeSingleLineBoundedText = (
   return `${cleaned.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
 };
 
-const summarizePendingTurnItem = (item: OrchestrationV2TurnItem): string | null => {
-  switch (item.type) {
-    case "user_input_request": {
-      const first = item.questions[0];
-      if (first === undefined) return null;
-      const header = normalizeSingleLineBoundedText(first.header, 60);
-      const question = normalizeSingleLineBoundedText(
-        first.question,
-        MAX_AWAITING_INPUT_SUMMARY_CHARS,
-      );
-      const base =
-        header !== null &&
-        question !== null &&
-        header.toLowerCase() !== "question" &&
-        !question.toLowerCase().startsWith(header.toLowerCase())
-          ? `${header}: ${question}`
-          : (question ?? header);
-      if (base === null) return null;
-      const suffix = item.questions.length > 1 ? ` (+${item.questions.length - 1} more)` : "";
-      return normalizeSingleLineBoundedText(`${base}${suffix}`, MAX_AWAITING_INPUT_SUMMARY_CHARS);
-    }
-    case "approval_request": {
-      const prompt = normalizeSingleLineBoundedText(item.prompt, MAX_AWAITING_INPUT_SUMMARY_CHARS);
-      const reason = normalizeSingleLineBoundedText(item.reason, MAX_AWAITING_INPUT_SUMMARY_CHARS);
-      const appName = normalizeSingleLineBoundedText(item.appName, 80);
-      if (prompt !== null && reason !== null && !prompt.includes(reason)) {
-        return normalizeSingleLineBoundedText(
-          `${prompt} (${reason})`,
-          MAX_AWAITING_INPUT_SUMMARY_CHARS,
-        );
-      }
-      if (prompt !== null) return prompt;
-      if (reason !== null) return reason;
-      if (appName !== null) {
-        return normalizeSingleLineBoundedText(`App: ${appName}`, MAX_AWAITING_INPUT_SUMMARY_CHARS);
-      }
-      return null;
-    }
-    case "secret_request": {
-      const label = normalizeSingleLineBoundedText(item.label, 100);
-      const reason = normalizeSingleLineBoundedText(item.reason, MAX_AWAITING_INPUT_SUMMARY_CHARS);
-      if (
-        label !== null &&
-        reason !== null &&
-        !reason.toLowerCase().includes(label.toLowerCase())
-      ) {
-        return normalizeSingleLineBoundedText(
-          `${label}: ${reason}`,
-          MAX_AWAITING_INPUT_SUMMARY_CHARS,
-        );
-      }
-      return reason ?? label;
-    }
-    case "link_request": {
-      const target = normalizeSingleLineBoundedText(item.label ?? item.hint, 100);
-      const reason = normalizeSingleLineBoundedText(item.reason, MAX_AWAITING_INPUT_SUMMARY_CHARS);
-      if (target !== null && reason !== null) {
-        return normalizeSingleLineBoundedText(
-          `${target}: ${reason}`,
-          MAX_AWAITING_INPUT_SUMMARY_CHARS,
-        );
-      }
-      return reason ?? target ?? "Link an environment";
-    }
-    case "handoff_request": {
-      const label = normalizeSingleLineBoundedText(item.label, 100);
-      return label !== null ? `Move thread to ${label}` : "Move this thread";
-    }
-    case "feedback_request":
-      return "Feedback for the T3 team";
-    default:
-      return null;
+// Fixed descriptions prevent raw commands, MCP arguments, secret reasons, or link URLs/hints
+// from being copied into persisted inbox rows or Coordinator prompts.
+const describeThreadAwaitingInputKind = (
+  kind: ThreadAwaitingInputRequestKind,
+  blocking: boolean,
+): string => {
+  switch (kind) {
+    case "command":
+      return "Command approval required";
+    case "file-change":
+      return "File change approval required";
+    case "file-read":
+      return "File read approval required";
+    case "mcp-elicitation":
+      return "MCP tool approval required";
+    case "permission":
+      return "Permission approval required";
+    case "user_input":
+      return blocking ? "User input requested" : "Question asked while still working";
+    case "secret_request":
+      return "Secret requested";
+    case "link_request":
+      return "Environment link requested";
+    case "handoff_request":
+      return "Thread handoff requested";
   }
 };
 
@@ -2328,7 +2291,7 @@ interface PendingTurnItemAwaitingInput {
   readonly requestId: string;
   readonly requestKind: ThreadAwaitingInputRequestKind;
   readonly runId: RunId | null;
-  readonly summary: string | null;
+  readonly blocking: boolean | undefined;
   readonly userOnly: boolean;
 }
 
@@ -2342,7 +2305,7 @@ const extractPendingTurnItemAwaitingInput = (
         requestId: item.id,
         requestKind: "secret_request",
         runId: item.runId,
-        summary: summarizePendingTurnItem(item),
+        blocking: true,
         userOnly: true,
       };
     case "link_request":
@@ -2351,7 +2314,7 @@ const extractPendingTurnItemAwaitingInput = (
         requestId: item.id,
         requestKind: "link_request",
         runId: item.runId,
-        summary: summarizePendingTurnItem(item),
+        blocking: true,
         userOnly: true,
       };
     case "handoff_request":
@@ -2360,16 +2323,7 @@ const extractPendingTurnItemAwaitingInput = (
         requestId: item.id,
         requestKind: "handoff_request",
         runId: item.runId,
-        summary: summarizePendingTurnItem(item),
-        userOnly: true,
-      };
-    case "feedback_request":
-      if (item.feedbackStatus !== "pending") return null;
-      return {
-        requestId: item.id,
-        requestKind: "feedback_request",
-        runId: item.runId,
-        summary: summarizePendingTurnItem(item),
+        blocking: true,
         userOnly: true,
       };
     case "user_input_request":
@@ -2378,7 +2332,7 @@ const extractPendingTurnItemAwaitingInput = (
         requestId: item.requestId,
         requestKind: "user_input",
         runId: item.runId,
-        summary: summarizePendingTurnItem(item),
+        blocking: item.responseMode === "message" ? false : undefined,
         userOnly: false,
       };
     case "approval_request":
@@ -2387,13 +2341,145 @@ const extractPendingTurnItemAwaitingInput = (
         requestId: item.requestId,
         requestKind: item.requestKind,
         runId: item.runId,
-        summary: summarizePendingTurnItem(item),
+        blocking: true,
         userOnly: false,
       };
     default:
       return null;
   }
 };
+
+const checkThreadAwaitingInputStillPending = Effect.fn(
+  "ProjectHubRuntime.checkThreadAwaitingInputStillPending",
+)(function* (
+  projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
+  event: ProjectInboxEvent,
+): Effect.fn.Return<
+  { readonly ok: true; readonly stillPending: boolean } | { readonly ok: false }
+> {
+  const payload = readPayloadRecord(event.payload);
+  const rawThreadId = readNonEmptyString(payload.threadId);
+  const rawRequestId = readNonEmptyString(payload.requestId);
+  if (rawThreadId === null || rawRequestId === null) {
+    return { ok: true, stillPending: true };
+  }
+  const threadId = ThreadId.make(rawThreadId);
+  const requestKind = readNonEmptyString(payload.requestKind);
+
+  const shellResult = yield* projectionStore.getThreadShell(threadId).pipe(
+    Effect.map((shell) => ({ ok: true as const, shell })),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "ProjectHub failed to read thread shell while revalidating awaiting input",
+        {
+          threadId,
+          requestId: rawRequestId,
+          error: String(error),
+        },
+      ).pipe(Effect.as({ ok: false as const, shell: null })),
+    ),
+  );
+  if (!shellResult.ok) {
+    return { ok: false };
+  }
+  if (
+    shellResult.shell === null ||
+    shellResult.shell.deletedAt !== null ||
+    shellResult.shell.archivedAt !== null
+  ) {
+    return { ok: true, stillPending: false };
+  }
+
+  if (
+    requestKind === "secret_request" ||
+    requestKind === "link_request" ||
+    requestKind === "handoff_request"
+  ) {
+    const itemResult = yield* projectionStore
+      .getTurnItem({ threadId, itemId: TurnItemId.make(rawRequestId) })
+      .pipe(
+        Effect.map((item) => ({ ok: true as const, item })),
+        Effect.catch((error) =>
+          Effect.logWarning(
+            "ProjectHub failed to read turn item while revalidating awaiting input",
+            {
+              threadId,
+              requestId: rawRequestId,
+              error: String(error),
+            },
+          ).pipe(Effect.as({ ok: false as const, item: null })),
+        ),
+      );
+    if (!itemResult.ok) {
+      return { ok: false };
+    }
+    const item = itemResult.item;
+    if (item === null) {
+      return { ok: true, stillPending: false };
+    }
+    if (item.type === "secret_request") {
+      return {
+        ok: true,
+        stillPending: item.status === "waiting" && item.secretStatus === "pending",
+      };
+    }
+    if (item.type === "link_request") {
+      return {
+        ok: true,
+        stillPending: item.status === "waiting" && item.linkStatus === "pending",
+      };
+    }
+    if (item.type === "handoff_request") {
+      return {
+        ok: true,
+        stillPending: item.status === "waiting" && item.handoffStatus === "pending",
+      };
+    }
+    return { ok: true, stillPending: false };
+  }
+
+  const recordsResult = yield* projectionStore
+    .getThreadRecords(threadId, ["runtimeRequests", "turnItems"], {
+      turnItemTypes: ["user_input_request", "approval_request"],
+    })
+    .pipe(
+      Effect.map((records) => ({ ok: true as const, records })),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "ProjectHub failed to read runtime requests while revalidating awaiting input",
+          {
+            threadId,
+            requestId: rawRequestId,
+            error: String(error),
+          },
+        ).pipe(Effect.as({ ok: false as const, records: null })),
+      ),
+    );
+  if (!recordsResult.ok || recordsResult.records === null) {
+    return { ok: false };
+  }
+  const matchedRequest = recordsResult.records.runtimeRequests.find(
+    (candidate) => candidate.id === rawRequestId,
+  );
+  const matchedItem = recordsResult.records.turnItems.find(
+    (item) =>
+      (item.type === "user_input_request" || item.type === "approval_request") &&
+      item.requestId === rawRequestId,
+  );
+  if (matchedRequest !== undefined) {
+    if (matchedRequest.status !== "pending") {
+      return { ok: true, stillPending: false };
+    }
+    if (matchedItem !== undefined && matchedItem.status !== "waiting") {
+      return { ok: true, stillPending: false };
+    }
+    return { ok: true, stillPending: true };
+  }
+  if (matchedItem !== undefined) {
+    return { ok: true, stillPending: matchedItem.status === "waiting" };
+  }
+  return { ok: true, stillPending: false };
+});
 
 const isWorkerThreadActivelyRunning = (
   shell: Pick<
@@ -3117,6 +3203,70 @@ const make = Effect.gen(function* () {
               if (eligibleEvents.length === 0) {
                 reconcileRetryAttempts.delete(projectId);
                 return { status: "failed" as const };
+              }
+            }
+
+            const hasAwaitingInputEvents = eligibleEvents.some(
+              (event) => event.kind === "thread_awaiting_input",
+            );
+            if (hasAwaitingInputEvents && Option.isSome(projectionStoreOpt)) {
+              const projectionStore = projectionStoreOpt.value;
+              const nextEligible: Array<ProjectInboxEvent> = [];
+              const staleEventIds: Array<string> = [];
+              for (const event of eligibleEvents) {
+                if (event.kind !== "thread_awaiting_input") {
+                  nextEligible.push(event);
+                  continue;
+                }
+                const stillPendingResult = yield* restore(
+                  checkThreadAwaitingInputStillPending(projectionStore, event),
+                ).pipe(
+                  Effect.onInterrupt(() =>
+                    inboxService.requeuePreservedBatch(projectId, batch.batchId).pipe(
+                      Effect.catch(() =>
+                        Effect.sync(() => {
+                          trackStuckBatchId(projectId, batch.batchId);
+                        }),
+                      ),
+                    ),
+                  ),
+                );
+                if (!stillPendingResult.ok) {
+                  return yield* requeueForReconcileRetry();
+                }
+                if (stillPendingResult.stillPending) {
+                  nextEligible.push(event);
+                } else {
+                  staleEventIds.push(event.id);
+                }
+              }
+              if (staleEventIds.length > 0) {
+                const completedStale = yield* inboxService
+                  .completeBatch(projectId, batch.batchId, null, {
+                    includedEventIds: staleEventIds,
+                  })
+                  .pipe(
+                    Effect.as(true),
+                    Effect.catch((completeError) =>
+                      Effect.logWarning(
+                        "ProjectHub failed to drop resolved thread_awaiting_input inbox events",
+                        {
+                          projectId,
+                          batchId: batch.batchId,
+                          staleEventIds,
+                          error: String(completeError),
+                        },
+                      ).pipe(Effect.as(false)),
+                    ),
+                  );
+                if (!completedStale) {
+                  return yield* requeueForReconcileRetry();
+                }
+              }
+              eligibleEvents = nextEligible;
+              if (eligibleEvents.length === 0) {
+                reconcileRetryAttempts.delete(projectId);
+                return { status: "drained" as const };
               }
             }
 
@@ -5917,7 +6067,7 @@ const make = Effect.gen(function* () {
       readonly requestId: string;
       readonly requestKind: ThreadAwaitingInputRequestKind;
       readonly runId?: RunId | null | undefined;
-      readonly summary?: string | null | undefined;
+      readonly blocking?: boolean | undefined;
       readonly userOnly?: boolean | undefined;
       readonly shell?: OrchestrationV2ThreadShell | null | undefined;
     }) {
@@ -5935,44 +6085,31 @@ const make = Effect.gen(function* () {
       if (yield* dreamService.isDreamThread(input.threadId)) return;
 
       let resolvedRequestKind: ThreadAwaitingInputRequestKind = input.requestKind;
-      let summary = normalizeSingleLineBoundedText(input.summary, MAX_AWAITING_INPUT_SUMMARY_CHARS);
       let isUserOnly = input.userOnly === true;
 
-      if (summary === null || (isUserOnly && resolvedRequestKind === "user_input")) {
-        const turnItemTypes: ReadonlyArray<OrchestrationV2TurnItem["type"]> = isUserOnly
-          ? ["secret_request", "link_request", "handoff_request", "feedback_request"]
-          : resolvedRequestKind === "user_input"
-            ? ["user_input_request"]
-            : ["approval_request"];
+      if (isUserOnly && resolvedRequestKind === "user_input") {
         const records = yield* input.projectionStore
-          .getThreadRecords(input.threadId, ["turnItems"], { turnItemTypes })
+          .getThreadRecords(input.threadId, ["turnItems"], {
+            turnItemTypes: [
+              "secret_request",
+              "link_request",
+              "handoff_request",
+              "feedback_request",
+            ],
+          })
           .pipe(Effect.orElseSucceed(() => null));
-        const matchedItem = records?.turnItems.find((item) => {
-          if (
-            item.type === "secret_request" ||
-            item.type === "link_request" ||
-            item.type === "handoff_request" ||
-            item.type === "feedback_request"
-          ) {
-            return item.id === input.requestId;
-          }
-          if (item.type === "user_input_request" || item.type === "approval_request") {
-            return item.requestId === input.requestId;
-          }
-          return false;
-        });
+        const matchedItem = records?.turnItems.find((item) => item.id === input.requestId);
         if (matchedItem !== undefined) {
+          if (matchedItem.type === "feedback_request") {
+            return;
+          }
           if (
             matchedItem.type === "secret_request" ||
             matchedItem.type === "link_request" ||
-            matchedItem.type === "handoff_request" ||
-            matchedItem.type === "feedback_request"
+            matchedItem.type === "handoff_request"
           ) {
             resolvedRequestKind = matchedItem.type;
             isUserOnly = true;
-          }
-          if (summary === null) {
-            summary = summarizePendingTurnItem(matchedItem);
           }
         }
       }
@@ -5992,6 +6129,24 @@ const make = Effect.gen(function* () {
         return;
       }
 
+      let resolvedBlocking = true;
+      if (resolvedRequestKind === "user_input" && !isUserOnly) {
+        if (input.blocking !== undefined) {
+          resolvedBlocking = input.blocking;
+        } else {
+          const runtimeRecords = yield* input.projectionStore
+            .getThreadRecords(input.threadId, ["runtimeRequests"])
+            .pipe(Effect.orElseSucceed(() => null));
+          const matchedRuntimeRequest = runtimeRecords?.runtimeRequests.find(
+            (candidate) => candidate.id === input.requestId,
+          );
+          if (matchedRuntimeRequest?.responseCapability.type === "message") {
+            resolvedBlocking = false;
+          }
+        }
+      }
+
+      const summary = describeThreadAwaitingInputKind(resolvedRequestKind, resolvedBlocking);
       const claimedTasks = yield* boardService
         .listTasks(shell.projectId, { status: "claimed" })
         .pipe(Effect.orElseSucceed(() => []));
@@ -6012,7 +6167,8 @@ const make = Effect.gen(function* () {
             ...(resolvedRunId === undefined ? {} : { runId: resolvedRunId }),
             requestId: input.requestId,
             requestKind: resolvedRequestKind,
-            ...(summary === null ? {} : { summary }),
+            blocking: resolvedBlocking,
+            summary,
             ...(linkedTask === undefined ? {} : { linkedTaskSeq: linkedTask.seq }),
           },
         })
@@ -6939,6 +7095,7 @@ const make = Effect.gen(function* () {
                 requestId: event.payload.id,
                 requestKind: event.payload.kind,
                 runId: event.runId,
+                blocking: event.payload.responseCapability.type !== "message",
               });
             }
             if (event.type === "turn-item.updated") {
@@ -6950,7 +7107,7 @@ const make = Effect.gen(function* () {
                 requestId: pending.requestId,
                 requestKind: pending.requestKind,
                 runId: pending.runId ?? event.runId,
-                summary: pending.summary,
+                blocking: pending.blocking,
                 userOnly: pending.userOnly,
               });
             }
@@ -6975,6 +7132,7 @@ const make = Effect.gen(function* () {
                   requestId: pendingRequest.id,
                   requestKind: pendingRequest.kind,
                   runId: event.payload.id,
+                  blocking: pendingRequest.blocking,
                   userOnly: pendingRequest.userOnly === true,
                   shell,
                 });
@@ -7057,6 +7215,7 @@ const make = Effect.gen(function* () {
                   requestId: shell.pendingRuntimeRequest.id,
                   requestKind: shell.pendingRuntimeRequest.kind,
                   runId: event.payload.id,
+                  blocking: shell.pendingRuntimeRequest.blocking,
                   userOnly: shell.pendingRuntimeRequest.userOnly === true,
                   shell,
                 });

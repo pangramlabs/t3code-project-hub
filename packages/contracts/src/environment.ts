@@ -282,6 +282,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectHubVoiceV1: Schema.optionalKey(Schema.Boolean),
   /** Serves Project Hub federation events (`cross_project_message`) when requested by subscribe input. */
   projectHubFederation: Schema.optionalKey(Schema.Boolean),
+  /** Serves Project Hub awaiting-input events (`thread_awaiting_input`) when requested by subscribe input. */
+  projectHubAwaitingInputEvents: Schema.optionalKey(Schema.Boolean),
   /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */
   wsAckWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });

@@ -343,6 +343,7 @@ export const make = Effect.gen(function* () {
       projectHub: true,
       feedbackV2: true,
       projectHubFederation: true,
+      projectHubAwaitingInputEvents: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
     },
   };

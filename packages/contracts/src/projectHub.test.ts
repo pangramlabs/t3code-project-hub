@@ -349,6 +349,17 @@ describe("ProjectHubConfig wire compatibility", () => {
       projectId: "proj-legacy-109",
       includeCrossProjectEvents: true,
     });
+    expect(
+      decodeSubscribe({
+        projectId: "proj-legacy-109",
+        includeCrossProjectEvents: true,
+        includeAwaitingInputEvents: true,
+      }),
+    ).toEqual({
+      projectId: "proj-legacy-109",
+      includeCrossProjectEvents: true,
+      includeAwaitingInputEvents: true,
+    });
 
     const preT210EventKind = Schema.Literals([
       "user_message",

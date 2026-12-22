@@ -1768,6 +1768,7 @@ export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;
 export const ProjectHubSubscribeInput = Schema.Struct({
   projectId: ProjectId,
   includeCrossProjectEvents: Schema.optional(Schema.Boolean),
+  includeAwaitingInputEvents: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubSubscribeInput = typeof ProjectHubSubscribeInput.Type;
 

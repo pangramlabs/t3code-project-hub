@@ -4271,6 +4271,7 @@ export const layerWsRpc = (
             projectHub
               .watchSnapshot(input.projectId, {
                 includeCrossProjectEvents: input.includeCrossProjectEvents === true,
+                includeAwaitingInputEvents: input.includeAwaitingInputEvents === true,
               })
               .pipe(Stream.mapError(toProjectHubRequestError)),
           [WS_METHODS.projectHubHomePage]: (input) =>

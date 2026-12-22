@@ -680,6 +680,25 @@ export type ProjectHubSubscriptionState =
   | { readonly status: "supported"; readonly snapshot: ProjectHubSnapshot }
   | { readonly status: "unsupported" };
 
+const resolveProjectHubSubscribeInput = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>,
+  capabilities: {
+    readonly projectHubFederation?: boolean | undefined;
+    readonly projectHubAwaitingInputEvents?: boolean | undefined;
+  },
+): EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe> => {
+  const includeCrossProjectEvents = capabilities.projectHubFederation === true;
+  const includeAwaitingInputEvents = capabilities.projectHubAwaitingInputEvents === true;
+  if (!includeCrossProjectEvents && !includeAwaitingInputEvents) {
+    return input;
+  }
+  return {
+    ...input,
+    ...(includeCrossProjectEvents ? { includeCrossProjectEvents: true } : {}),
+    ...(includeAwaitingInputEvents ? { includeAwaitingInputEvents: true } : {}),
+  };
+};
+
 /**
  * Only subscribes to `projectHub.subscribe` when the environment advertises
  * `capabilities.projectHub`; unsupported sessions emit `{ status: "unsupported" }`
@@ -699,10 +718,10 @@ export const subscribeProjectHub = (
             if (config.environment.capabilities.projectHub !== true) {
               return Stream.succeed<ProjectHubSubscriptionState>({ status: "unsupported" });
             }
-            const subscribeInput =
-              config.environment.capabilities.projectHubFederation === true
-                ? { ...resolvedInput, includeCrossProjectEvents: true }
-                : resolvedInput;
+            const subscribeInput = resolveProjectHubSubscribeInput(
+              resolvedInput,
+              config.environment.capabilities,
+            );
             return session.client[WS_METHODS.projectHubSubscribe](subscribeInput).pipe(
               Stream.map((snapshot): ProjectHubSubscriptionState => ({
                 status: "supported",
@@ -726,7 +745,10 @@ export const readProjectHubInCurrentSession = Effect.fn("EnvironmentRpc.readProj
   if (config.environment.capabilities.projectHub !== true) {
     return Option.some<ProjectHubSubscriptionState>({ status: "unsupported" });
   }
-  const snapshot = yield* Stream.runHead(session.client[WS_METHODS.projectHubSubscribe](input));
+  const subscribeInput = resolveProjectHubSubscribeInput(input, config.environment.capabilities);
+  const snapshot = yield* Stream.runHead(
+    session.client[WS_METHODS.projectHubSubscribe](subscribeInput),
+  );
   return Option.map(snapshot, (value): ProjectHubSubscriptionState => ({
     status: "supported",
     snapshot: value,

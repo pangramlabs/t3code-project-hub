@@ -497,6 +497,42 @@ it("saves attention policy, dreaming, dream diff and revert, and filters the inb
   expect(inboxSection.textContent).toContain('"timeout"');
 });
 
+it("displays a human-readable Needs input badge for thread_awaiting_input inbox events", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await renderTab({
+    ...base,
+    recentInbox: [
+      {
+        id: "ev-awaiting-1",
+        projectId: PROJECT_ID,
+        kind: "thread_awaiting_input",
+        sourceType: "thread",
+        sourceId: "thread-worker-4",
+        dedupeKey: "thread-input:thread-worker-4:req-1",
+        priority: 15,
+        payload: {
+          threadId: "thread-worker-4",
+          requestId: "req-1",
+          requestKind: "command",
+          blocking: true,
+          summary: "Command approval required",
+        },
+        status: "pending",
+        coalescedIntoBatchId: null,
+        coordinatorRunId: null,
+        createdAt: "2026-11-28T15:00:00.000Z",
+        processedAt: null,
+      },
+    ],
+  });
+  await openAdvancedSettings(screen);
+  const inboxSection = section(screen, "inbox")!;
+  expect(inboxSection.textContent).toContain("Needs input");
+  expect(inboxSection.textContent).not.toContain("thread_awaiting_input");
+});
+
 it("creates automations with the schedule builder: weekdays at a time, an interval in hours, and once", async () => {
   resetMocks();
   await page.viewport(1280, 900);

@@ -9,8 +9,9 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
+  ProjectHubSnapshot,
   ProjectId,
-  type ProjectInboxEvent,
+  ProjectInboxEvent,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -25,6 +26,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -57,6 +60,7 @@ const makeRuntimeRequest = (input: {
   readonly nodeId: NodeId;
   readonly kind: OrchestrationV2RuntimeRequest["kind"];
   readonly status?: OrchestrationV2RuntimeRequest["status"];
+  readonly responseCapability?: OrchestrationV2RuntimeRequest["responseCapability"];
   readonly now: DateTime.Utc;
 }): OrchestrationV2RuntimeRequest => ({
   id: input.id,
@@ -65,12 +69,12 @@ const makeRuntimeRequest = (input: {
   nativeRequestRef: null,
   kind: input.kind,
   status: input.status ?? "pending",
-  responseCapability: {
+  responseCapability: input.responseCapability ?? {
     type: "live",
     providerSessionId: ProviderSessionId.make("session-1"),
   },
   createdAt: input.now,
-  resolvedAt: null,
+  resolvedAt: input.status && input.status !== "pending" ? input.now : null,
 });
 
 it.effect(
@@ -413,9 +417,9 @@ it.effect(
           const firstPrompt = yield* awaitPromptContaining(reqQuestion1);
           expect(firstPrompt).toContain("thread_awaiting_input");
           expect(firstPrompt).toContain("Thread #4: Auth cleanup");
-          expect(firstPrompt).toContain(
-            "Migration strategy: Should we drop the legacy column now or keep it nullable?",
-          );
+          expect(firstPrompt).toContain('"blocking":true');
+          expect(firstPrompt).toContain('"summary":"User input requested"');
+          expect(firstPrompt).not.toContain("Should we drop the legacy column");
           expect(firstPrompt).toContain(`"linkedTaskSeq":${createdTask.seq}`);
           expect(firstPrompt).toContain('`level: "attention"`');
 
@@ -489,7 +493,8 @@ it.effect(
             },
           ]);
           const secondPrompt = yield* awaitPromptContaining(reqQuestion2);
-          expect(secondPrompt).toContain("Run the backfill script against staging?");
+          expect(secondPrompt).toContain('"summary":"User input requested"');
+          expect(secondPrompt).not.toContain("Run the backfill script against staging?");
 
           // 3. Delegated child thread opens an approval request -> MUST wake Coordinator!
           yield* writeEvents([
@@ -540,11 +545,12 @@ it.effect(
           const approvalPrompt = yield* awaitPromptContaining(reqApproval1);
           expect(approvalPrompt).toContain("Delegated deploy worker");
           expect(approvalPrompt).toContain('"requestKind":"command"');
-          expect(approvalPrompt).toContain(
-            "git push fork release-branch (Push hotfix branch to fork)",
-          );
+          expect(approvalPrompt).toContain('"blocking":true');
+          expect(approvalPrompt).toContain('"summary":"Command approval required"');
+          expect(approvalPrompt).not.toContain("git push fork release-branch");
+          expect(approvalPrompt).not.toContain("Push hotfix branch to fork");
 
-          // 4. Delegated child thread opens a secret_request via Orchestrator -> MUST wake Coordinator with scrubbed summary (never url/placeholder).
+          // 4. Delegated child thread opens a secret_request via Orchestrator -> MUST wake Coordinator with fixed safe description only.
           yield* orchestrator.dispatch({
             type: "secret_request.record",
             commandId: CommandId.make("cmd-secret-req"),
@@ -560,9 +566,10 @@ it.effect(
           });
           const secretPrompt = yield* awaitPromptContaining(secretTurnItemId);
           expect(secretPrompt).toContain('"requestKind":"secret_request"');
-          expect(secretPrompt).toContain(
-            "Production NPM token: Needed to publish the release package",
-          );
+          expect(secretPrompt).toContain('"blocking":true');
+          expect(secretPrompt).toContain('"summary":"Secret requested"');
+          expect(secretPrompt).not.toContain("Production NPM token");
+          expect(secretPrompt).not.toContain("Needed to publish the release package");
           expect(secretPrompt).not.toContain("super-secret-url-token");
           expect(secretPrompt).not.toContain("npm_secret_placeholder_12345");
 
@@ -685,6 +692,55 @@ it.effect(
           ]);
           const fallbackPrompt = yield* awaitPromptContaining(reqRunWaitingFallback);
           expect(fallbackPrompt).toContain('"requestKind":"permission"');
+          expect(fallbackPrompt).toContain('"summary":"Permission approval required"');
+
+          // Legacy snapshot consumers lacking includeAwaitingInputEvents receive manual_wake and decode cleanly.
+          const preT345EventKind = Schema.Literals([
+            "user_message",
+            "thread_completed",
+            "thread_failed",
+            "task_ready",
+            "task_completed",
+            "task_failed",
+            "task_blocked",
+            "lease_expired",
+            "board_mention",
+            "board_comment",
+            "timer_fired",
+            "artifact_published",
+            "pr_status_changed",
+            "webhook_received",
+            "dream_completed",
+            "cross_project_message",
+            "manual_wake",
+          ]);
+          const preT345SnapshotSchema = Schema.Struct({
+            ...ProjectHubSnapshot.fields,
+            recentInbox: Schema.Array(
+              Schema.Struct({
+                ...ProjectInboxEvent.fields,
+                kind: preT345EventKind,
+              }),
+            ),
+          });
+          const legacySnapChunk = yield* hub
+            .watchSnapshot(projectId, { includeAwaitingInputEvents: false })
+            .pipe(Stream.take(1), Stream.runCollect);
+          const decodedLegacy = yield* Schema.decodeUnknownEffect(preT345SnapshotSchema)(
+            legacySnapChunk[0]!,
+          );
+          expect(decodedLegacy.recentInbox.length).toBeGreaterThan(0);
+          expect(
+            decodedLegacy.recentInbox.every((e) => (e.kind as string) !== "thread_awaiting_input"),
+          ).toBe(true);
+          expect(decodedLegacy.recentInbox.some((e) => e.kind === "manual_wake")).toBe(true);
+
+          const upgradedSnapChunk = yield* hub
+            .watchSnapshot(projectId, { includeAwaitingInputEvents: true })
+            .pipe(Stream.take(1), Stream.runCollect);
+          expect(
+            upgradedSnapChunk[0]!.recentInbox.some((e) => e.kind === "thread_awaiting_input"),
+          ).toBe(true);
 
           const awaitingEvents = (yield* inbox.listRecent(projectId, 50)).filter(
             (event) => event.kind === "thread_awaiting_input",
@@ -716,8 +772,8 @@ it.effect(
     ).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it("formats thread_awaiting_input batches with notify_user attention guidance and preserves core fields", () => {
-  const event: ProjectInboxEvent = {
+it("formats blocking and non-blocking thread_awaiting_input batches with distinct guidance", () => {
+  const blockingEvent: ProjectInboxEvent = {
     id: "evt-awaiting-1",
     projectId: ProjectId.make("proj-format"),
     kind: "thread_awaiting_input",
@@ -732,7 +788,8 @@ it("formats thread_awaiting_input batches with notify_user attention guidance an
       runId: "run-9",
       requestId: "req-1",
       requestKind: "command",
-      summary: "Approve running terraform apply on staging",
+      blocking: true,
+      summary: "Command approval required",
       linkedTaskSeq: 42,
     },
     createdAt: "2026-12-22T21:00:00.000Z",
@@ -741,12 +798,862 @@ it("formats thread_awaiting_input batches with notify_user attention guidance an
     coordinatorRunId: null,
   };
 
-  const formatted = ProjectHubRuntime.formatInboxBatchPrompt([event]).prompt;
-  expect(formatted).toContain("- [thread_awaiting_input] (source=thread:thread-4,");
-  expect(formatted).toContain('"threadId":"thread-4"');
-  expect(formatted).toContain('"requestKind":"command"');
-  expect(formatted).toContain('"linkedTaskSeq":42');
-  expect(formatted).toContain(
-    'For `thread_awaiting_input` events: a worker thread is paused waiting on human input, approval, or a secret. Surface it to the user via `project_hub` `notify_user` (`level: "attention"`)',
+  const formattedBlocking = ProjectHubRuntime.formatInboxBatchPrompt([blockingEvent]).prompt;
+  expect(formattedBlocking).toContain("- [thread_awaiting_input] (source=thread:thread-4,");
+  expect(formattedBlocking).toContain('"threadId":"thread-4"');
+  expect(formattedBlocking).toContain('"requestKind":"command"');
+  expect(formattedBlocking).toContain('"blocking":true');
+  expect(formattedBlocking).toContain('"linkedTaskSeq":42');
+  expect(formattedBlocking).toContain(
+    "For blocking `thread_awaiting_input` events (`blocking: true`): a worker thread is paused waiting on human input, approval, or a secret.",
+  );
+  expect(formattedBlocking).toContain("`t3_pending_request` / `t3_thread_read`");
+  expect(formattedBlocking).not.toContain("asked a question while still working");
+
+  const nonBlockingEvent: ProjectInboxEvent = {
+    ...blockingEvent,
+    id: "evt-awaiting-nonblocking-1",
+    dedupeKey: "thread-input:thread-4:req-2",
+    payload: {
+      threadId: "thread-4",
+      threadTitle: "Thread #4: Fix deploy pipeline",
+      runId: "run-9",
+      requestId: "req-2",
+      requestKind: "user_input",
+      blocking: false,
+      summary: "Question asked while still working",
+    },
+  };
+
+  const formattedNonBlocking = ProjectHubRuntime.formatInboxBatchPrompt([nonBlockingEvent]).prompt;
+  expect(formattedNonBlocking).toContain('"blocking":false');
+  expect(formattedNonBlocking).toContain("asked a question while still working");
+  expect(formattedNonBlocking).not.toContain(
+    "paused waiting on human input, approval, or a secret",
   );
 });
+
+it.effect(
+  "never persists credential-bearing prompts, commands, query tokens, secret reasons, or link hints into hub_inbox_events or Coordinator prompts",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-awaiting-redact-" });
+        const now = yield* DateTime.now;
+        const projectId = ProjectId.make("proj-awaiting-redact");
+        const coordinatorThreadId = ThreadId.make("thread-coord-redact");
+        const workerThreadId = ThreadId.make("thread-worker-redact");
+
+        const wakePrompts: Array<string> = [];
+        const waiters = new Map<string, Deferred.Deferred<string>>();
+        const awaitPromptContaining = (needle: string) =>
+          Effect.gen(function* () {
+            const existing = wakePrompts.find((prompt) => prompt.includes(needle));
+            if (existing !== undefined) return existing;
+            const deferred = yield* Deferred.make<string>();
+            waiters.set(needle, deferred);
+            return yield* Deferred.await(deferred);
+          });
+
+        const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.gen(function* () {
+              wakePrompts.push(prompt);
+              for (const [needle, deferred] of waiters.entries()) {
+                if (prompt.includes(needle)) {
+                  waiters.delete(needle);
+                  yield* Deferred.succeed(deferred, prompt);
+                }
+              }
+              return { runId: RunId.make(`coord-run-redact-${wakePrompts.length}`) };
+            }),
+        });
+
+        const databaseLayer = SqlitePersistence.layerMemory;
+        const orchestrationLayer = Layer.mergeAll(
+          databaseLayer,
+          ProjectionStore.layer.pipe(
+            Layer.provide(NodeCrypto.layerDigest),
+            Layer.provide(databaseLayer),
+          ),
+          EffectOutbox.layer.pipe(Layer.provide(databaseLayer)),
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "awaiting-redact" },
+            ProviderAdapterRegistry.layerFromAdapters([stubAdapter]),
+            { databaseLayer, runEffectWorker: false },
+          ),
+        );
+        const env = ProjectHubLayer.layerTest(rootDir, dispatcher).pipe(
+          Layer.provideMerge(orchestrationLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          for (const [id, title] of [
+            [coordinatorThreadId, "Coordinator"],
+            [workerThreadId, "Deploy worker"],
+          ] as const) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`cmd-create-${id}`),
+              threadId: id,
+              projectId,
+              title,
+              modelSelection,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+          }
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-start-worker-redact"),
+            threadId: workerThreadId,
+            messageId: MessageId.make("msg-start-worker-redact"),
+            text: "Run deploy",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const workerRun = (yield* projections.getThreadRecords(workerThreadId, ["runs"]))
+            .runs[0]!;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+          yield* runtime.start();
+          for (let i = 0; i < 16; i += 1) {
+            yield* Effect.yieldNow;
+          }
+
+          const sensitiveNeedles = [
+            "sk-live-cmd-bearer-secret-999",
+            "query-token-secret-888",
+            "mcp-api-key-secret-777",
+            "secret-reason-password-666",
+            "secret-label-token-555",
+            "secret-url-cred-444",
+            "secret-placeholder-333",
+            "link-hint-vps-secret-222",
+            "link-url-token-111",
+            "link-reason-secret-000",
+            "question-inline-secret-abc",
+          ];
+
+          const reqCmd = RuntimeRequestId.make("req-cmd-secret");
+          const reqMcp = RuntimeRequestId.make("req-mcp-secret");
+          const reqQuestion = RuntimeRequestId.make("req-question-secret");
+          const secretItemId = TurnItemId.make("item-secret-redact");
+          const linkItemId = TurnItemId.make("item-link-redact");
+
+          yield* eventSink.writeWithEffects({
+            events: [
+              {
+                id: EventId.make("ev-cmd-secret-item"),
+                type: "turn-item.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make("item-cmd-secret"),
+                  threadId: workerThreadId,
+                  runId: workerRun.id,
+                  nodeId: workerRun.rootNodeId!,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "approval_request",
+                  requestId: reqCmd,
+                  requestKind: "command",
+                  prompt:
+                    'curl -H "Authorization: Bearer sk-live-cmd-bearer-secret-999" https://api.example.com?token=query-token-secret-888',
+                  reason: "Uses query-token-secret-888",
+                },
+              },
+              {
+                id: EventId.make("ev-cmd-secret-req"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqCmd,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "command",
+                  now,
+                }),
+              },
+              {
+                id: EventId.make("ev-mcp-secret-item"),
+                type: "turn-item.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make("item-mcp-secret"),
+                  threadId: workerThreadId,
+                  runId: workerRun.id,
+                  nodeId: workerRun.rootNodeId!,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 2,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "approval_request",
+                  requestId: reqMcp,
+                  requestKind: "mcp-elicitation",
+                  prompt: "Confirm MCP call with apiKey=mcp-api-key-secret-777",
+                  reason: "MCP tool elicitation",
+                },
+              },
+              {
+                id: EventId.make("ev-mcp-secret-req"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqMcp,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "mcp-elicitation",
+                  now,
+                }),
+              },
+              {
+                id: EventId.make("ev-q-secret-item"),
+                type: "turn-item.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make("item-q-secret"),
+                  threadId: workerThreadId,
+                  runId: workerRun.id,
+                  nodeId: workerRun.rootNodeId!,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 3,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "user_input_request",
+                  requestId: reqQuestion,
+                  questions: [
+                    {
+                      id: "q1",
+                      header: "Secret",
+                      question: "Should we rotate question-inline-secret-abc now?",
+                      options: [],
+                    },
+                  ],
+                },
+              },
+              {
+                id: EventId.make("ev-q-secret-req"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqQuestion,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "user_input",
+                  now,
+                }),
+              },
+              {
+                id: EventId.make("ev-link-secret-item"),
+                type: "turn-item.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: {
+                  id: linkItemId,
+                  threadId: workerThreadId,
+                  runId: workerRun.id,
+                  nodeId: workerRun.rootNodeId!,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 4,
+                  status: "waiting",
+                  title: "Link environment",
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "link_request",
+                  url: "https://user:link-url-token-111@vps.internal",
+                  hint: "link-hint-vps-secret-222",
+                  reason: "link-reason-secret-000",
+                  linkStatus: "pending",
+                },
+              },
+            ],
+            effects: [],
+          });
+
+          yield* orchestrator.dispatch({
+            type: "secret_request.record",
+            commandId: CommandId.make("cmd-secret-redact"),
+            threadId: workerThreadId,
+            runId: workerRun.id,
+            nodeId: workerRun.rootNodeId!,
+            turnItemId: secretItemId,
+            label: "secret-label-token-555",
+            reason: "secret-reason-password-666",
+            url: "https://user:secret-url-cred-444@vault.example.com",
+            placeholder: "secret-placeholder-333",
+            secretStatus: "pending",
+          });
+
+          yield* awaitPromptContaining(reqCmd);
+          yield* awaitPromptContaining(reqMcp);
+          yield* awaitPromptContaining(reqQuestion);
+          yield* awaitPromptContaining(linkItemId);
+          yield* awaitPromptContaining(secretItemId);
+
+          const storedEvents = yield* inbox.listRecent(projectId, 50);
+          const serializedEvents = JSON.stringify(storedEvents);
+          const allPrompts = wakePrompts.join("\n");
+
+          for (const needle of sensitiveNeedles) {
+            expect(serializedEvents).not.toContain(needle);
+            expect(allPrompts).not.toContain(needle);
+          }
+
+          expect(serializedEvents).toContain("Command approval required");
+          expect(serializedEvents).toContain("MCP tool approval required");
+          expect(serializedEvents).toContain("User input requested");
+          expect(serializedEvents).toContain("Environment link requested");
+          expect(serializedEvents).toContain("Secret requested");
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "drops resolved or cancelled thread_awaiting_input events during the coalesce window without waking the Coordinator",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-awaiting-drop-" });
+        const now = yield* DateTime.now;
+        const projectId = ProjectId.make("proj-awaiting-drop");
+        const coordinatorThreadId = ThreadId.make("thread-coord-drop");
+        const workerThreadId = ThreadId.make("thread-worker-drop");
+
+        const wakePrompts: Array<string> = [];
+        const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.sync(() => {
+              wakePrompts.push(prompt);
+              return { runId: RunId.make(`coord-run-drop-${wakePrompts.length}`) };
+            }),
+        });
+
+        const databaseLayer = SqlitePersistence.layerMemory;
+        const orchestrationLayer = Layer.mergeAll(
+          databaseLayer,
+          ProjectionStore.layer.pipe(
+            Layer.provide(NodeCrypto.layerDigest),
+            Layer.provide(databaseLayer),
+          ),
+          EffectOutbox.layer.pipe(Layer.provide(databaseLayer)),
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "awaiting-drop" },
+            ProviderAdapterRegistry.layerFromAdapters([stubAdapter]),
+            { databaseLayer, runEffectWorker: false },
+          ),
+        );
+        const env = ProjectHubLayer.layerTest(rootDir, dispatcher).pipe(
+          Layer.provideMerge(orchestrationLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          for (const [id, title] of [
+            [coordinatorThreadId, "Coordinator"],
+            [workerThreadId, "Fast-approved worker"],
+          ] as const) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`cmd-create-${id}`),
+              threadId: id,
+              projectId,
+              title,
+              modelSelection,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+          }
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-start-worker-drop"),
+            threadId: workerThreadId,
+            messageId: MessageId.make("msg-start-worker-drop"),
+            text: "Approve quickly",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const workerRun = (yield* projections.getThreadRecords(workerThreadId, ["runs"]))
+            .runs[0]!;
+
+          // Use a long coalesce window so automatic drain does not run before we resolve the request.
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 60_000,
+          });
+          yield* runtime.start();
+          for (let i = 0; i < 16; i += 1) {
+            yield* Effect.yieldNow;
+          }
+
+          const reqQuickApproval = RuntimeRequestId.make("req-quick-approval");
+          const secretQuickId = TurnItemId.make("item-secret-quick");
+
+          // Open an approval request and a secret_request; wait for both inbox rows to be enqueued.
+          yield* eventSink.writeWithEffects({
+            events: [
+              {
+                id: EventId.make("ev-quick-open"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqQuickApproval,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "command",
+                  now,
+                }),
+              },
+            ],
+            effects: [],
+          });
+          yield* orchestrator.dispatch({
+            type: "secret_request.record",
+            commandId: CommandId.make("cmd-secret-quick-open"),
+            threadId: workerThreadId,
+            runId: workerRun.id,
+            nodeId: workerRun.rootNodeId!,
+            turnItemId: secretQuickId,
+            label: "API token",
+            reason: "Auth",
+            secretStatus: "pending",
+          });
+
+          const awaitPendingCount = (minCount: number) =>
+            hub.watchSnapshot(projectId).pipe(
+              Stream.filter(
+                (snap) =>
+                  snap.recentInbox.filter((event) => event.status === "pending").length >= minCount,
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+            );
+
+          // Wait for reactor fiber to enqueue both pending rows before resolving them.
+          yield* awaitPendingCount(2);
+          expect(yield* inbox.countPending(projectId)).toBe(2);
+
+          // User approves the command and saves the secret BEFORE the coalesce window drains.
+          yield* eventSink.writeWithEffects({
+            events: [
+              {
+                id: EventId.make("ev-quick-resolved"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqQuickApproval,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "command",
+                  status: "resolved",
+                  now,
+                }),
+              },
+            ],
+            effects: [],
+          });
+          yield* orchestrator.dispatch({
+            type: "secret_request.record",
+            commandId: CommandId.make("cmd-secret-quick-saved"),
+            threadId: workerThreadId,
+            runId: workerRun.id,
+            nodeId: workerRun.rootNodeId!,
+            turnItemId: secretQuickId,
+            label: "API token",
+            reason: "Auth",
+            secretStatus: "saved",
+          });
+
+          // Drain now: both resolved events must be dropped/completed without waking the Coordinator.
+          yield* runtime.drainProjectNow(projectId);
+          expect(wakePrompts).toHaveLength(0);
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+          const afterDrop = yield* inbox.listRecent(projectId, 10);
+          expect(
+            afterDrop.every((e) => e.status === "completed" && e.coordinatorRunId === null),
+          ).toBe(true);
+
+          // Mixed batch: one cancelled request + one still-pending request -> wakes Coordinator ONLY for the still-pending one.
+          const reqCancelled = RuntimeRequestId.make("req-mixed-cancelled");
+          const reqStillPending = RuntimeRequestId.make("req-mixed-pending");
+          yield* eventSink.writeWithEffects({
+            events: [
+              {
+                id: EventId.make("ev-mixed-1"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqCancelled,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "file-change",
+                  now,
+                }),
+              },
+              {
+                id: EventId.make("ev-mixed-2"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqStillPending,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "file-read",
+                  now,
+                }),
+              },
+            ],
+            effects: [],
+          });
+          yield* awaitPendingCount(2);
+          yield* eventSink.writeWithEffects({
+            events: [
+              {
+                id: EventId.make("ev-mixed-1-cancel"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqCancelled,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "file-change",
+                  status: "cancelled",
+                  now,
+                }),
+              },
+            ],
+            effects: [],
+          });
+
+          yield* runtime.drainProjectNow(projectId);
+          expect(wakePrompts).toHaveLength(1);
+          expect(wakePrompts[0]).toContain(reqStillPending);
+          expect(wakePrompts[0]).toContain("File read approval required");
+          expect(wakePrompts[0]).not.toContain(reqCancelled);
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "ignores feedback_request cards and marks message-mode user_input requests as non-blocking",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-awaiting-nonblock-" });
+        const now = yield* DateTime.now;
+        const projectId = ProjectId.make("proj-awaiting-nonblock");
+        const coordinatorThreadId = ThreadId.make("thread-coord-nonblock");
+        const workerThreadId = ThreadId.make("thread-worker-nonblock");
+
+        const wakePrompts: Array<string> = [];
+        const waiters = new Map<string, Deferred.Deferred<string>>();
+        const awaitPromptContaining = (needle: string) =>
+          Effect.gen(function* () {
+            const existing = wakePrompts.find((prompt) => prompt.includes(needle));
+            if (existing !== undefined) return existing;
+            const deferred = yield* Deferred.make<string>();
+            waiters.set(needle, deferred);
+            return yield* Deferred.await(deferred);
+          });
+
+        const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.gen(function* () {
+              wakePrompts.push(prompt);
+              for (const [needle, deferred] of waiters.entries()) {
+                if (prompt.includes(needle)) {
+                  waiters.delete(needle);
+                  yield* Deferred.succeed(deferred, prompt);
+                }
+              }
+              return { runId: RunId.make(`coord-run-nonblock-${wakePrompts.length}`) };
+            }),
+        });
+
+        const databaseLayer = SqlitePersistence.layerMemory;
+        const orchestrationLayer = Layer.mergeAll(
+          databaseLayer,
+          ProjectionStore.layer.pipe(
+            Layer.provide(NodeCrypto.layerDigest),
+            Layer.provide(databaseLayer),
+          ),
+          EffectOutbox.layer.pipe(Layer.provide(databaseLayer)),
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "awaiting-nonblock" },
+            ProviderAdapterRegistry.layerFromAdapters([stubAdapter]),
+            { databaseLayer, runEffectWorker: false },
+          ),
+        );
+        const env = ProjectHubLayer.layerTest(rootDir, dispatcher).pipe(
+          Layer.provideMerge(orchestrationLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          for (const [id, title] of [
+            [coordinatorThreadId, "Coordinator"],
+            [workerThreadId, "Async question worker"],
+          ] as const) {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`cmd-create-${id}`),
+              threadId: id,
+              projectId,
+              title,
+              modelSelection,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+          }
+
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-start-worker-nonblock"),
+            threadId: workerThreadId,
+            messageId: MessageId.make("msg-start-worker-nonblock"),
+            text: "Work with async questions",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const workerRun = (yield* projections.getThreadRecords(workerThreadId, ["runs"]))
+            .runs[0]!;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+          yield* runtime.start();
+          for (let i = 0; i < 16; i += 1) {
+            yield* Effect.yieldNow;
+          }
+
+          const feedbackItemId = TurnItemId.make("item-feedback-1");
+          const reqAsyncQuestion = RuntimeRequestId.make("req-async-question-1");
+
+          // 1. Emit a pending feedback_request turn item + a non-blocking message-mode user_input request.
+          yield* eventSink.writeWithEffects({
+            events: [
+              {
+                id: EventId.make("ev-feedback-card"),
+                type: "turn-item.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: {
+                  id: feedbackItemId,
+                  threadId: workerThreadId,
+                  runId: workerRun.id,
+                  nodeId: workerRun.rootNodeId!,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "waiting",
+                  title: "Feedback",
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "feedback_request",
+                  preview: {
+                    kind: "bug",
+                    subject: "Tool quirk",
+                    expected: "Expected behavior",
+                    actual: "Actual behavior",
+                    workaround: "Continue working",
+                    trace: null,
+                  },
+                  feedbackStatus: "pending",
+                },
+              },
+              {
+                id: EventId.make("ev-async-q-item"),
+                type: "turn-item.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make("item-async-q-1"),
+                  threadId: workerThreadId,
+                  runId: workerRun.id,
+                  nodeId: workerRun.rootNodeId!,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 2,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "user_input_request",
+                  requestId: reqAsyncQuestion,
+                  responseMode: "message",
+                  questions: [
+                    {
+                      id: "q1",
+                      header: "Question",
+                      question: "Prefer blue or green?",
+                      options: [],
+                    },
+                  ],
+                },
+              },
+              {
+                id: EventId.make("ev-async-q-runtime"),
+                type: "runtime-request.updated",
+                threadId: workerThreadId,
+                runId: workerRun.id,
+                nodeId: workerRun.rootNodeId!,
+                occurredAt: now,
+                payload: makeRuntimeRequest({
+                  id: reqAsyncQuestion,
+                  nodeId: workerRun.rootNodeId!,
+                  kind: "user_input",
+                  responseCapability: { type: "message" },
+                  now,
+                }),
+              },
+            ],
+            effects: [],
+          });
+
+          const asyncPrompt = yield* awaitPromptContaining(reqAsyncQuestion);
+          expect(asyncPrompt).toContain('"blocking":false');
+          expect(asyncPrompt).toContain("asked a question while still working");
+          expect(asyncPrompt).not.toContain("paused waiting on human input, approval, or a secret");
+          expect(asyncPrompt).not.toContain("Prefer blue or green?");
+          expect(asyncPrompt).not.toContain(feedbackItemId);
+
+          const storedEvents = (yield* inbox.listRecent(projectId, 20)).filter(
+            (event) => event.kind === "thread_awaiting_input",
+          );
+          expect(storedEvents).toHaveLength(1);
+          expect(storedEvents[0]?.payload).toMatchObject({
+            requestId: reqAsyncQuestion,
+            requestKind: "user_input",
+            blocking: false,
+            summary: "Question asked while still working",
+          });
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);

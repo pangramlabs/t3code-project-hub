@@ -3179,13 +3179,23 @@ export function ProjectHubAutomationTab({
                                 {event.status}
                               </Badge>
                               {event.kind === "cross_project_message" ? (
-                                <Badge variant="info" size="sm">
-                                  <T>Cross-project</T>
+                                <>
+                                  <Badge variant="info" size="sm">
+                                    <T>Cross-project</T>
+                                  </Badge>
+                                  <span className="font-mono text-xs font-medium text-foreground">
+                                    {event.kind}
+                                  </span>
+                                </>
+                              ) : event.kind === "thread_awaiting_input" ? (
+                                <Badge variant="warning" size="sm">
+                                  {gt`Needs input`}
                                 </Badge>
-                              ) : null}
-                              <span className="font-mono text-xs font-medium text-foreground">
-                                {event.kind}
-                              </span>
+                              ) : (
+                                <span className="font-mono text-xs font-medium text-foreground">
+                                  {event.kind}
+                                </span>
+                              )}
                               {crossProjectSource ? (
                                 <span className="text-xs text-muted-foreground">
                                   {gt`from ${{ source: crossProjectSource }}`}
