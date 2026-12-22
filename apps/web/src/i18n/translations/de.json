@@ -25742,6 +25742,16 @@
       }
     ]
   ],
+  "4829a1c4250a0f65": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Thread wartet auf Eingabe"],
+        "other": [["count"], " Threads warten auf Eingabe"]
+      }
+    ]
+  ],
   "7a6722ccf1771ba4": [
     [
       "count",

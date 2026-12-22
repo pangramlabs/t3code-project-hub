@@ -15450,6 +15450,16 @@
       }
     ]
   ],
+  "4829a1c4250a0f65": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread waiting for input"],
+        "other": [["count"], " threads waiting for input"]
+      }
+    ]
+  ],
   "7a6722ccf1771ba4": [
     [
       "count",

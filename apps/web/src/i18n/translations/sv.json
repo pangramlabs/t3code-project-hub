@@ -25496,6 +25496,16 @@
       }
     ]
   ],
+  "4829a1c4250a0f65": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tråd väntar på svar"],
+        "other": [["count"], " trådar väntar på svar"]
+      }
+    ]
+  ],
   "7a6722ccf1771ba4": [
     [
       "count",

@@ -25677,6 +25677,16 @@
       }
     ]
   ],
+  "4829a1c4250a0f65": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hilo esperando entrada"],
+        "other": [["count"], " hilos esperando entrada"]
+      }
+    ]
+  ],
   "7a6722ccf1771ba4": [
     [
       "count",

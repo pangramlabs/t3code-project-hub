@@ -27413,6 +27413,18 @@
       }
     ]
   ],
+  "4829a1c4250a0f65": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wątek czeka na odpowiedź"],
+        "few": [["count"], " wątki czekają na odpowiedź"],
+        "many": [["count"], " wątków czeka na odpowiedź"],
+        "other": [["count"], " wątków czeka na odpowiedź"]
+      }
+    ]
+  ],
   "7a6722ccf1771ba4": [
     [
       "count",

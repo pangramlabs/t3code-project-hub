@@ -15747,6 +15747,16 @@
       }
     ]
   ],
+  "4829a1c4250a0f65": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fil en attente de réponse"],
+        "other": [["count"], " fils en attente de réponse"]
+      }
+    ]
+  ],
   "7a6722ccf1771ba4": [
     [
       "count",

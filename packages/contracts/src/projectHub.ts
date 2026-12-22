@@ -1305,6 +1305,7 @@ export const ProjectInboxEventKind = Schema.Literals([
   "user_message",
   "thread_completed",
   "thread_failed",
+  "thread_awaiting_input",
   "task_ready",
   "task_completed",
   "task_failed",

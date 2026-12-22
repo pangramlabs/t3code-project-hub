@@ -11,8 +11,10 @@ import {
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   OrchestratorMcpThreadSendResult,
   type ProjectBoardPost,
   type ProjectBoardTask,
@@ -21,6 +23,7 @@ import {
   type ProjectInboxEvent,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProviderInteractionMode,
+  type ProviderRequestKind,
   type RunId,
   RuntimeMode,
   type ThreadId,
@@ -1278,6 +1281,10 @@ const PROTECTED_INBOX_PAYLOAD_KEYS = new Set<string>([
   "relPath",
   "slug",
   "timerId",
+  "threadId",
+  "requestId",
+  "requestKind",
+  "linkedTaskSeq",
   "bootstrap",
   "index",
 ]);
@@ -1299,6 +1306,7 @@ const PRIMARY_PROSE_PAYLOAD_KEYS = new Set<string>([
 const TITLE_LIKE_PAYLOAD_KEYS = new Set<string>([
   "title",
   "taskTitle",
+  "threadTitle",
   "subject",
   "artifactTitle",
   "sourceProjectTitle",
@@ -2033,6 +2041,9 @@ export function formatInboxBatchPrompt(
   const hasCrossProjectMessage = orderedEvents.some(
     (event) => event.kind === "cross_project_message",
   );
+  const hasThreadAwaitingInput = orderedEvents.some(
+    (event) => event.kind === "thread_awaiting_input",
+  );
   const hasArtifactComment = orderedEvents.some(
     (event) =>
       event.payload !== null &&
@@ -2079,6 +2090,11 @@ export function formatInboxBatchPrompt(
     ...(hasArtifactComment
       ? [
           'For inline artifact comments: reply directly in the margin thread via `project_artifact` (`action: "reply_comment"`, `anchorId`, `body`), resolve via `resolve_comment`, and/or publish `v(N+1)` via `publish`.',
+        ]
+      : []),
+    ...(hasThreadAwaitingInput
+      ? [
+          'For `thread_awaiting_input` events: a worker thread is paused waiting on human input, approval, or a secret. Surface it to the user via `project_hub` `notify_user` (`level: "attention"`) with a clickable link to the paused thread (`threadId`), what it is waiting on (`requestKind` and `summary`), and clear next steps so it does not stay silently stalled.',
         ]
       : []),
     ...(hasCrossProjectMessage
@@ -2206,6 +2222,178 @@ export function formatInboxBatchPrompt(
     omittedEventIds,
   };
 }
+
+const MAX_AWAITING_INPUT_SUMMARY_CHARS = 240;
+
+type ThreadAwaitingInputRequestKind =
+  | ProviderRequestKind
+  | "user_input"
+  | "secret_request"
+  | "link_request"
+  | "handoff_request"
+  | "feedback_request";
+
+const isHumanAwaitingRuntimeRequestKind = (
+  kind: OrchestrationV2RuntimeRequest["kind"],
+): kind is ProviderRequestKind | "user_input" =>
+  kind !== "dynamic_tool_call" && kind !== "auth_refresh";
+
+const normalizeSingleLineBoundedText = (
+  raw: string | null | undefined,
+  maxChars: number,
+): string | null => {
+  if (typeof raw !== "string") return null;
+  const cleaned = replaceAsciiControlChars(raw).replaceAll(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return null;
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
+};
+
+const summarizePendingTurnItem = (item: OrchestrationV2TurnItem): string | null => {
+  switch (item.type) {
+    case "user_input_request": {
+      const first = item.questions[0];
+      if (first === undefined) return null;
+      const header = normalizeSingleLineBoundedText(first.header, 60);
+      const question = normalizeSingleLineBoundedText(
+        first.question,
+        MAX_AWAITING_INPUT_SUMMARY_CHARS,
+      );
+      const base =
+        header !== null &&
+        question !== null &&
+        header.toLowerCase() !== "question" &&
+        !question.toLowerCase().startsWith(header.toLowerCase())
+          ? `${header}: ${question}`
+          : (question ?? header);
+      if (base === null) return null;
+      const suffix = item.questions.length > 1 ? ` (+${item.questions.length - 1} more)` : "";
+      return normalizeSingleLineBoundedText(`${base}${suffix}`, MAX_AWAITING_INPUT_SUMMARY_CHARS);
+    }
+    case "approval_request": {
+      const prompt = normalizeSingleLineBoundedText(item.prompt, MAX_AWAITING_INPUT_SUMMARY_CHARS);
+      const reason = normalizeSingleLineBoundedText(item.reason, MAX_AWAITING_INPUT_SUMMARY_CHARS);
+      const appName = normalizeSingleLineBoundedText(item.appName, 80);
+      if (prompt !== null && reason !== null && !prompt.includes(reason)) {
+        return normalizeSingleLineBoundedText(
+          `${prompt} (${reason})`,
+          MAX_AWAITING_INPUT_SUMMARY_CHARS,
+        );
+      }
+      if (prompt !== null) return prompt;
+      if (reason !== null) return reason;
+      if (appName !== null) {
+        return normalizeSingleLineBoundedText(`App: ${appName}`, MAX_AWAITING_INPUT_SUMMARY_CHARS);
+      }
+      return null;
+    }
+    case "secret_request": {
+      const label = normalizeSingleLineBoundedText(item.label, 100);
+      const reason = normalizeSingleLineBoundedText(item.reason, MAX_AWAITING_INPUT_SUMMARY_CHARS);
+      if (
+        label !== null &&
+        reason !== null &&
+        !reason.toLowerCase().includes(label.toLowerCase())
+      ) {
+        return normalizeSingleLineBoundedText(
+          `${label}: ${reason}`,
+          MAX_AWAITING_INPUT_SUMMARY_CHARS,
+        );
+      }
+      return reason ?? label;
+    }
+    case "link_request": {
+      const target = normalizeSingleLineBoundedText(item.label ?? item.hint, 100);
+      const reason = normalizeSingleLineBoundedText(item.reason, MAX_AWAITING_INPUT_SUMMARY_CHARS);
+      if (target !== null && reason !== null) {
+        return normalizeSingleLineBoundedText(
+          `${target}: ${reason}`,
+          MAX_AWAITING_INPUT_SUMMARY_CHARS,
+        );
+      }
+      return reason ?? target ?? "Link an environment";
+    }
+    case "handoff_request": {
+      const label = normalizeSingleLineBoundedText(item.label, 100);
+      return label !== null ? `Move thread to ${label}` : "Move this thread";
+    }
+    case "feedback_request":
+      return "Feedback for the T3 team";
+    default:
+      return null;
+  }
+};
+
+interface PendingTurnItemAwaitingInput {
+  readonly requestId: string;
+  readonly requestKind: ThreadAwaitingInputRequestKind;
+  readonly runId: RunId | null;
+  readonly summary: string | null;
+  readonly userOnly: boolean;
+}
+
+const extractPendingTurnItemAwaitingInput = (
+  item: OrchestrationV2TurnItem,
+): PendingTurnItemAwaitingInput | null => {
+  switch (item.type) {
+    case "secret_request":
+      if (item.secretStatus !== "pending") return null;
+      return {
+        requestId: item.id,
+        requestKind: "secret_request",
+        runId: item.runId,
+        summary: summarizePendingTurnItem(item),
+        userOnly: true,
+      };
+    case "link_request":
+      if (item.linkStatus !== "pending") return null;
+      return {
+        requestId: item.id,
+        requestKind: "link_request",
+        runId: item.runId,
+        summary: summarizePendingTurnItem(item),
+        userOnly: true,
+      };
+    case "handoff_request":
+      if (item.handoffStatus !== "pending") return null;
+      return {
+        requestId: item.id,
+        requestKind: "handoff_request",
+        runId: item.runId,
+        summary: summarizePendingTurnItem(item),
+        userOnly: true,
+      };
+    case "feedback_request":
+      if (item.feedbackStatus !== "pending") return null;
+      return {
+        requestId: item.id,
+        requestKind: "feedback_request",
+        runId: item.runId,
+        summary: summarizePendingTurnItem(item),
+        userOnly: true,
+      };
+    case "user_input_request":
+      if (item.status !== "waiting") return null;
+      return {
+        requestId: item.requestId,
+        requestKind: "user_input",
+        runId: item.runId,
+        summary: summarizePendingTurnItem(item),
+        userOnly: false,
+      };
+    case "approval_request":
+      if (item.status !== "waiting") return null;
+      return {
+        requestId: item.requestId,
+        requestKind: item.requestKind,
+        runId: item.runId,
+        summary: summarizePendingTurnItem(item),
+        userOnly: false,
+      };
+    default:
+      return null;
+  }
+};
 
 const isWorkerThreadActivelyRunning = (
   shell: Pick<
@@ -5665,6 +5853,173 @@ const make = Effect.gen(function* () {
     return progress.state === "result_available" && progress.resultRun?.id === input.run.id;
   });
 
+  // DelegatedTaskQuestionReactor natively wakes the parent Coordinator only for `user_input`
+  // questions on an active direct `app_owned` delegated child; approvals and user-only cards
+  // (secret/link/handoff/feedback) are never natively woken.
+  const isNativelyDeliveredDelegatedQuestion = Effect.fn(
+    "ProjectHubRuntime.isNativelyDeliveredDelegatedQuestion",
+  )(function* (input: {
+    readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
+    readonly coordinatorThreadId: ThreadId;
+    readonly shell: OrchestrationV2ThreadShell;
+    readonly runId?: RunId | undefined;
+  }) {
+    if (
+      input.shell.lineage.relationshipToParent !== "subagent" ||
+      input.shell.lineage.parentThreadId !== input.coordinatorThreadId
+    ) {
+      return false;
+    }
+    const child = yield* input.projectionStore
+      .getThreadRecords(input.shell.id, ["runs"])
+      .pipe(Effect.orElseSucceed(() => null));
+    const runs = child?.runs ?? [];
+    const run =
+      (input.runId === undefined
+        ? undefined
+        : runs.find((candidate) => candidate.id === input.runId)) ??
+      runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    const delegatedTaskId =
+      run?.delegatedTaskId ??
+      (input.shell.forkedFrom?.type === "node" ? input.shell.forkedFrom.nodeId : undefined);
+    if (delegatedTaskId === undefined) {
+      return false;
+    }
+    const parent = yield* input.projectionStore
+      .getThreadRecords(input.coordinatorThreadId, ["subagents"], {
+        subagentIds: [delegatedTaskId],
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (parent === null || parent.thread.archivedAt !== null || parent.thread.deletedAt !== null) {
+      return false;
+    }
+    const task = parent.subagents.find(
+      (candidate) =>
+        candidate.id === delegatedTaskId &&
+        candidate.origin === "app_owned" &&
+        candidate.childThreadId === input.shell.id,
+    );
+    if (task === undefined) {
+      return false;
+    }
+    return (
+      task.result === null &&
+      task.cancelledRunId === undefined &&
+      task.completionDelivery?.state !== "disposed" &&
+      (isOrchestrationV2WorkActive(task.status) || task.status === "idle")
+    );
+  });
+
+  const enqueueThreadAwaitingInput = Effect.fn("ProjectHubRuntime.enqueueThreadAwaitingInput")(
+    function* (input: {
+      readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
+      readonly threadId: ThreadId;
+      readonly requestId: string;
+      readonly requestKind: ThreadAwaitingInputRequestKind;
+      readonly runId?: RunId | null | undefined;
+      readonly summary?: string | null | undefined;
+      readonly userOnly?: boolean | undefined;
+      readonly shell?: OrchestrationV2ThreadShell | null | undefined;
+    }) {
+      const shell =
+        input.shell ??
+        (yield* input.projectionStore
+          .getThreadShell(input.threadId)
+          .pipe(Effect.orElseSucceed(() => null)));
+      if (shell === null || shell.deletedAt !== null) return;
+      const config = yield* configService
+        .get(shell.projectId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (config === null || !config.enabled) return;
+      if (config.coordinatorThreadId === input.threadId) return;
+      if (yield* dreamService.isDreamThread(input.threadId)) return;
+
+      let resolvedRequestKind: ThreadAwaitingInputRequestKind = input.requestKind;
+      let summary = normalizeSingleLineBoundedText(input.summary, MAX_AWAITING_INPUT_SUMMARY_CHARS);
+      let isUserOnly = input.userOnly === true;
+
+      if (summary === null || (isUserOnly && resolvedRequestKind === "user_input")) {
+        const turnItemTypes: ReadonlyArray<OrchestrationV2TurnItem["type"]> = isUserOnly
+          ? ["secret_request", "link_request", "handoff_request", "feedback_request"]
+          : resolvedRequestKind === "user_input"
+            ? ["user_input_request"]
+            : ["approval_request"];
+        const records = yield* input.projectionStore
+          .getThreadRecords(input.threadId, ["turnItems"], { turnItemTypes })
+          .pipe(Effect.orElseSucceed(() => null));
+        const matchedItem = records?.turnItems.find((item) => {
+          if (
+            item.type === "secret_request" ||
+            item.type === "link_request" ||
+            item.type === "handoff_request" ||
+            item.type === "feedback_request"
+          ) {
+            return item.id === input.requestId;
+          }
+          if (item.type === "user_input_request" || item.type === "approval_request") {
+            return item.requestId === input.requestId;
+          }
+          return false;
+        });
+        if (matchedItem !== undefined) {
+          if (
+            matchedItem.type === "secret_request" ||
+            matchedItem.type === "link_request" ||
+            matchedItem.type === "handoff_request" ||
+            matchedItem.type === "feedback_request"
+          ) {
+            resolvedRequestKind = matchedItem.type;
+            isUserOnly = true;
+          }
+          if (summary === null) {
+            summary = summarizePendingTurnItem(matchedItem);
+          }
+        }
+      }
+
+      const resolvedRunId = input.runId ?? shell.activeRunId ?? shell.latestRunId ?? undefined;
+      if (
+        resolvedRequestKind === "user_input" &&
+        !isUserOnly &&
+        config.coordinatorThreadId !== null &&
+        (yield* isNativelyDeliveredDelegatedQuestion({
+          projectionStore: input.projectionStore,
+          coordinatorThreadId: config.coordinatorThreadId,
+          shell,
+          runId: resolvedRunId,
+        }))
+      ) {
+        return;
+      }
+
+      const claimedTasks = yield* boardService
+        .listTasks(shell.projectId, { status: "claimed" })
+        .pipe(Effect.orElseSucceed(() => []));
+      const linkedTask = claimedTasks.find((task) => task.claimedByThreadId === input.threadId);
+      const safeTitle = normalizeSingleLineBoundedText(shell.title, MAX_INBOX_TITLE_CHARS) ?? "";
+
+      yield* inboxService
+        .enqueueIfUnseen({
+          projectId: shell.projectId,
+          kind: "thread_awaiting_input",
+          sourceType: "thread",
+          sourceId: input.threadId,
+          dedupeKey: `thread-input:${input.threadId}:${input.requestId}`,
+          priority: 15,
+          payload: {
+            threadId: input.threadId,
+            threadTitle: safeTitle,
+            ...(resolvedRunId === undefined ? {} : { runId: resolvedRunId }),
+            requestId: input.requestId,
+            requestKind: resolvedRequestKind,
+            ...(summary === null ? {} : { summary }),
+            ...(linkedTask === undefined ? {} : { linkedTaskSeq: linkedTask.seq }),
+          },
+        })
+        .pipe(Effect.ignore);
+    },
+  );
+
   const start: ProjectHubRuntime["Service"]["start"] = Effect.fn("ProjectHubRuntime.start")(
     function* () {
       // Crash recovery: return orphaned processing events to pending and fail stranded running dreams.
@@ -6556,7 +6911,7 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.ignoreCause),
       );
 
-      // 3. Read-only Orchestrator V2 reactor: worker thread terminal runs & PR syncs -> Event Inbox.
+      // 3. Read-only Orchestrator V2 reactor: worker thread terminal runs, pending input/approvals & PR syncs -> Event Inbox.
       if (Option.isSome(orchestratorOpt) && Option.isSome(projectionStoreOpt)) {
         const engine = orchestratorOpt.value;
         const projectionStore = projectionStoreOpt.value;
@@ -6571,8 +6926,60 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(Effect.asVoid);
             }
+            if (event.type === "runtime-request.updated") {
+              if (
+                event.payload.status !== "pending" ||
+                !isHumanAwaitingRuntimeRequestKind(event.payload.kind)
+              ) {
+                return Effect.void;
+              }
+              return enqueueThreadAwaitingInput({
+                projectionStore,
+                threadId: event.threadId,
+                requestId: event.payload.id,
+                requestKind: event.payload.kind,
+                runId: event.runId,
+              });
+            }
+            if (event.type === "turn-item.updated") {
+              const pending = extractPendingTurnItemAwaitingInput(event.payload);
+              if (pending === null) return Effect.void;
+              return enqueueThreadAwaitingInput({
+                projectionStore,
+                threadId: event.threadId,
+                requestId: pending.requestId,
+                requestKind: pending.requestKind,
+                runId: pending.runId ?? event.runId,
+                summary: pending.summary,
+                userOnly: pending.userOnly,
+              });
+            }
             if (event.type !== "run.updated") return Effect.void;
             const status = event.payload.status;
+            if (status === "waiting") {
+              return Effect.gen(function* () {
+                const shell = yield* projectionStore
+                  .getThreadShell(event.threadId)
+                  .pipe(Effect.orElseSucceed(() => null));
+                const pendingRequest = shell?.pendingRuntimeRequest ?? null;
+                if (
+                  shell === null ||
+                  pendingRequest === null ||
+                  !isHumanAwaitingRuntimeRequestKind(pendingRequest.kind)
+                ) {
+                  return;
+                }
+                yield* enqueueThreadAwaitingInput({
+                  projectionStore,
+                  threadId: event.threadId,
+                  requestId: pendingRequest.id,
+                  requestKind: pendingRequest.kind,
+                  runId: event.payload.id,
+                  userOnly: pendingRequest.userOnly === true,
+                  shell,
+                });
+              });
+            }
             if (
               status !== "completed" &&
               status !== "failed" &&
@@ -6637,6 +7044,22 @@ const make = Effect.gen(function* () {
               if (yield* dreamService.isDreamThread(event.threadId)) {
                 yield* forkParked(dreamService.settleDreamWorkers().pipe(Effect.ignore));
                 return;
+              }
+              // Safety net: if a run settles while a pending question/approval/secret card is still
+              // open (e.g. message-mode question or missed opening event), notify once via dedupeKey.
+              if (
+                shell.pendingRuntimeRequest !== null &&
+                isHumanAwaitingRuntimeRequestKind(shell.pendingRuntimeRequest.kind)
+              ) {
+                yield* enqueueThreadAwaitingInput({
+                  projectionStore,
+                  threadId: event.threadId,
+                  requestId: shell.pendingRuntimeRequest.id,
+                  requestKind: shell.pendingRuntimeRequest.kind,
+                  runId: event.payload.id,
+                  userOnly: shell.pendingRuntimeRequest.userOnly === true,
+                  shell,
+                });
               }
               // A DevOps stage worker that settles without completing its task (cancellations
               // included) fails it, so the loop reports instead of waiting. Forked: it waits out

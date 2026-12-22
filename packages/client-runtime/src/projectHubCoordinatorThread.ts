@@ -31,6 +31,7 @@ export type CoordinatorInboxEventCategory =
   | "lease_expired"
   | "thread_completed"
   | "thread_failed"
+  | "thread_awaiting_input"
   | "timer_fired"
   | "cross_project_message"
   | "dream_completed"
@@ -238,6 +239,7 @@ const KNOWN_INBOX_CATEGORIES: ReadonlySet<CoordinatorInboxEventCategory> = new S
   "lease_expired",
   "thread_completed",
   "thread_failed",
+  "thread_awaiting_input",
   "timer_fired",
   "cross_project_message",
   "dream_completed",
@@ -482,6 +484,15 @@ function buildInboxEventSummaryLine(input: {
     if (seq !== null && title) return clipText(`#${seq} ${title}`);
     if (seq !== null) return `#${seq}`;
     if (title) return clipText(title);
+    return "";
+  }
+
+  if (category === "thread_awaiting_input") {
+    const title = readStringField(payload, ["threadTitle", "title"]);
+    const summary = readStringField(payload, ["summary"]);
+    if (title && summary) return clipText(`${title}: ${summary}`);
+    if (title) return clipText(title);
+    if (summary) return clipText(summary);
     return "";
   }
 
@@ -1295,6 +1306,7 @@ function inboxCategoryToBreakdownCategory(
     case "lease_expired":
     case "thread_completed":
     case "thread_failed":
+    case "thread_awaiting_input":
       return "task_update";
     case "timer_fired":
       return "timer";
@@ -1595,6 +1607,10 @@ function formatInboxEventCategoryCount(
     case "thread_failed":
       return resolve(
         msg`${plural({ count }, { one: part`${{ count }} thread failed`, other: part`${{ count }} threads failed` })}`,
+      );
+    case "thread_awaiting_input":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} thread waiting for input`, other: part`${{ count }} threads waiting for input` })}`,
       );
     case "timer_fired":
       return resolve(

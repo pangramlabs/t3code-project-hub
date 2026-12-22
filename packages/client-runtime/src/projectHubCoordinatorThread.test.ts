@@ -129,6 +129,30 @@ describe("projectHubCoordinatorThread", () => {
       ]);
     });
 
+    it("parses and formats thread_awaiting_input inbox events with user-facing copy", () => {
+      const prompt = [
+        "<project_inbox_batch>",
+        "You have 1 coalesced project event to process:",
+        "",
+        '- [thread_awaiting_input] (source=thread:thread-4, at=2026-12-22T21:00:00Z): {"threadId":"thread-4","threadTitle":"Thread #4: Auth cleanup","requestId":"req-1","requestKind":"command","summary":"Approve running migration?"}',
+        "</project_inbox_batch>",
+      ].join("\n");
+
+      const parsed = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
+        text: prompt,
+      });
+      expect(parsed?.kind).toBe("inbox_batch");
+      if (parsed?.kind !== "inbox_batch") return;
+
+      expect(parsed.events.map((event) => event.category)).toEqual(["thread_awaiting_input"]);
+      expect(parsed.summaryLines).toEqual(["Thread #4: Auth cleanup: Approve running migration?"]);
+      expect(formatCoordinatorPromptCardSummary(parsed)).toBe(
+        "1 thread waiting for input · Thread #4: Auth cleanup: Approve running migration?",
+      );
+    });
+
     it("handles header-only <project_inbox_batch> payloads gracefully", () => {
       const parsed = parseCoordinatorAutomatedPrompt({
         role: "user",
