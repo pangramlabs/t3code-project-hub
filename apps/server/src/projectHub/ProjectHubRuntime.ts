@@ -30,7 +30,12 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
-import { delegatedTaskRuns } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  delegatedTaskAwaitsWork,
+  delegatedTaskResultRun,
+  delegatedTaskRuns,
+} from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -5895,6 +5900,89 @@ const make = Effect.gen(function* () {
     ) {
       return false;
     }
+    const buildRunOwnership = (
+      rawRuns: ReadonlyArray<OrchestrationV2Run>,
+      messages: ReadonlyArray<
+        Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "delegatedCompletion">
+      >,
+    ) => {
+      const syncedRuns = rawRuns.some((candidate) => candidate.id === input.run.id)
+        ? rawRuns.map((candidate) => (candidate.id === input.run.id ? input.run : candidate))
+        : [...rawRuns, input.run];
+      const runsById = new Map<RunId, OrchestrationV2Run>(
+        syncedRuns.map((candidate) => [candidate.id, candidate]),
+      );
+
+      const resolveContinuationTaskId = (run: OrchestrationV2Run): NodeId | undefined => {
+        if (run.delegatedTaskId !== undefined) return run.delegatedTaskId;
+        const visited = new Set<RunId>([run.id]);
+        let parentRunId: RunId | undefined =
+          run.restartContinuationOfRunId ??
+          run.usageLimitContinuationOfRunId ??
+          run.manualContinuationOfRunId;
+        while (parentRunId !== undefined && !visited.has(parentRunId)) {
+          visited.add(parentRunId);
+          const parentRun = runsById.get(parentRunId);
+          if (parentRun === undefined) break;
+          if (parentRun.delegatedTaskId !== undefined) {
+            return parentRun.delegatedTaskId;
+          }
+          parentRunId =
+            parentRun.restartContinuationOfRunId ??
+            parentRun.usageLimitContinuationOfRunId ??
+            parentRun.manualContinuationOfRunId;
+        }
+        return undefined;
+      };
+
+      const taggedTaskIds = new Set<NodeId>();
+      for (const candidate of syncedRuns) {
+        if (candidate.delegatedTaskId !== undefined) {
+          taggedTaskIds.add(candidate.delegatedTaskId);
+        }
+      }
+
+      const nativeOwnedRunsByTaggedTask = new Map<NodeId, ReadonlyArray<OrchestrationV2Run>>();
+      const extendedOwnedRunsByTaggedTask = new Map<NodeId, ReadonlyArray<OrchestrationV2Run>>();
+      const extendedRunIdsOwnedByTaggedTask = new Set<RunId>();
+      for (const candidateTaskId of taggedTaskIds) {
+        const nativeOwned = delegatedTaskRuns({ runs: syncedRuns, messages }, candidateTaskId);
+        nativeOwnedRunsByTaggedTask.set(candidateTaskId, nativeOwned);
+
+        const extended = new Map<RunId, OrchestrationV2Run>(
+          nativeOwned.map((candidate) => [candidate.id, candidate]),
+        );
+        for (const candidate of syncedRuns) {
+          if (resolveContinuationTaskId(candidate) === candidateTaskId) {
+            extended.set(candidate.id, candidate);
+          }
+        }
+        const extendedList = [...extended.values()];
+        extendedOwnedRunsByTaggedTask.set(candidateTaskId, extendedList);
+        for (const candidate of extendedList) {
+          extendedRunIdsOwnedByTaggedTask.add(candidate.id);
+        }
+      }
+
+      const taskRunsForCompletedTransferCheck = (
+        taskId: NodeId,
+      ): ReadonlyArray<OrchestrationV2Run> => {
+        const baseTaskRuns = extendedOwnedRunsByTaggedTask.has(taskId)
+          ? (extendedOwnedRunsByTaggedTask.get(taskId) ?? [])
+          : syncedRuns.filter((candidate) => !extendedRunIdsOwnedByTaggedTask.has(candidate.id));
+        return baseTaskRuns.some((candidate) => candidate.id === input.run.id)
+          ? baseTaskRuns
+          : [...baseTaskRuns, input.run];
+      };
+
+      return {
+        syncedRuns,
+        resolveContinuationTaskId,
+        nativeOwnedRunsByTaggedTask,
+        taskRunsForCompletedTransferCheck,
+      };
+    };
+
     const child = yield* input.projectionStore
       .getThreadRecords(
         input.shell.id,
@@ -5902,77 +5990,27 @@ const make = Effect.gen(function* () {
         { messageRoles: ["user"] },
       )
       .pipe(Effect.orElseSucceed(() => null));
-    const rawRuns = child?.runs ?? [];
-    const syncedRuns = rawRuns.some((candidate) => candidate.id === input.run.id)
-      ? rawRuns.map((candidate) => (candidate.id === input.run.id ? input.run : candidate))
-      : [...rawRuns, input.run];
     const childMessages = child?.messages ?? [];
-    const runsById = new Map<RunId, OrchestrationV2Run>(
-      syncedRuns.map((candidate) => [candidate.id, candidate]),
-    );
+    const ownership = buildRunOwnership(child?.runs ?? [], childMessages);
 
-    const resolveContinuationTaskId = (run: OrchestrationV2Run): NodeId | undefined => {
-      if (run.delegatedTaskId !== undefined) return run.delegatedTaskId;
-      const visited = new Set<RunId>([run.id]);
-      let parentRunId: RunId | undefined =
-        run.restartContinuationOfRunId ??
-        run.usageLimitContinuationOfRunId ??
-        run.manualContinuationOfRunId;
-      while (parentRunId !== undefined && !visited.has(parentRunId)) {
-        visited.add(parentRunId);
-        const parentRun = runsById.get(parentRunId);
-        if (parentRun === undefined) break;
-        if (parentRun.delegatedTaskId !== undefined) {
-          return parentRun.delegatedTaskId;
-        }
-        parentRunId =
-          parentRun.restartContinuationOfRunId ??
-          parentRun.usageLimitContinuationOfRunId ??
-          parentRun.manualContinuationOfRunId;
-      }
-      return undefined;
-    };
-
-    const taggedTaskIds = new Set<NodeId>();
-    for (const candidate of syncedRuns) {
-      if (candidate.delegatedTaskId !== undefined) {
-        taggedTaskIds.add(candidate.delegatedTaskId);
-      }
-    }
-    const ownedRunsByTaggedTask = new Map<NodeId, ReadonlyArray<OrchestrationV2Run>>();
-    const runIdsOwnedByTaggedTask = new Set<RunId>();
-    for (const candidateTaskId of taggedTaskIds) {
-      const owned = new Map<RunId, OrchestrationV2Run>(
-        delegatedTaskRuns({ runs: syncedRuns, messages: childMessages }, candidateTaskId).map(
-          (candidate) => [candidate.id, candidate],
-        ),
-      );
-      for (const candidate of syncedRuns) {
-        if (resolveContinuationTaskId(candidate) === candidateTaskId) {
-          owned.set(candidate.id, candidate);
-        }
-      }
-      const ownedList = [...owned.values()];
-      ownedRunsByTaggedTask.set(candidateTaskId, ownedList);
-      for (const candidate of ownedList) {
-        runIdsOwnedByTaggedTask.add(candidate.id);
-      }
-    }
-
-    let delegatedTaskId = resolveContinuationTaskId(input.run);
+    let delegatedTaskId: NodeId | undefined = input.run.delegatedTaskId;
     if (delegatedTaskId === undefined) {
       // Match Orchestrator V2 native finalization: an untagged grandchild-completion wake
       // belongs to the tagged follow-up task whose run spawned the grandchild.
-      for (const [candidateTaskId, owned] of ownedRunsByTaggedTask) {
+      for (const [candidateTaskId, owned] of ownership.nativeOwnedRunsByTaggedTask) {
         if (owned.some((candidate) => candidate.id === input.run.id)) {
           delegatedTaskId = candidateTaskId;
           break;
         }
       }
     }
-    if (delegatedTaskId === undefined) {
-      // An untagged notification wake (e.g. background command continuation) continues the
-      // follow-up whose run holds background work, else the latest earlier follow-up.
+    if (delegatedTaskId === undefined && input.run.status === "completed") {
+      delegatedTaskId = ownership.resolveContinuationTaskId(input.run);
+    }
+    if (delegatedTaskId === undefined && input.run.status === "completed") {
+      // An untagged notification wake continues the follow-up whose run holds background work,
+      // else the latest earlier follow-up. Restricted to completed runs so failed untagged
+      // notification/monitor runs are never swallowed under a tagged follow-up.
       const runUserMessage = childMessages.find(
         (message) => message.id === input.run.userMessageId || message.runId === input.run.id,
       );
@@ -5985,7 +6023,7 @@ const make = Effect.gen(function* () {
             }
           }
         }
-        const earlierFollowups = syncedRuns
+        const earlierFollowups = ownership.syncedRuns
           .filter(
             (candidate) =>
               candidate.id !== input.run.id &&
@@ -6019,62 +6057,74 @@ const make = Effect.gen(function* () {
       return false;
     }
 
-    const baseTaskRuns = ownedRunsByTaggedTask.has(task.id)
-      ? (ownedRunsByTaggedTask.get(task.id) ?? [])
-      : syncedRuns.filter((candidate) => !runIdsOwnedByTaggedTask.has(candidate.id));
-    const taskRuns = baseTaskRuns.some((candidate) => candidate.id === input.run.id)
-      ? baseTaskRuns
-      : [...baseTaskRuns, input.run];
-    const taskRunOrdinals = new Map<RunId, number>(
-      taskRuns.map((candidate) => [candidate.id, candidate.ordinal]),
-    );
-
     const matchesResultTransfer = (
       transfers: ReadonlyArray<OrchestrationV2ContextTransfer> | undefined,
-    ): boolean =>
-      transfers?.some((transfer) => {
-        if (
-          transfer.type !== "subagent_result" ||
-          transfer.sourceThreadId !== input.shell.id ||
-          transfer.targetThreadId !== input.coordinatorThreadId
-        ) {
+      taskRuns: ReadonlyArray<OrchestrationV2Run>,
+    ): boolean => {
+      const taskRunsById = new Map<RunId, OrchestrationV2Run>(
+        taskRuns.map((candidate) => [candidate.id, candidate]),
+      );
+      return (
+        transfers?.some((transfer) => {
+          if (
+            transfer.type !== "subagent_result" ||
+            transfer.sourceThreadId !== input.shell.id ||
+            transfer.targetThreadId !== input.coordinatorThreadId
+          ) {
+            return false;
+          }
+          if (
+            transfer.sourcePoint.runId === input.run.id ||
+            (input.shell.forkedFrom?.type === "node" &&
+              delegatedTaskId === input.shell.forkedFrom.nodeId &&
+              transfer.sourcePoint.runId === undefined &&
+              input.run.ordinal === 1)
+          ) {
+            return true;
+          }
+          // Suppress a late-observed intermediate completed run once a later run of the same
+          // non-disposed task already committed its native subagent_result transfer.
+          if (
+            input.run.status === "completed" &&
+            task.cancelledRunId === undefined &&
+            task.completionDelivery?.state !== "disposed" &&
+            transfer.sourcePoint.runId !== undefined
+          ) {
+            const transferRun = taskRunsById.get(transfer.sourcePoint.runId);
+            if (transferRun !== undefined && runRanAfter(transferRun, input.run)) {
+              return true;
+            }
+          }
           return false;
-        }
+        }) ?? false
+      );
+    };
+    if (
+      matchesResultTransfer(
+        child?.contextTransfers,
+        ownership.taskRunsForCompletedTransferCheck(task.id),
+      )
+    ) {
+      return true;
+    }
+    // Native finalization may have committed task.result, a new final run, and the
+    // subagent_result transfer between our initial child and parent reads; refresh together once.
+    if (task.result !== null) {
+      const refreshed = yield* input.projectionStore
+        .getThreadRecords(input.shell.id, ["contextTransfers", "runs", "messages"], {
+          messageRoles: ["user"],
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (refreshed !== null) {
+        const refreshedOwnership = buildRunOwnership(refreshed.runs, refreshed.messages);
         if (
-          transfer.sourcePoint.runId === input.run.id ||
-          (input.shell.forkedFrom?.type === "node" &&
-            delegatedTaskId === input.shell.forkedFrom.nodeId &&
-            transfer.sourcePoint.runId === undefined &&
-            input.run.ordinal === 1)
+          matchesResultTransfer(
+            refreshed.contextTransfers,
+            refreshedOwnership.taskRunsForCompletedTransferCheck(task.id),
+          )
         ) {
           return true;
         }
-        // Suppress a late-observed intermediate completed run once a later run of the same
-        // non-disposed task already committed its native subagent_result transfer.
-        if (
-          input.run.status === "completed" &&
-          task.cancelledRunId === undefined &&
-          task.completionDelivery?.state !== "disposed" &&
-          transfer.sourcePoint.runId !== undefined
-        ) {
-          const transferRunOrdinal = taskRunOrdinals.get(transfer.sourcePoint.runId);
-          if (transferRunOrdinal !== undefined && transferRunOrdinal > input.run.ordinal) {
-            return true;
-          }
-        }
-        return false;
-      }) ?? false;
-    if (matchesResultTransfer(child?.contextTransfers)) {
-      return true;
-    }
-    // Native finalization may have committed both task.result and the subagent_result transfer
-    // between our initial child read and our parent read; re-check contextTransfers once.
-    if (task.result !== null) {
-      const refreshed = yield* input.projectionStore
-        .getThreadRecords(input.shell.id, ["contextTransfers"])
-        .pipe(Effect.orElseSucceed(() => null));
-      if (matchesResultTransfer(refreshed?.contextTransfers)) {
-        return true;
       }
     }
     // Already finalized (or cancelled/disposed) without a matching subagent_result transfer for this run.
@@ -6093,10 +6143,23 @@ const make = Effect.gen(function* () {
       return true;
     }
     // Non-completed terminal runs (e.g. failed) are suppressed only when Orchestrator V2's
-    // finalizeAppOwnedSubagent is about to deliver this exact run as the task result.
+    // native finalization is about to deliver this exact run as the task result.
+    const nativeTaskRuns = ownership.nativeOwnedRunsByTaggedTask.get(task.id) ?? [];
+    if (nativeTaskRuns.length > 0) {
+      if (delegatedTaskResultRun(nativeTaskRuns)?.id !== input.run.id) {
+        return false;
+      }
+      return !delegatedTaskAwaitsWork(nativeTaskRuns, {
+        subagents: child.subagents ?? [],
+        providerThreads: child.providerThreads ?? [],
+      });
+    }
+    if (input.shell.forkedFrom?.type !== "node" || task.id !== input.shell.forkedFrom.nodeId) {
+      return false;
+    }
     const progress = delegatedTaskProgress(
       {
-        runs: taskRuns,
+        runs: ownership.syncedRuns,
         messages: childMessages,
         subagents: child.subagents ?? [],
         providerThreads: child.providerThreads ?? [],
