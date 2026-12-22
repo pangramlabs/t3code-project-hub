@@ -401,14 +401,58 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.16-nightly.20261218.50">v0.1.16-nightly.20261218.50</a>
+            <a class="release-bar-tag" href="#v0.1.17-nightly.20261222.51">v0.1.17-nightly.20261222.51</a>
             <span class="badge badge-nightly">Nightly</span>
-            <time datetime="2026-12-18">Dec 18, 2026</time>
+            <time datetime="2026-12-22">Dec 22, 2026</time>
           </div>
           <a class="release-bar-link" href="https://github.com/pangramlabs/t3code-project-hub/releases">All GitHub Releases →</a>
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.17-nightly.20261222.51">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.17-nightly.20261222.51">v0.1.17-nightly.20261222.51</a>
+                  <a class="permalink" href="#v0.1.17-nightly.20261222.51" aria-label="Permalink to v0.1.17-nightly.20261222.51">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-22">Dec 22, 2026</time>
+            </header>
+            <p class="release-summary">Unified Slack ergonomics with native @hub autocomplete, per-Hub personas, full-thread context, and searchable pickers; unlimited Record for agent with unblocked Send; 1-click B3 Connect on SSH devboxes; Coordinator wakes when worker threads pause awaiting input; and Upstream T3 Code 0.1.17 sync.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Slack native @hub autocomplete &amp; per-Hub personas</strong>: Tag Project Hubs with Slack User Group handles (<code>@hub-*</code>), customize each Hub&#39;s Slack display name and emoji, and configure Shared Hub Channels plus fail-closed 4-mode access policies (<code>Owner only</code>, <code>Selected people &amp; groups</code>, <code>Shared channel</code>, or <code>Workspace members</code>) with <code>Chat</code> and <code>Operator</code> roles.</li>
+                <li><strong>Zero-UID Slack pickers (Web &amp; Mobile)</strong>: Search workspace people, User Groups, and channels directly in Hub Slack settings instead of pasting raw Slack IDs, with a 1-click permission upgrade banner for existing installs.</li>
+                <li><strong>Worker awaiting-input wakes</strong>: Project Coordinators are now notified automatically when a worker thread pauses awaiting an approval, question, or secret prompt instead of stalling silently.</li>
+                <li><strong>1-click B3 Connect on SSH devboxes</strong>: Desktop SSH-added devboxes now support turning on B3 Connect directly from the app, live-applying <code>t3 connect</code> / <code>b3 connect</code> without a server restart, and installing a <code>b3</code> CLI alias alongside <code>t3</code>.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Record for agent without the 5-minute cutoff</strong>: Record long walkthroughs without silent cutoffs, with full-thread recording support and clearer error details when speech-to-text fails.</li>
+                <li><strong>Full Slack thread context</strong>: Tagging your own Project Hub in any Slack thread now pulls the full thread history (including intervening teammate replies on follow-up mentions) regardless of who can invoke the Hub.</li>
+                <li><strong>Onboarding &amp; loop-protection clarity</strong>: Added a 30-second mental model primer on <code>b3hub.dev/start</code>, consistent B3 Account / B3 Connect branding across all 11 locales, and plain-language Coordinator loop-protection alerts.</li>
+                <li><strong>Upstream T3 Code 0.1.17 sync</strong>: Merged the latest upstream T3 Code improvements while keeping Project Hub seams isolated.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>Record for agent Send button</strong>: Unblocked Send whenever captured frames or typed notes are present (even if transcription fails), preserving user-typed notes across retries.</li>
+                <li><strong>Coordinator &quot;For me&quot; visibility for inline visuals</strong>: Automated Coordinator wake turns that display an <code>html_render</code> visual now stay visible in <code>&quot;For me&quot;</code> view across Web and Mobile instead of collapsing into background pills.</li>
+                <li><strong>Premature delegated completion wakes</strong>: Suppressed spurious <code>thread_completed</code> inbox wakes on intermediate turns of active multi-turn delegated tasks.</li>
+                <li><strong>Slack thread-route lockouts</strong>: Fixed Relay routing so new Slack mentions no longer lock a thread to a personal install with zero enabled Hubs.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.17-nightly.20261222.51">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.16-nightly.20261218.50">
             <header class="release-header">
               <div class="release-title">

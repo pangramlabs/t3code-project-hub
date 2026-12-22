@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "changelog:build": "node scripts/build-changelog.ts",
-    "changelog:check": "node scripts/build-changelog.ts --check",
+    "changelog:build": "node --import ../../packages/shared/src/testing/i18n.ts scripts/build-changelog.ts",
+    "changelog:check": "node --import ../../packages/shared/src/testing/i18n.ts scripts/build-changelog.ts --check",
     "test": "vp test run --config ../../vite.config.ts --dir .",
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
