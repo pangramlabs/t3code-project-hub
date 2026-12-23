@@ -123,6 +123,7 @@ import {
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
+import { parseArtifactLinkHref } from "@t3tools/shared/artifactLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import {
   parseComposerContextHref,
@@ -4329,6 +4330,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const workflowRun = parseWorkflowRunHref(href);
     if (workflowRun) {
       navigation.navigate("WorkflowRun", workflowRun);
+      return;
+    }
+    const artifactLink = parseArtifactLinkHref(href);
+    if (artifactLink) {
+      void Haptics.selectionAsync();
+      navigation.navigate("ProjectHub", {
+        environmentId: String(artifactLink.environmentId),
+        projectId: String(artifactLink.projectId),
+        tab: "artifacts",
+        artifactId: artifactLink.artifactId,
+      });
       return;
     }
     const media = resolveMarkdownMediaPreview(href, {

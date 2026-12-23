@@ -49,6 +49,7 @@ type ProjectHubRouteProps = StaticScreenProps<{
   readonly channelId?: string;
   readonly postId?: string;
   readonly taskId?: string;
+  readonly artifactId?: string;
   readonly linkEventId?: number | string;
 }>;
 
@@ -268,6 +269,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
               channelId: props.route.params.channelId,
               postId: props.route.params.postId,
               taskId: props.route.params.taskId,
+              artifactId: props.route.params.artifactId,
               linkEventId: props.route.params.linkEventId,
             }}
             hubSettingsOpen={hubSettingsOpen}

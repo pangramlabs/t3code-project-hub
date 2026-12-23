@@ -2,6 +2,7 @@ import { isLocalEditorFileUrl, LOCAL_FILE_LINK_SCHEMES } from "@t3tools/contract
 import type { Root } from "hast";
 import { defaultSchema, sanitize, type Schema } from "hast-util-sanitize";
 
+import { ARTIFACT_LINK_PROTOCOL, parseArtifactLinkHref } from "./artifactLinks.ts";
 import { CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES } from "./codexArtifactTemplates.ts";
 import {
   isWindowsDrivePathHref,
@@ -186,6 +187,10 @@ function normalizeLocalFileHref(href: string): string {
   if (/^sandbox:/i.test(href)) {
     return parseMarkdownSandboxFileLink(href) ? href.replace(/^sandbox:/i, "sandbox:") : "";
   }
+  if (/^t3-artifact:/i.test(href)) {
+    const normalized = href.replace(/^t3-artifact:/i, `${ARTIFACT_LINK_PROTOCOL}:`);
+    return parseArtifactLinkHref(normalized) ? normalized : "";
+  }
   // Without a scheme the URL constructor only throws, which costs microseconds per relative link.
   if (!href.includes(":")) return href;
   // The sanitizer reads `.gitignore:3` or `README.md:3` as an unknown URL scheme and drops it;
@@ -256,6 +261,7 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
       "t3-citation",
       "t3-context",
       THREAD_LINK_PROTOCOL,
+      ARTIFACT_LINK_PROTOCOL,
       // Scheme only: the renderer's URL transform checks the rest of the link shape.
       ...LOCAL_FILE_LINK_SCHEMES,
     ],

@@ -94,6 +94,7 @@ import React, {
 } from "react";
 import { parseAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { parseComposerContextHref } from "@t3tools/shared/composerContextReferences";
+import { parseArtifactLinkHref } from "@t3tools/shared/artifactLinks";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
@@ -481,6 +482,7 @@ function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
   if (parseThreadLinkHref(href)) return href;
+  if (parseArtifactLinkHref(href)) return href;
   if (isWindowsDrivePathHref(href)) return href;
   if (isLocalEditorFileHref(href)) return href;
   if (parseMarkdownSandboxFileLink(href)) return href;
@@ -1653,6 +1655,23 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <Link
           to="/workflows"
           search={{ env: workflowRun.environmentId, run: workflowRun.runId }}
+          className={props.className}
+          data-markdown-image-link={!hastHasText(node) || undefined}
+        >
+          <MarkdownLinkContext value>{children}</MarkdownLinkContext>
+        </Link>
+      );
+    }
+    const artifactLink = href ? parseArtifactLinkHref(href) : null;
+    if (artifactLink) {
+      return (
+        <Link
+          to="/project-hub/$environmentId/$projectId"
+          params={{
+            environmentId: artifactLink.environmentId,
+            projectId: artifactLink.projectId,
+          }}
+          search={{ tab: "artifacts", artifact: artifactLink.artifactId }}
           className={props.className}
           data-markdown-image-link={!hastHasText(node) || undefined}
         >

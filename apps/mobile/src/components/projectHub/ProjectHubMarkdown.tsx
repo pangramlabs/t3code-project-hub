@@ -1,6 +1,7 @@
+import { CommonActions, NavigationContext } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { useContext } from "react";
 
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
@@ -11,6 +12,7 @@ import {
   type NativeMarkdownTextStyle,
 } from "../../native/SelectableMarkdownText";
 import { useLiveThreadLinkLabels } from "../../state/entities";
+import { resolveProjectHubMarkdownLinkAction } from "./projectHubLayout";
 
 function useProjectHubMarkdownStyle(compact: boolean): NativeMarkdownTextStyle {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
@@ -31,30 +33,49 @@ export function ProjectHubMarkdown(props: {
   readonly markdown: string;
   readonly compact?: boolean;
   readonly onOpenThreadLink?: (threadId: ThreadId) => void;
+  readonly onOpenArtifactLink?: (target: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly artifactId: string;
+  }) => void;
   /** Handles a link inside the hub (such as another memory file) and returns true, or false to open it normally. */
   readonly onOpenLocalLink?: (href: string) => boolean;
 }) {
   const textStyle = useProjectHubMarkdownStyle(props.compact === true);
   const labeledMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
   const openThreadLink = useOpenThreadLink(props.environmentId);
+  const navigation = useContext(NavigationContext);
 
   const handleLinkPress = (href: string) => {
     if (props.onOpenLocalLink?.(href)) return;
-    const parsedThread = parseThreadLinkHref(href);
-    if (parsedThread) {
-      if (
-        props.onOpenThreadLink &&
-        (parsedThread.environmentId === null || parsedThread.environmentId === props.environmentId)
-      ) {
-        props.onOpenThreadLink(parsedThread.threadId);
+    const action = resolveProjectHubMarkdownLinkAction(href, props.environmentId);
+    if (action.kind === "artifact") {
+      if (props.onOpenArtifactLink) {
+        props.onOpenArtifactLink(action);
         return;
       }
-      openThreadLink(
-        scopeThreadRef(parsedThread.environmentId ?? props.environmentId, parsedThread.threadId),
+      navigation?.dispatch(
+        CommonActions.navigate({
+          name: "ProjectHub",
+          params: {
+            environmentId: String(action.environmentId),
+            projectId: String(action.projectId),
+            tab: "artifacts",
+            artifactId: action.artifactId,
+          },
+        }),
       );
       return;
     }
-    void tryOpenWebLink(href, "markdown-link");
+    if (action.kind === "thread") {
+      if (props.onOpenThreadLink && action.sameEnvironment) {
+        props.onOpenThreadLink(action.threadId);
+        return;
+      }
+      openThreadLink(scopeThreadRef(action.environmentId, action.threadId));
+      return;
+    }
+    void tryOpenWebLink(action.href, "markdown-link");
   };
 
   return (

@@ -21,6 +21,7 @@ import type {
   SelectableMarkdownTextProps,
 } from "./SelectableMarkdownText.types";
 import {
+  enrichedArtifactLinkPresentation,
   enrichedContextLinkPresentation,
   enrichedLinkVariantPattern,
   enrichedModelReference,
@@ -81,6 +82,8 @@ function presentation(
     };
   const context = enrichedContextLinkCustomization(url);
   if (context) return context;
+  const artifact = chipCustomization(enrichedArtifactLinkPresentation(url));
+  if (artifact) return artifact;
   const skill = enrichedSkillReference(url, props.skills);
   if (skill)
     return {

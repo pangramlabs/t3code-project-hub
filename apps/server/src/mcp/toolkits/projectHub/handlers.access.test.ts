@@ -519,13 +519,20 @@ it.effect(
             });
 
           // Full-access local Coordinator can pass sourcePath, and UTF-8 BOM is preserved byte-for-byte.
-          const fromDisk = ok<{ readonly content: { readonly content: string } }>(
-            yield* publish(threadScope(coordA), { sourcePath: localFile }),
-          );
-          expect(fromDisk.content.content).toBe("\uFEFF# Spec from disk\n");
-          expect(Array.from(new TextEncoder().encode(fromDisk.content.content))).toEqual(
-            Array.from(bomBytes),
-          );
+          const fromDisk = ok<{
+            readonly artifact: { readonly id: string };
+            readonly version: { readonly byteSize: number; readonly sha256: string };
+            readonly link: string;
+          }>(yield* publish(threadScope(coordA), { sourcePath: localFile }));
+          const expectedBomSha256 = Array.from(
+            new Uint8Array(yield* Effect.promise(() => crypto.subtle.digest("SHA-256", bomBytes))),
+            (b) => b.toString(16).padStart(2, "0"),
+          ).join("");
+          expect(fromDisk.version.byteSize).toBe(bomBytes.byteLength);
+          expect(fromDisk.version.sha256).toBe(expectedBomSha256);
+          expect(fromDisk.link).toContain("t3-artifact://v1/");
+          const readFromDisk = yield* hub.artifacts.read(projA, fromDisk.artifact.id);
+          expect(readFromDisk.content).toBe("# Spec from disk\n");
 
           // Workers, narrowed Coordinators, policy-capped Coordinators, and outside clients cannot use sourcePath.
           denied(
@@ -617,10 +624,11 @@ it.effect(
           );
 
           // Owner succeeds with BOM preserved, and the pending upload is consumed so replay fails.
-          const fromUpload = ok<{ readonly content: { readonly content: string } }>(
-            yield* publish(fullClient, { attachmentId: uploadId }),
-          );
-          expect(fromUpload.content.content).toBe("\uFEFF# Spec from disk\n");
+          const fromUpload = ok<{
+            readonly version: { readonly byteSize: number; readonly sha256: string };
+          }>(yield* publish(fullClient, { attachmentId: uploadId }));
+          expect(fromUpload.version.byteSize).toBe(bomBytes.byteLength);
+          expect(fromUpload.version.sha256).toBe(expectedBomSha256);
           denied(
             yield* publish(fullClient, { attachmentId: uploadId }),
             "invalid_request",
@@ -1149,7 +1157,7 @@ it.effect(
           ).not.toBeNull();
 
           // Owner retry now succeeds and consumes the upload.
-          const retried = ok<{ readonly content: { readonly content: string } }>(
+          const retried = ok<{ readonly artifact: { readonly id: string } }>(
             yield* call(fullClient, "project_artifact", {
               action: "publish",
               projectId: projA,
@@ -1159,7 +1167,8 @@ it.effect(
               attachmentId: uploadId,
             }),
           );
-          expect(retried.content.content).toBe("# Concurrent Upload\n");
+          const retriedRead = yield* hub.artifacts.read(projA, retried.artifact.id);
+          expect(retriedRead.content).toBe("# Concurrent Upload\n");
           expect(
             resolveAttachmentPathById({
               attachmentsDir: config.attachmentsDir,
@@ -1392,7 +1401,7 @@ it.effect(
               attachmentId: victimUploadId,
             }),
           ).not.toBeNull();
-          const victimPublished = ok<{ readonly content: { readonly content: string } }>(
+          const victimPublished = ok<{ readonly artifact: { readonly id: string } }>(
             yield* call(otherFullClient, "project_artifact", {
               action: "publish",
               projectId: projA,
@@ -1402,7 +1411,8 @@ it.effect(
               attachmentId: victimUploadId,
             }),
           );
-          expect(victimPublished.content.content).toBe("# Victim Upload\n");
+          const victimRead = yield* localHub.artifacts.read(projA, victimPublished.artifact.id);
+          expect(victimRead.content).toBe("# Victim Upload\n");
 
           // 3. P2 regression: disable remote Hub AND prune local replyToEventId; committed receipt
           //    still replays cleanly via both targetEnvironmentId and environmentId without re-enabling.

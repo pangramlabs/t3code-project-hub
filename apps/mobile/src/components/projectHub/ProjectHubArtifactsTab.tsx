@@ -142,6 +142,7 @@ export function ProjectHubArtifactsTab(props: {
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
   readonly requestedArtifactId?: string | null;
+  readonly requestedArtifactNonce?: number | undefined;
   readonly scrollsToTop?: boolean;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }) {
@@ -172,9 +173,9 @@ export function ProjectHubArtifactsTab(props: {
 
   const [filterText, setFilterText] = useState("");
   const [kindFilter, setKindFilter] = useState<ArtifactKindFilter>("all");
-  const [syncedRequestedArtifactId, setSyncedRequestedArtifactId] = useState(
-    props.requestedArtifactId ?? null,
-  );
+  const nextRequestedArtifactKey = `${props.requestedArtifactId ?? ""}:${props.requestedArtifactNonce ?? 0}`;
+  const [syncedRequestedArtifactKey, setSyncedRequestedArtifactKey] =
+    useState(nextRequestedArtifactKey);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     () => props.requestedArtifactId ?? null,
   );
@@ -208,8 +209,8 @@ export function ProjectHubArtifactsTab(props: {
   const [commentsRefreshNonce, setCommentsRefreshNonce] = useState(0);
 
   const nextRequestedArtifactId = props.requestedArtifactId ?? null;
-  if (syncedRequestedArtifactId !== nextRequestedArtifactId) {
-    setSyncedRequestedArtifactId(nextRequestedArtifactId);
+  if (syncedRequestedArtifactKey !== nextRequestedArtifactKey) {
+    setSyncedRequestedArtifactKey(nextRequestedArtifactKey);
     if (nextRequestedArtifactId !== null) {
       setSelectedArtifactId(nextRequestedArtifactId);
       setSelectedVersion(null);

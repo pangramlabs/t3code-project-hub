@@ -69,7 +69,7 @@ const TRAILING_PARTIAL_PEM_HEADER_RE = /-{3,}(?:B(?:E(?:G(?:I(?:N(?:\s+[A-Z0-9 ]
 const STRIP_INLINE_CODE_RE = /`([^`]{0,120})`/g;
 const RAW_URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/(?:\([^\s<>()]*\)|[^\s<>()"])+/gi;
 const KNOWN_URI_SCHEMES =
-  "(?:https?|wss?|file|ftp|t3-thread|t3-context|t3code|projecthub|conversation)";
+  "(?:https?|wss?|file|ftp|t3-thread|t3-artifact|t3-context|t3code|projecthub|conversation)";
 const TRAILING_PARTIAL_URL_RE = new RegExp(
   `\\b(?:${KNOWN_URI_SCHEMES}:|[a-z][a-z0-9+.-]*:\\/(?:\\/(?:\\([^\\s<>()]*\\)|[^\\s<>()"])*(?:\\([^\\s<>()]*)?)?)$`,
   "i",

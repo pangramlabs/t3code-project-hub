@@ -402,6 +402,10 @@
       "types": "./src/threadLinks.ts",
       "import": "./src/threadLinks.ts"
     },
+    "./artifactLinks": {
+      "types": "./src/artifactLinks.ts",
+      "import": "./src/artifactLinks.ts"
+    },
     "./workflowRunLinks": {
       "types": "./src/workflowRunLinks.ts",
       "import": "./src/workflowRunLinks.ts"

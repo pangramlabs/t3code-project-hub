@@ -982,9 +982,9 @@ it.effect(
         expect(publishedArchived?.isFailure).toBe(false);
         const archivedId = (
           publishedArchived!.result as {
-            readonly content: { readonly artifact: { readonly id: string } };
+            readonly artifact: { readonly id: string };
           }
-        ).content.artifact.id;
+        ).artifact.id;
 
         const [archivedResp] = yield* toolkit
           .handle("project_artifact", { action: "archive", artifactId: archivedId })
@@ -1673,9 +1673,9 @@ it.effect(
         expect(artPub.isError, JSON.stringify(artPub.content)).toBe(false);
         const artifactId = (
           artPub.structuredContent as {
-            readonly content?: { readonly artifact: { readonly id: string } };
+            readonly artifact?: { readonly id: string };
           }
-        ).content?.artifact.id;
+        ).artifact?.id;
         expect(artifactId).toBeTruthy();
 
         const artRead = yield* fx.callFromDevbox(fx.workerFullId, "project_artifact", {

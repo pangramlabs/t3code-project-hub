@@ -2193,6 +2193,7 @@ export const ProjectHubBoardUpdateTaskInput = Schema.Struct({
   status: Schema.optional(ProjectBoardTaskStatus),
   priority: Schema.optional(NonNegativeInt),
   labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  resultArtifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
   linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
   targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),

@@ -9,12 +9,16 @@ import {
   type ProjectBoardComposerDraftMap,
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
-import type {
-  ProjectBoardPost,
-  ProjectBoardPostKind,
-  ProjectBoardTaskDisplayStatus,
-  ThreadId,
+import {
+  type EnvironmentId,
+  type ProjectBoardPost,
+  type ProjectBoardPostKind,
+  type ProjectBoardTaskDisplayStatus,
+  type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
+import { parseArtifactLinkHref } from "@t3tools/shared/artifactLinks";
+import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 
 import type { SplitPageMode } from "../../features/layout/split-page";
 
@@ -35,6 +39,7 @@ export interface ProjectHubDeepLinkParams {
   readonly channelId?: string | undefined;
   readonly postId?: string | undefined;
   readonly taskId?: string | undefined;
+  readonly artifactId?: string | undefined;
   readonly linkEventId?: number | string | undefined;
 }
 
@@ -59,6 +64,7 @@ export interface ProjectHubViewState {
   readonly compactPane: ProjectHubCompactPane;
   readonly inspectedThreadId: ThreadId | null;
   readonly requestedArtifactId: string | null;
+  readonly requestedArtifactNonce?: number | undefined;
 }
 
 export function normalizeProjectHubMobileTab(
@@ -100,6 +106,7 @@ export function buildProjectHubDeepLinkSignature(
     deepLink?.channelId ?? "",
     deepLink?.postId ?? "",
     deepLink?.taskId ?? "",
+    deepLink?.artifactId ?? "",
   ]);
 }
 
@@ -473,17 +480,25 @@ export function createInitialProjectHubViewState(input?: {
   readonly deepLink?: ProjectHubDeepLinkParams | null;
 }): ProjectHubViewState {
   const deepLinkTab = normalizeProjectHubMobileTab(input?.deepLink?.tab);
+  const requestedArtifactId = nonEmptyParam(input?.deepLink?.artifactId);
   const hasBoardDeepLink =
     nonEmptyParam(input?.deepLink?.channelId) !== null ||
     nonEmptyParam(input?.deepLink?.postId) !== null ||
     nonEmptyParam(input?.deepLink?.taskId) !== null;
-  const activeTab = deepLinkTab ?? (hasBoardDeepLink ? "board" : (input?.initialTab ?? "inbox"));
+  const activeTab =
+    deepLinkTab ??
+    (requestedArtifactId !== null
+      ? "artifacts"
+      : hasBoardDeepLink
+        ? "board"
+        : (input?.initialTab ?? "inbox"));
 
   return {
     activeTab,
     compactPane: input?.initialCompactPane ?? "hub",
     inspectedThreadId: null,
-    requestedArtifactId: null,
+    requestedArtifactId,
+    ...(requestedArtifactId !== null ? { requestedArtifactNonce: 1 } : {}),
   };
 }
 
@@ -492,17 +507,24 @@ export function applyDeepLinkToViewState(
   deepLink?: ProjectHubDeepLinkParams | null,
 ): ProjectHubViewState {
   const deepLinkTab = normalizeProjectHubMobileTab(deepLink?.tab);
+  const requestedArtifactId = nonEmptyParam(deepLink?.artifactId);
   const hasBoardDeepLink =
     nonEmptyParam(deepLink?.channelId) !== null ||
     nonEmptyParam(deepLink?.postId) !== null ||
     nonEmptyParam(deepLink?.taskId) !== null;
-  if (deepLinkTab === null && !hasBoardDeepLink) {
+  if (deepLinkTab === null && !hasBoardDeepLink && requestedArtifactId === null) {
     return prev;
   }
   return {
     ...prev,
-    activeTab: deepLinkTab ?? "board",
+    activeTab: deepLinkTab ?? (requestedArtifactId !== null ? "artifacts" : "board"),
     compactPane: "hub",
+    ...(requestedArtifactId !== null
+      ? {
+          requestedArtifactId,
+          requestedArtifactNonce: (prev.requestedArtifactNonce ?? 0) + 1,
+        }
+      : {}),
   };
 }
 
@@ -572,6 +594,48 @@ export function openArtifactInHub(
     ...state,
     activeTab: "artifacts",
     requestedArtifactId: artifactId,
+    requestedArtifactNonce: (state.requestedArtifactNonce ?? 0) + 1,
     compactPane: "hub",
   };
+}
+
+export type ProjectHubMarkdownLinkAction =
+  | {
+      readonly kind: "artifact";
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+    }
+  | {
+      readonly kind: "thread";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly sameEnvironment: boolean;
+    }
+  | { readonly kind: "external"; readonly href: string };
+
+export function resolveProjectHubMarkdownLinkAction(
+  href: string,
+  environmentId: EnvironmentId,
+): ProjectHubMarkdownLinkAction {
+  const parsedArtifact = parseArtifactLinkHref(href);
+  if (parsedArtifact) {
+    return {
+      kind: "artifact",
+      environmentId: parsedArtifact.environmentId,
+      projectId: parsedArtifact.projectId,
+      artifactId: parsedArtifact.artifactId,
+    };
+  }
+  const parsedThread = parseThreadLinkHref(href);
+  if (parsedThread) {
+    return {
+      kind: "thread",
+      environmentId: parsedThread.environmentId ?? environmentId,
+      threadId: parsedThread.threadId,
+      sameEnvironment:
+        parsedThread.environmentId === null || parsedThread.environmentId === environmentId,
+    };
+  }
+  return { kind: "external", href };
 }

@@ -224,7 +224,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   description: [
     "Project Hub versioned artifacts.",
     "Actions: list, read (artifactIdOrSlug, version?), history (artifactId),",
-    "publish (slug, title, kind, one of content|feedback (reviewed text-only Markdown brief)|attachmentId|sourcePath; attachmentId: ≤10 MB UTF-8 via t3_attachment_prepare_upload; sourcePath: abs path, local full-access/default Coordinator only; else content/attachmentId),",
+    "publish (slug, title, kind, one of content|feedback (reviewed text-only Markdown brief)|attachmentId|sourcePath; attachmentId: ≤10 MB UTF-8 via t3_attachment_prepare_upload; sourcePath: abs path, local full-access/default Coordinator only; else content/attachmentId; returns metadata + clickable link to cite verbatim),",
     "pin (artifactId, pinned), archive (artifactId, archived?), restore (artifactId),",
     "list_comments (artifactId), reply_comment (anchorId, body), resolve_comment (anchorId, resolved?),",
     "share_status (artifactId?), share_publish|share_update|share_revoke (artifactId; local full-access/default Coordinator/client; email_list only: public links require the human UI).",
@@ -283,6 +283,8 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   success: Schema.Struct({
     artifacts: Schema.optional(Schema.Array(ProjectArtifactMeta)),
     artifact: Schema.optional(ProjectArtifactMeta),
+    version: Schema.optional(ProjectArtifactVersion),
+    link: Schema.optional(TrimmedNonEmptyString),
     content: Schema.optional(ProjectArtifactContent),
     versions: Schema.optional(Schema.Array(ProjectArtifactVersion)),
     comments: Schema.optional(Schema.Array(ProjectArtifactCommentThread)),

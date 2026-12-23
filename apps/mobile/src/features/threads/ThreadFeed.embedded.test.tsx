@@ -140,6 +140,10 @@ vi.mock("expo-video", () => ({
   VideoView: () => null,
 }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => {} }));
+vi.mock("expo-constants", () => ({ default: { expoConfig: {} } }));
+vi.mock("react-native-nitro-modules", () => ({
+  NitroModules: { hasHybridObject: () => false },
+}));
 vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("expo/fetch", () => ({}));
 vi.mock("react-native-svg", () => ({}));
@@ -258,7 +262,11 @@ vi.mock("../read-aloud/playback", () => ({
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardController: { dismiss: () => Promise.resolve() },
 }));
-vi.mock("expo-crypto", () => ({}));
+vi.mock("expo-crypto", () => ({
+  getRandomBytes: (size: number) => new Uint8Array(size),
+  digest: async () => new ArrayBuffer(32),
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+}));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ buttonSize: 28, smallIconSize: 13 }),
 }));
@@ -270,7 +278,11 @@ vi.mock("../../state/assets", () => ({
 vi.mock("../../state/projects", () => ({
   projectEnvironment: { searchEntries: vi.fn(), fileMetadata: vi.fn() },
 }));
-vi.mock("../../state/server", () => ({ serverEnvironment: {} }));
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const emptyConfigAtom = Atom.make(null);
+  return { serverEnvironment: { configValueAtom: () => emptyConfigAtom } };
+});
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
   usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
@@ -284,6 +296,11 @@ vi.mock("../../state/entities", () => ({
 }));
 vi.mock("../../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
 vi.mock("./useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));
+vi.mock("./useThreadChipIcons", () => ({ useThreadChipIcons: () => new Map() }));
+vi.mock("./useForkFromRun", () => ({ useForkFromRun: () => ({ forking: false, fork: vi.fn() }) }));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: () => ({ data: undefined, isPending: false, isSuccess: false, error: null }),
+}));
 vi.mock("./HandoffRequestCard", () => ({ HandoffRequestCard: () => null }));
 vi.mock("../../state/use-thread-selection", () => ({
   useThreadSelection: () => ({ selectedThread: null }),

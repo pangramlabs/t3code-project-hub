@@ -468,6 +468,7 @@ export class ProjectBoardService extends Context.Service<
       readonly status?: ProjectBoardTaskStatus | undefined;
       readonly priority?: number | undefined;
       readonly labels?: ReadonlyArray<string> | undefined;
+      readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
@@ -1558,6 +1559,10 @@ const make = Effect.gen(function* () {
             input.labels === undefined
               ? decodeJson<ReadonlyArray<string>>(existing.labels_json)
               : Array.from(new Set(input.labels.map((l) => l.trim()).filter(Boolean)));
+          const nextResultArtifactIds =
+            input.resultArtifactIds === undefined
+              ? decodeJson<ReadonlyArray<string>>(existing.result_artifact_ids_json)
+              : Array.from(new Set(input.resultArtifactIds.map((id) => id.trim()).filter(Boolean)));
           const nextLinkedPrUrl =
             input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
           const nextLinkedBranch =
@@ -1610,6 +1615,7 @@ const make = Effect.gen(function* () {
                   status = ${nextStatus},
                   priority = ${nextPriority},
                   labels_json = ${encodeJson(nextLabels)},
+                  result_artifact_ids_json = ${encodeJson(nextResultArtifactIds)},
                   linked_pr_url = ${nextLinkedPrUrl},
                   linked_branch = ${nextLinkedBranch},
                   target_environment_id = ${nextTargetEnvironmentId},
@@ -1630,6 +1636,7 @@ const make = Effect.gen(function* () {
                     status = ${nextStatus},
                     priority = ${nextPriority},
                     labels_json = ${encodeJson(nextLabels)},
+                    result_artifact_ids_json = ${encodeJson(nextResultArtifactIds)},
                     linked_pr_url = ${nextLinkedPrUrl},
                     linked_branch = ${nextLinkedBranch},
                     target_environment_id = ${nextTargetEnvironmentId},
@@ -1652,6 +1659,7 @@ const make = Effect.gen(function* () {
                     status = ${nextStatus},
                     priority = ${nextPriority},
                     labels_json = ${encodeJson(nextLabels)},
+                    result_artifact_ids_json = ${encodeJson(nextResultArtifactIds)},
                     linked_pr_url = ${nextLinkedPrUrl},
                     linked_branch = ${nextLinkedBranch},
                     target_environment_id = ${nextTargetEnvironmentId},

@@ -681,6 +681,7 @@ export class ProjectHubService extends Context.Service<
       readonly status?: ProjectBoardTaskStatus | undefined;
       readonly priority?: number | undefined;
       readonly labels?: ReadonlyArray<string> | undefined;
+      readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;

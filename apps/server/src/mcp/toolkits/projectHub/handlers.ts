@@ -8,12 +8,14 @@ import {
   MAX_CROSS_PROJECT_HOP_COUNT,
   OrchestratorMcpFailure,
   type ProjectArtifactCommentThread,
+  type ProjectArtifactContent,
   type ProjectBoardAuthorKind,
   type ProjectHubDirectoryEntry,
   type ProjectId,
   type ProjectMemoryActorKind,
   type ProjectProvisionalHabitSource,
 } from "@t3tools/contracts";
+import { formatArtifactLink } from "@t3tools/shared/artifactLinks";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -2484,19 +2486,30 @@ const makeHandlers = (
               action: "project_artifact publish",
               detail: "markdown | html | json | code_ref | image | file_ref",
             });
+            const formatPublishedArtifactResult = (published: ProjectArtifactContent) => ({
+              artifact: published.artifact,
+              version: published.version,
+              link: formatArtifactLink(
+                {
+                  environmentId: caller.scope.environmentId,
+                  projectId,
+                  artifactId: published.artifact.id,
+                },
+                published.artifact.title,
+              ),
+            });
             if (input.feedback) {
-              return {
-                content: yield* hub.artifacts
-                  .publish({
-                    projectId,
-                    slug,
-                    title,
-                    kind: "markdown",
-                    content: feedbackMarkdown(input.feedback),
-                    sourceThreadId: threadId,
-                  })
-                  .pipe(Effect.mapError(mapDomainError)),
-              };
+              const published = yield* hub.artifacts
+                .publish({
+                  projectId,
+                  slug,
+                  title,
+                  kind: "markdown",
+                  content: feedbackMarkdown(input.feedback),
+                  sourceThreadId: threadId,
+                })
+                .pipe(Effect.mapError(mapDomainError));
+              return formatPublishedArtifactResult(published);
             }
             return yield* Effect.acquireUseRelease(
               resolveArtifactContent(
@@ -2524,10 +2537,7 @@ const makeHandlers = (
                     ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
                     sourceThreadId: threadId,
                   })
-                  .pipe(
-                    Effect.mapError(mapDomainError),
-                    Effect.map((published) => ({ content: published })),
-                  ),
+                  .pipe(Effect.mapError(mapDomainError), Effect.map(formatPublishedArtifactResult)),
               ({ verifiedAttachmentId }, exit) => {
                 if (verifiedAttachmentId === undefined) return Effect.void;
                 if (Exit.isSuccess(exit)) {
@@ -3026,6 +3036,9 @@ const makeHandlers = (
                     ...(input.status === undefined ? {} : { status: input.status }),
                     ...(input.priority === undefined ? {} : { priority: input.priority }),
                     ...(input.labels === undefined ? {} : { labels: input.labels }),
+                    ...(input.resultArtifactIds === undefined
+                      ? {}
+                      : { resultArtifactIds: input.resultArtifactIds }),
                     ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
                     ...(input.linkedBranch === undefined
                       ? {}

@@ -465,6 +465,7 @@ export function ProjectHubSplitWorkspace({
   workspaceRoot,
   snapshot,
   requestedTab,
+  requestedArtifact,
   navigationKey,
   focusRequest,
   environmentOptions,
@@ -480,6 +481,7 @@ export function ProjectHubSplitWorkspace({
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
   readonly requestedTab?: ProjectHubTab | undefined;
+  readonly requestedArtifact?: string | undefined;
   readonly navigationKey: string;
   readonly focusRequest: ProjectHubTabFocusRequest | null;
   readonly environmentOptions: ReadonlyArray<ProjectHubEnvironmentOption>;
@@ -514,8 +516,8 @@ export function ProjectHubSplitWorkspace({
   const unreadOutboxCount = outboxCounts.unread;
   const urgentUnreadCount = outboxCounts.urgentUnread;
 
-  const resolvedTab = requestedTab ?? "inbox";
-  const tabNavigationKey = `${requestedTab ?? ""}:${navigationKey}`;
+  const resolvedTab = requestedTab ?? (requestedArtifact !== undefined ? "artifacts" : "inbox");
+  const tabNavigationKey = `${requestedTab ?? ""}:${requestedArtifact ?? ""}:${navigationKey}`;
   const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string>(tabNavigationKey);
   const nextFocusSeq = focusRequest?.seq ?? 0;
   const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
@@ -525,7 +527,10 @@ export function ProjectHubSplitWorkspace({
     WORKSPACE_MIN_WIDTH + COORDINATOR_MIN_WIDTH,
   );
   const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
-    focusRequest !== null || requestedTab !== undefined || unreadOutboxCount > 0
+    focusRequest !== null ||
+      requestedTab !== undefined ||
+      requestedArtifact !== undefined ||
+      unreadOutboxCount > 0
       ? "workspace"
       : "coordinator",
   );
@@ -543,7 +548,12 @@ export function ProjectHubSplitWorkspace({
     focusRequest?.artifactCollection !== undefined ? 1 : 0,
   );
   const [pendingOpenShare, setPendingOpenShare] = useState(focusRequest?.openSharePopover === true);
-  const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
+  const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(
+    requestedArtifact ?? null,
+  );
+  const [requestedArtifactNonce, setRequestedArtifactNonce] = useState(
+    requestedArtifact !== undefined ? 1 : 0,
+  );
   const [requestedBoardStatusFilter, setRequestedBoardStatusFilter] = useState<{
     readonly status: "all" | ProjectBoardTaskDisplayStatus;
     readonly taskId?: string | undefined;
@@ -556,10 +566,15 @@ export function ProjectHubSplitWorkspace({
     setInspectedThreadId(null);
     setArtifactExpanded(false);
     setExpandedChatThreadId(null);
+    if (requestedArtifact !== undefined) {
+      setRequestedArtifactId(requestedArtifact);
+      setRequestedArtifactNonce((prev) => prev + 1);
+      setActiveArtifactContext(null);
+    }
     if (resolvedTab !== "board") {
       setRequestedBoardStatusFilter(null);
     }
-    if (requestedTab !== undefined) {
+    if (requestedTab !== undefined || requestedArtifact !== undefined) {
       setMobilePane("workspace");
     }
   }
@@ -708,7 +723,11 @@ export function ProjectHubSplitWorkspace({
       setExpandedChatThreadId(null);
     }
     void navigate({
-      search: (previous) => ({ ...previous, tab: nextTab }),
+      search: (previous) => ({
+        ...previous,
+        tab: nextTab,
+        ...(nextTab !== "artifacts" ? { artifact: undefined } : {}),
+      }),
       replace: true,
     });
   };
@@ -739,8 +758,14 @@ export function ProjectHubSplitWorkspace({
     setInspectedThreadId(null);
     setActiveArtifactContext(null);
     setRequestedArtifactId(artifactId);
-    selectTab("artifacts");
+    setRequestedArtifactNonce((prev) => prev + 1);
+    setActiveTab("artifacts");
+    setRequestedBoardStatusFilter(null);
     setMobilePane("workspace");
+    void navigate({
+      search: (previous) => ({ ...previous, tab: "artifacts", artifact: artifactId }),
+      replace: true,
+    });
   };
 
   const allowedProjectThreadIds = collectAllowedProjectThreadIds(snapshot, projectThreads, {
@@ -1188,6 +1213,7 @@ export function ProjectHubSplitWorkspace({
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
                 requestedStatusFilter={requestedBoardStatusFilter}
+                onOpenArtifact={handleOpenArtifact}
               />
             ) : activeTab === "memory" ? (
               <ProjectHubMemoryTab
@@ -1197,7 +1223,11 @@ export function ProjectHubSplitWorkspace({
               />
             ) : activeTab === "artifacts" ? (
               <ProjectHubArtifactsTab
-                key={requestedArtifactId ?? "artifacts"}
+                key={
+                  requestedArtifactId
+                    ? `${requestedArtifactId}:${requestedArtifactNonce}`
+                    : "artifacts"
+                }
                 environmentId={environmentId}
                 projectId={projectId}
                 workspaceRoot={workspaceRoot}
@@ -1394,6 +1424,7 @@ export function ProjectHubPage() {
           workspaceRoot={project?.workspaceRoot}
           snapshot={snapshot}
           requestedTab={search.tab}
+          requestedArtifact={search.artifact}
           navigationKey={navigationKey}
           focusRequest={matchingFocusRequest}
           environmentOptions={environmentOptions}

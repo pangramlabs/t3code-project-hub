@@ -42,6 +42,7 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   ExternalLinkIcon,
+  FileTextIcon,
   HashIcon,
   ListChecksIcon,
   MessageSquareIcon,
@@ -235,6 +236,7 @@ export function ProjectHubBoardTab({
   workspaceRoot,
   snapshot,
   requestedStatusFilter,
+  onOpenArtifact,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -248,6 +250,7 @@ export function ProjectHubBoardTab({
       }
     | null
     | undefined;
+  readonly onOpenArtifact?: ((artifactId: string) => void) | undefined;
 }) {
   const gt = useGT();
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
@@ -2212,9 +2215,30 @@ export function ProjectHubBoardTab({
 
                     {focusedTask.labels.length > 0 ||
                     focusedTask.dependsOn.length > 0 ||
+                    focusedTask.resultArtifactIds.length > 0 ||
                     focusedTask.claimedByThreadId !== null ||
                     (focusedTask.status === "claimed" && focusedTask.leaseExpiresAt !== null) ? (
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {focusedTask.resultArtifactIds.map((artifactId) => {
+                          const artifact = snapshot.artifacts.find((a) => a.id === artifactId);
+                          const artifactLabel = artifact?.title ?? artifactId.slice(0, 8);
+                          return onOpenArtifact ? (
+                            <Button
+                              key={artifactId}
+                              size="micro"
+                              variant="outline"
+                              onClick={() => onOpenArtifact(artifactId)}
+                            >
+                              <FileTextIcon className="size-3" />
+                              <span className="max-w-44 truncate">{artifactLabel}</span>
+                            </Button>
+                          ) : (
+                            <Badge key={artifactId} variant="secondary" size="sm">
+                              <FileTextIcon className="size-3" />
+                              <span className="max-w-44 truncate">{artifactLabel}</span>
+                            </Badge>
+                          );
+                        })}
                         {focusedTask.labels.map((label) => {
                           const isSelectedLabel = selectedLabelsLower.has(label.toLowerCase());
                           return (

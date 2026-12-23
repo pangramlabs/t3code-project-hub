@@ -867,6 +867,7 @@ export function ProjectHubWorkspace(props: {
           projectId={props.projectId}
           snapshot={props.snapshot}
           requestedArtifactId={viewState.requestedArtifactId}
+          requestedArtifactNonce={viewState.requestedArtifactNonce}
           scrollsToTop={showHubPane}
           onOpenThread={handleSelectThread}
         />
