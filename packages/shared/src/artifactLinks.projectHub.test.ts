@@ -9,6 +9,7 @@ import {
   ARTIFACT_LINK_PROTOCOL,
   artifactLinkHref,
   formatArtifactLink,
+  hostedArtifactLink,
   parseArtifactLinkHref,
 } from "./artifactLinks.ts";
 import { CHAT_MARKDOWN_REHYPE_PLUGINS, CHAT_MARKDOWN_REMARK_PLUGINS } from "./markdownPipeline.ts";
@@ -93,5 +94,16 @@ describe("artifactLinks", () => {
     expect(extractAnchorHrefs("[Bad](t3-artifact:javascript:alert(1))")).toEqual([""]);
     expect(extractAnchorHrefs("[Bad](t3-artifact://v1/env/proj)")).toEqual([""]);
     expect(extractAnchorHrefs("[XSS](javascript:alert(1))")).toEqual([undefined]);
+  });
+
+  it("formats hostedArtifactLink with encoded segments and tab/artifact query params", () => {
+    const ref = {
+      environmentId: EnvironmentId.make("env-local"),
+      projectId: ProjectId.make("mcp:proj-1"),
+      artifactId: "art-123",
+    };
+    expect(hostedArtifactLink(ref, "https://app.b3hub.dev")).toBe(
+      "https://app.b3hub.dev/project-hub/env-local/mcp%3Aproj-1?tab=artifacts&artifact=art-123",
+    );
   });
 });

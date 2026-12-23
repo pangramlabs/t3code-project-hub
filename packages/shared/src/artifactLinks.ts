@@ -90,3 +90,14 @@ export function formatArtifactLink(ref: ArtifactLink, label?: string): string {
   const cleaned = escapeLinkLabel(label);
   return cleaned ? `[${cleaned}](${href})` : `<${href}>`;
 }
+
+/** Encodes a hosted web URL targeting one Project Hub artifact for callers outside T3 Code. */
+export function hostedArtifactLink(ref: ArtifactLink, origin: string): string {
+  const url = new URL(
+    `/project-hub/${encodeSegment(ref.environmentId)}/${encodeSegment(ref.projectId)}`,
+    origin,
+  );
+  url.searchParams.set("tab", "artifacts");
+  url.searchParams.set("artifact", ref.artifactId);
+  return url.toString();
+}

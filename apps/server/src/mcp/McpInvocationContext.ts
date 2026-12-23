@@ -17,6 +17,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import { formatArtifactLink, hostedArtifactLink } from "@t3tools/shared/artifactLinks";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 
 const ALL_MCP_CAPABILITIES = [
@@ -244,6 +245,19 @@ export const threadLinkFor = (
   return hostedAppUrl === undefined
     ? formatThreadLink(ref, title)
     : hostedThreadLink(ref, hostedAppUrl);
+};
+
+export const artifactLinkFor = (
+  scope: Pick<McpInvocationScope, "environmentId" | "client">,
+  projectId: ProjectId,
+  artifactId: string,
+  title?: string,
+): string => {
+  const hostedAppUrl = scope.client?.hostedAppUrl;
+  const ref = { environmentId: scope.environmentId, projectId, artifactId };
+  return hostedAppUrl === undefined
+    ? formatArtifactLink(ref, title)
+    : hostedArtifactLink(ref, hostedAppUrl);
 };
 
 export const pendingUploadOwner = (scope: McpInvocationScope): string =>

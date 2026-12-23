@@ -365,3 +365,56 @@ it("ServerSpeechEngine strips t3-artifact URLs from spoken text and holds back p
   expect(streaming.clauses).toEqual([]);
   expect(streaming.remainder).toContain("t3-artifact:");
 });
+
+it.effect(
+  "project_artifact publish returns a hosted https link when scope.client.hostedAppUrl is set",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("env-t353-hosted");
+      const projectId = ProjectId.make("mcp:proj-t353-hosted");
+      const threadId = ThreadId.make("thread-t353-hosted");
+
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+        yield* hub.enable({
+          projectId,
+          goal: "Verify hosted artifact link for external MCP clients",
+          createCoordinatorThread: false,
+        });
+
+        const [res] = yield* toolkit
+          .handle("project_artifact", {
+            action: "publish",
+            projectId,
+            slug: "hosted-link-test",
+            title: "Hosted Report",
+            kind: "markdown",
+            content: "# Hello",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+
+        expect(res?.isFailure).toBe(false);
+        const payload = res!.result as {
+          readonly artifact: { readonly id: string };
+          readonly link: string;
+        };
+        expect(payload.link).toBe(
+          `https://app.b3hub.dev/project-hub/${encodeURIComponent(environmentId)}/${encodeURIComponent(projectId)}?tab=artifacts&artifact=${encodeURIComponent(payload.artifact.id)}`,
+        );
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...makeScope(environmentId, threadId),
+          thread: undefined,
+          client: {
+            sessionId: "sess-hosted",
+            label: "Claude connector",
+            access: "full-access",
+            linked: false,
+            hostedAppUrl: "https://app.b3hub.dev",
+          },
+        } satisfies McpInvocationContext.McpInvocationScope),
+        Effect.provide(makeTestLayer(projectId, threadId, "hosted-link")),
+      );
+    }),
+);

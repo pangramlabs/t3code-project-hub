@@ -15,7 +15,6 @@ import {
   type ProjectMemoryActorKind,
   type ProjectProvisionalHabitSource,
 } from "@t3tools/contracts";
-import { formatArtifactLink } from "@t3tools/shared/artifactLinks";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -2489,12 +2488,10 @@ const makeHandlers = (
             const formatPublishedArtifactResult = (published: ProjectArtifactContent) => ({
               artifact: published.artifact,
               version: published.version,
-              link: formatArtifactLink(
-                {
-                  environmentId: caller.scope.environmentId,
-                  projectId,
-                  artifactId: published.artifact.id,
-                },
+              link: McpInvocationContext.artifactLinkFor(
+                caller.scope,
+                projectId,
+                published.artifact.id,
                 published.artifact.title,
               ),
             });

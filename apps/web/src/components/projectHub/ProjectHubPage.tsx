@@ -757,11 +757,14 @@ export function ProjectHubSplitWorkspace({
   const handleOpenArtifact = (artifactId: string) => {
     setInspectedThreadId(null);
     setActiveArtifactContext(null);
-    setRequestedArtifactId(artifactId);
-    setRequestedArtifactNonce((prev) => prev + 1);
-    setActiveTab("artifacts");
-    setRequestedBoardStatusFilter(null);
-    setMobilePane("workspace");
+    if (requestedTab === "artifacts" && requestedArtifact === artifactId) {
+      setActiveTab("artifacts");
+      setRequestedArtifactId(artifactId);
+      setRequestedArtifactNonce((prev) => prev + 1);
+      setRequestedBoardStatusFilter(null);
+      setMobilePane("workspace");
+      return;
+    }
     void navigate({
       search: (previous) => ({ ...previous, tab: "artifacts", artifact: artifactId }),
       replace: true,

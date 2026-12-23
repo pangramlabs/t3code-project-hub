@@ -1,6 +1,6 @@
 import { CommonActions, NavigationContext } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useContext } from "react";
 
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
@@ -33,11 +33,6 @@ export function ProjectHubMarkdown(props: {
   readonly markdown: string;
   readonly compact?: boolean;
   readonly onOpenThreadLink?: (threadId: ThreadId) => void;
-  readonly onOpenArtifactLink?: (target: {
-    readonly environmentId: EnvironmentId;
-    readonly projectId: ProjectId;
-    readonly artifactId: string;
-  }) => void;
   /** Handles a link inside the hub (such as another memory file) and returns true, or false to open it normally. */
   readonly onOpenLocalLink?: (href: string) => boolean;
 }) {
@@ -50,10 +45,6 @@ export function ProjectHubMarkdown(props: {
     if (props.onOpenLocalLink?.(href)) return;
     const action = resolveProjectHubMarkdownLinkAction(href, props.environmentId);
     if (action.kind === "artifact") {
-      if (props.onOpenArtifactLink) {
-        props.onOpenArtifactLink(action);
-        return;
-      }
       navigation?.dispatch(
         CommonActions.navigate({
           name: "ProjectHub",
