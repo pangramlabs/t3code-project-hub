@@ -6140,17 +6140,18 @@ const make = Effect.gen(function* () {
         return false;
       }
       const activeProviderThreadId = input.shell.activeProviderThreadId;
+      const allProviderThreads = records.providerThreads ?? [];
       const providerThreads =
         activeProviderThreadId === null
-          ? records.providerThreads
-          : records.providerThreads.filter((thread) => thread.id === activeProviderThreadId);
+          ? allProviderThreads
+          : allProviderThreads.filter((thread) => thread.id === activeProviderThreadId);
       const providerTasks = providerThreads.flatMap(
         (thread) => thread.pendingBackgroundTasks ?? [],
       );
       if (backgroundWorkNeedsUserAction(providerTasks)) {
         return false;
       }
-      if (records.subagents.some(subagentHoldsCompletion)) {
+      if ((records.subagents ?? []).some(subagentHoldsCompletion)) {
         return true;
       }
       if (backgroundWorkHoldsCompletion(providerTasks)) {
@@ -6165,7 +6166,7 @@ const make = Effect.gen(function* () {
       ) {
         return true;
       }
-      const runUserMessage = records.messages.find(
+      const runUserMessage = (records.messages ?? []).find(
         (message) => message.id === input.run.userMessageId || message.runId === input.run.id,
       );
       return (
