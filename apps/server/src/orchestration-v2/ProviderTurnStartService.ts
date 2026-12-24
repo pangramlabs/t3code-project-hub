@@ -154,6 +154,10 @@ const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["stat
   "rolled_back",
 ]);
 
+// Only stub after full injection when the driver guarantees a compaction turn item on every
+// auto-compaction (Antigravity's <CONTEXT_SUMMARY>, Cursor, and Copilot compact without one).
+const DRIVERS_REPORTING_ALL_COMPACTIONS = new Set<string>(["claudeAgent", "codex"]);
+
 function abandonedProviderTurns(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
   run: Pick<OrchestrationV2Run, "ordinal">,
@@ -3362,7 +3366,10 @@ export const layer: Layer.Layer<
             !slashCommand &&
             Option.isSome(projectContextBuilderOpt) &&
             projectContextBuilderOpt.value.hasEnabledHub(projection.thread.projectId);
-          const instructionsSession = !shouldInjectProjectHubContext
+          const trackInstructionsDelivery =
+            shouldInjectProjectHubContext &&
+            DRIVERS_REPORTING_ALL_COMPACTIONS.has(targetThread.driver);
+          const instructionsSession = !trackInstructionsDelivery
             ? undefined
             : yield* projectionStore
                 .getThreadRecords(projection.thread.id, ["turnItems"], {
@@ -3377,15 +3384,26 @@ export const layer: Layer.Layer<
                       providerThreadId: targetThread.id,
                       nativeThreadId: targetThread.nativeThreadRef?.nativeId ?? null,
                       lastCompactionId: compactionItems.at(-1)?.id ?? null,
-                      hasPriorCompletedTurn:
-                        run.freshContext !== true &&
-                        projection.runs.some(
-                          (source) =>
-                            source.id !== run.id &&
-                            source.ordinal < run.ordinal &&
-                            source.providerThreadId === targetThread.id &&
-                            source.status === "completed",
-                        ),
+                      isDeliveredRunActive: (deliveredRunId: RunId) =>
+                        run.freshContext === true
+                          ? Effect.succeed(false)
+                          : projectionStore.getRun(projection.thread.id, deliveredRunId).pipe(
+                              Effect.map(
+                                (deliveredRun) =>
+                                  deliveredRun !== undefined &&
+                                  deliveredRun.id !== run.id &&
+                                  deliveredRun.ordinal < run.ordinal &&
+                                  deliveredRun.providerThreadId === targetThread.id &&
+                                  deliveredRun.status === "completed" &&
+                                  (deliveredRun.activeAttemptId === null ||
+                                    !projection.providerTurns.some(
+                                      (turn) =>
+                                        turn.runAttemptId === deliveredRun.activeAttemptId &&
+                                        turn.promptDropped === true,
+                                    )),
+                              ),
+                              Effect.orElseSucceed(() => false),
+                            ),
                     };
                   }),
                   Effect.orElseSucceed(() => undefined),
@@ -3484,6 +3502,7 @@ export const layer: Layer.Layer<
                           nativeThreadId,
                           revision: projectHubContextResult.fullInstructionsRevision,
                           lastCompactionId: instructionsSession.lastCompactionId,
+                          deliveredRunId: run.id,
                         }),
                       ]
                     : []),
@@ -3706,8 +3725,22 @@ export const layer: Layer.Layer<
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
         loadDroppedInlineHandoffs: () =>
           inlineDeliveryLock.withPermits(1)(
-            Effect.sync(() => {
+            Effect.gen(function* () {
               promptDroppedOnTerminal = true;
+              if (Option.isSome(projectContextBuilderOpt)) {
+                const providerThreadIds = new Set([
+                  deliveryTarget.providerThread.id,
+                  runningProviderThread.id,
+                ]);
+                for (const id of providerThreadIds) {
+                  yield* projectContextBuilderOpt.value
+                    .clearDeliveredInstructions({
+                      threadId: projection.thread.id,
+                      providerThreadId: id,
+                    })
+                    .pipe(Effect.ignore);
+                }
+              }
               return inlineDeliveredHandoffs;
             }),
           ),

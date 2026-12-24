@@ -11,6 +11,7 @@ import {
   PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -217,11 +218,15 @@ it.effect(
         actorKind: "user",
       });
 
+      const run1Id = RunId.make("run-session-1");
+      const run2Id = RunId.make("run-session-2");
+      const activeRuns = new Set<RunId>([run1Id]);
       const baseSession = {
         providerThreadId: "prov-thread-1",
         nativeThreadId: "native-1",
         lastCompactionId: null as string | null,
-        hasPriorCompletedTurn: false,
+        isDeliveredRunActive: (deliveredRunId: RunId) =>
+          Effect.succeed(activeRuns.has(deliveredRunId)),
       };
 
       // Turn 1: full injection.
@@ -237,7 +242,7 @@ it.effect(
       const retryBeforeAccept = yield* contextBuilder.buildTurnContextWithMeta({
         projectId,
         threadId,
-        instructionsSession: { ...baseSession, hasPriorCompletedTurn: true },
+        instructionsSession: baseSession,
       });
       expect(retryBeforeAccept.fullInstructionsRevision).toBe(v2.revision);
       expect(extractInstructionsBody(retryBeforeAccept.text)).toBe(fullV2);
@@ -249,13 +254,14 @@ it.effect(
         nativeThreadId: "native-1",
         revision: v2.revision,
         lastCompactionId: null,
+        deliveredRunId: run1Id,
       });
 
-      // Turn 2 on same session + prior completed turn: emits exact 1-line stub and fits MAX_CONTEXT_CHARS.
+      // Turn 2 on same session with active delivering run: emits exact 1-line stub and fits MAX_CONTEXT_CHARS.
       const turn2 = yield* contextBuilder.buildTurnContextWithMeta({
         projectId,
         threadId,
-        instructionsSession: { ...baseSession, hasPriorCompletedTurn: true },
+        instructionsSession: baseSession,
       });
       expect(turn2.fullInstructionsRevision).toBeNull();
       expect(turn2.text.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
@@ -264,14 +270,35 @@ it.effect(
       );
       expect(turn2.text).not.toContain("END_V2_SENTINEL");
 
-      // Rollback / fresh turn (`hasPriorCompletedTurn: false`): re-injects full.
+      // Rollback / fresh turn (`isDeliveredRunActive` returns false): deletes stale cache and re-injects full.
       const afterRollback = yield* contextBuilder.buildTurnContextWithMeta({
         projectId,
         threadId,
-        instructionsSession: { ...baseSession, hasPriorCompletedTurn: false },
+        instructionsSession: {
+          ...baseSession,
+          isDeliveredRunActive: () => Effect.succeed(false),
+        },
       });
       expect(afterRollback.fullInstructionsRevision).toBe(v2.revision);
       expect(extractInstructionsBody(afterRollback.text)).toBe(fullV2);
+
+      // Stale entry was deleted above, so even if isDeliveredRunActive later returns true, it must still inject full until re-marked.
+      const afterStaleEviction = yield* contextBuilder.buildTurnContextWithMeta({
+        projectId,
+        threadId,
+        instructionsSession: baseSession,
+      });
+      expect(afterStaleEviction.fullInstructionsRevision).toBe(v2.revision);
+
+      // Re-mark delivered for remaining checks.
+      yield* contextBuilder.markInstructionsDelivered({
+        threadId,
+        providerThreadId: "prov-thread-1",
+        nativeThreadId: "native-1",
+        revision: v2.revision,
+        lastCompactionId: null,
+        deliveredRunId: run1Id,
+      });
 
       // Null nativeThreadId: re-injects full.
       const nullNative = yield* contextBuilder.buildTurnContextWithMeta({
@@ -280,7 +307,6 @@ it.effect(
         instructionsSession: {
           ...baseSession,
           nativeThreadId: null,
-          hasPriorCompletedTurn: true,
         },
       });
       expect(nullNative.fullInstructionsRevision).toBe(v2.revision);
@@ -293,7 +319,6 @@ it.effect(
         instructionsSession: {
           ...baseSession,
           nativeThreadId: "native-2",
-          hasPriorCompletedTurn: true,
         },
       });
       expect(nativeSwitch.fullInstructionsRevision).toBe(v2.revision);
@@ -306,7 +331,6 @@ it.effect(
         instructionsSession: {
           ...baseSession,
           providerThreadId: "prov-thread-2",
-          hasPriorCompletedTurn: true,
         },
       });
       expect(providerSwitch.fullInstructionsRevision).toBe(v2.revision);
@@ -319,19 +343,20 @@ it.effect(
         instructionsSession: {
           ...baseSession,
           lastCompactionId: "compaction-item-1",
-          hasPriorCompletedTurn: true,
         },
       });
       expect(afterCompaction.fullInstructionsRevision).toBe(v2.revision);
       expect(extractInstructionsBody(afterCompaction.text)).toBe(fullV2);
 
       // After marking delivered post-compaction, next turn stubs again.
+      activeRuns.add(run2Id);
       yield* contextBuilder.markInstructionsDelivered({
         threadId,
         providerThreadId: "prov-thread-1",
         nativeThreadId: "native-1",
         revision: v2.revision,
         lastCompactionId: "compaction-item-1",
+        deliveredRunId: run2Id,
       });
       const postCompactionTurn2 = yield* contextBuilder.buildTurnContextWithMeta({
         projectId,
@@ -339,13 +364,36 @@ it.effect(
         instructionsSession: {
           ...baseSession,
           lastCompactionId: "compaction-item-1",
-          hasPriorCompletedTurn: true,
         },
       });
       expect(postCompactionTurn2.fullInstructionsRevision).toBeNull();
       expect(postCompactionTurn2.text).not.toContain("END_V2_SENTINEL");
 
-      // INSTRUCTIONS.md revision increment: re-injects full new content.
+      // clearDeliveredInstructions forces full injection on next turn even while run2Id is active.
+      yield* contextBuilder.clearDeliveredInstructions({
+        threadId,
+        providerThreadId: "prov-thread-1",
+      });
+      const afterClear = yield* contextBuilder.buildTurnContextWithMeta({
+        projectId,
+        threadId,
+        instructionsSession: {
+          ...baseSession,
+          lastCompactionId: "compaction-item-1",
+        },
+      });
+      expect(afterClear.fullInstructionsRevision).toBe(v2.revision);
+      expect(extractInstructionsBody(afterClear.text)).toBe(fullV2);
+
+      // Re-mark and verify INSTRUCTIONS.md revision increment re-injects full new content.
+      yield* contextBuilder.markInstructionsDelivered({
+        threadId,
+        providerThreadId: "prov-thread-1",
+        nativeThreadId: "native-1",
+        revision: v2.revision,
+        lastCompactionId: "compaction-item-1",
+        deliveredRunId: run2Id,
+      });
       const fullV3 = `${fullV2}\nNEW_V3_RULE`;
       const v3 = yield* memory.write({
         projectId,
@@ -360,7 +408,6 @@ it.effect(
         instructionsSession: {
           ...baseSession,
           lastCompactionId: "compaction-item-1",
-          hasPriorCompletedTurn: true,
         },
       });
       expect(afterRevBump.fullInstructionsRevision).toBe(v3.revision);
@@ -619,6 +666,10 @@ it.effect(
         `dream:instructions-cleanup:${projectId}:rev:${v2Instr.revision}`,
       );
       expect(card1.title).toBe("Review 10 stale rules in INSTRUCTIONS.md");
+      // Lead-in Coordinator instruction must fit within the 500-char Outbox answer truncation window.
+      expect(card1.body.slice(0, 500)).toContain(
+        'Coordinator: read the full proposal list via `project_hub` (`action: "list_outbox"`, `messageId`) before editing `INSTRUCTIONS.md`.',
+      );
       expect(card1.body).toContain(`rev ${v2Instr.revision}`);
       expect(card1.body).toContain("has **not** been changed yet");
       expect(card1.body).toContain(
@@ -630,7 +681,7 @@ it.effect(
       expect(card1.options).toEqual([
         {
           id: "approve_all",
-          label: "Apply all cleanups & archive retired rules",
+          label: "Apply all cleanups (read full Outbox card first & archive retired rules)",
           recommended: true,
         },
         {
@@ -645,7 +696,7 @@ it.effect(
         "Proposed 10 stale-rule cleanup(s) for INSTRUCTIONS.md (awaiting review in Outbox).",
       );
 
-      // Run 2 on SAME revision while unread: updates in place (still 1 card).
+      // Run 2 on SAME revision while unread: deduped without overwriting the existing unread card's body or title.
       yield* insertRunningDream("dream-cleanup-2");
       yield* dreams.finishDream({
         projectId,
@@ -660,12 +711,15 @@ it.effect(
         ],
       });
       const messages2 = yield* outbox.list(projectId, 20);
-      const cleanupCards2 = messages2.filter((m) =>
-        m.dedupeKey?.startsWith(`dream:instructions-cleanup:${projectId}:`),
+      const activeCleanupCards2 = messages2.filter(
+        (m) =>
+          m.dedupeKey?.startsWith(`dream:instructions-cleanup:${projectId}:`) &&
+          m.status !== "suppressed",
       );
-      expect(cleanupCards2).toHaveLength(1);
-      expect(cleanupCards2[0]!.id).toBe(card1.id);
-      expect(cleanupCards2[0]!.title).toBe("Review 1 stale rule in INSTRUCTIONS.md");
+      expect(activeCleanupCards2).toHaveLength(1);
+      expect(activeCleanupCards2[0]!.id).toBe(card1.id);
+      expect(activeCleanupCards2[0]!.title).toBe(card1.title);
+      expect(activeCleanupCards2[0]!.body).toBe(card1.body);
 
       // Mark card read -> Run 3 on SAME revision is suppressed (no new card).
       yield* outbox.markRead(projectId, card1.id);

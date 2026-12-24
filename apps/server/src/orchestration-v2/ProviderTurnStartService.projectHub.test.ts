@@ -78,6 +78,7 @@ function makeLocalCommandHarness(input: {
   readonly canForkWhileSourceRunning?: boolean;
   readonly exposesNativeTurnId?: boolean;
   readonly goalDriver?: "opencode" | "antigravity";
+  readonly driver?: "codex" | "claudeAgent" | "antigravity" | "cursor";
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
@@ -168,7 +169,8 @@ function makeLocalCommandHarness(input: {
   const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] = {
     id: providerThreadId,
     driver: ProviderDriverKind.make(
-      input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode"),
+      input.driver ??
+        (input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode")),
     ),
     providerInstanceId: newInstanceId,
     providerSessionId: input.missingProviderSession === true ? null : providerSessionId,
@@ -178,7 +180,7 @@ function makeLocalCommandHarness(input: {
       input.nativeThreadId === undefined
         ? null
         : {
-            driver: ProviderDriverKind.make("codex"),
+            driver: ProviderDriverKind.make(input.driver ?? "codex"),
             nativeId: input.nativeThreadId,
             strength: "strong" as const,
           },
@@ -878,7 +880,7 @@ function makeLocalCommandHarness(input: {
         ),
   );
   const writeIfRunCurrent = vi.fn<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>(
-    ({ events: incoming, activeAttemptId, expectedStatus }) =>
+    ({ runId: targetRunId, events: incoming, activeAttemptId, expectedStatus }) =>
       "writeFailure" in input
         ? Effect.fail(
             new EventSink.EventSinkWriteError({
@@ -887,7 +889,7 @@ function makeLocalCommandHarness(input: {
             }),
           )
         : Effect.sync(() => {
-            const current = projection.runs.find((candidate) => candidate.id === runId);
+            const current = projection.runs.find((candidate) => candidate.id === targetRunId);
             const committed =
               current !== undefined &&
               current.activeAttemptId === activeAttemptId &&
@@ -1187,8 +1189,74 @@ effectIt.effect("starts a fresh native conversation on copied state", () =>
   }),
 );
 
+const makeStatefulStubContextBuilder = (initialRevision = 7) => {
+  let revision = initialRevision;
+  const cache = new Map<string, ProjectContextBuilder.MarkInstructionsDeliveredInput>();
+  const buildCalls: Array<ProjectContextBuilder.ProjectTurnContextBuildInput> = [];
+  const markCalls: Array<ProjectContextBuilder.MarkInstructionsDeliveredInput> = [];
+  const clearCalls: Array<ProjectContextBuilder.ClearDeliveredInstructionsInput> = [];
+  const keyOf = (threadId: ThreadId, providerThreadId: string) =>
+    `${threadId}::${providerThreadId}`;
+
+  const layer = Layer.succeed(
+    ProjectContextBuilder.ProjectContextBuilder,
+    ProjectContextBuilder.ProjectContextBuilder.of({
+      hasEnabledHub: () => true,
+      buildTurnContext: () => Effect.succeed(""),
+      buildTurnContextWithMeta: (buildInput) =>
+        Effect.gen(function* () {
+          buildCalls.push(buildInput);
+          const sess = buildInput.instructionsSession;
+          if (sess !== undefined && sess.nativeThreadId !== null) {
+            const key = keyOf(buildInput.threadId, sess.providerThreadId);
+            const cached = cache.get(key);
+            if (
+              cached !== undefined &&
+              cached.revision === revision &&
+              cached.nativeThreadId === sess.nativeThreadId &&
+              cached.lastCompactionId === sess.lastCompactionId
+            ) {
+              if (yield* sess.isDeliveredRunActive(cached.deliveredRunId)) {
+                return {
+                  text: `<t3_project_context>\nSTUB_INSTRUCTIONS_REV_${revision}\n</t3_project_context>`,
+                  fullInstructionsRevision: null,
+                };
+              }
+              cache.delete(key);
+            }
+          }
+          return {
+            text: `<t3_project_context>\nFULL_INSTRUCTIONS_REV_${revision}\n</t3_project_context>`,
+            fullInstructionsRevision: revision,
+          };
+        }),
+      markInstructionsDelivered: (markInput) =>
+        Effect.sync(() => {
+          markCalls.push(markInput);
+          cache.set(keyOf(markInput.threadId, markInput.providerThreadId), markInput);
+        }),
+      clearDeliveredInstructions: (clearInput) =>
+        Effect.sync(() => {
+          clearCalls.push(clearInput);
+          cache.delete(keyOf(clearInput.threadId, clearInput.providerThreadId));
+        }),
+      attachRuntimeDeps: () => Effect.void,
+    }),
+  );
+
+  return {
+    layer,
+    buildCalls,
+    markCalls,
+    clearCalls,
+    setRevision: (next: number) => {
+      revision = next;
+    },
+  };
+};
+
 effectIt.effect(
-  "ProviderTurnStartService marks Project Hub INSTRUCTIONS.md delivered only after acceptance and passes compaction and prior-turn state",
+  "ProviderTurnStartService marks Project Hub INSTRUCTIONS.md delivered only after acceptance and passes compaction and delivered-run state",
   () =>
     Effect.gen(function* () {
       const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
@@ -1196,43 +1264,8 @@ effectIt.effect(
         text: "Proceed",
         sideChat: { contextRun: "current" },
       });
-
-      const buildCalls: Array<ProjectContextBuilder.ProjectTurnContextBuildInput> = [];
-      const markCalls: Array<ProjectContextBuilder.MarkInstructionsDeliveredInput> = [];
-      const stubBuilder = Layer.succeed(
-        ProjectContextBuilder.ProjectContextBuilder,
-        ProjectContextBuilder.ProjectContextBuilder.of({
-          hasEnabledHub: () => true,
-          buildTurnContext: () => Effect.succeed(""),
-          buildTurnContextWithMeta: (buildInput) =>
-            Effect.sync(() => {
-              buildCalls.push(buildInput);
-              const cached = markCalls.at(-1);
-              const sess = buildInput.instructionsSession;
-              const isStub =
-                cached !== undefined &&
-                sess !== undefined &&
-                sess.hasPriorCompletedTurn &&
-                sess.nativeThreadId === cached.nativeThreadId &&
-                sess.providerThreadId === cached.providerThreadId &&
-                sess.lastCompactionId === cached.lastCompactionId;
-              return isStub
-                ? {
-                    text: "<t3_project_context>\nSTUB_INSTRUCTIONS\n</t3_project_context>",
-                    fullInstructionsRevision: null,
-                  }
-                : {
-                    text: "<t3_project_context>\nFULL_INSTRUCTIONS\n</t3_project_context>",
-                    fullInstructionsRevision: 7,
-                  };
-            }),
-          markInstructionsDelivered: (markInput) =>
-            Effect.sync(() => {
-              markCalls.push(markInput);
-            }),
-          attachRuntimeDeps: () => Effect.void,
-        }),
-      );
+      const stub = makeStatefulStubContextBuilder(7);
+      const activeRunId = harness.projection().runs.at(-1)!.id;
 
       // 1. Failed startTurn: must NOT call markInstructionsDelivered.
       harness.startTurn.mockImplementationOnce(() =>
@@ -1241,7 +1274,7 @@ effectIt.effect(
             driver: ProviderDriverKind.make("codex"),
             threadId: harness.projection().thread.id,
             providerThreadId: harness.projection().providerThreads[0]!.id,
-            runId: harness.projection().runs.at(-1)!.id,
+            runId: activeRunId,
             cause: "temporary rejection",
           }),
         ),
@@ -1250,90 +1283,129 @@ effectIt.effect(
         Effect.gen(function* () {
           yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
             threadId: harness.projection().thread.id,
-            runId: harness.projection().runs.at(-1)!.id,
+            runId: activeRunId,
           });
-        }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder))),
+        }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stub.layer))),
       );
-      expect(buildCalls).toHaveLength(1);
-      expect(buildCalls[0]!.instructionsSession).toEqual({
+      expect(stub.buildCalls).toHaveLength(1);
+      expect(stub.buildCalls[0]!.instructionsSession).toMatchObject({
         providerThreadId: harness.projection().providerThreads[0]!.id,
         nativeThreadId: "side-chat-native",
         lastCompactionId: null,
-        hasPriorCompletedTurn: false,
       });
-      expect(markCalls).toHaveLength(0);
+      expect(stub.markCalls).toHaveLength(0);
 
-      // 2. Accepted turn 1: marks delivered with revision 7 and lastCompactionId null.
+      // 2. Accepted turn 1: marks delivered with revision 7, lastCompactionId null, and deliveredRunId.
       const baseProj = harness.projection();
+      const run1 = {
+        ...baseProj.runs.at(-1)!,
+        id: RunId.make("run-1"),
+        ordinal: 1,
+        status: "starting" as const,
+      };
       harness.setProjection({
         ...baseProj,
-        runs: baseProj.runs.map((r) => ({ ...r, status: "starting" as const })),
-        attempts: baseProj.attempts.map((a) => ({ ...a, status: "pending" as const })),
+        runs: [run1],
+        attempts: baseProj.attempts.map((a) => ({
+          ...a,
+          runId: run1.id,
+          status: "pending" as const,
+        })),
+        nodes: baseProj.nodes.map((n) => ({ ...n, runId: run1.id, status: "pending" as const })),
+        messages: baseProj.messages.map((m) => ({ ...m, runId: run1.id })),
+        checkpointScopes: baseProj.checkpointScopes.map((s) => ({ ...s, runId: run1.id })),
+        contextHandoffs: baseProj.contextHandoffs.map((h) => ({ ...h, targetRunId: run1.id })),
       });
       yield* Effect.gen(function* () {
         yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
           threadId: harness.projection().thread.id,
-          runId: harness.projection().runs.at(-1)!.id,
+          runId: run1.id,
         });
-      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder)));
-      expect(markCalls).toHaveLength(1);
-      expect(markCalls[0]).toEqual({
+      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stub.layer)));
+      expect(stub.markCalls).toHaveLength(1);
+      expect(stub.markCalls[0]).toEqual({
         threadId: harness.projection().thread.id,
         providerThreadId: harness.projection().providerThreads[0]!.id,
         nativeThreadId: "side-chat-native",
         revision: 7,
         lastCompactionId: null,
+        deliveredRunId: run1.id,
       });
 
-      // 3. Turn 2 with a prior completed run on same providerThreadId: passes hasPriorCompletedTurn: true and gets stub.
+      // 3. Turn 2 with completed run-1: isDeliveredRunActive returns true and emits stub.
       const currentProj = harness.projection();
-      const activeRun = currentProj.runs.at(-1)!;
+      const run2 = {
+        ...run1,
+        id: RunId.make("run-2"),
+        ordinal: 2,
+        status: "starting" as const,
+      };
       harness.setProjection({
         ...currentProj,
-        runs: [
-          {
-            ...activeRun,
-            id: RunId.make("prior-completed-run"),
-            ordinal: 1,
-            status: "completed" as const,
-            completedAt: now,
-          },
-          { ...activeRun, ordinal: 2, status: "starting" as const },
-        ],
-        attempts: currentProj.attempts.map((a) => ({ ...a, status: "pending" as const })),
+        runs: [{ ...run1, status: "completed" as const, completedAt: now }, run2],
+        attempts: currentProj.attempts.map((a) => ({
+          ...a,
+          runId: run2.id,
+          status: "pending" as const,
+        })),
+        nodes: currentProj.nodes.map((n) => ({ ...n, runId: run2.id, status: "pending" as const })),
+        messages: currentProj.messages.map((m) => ({ ...m, runId: run2.id })),
+        checkpointScopes: currentProj.checkpointScopes.map((s) => ({ ...s, runId: run2.id })),
+        contextHandoffs: currentProj.contextHandoffs.map((h) => ({ ...h, targetRunId: run2.id })),
       });
       yield* Effect.gen(function* () {
         yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
           threadId: harness.projection().thread.id,
-          runId: activeRun.id,
+          runId: run2.id,
         });
-      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder)));
-      expect(buildCalls.at(-1)!.instructionsSession).toEqual({
-        providerThreadId: activeRun.providerThreadId,
-        nativeThreadId: "side-chat-native",
-        lastCompactionId: null,
-        hasPriorCompletedTurn: true,
-      });
-      // Stub turn did not re-mark delivered.
-      expect(markCalls).toHaveLength(1);
-      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain("STUB_INSTRUCTIONS");
+      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stub.layer)));
+      expect(stub.markCalls).toHaveLength(1);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "STUB_INSTRUCTIONS_REV_7",
+      );
 
       // 4. Compaction item appears: passes lastCompactionId, re-injects full, and marks delivered with new compaction id.
       const compactionId = TurnItemId.make("compaction-item-42");
       const projAfterCompaction = harness.projection();
+      const run3 = {
+        ...run2,
+        id: RunId.make("run-3"),
+        ordinal: 3,
+        status: "starting" as const,
+      };
       harness.setProjection({
         ...projAfterCompaction,
-        runs: projAfterCompaction.runs.map((r) =>
-          r.id === activeRun.id ? { ...r, status: "starting" as const } : r,
-        ),
-        attempts: projAfterCompaction.attempts.map((a) => ({ ...a, status: "pending" as const })),
+        runs: [
+          { ...run1, status: "completed" as const, completedAt: now },
+          { ...run2, status: "completed" as const, completedAt: now },
+          run3,
+        ],
+        attempts: projAfterCompaction.attempts.map((a) => ({
+          ...a,
+          runId: run3.id,
+          status: "pending" as const,
+        })),
+        nodes: projAfterCompaction.nodes.map((n) => ({
+          ...n,
+          runId: run3.id,
+          status: "pending" as const,
+        })),
+        messages: projAfterCompaction.messages.map((m) => ({ ...m, runId: run3.id })),
+        checkpointScopes: projAfterCompaction.checkpointScopes.map((s) => ({
+          ...s,
+          runId: run3.id,
+        })),
+        contextHandoffs: projAfterCompaction.contextHandoffs.map((h) => ({
+          ...h,
+          targetRunId: run3.id,
+        })),
         turnItems: [
           {
             id: compactionId,
             threadId: projAfterCompaction.thread.id,
-            runId: RunId.make("prior-completed-run"),
-            nodeId: activeRun.rootNodeId,
-            providerThreadId: activeRun.providerThreadId,
+            runId: run1.id,
+            nodeId: run3.rootNodeId!,
+            providerThreadId: run3.providerThreadId!,
             providerTurnId: null,
             nativeItemRef: null,
             parentItemId: null,
@@ -1351,12 +1423,237 @@ effectIt.effect(
       yield* Effect.gen(function* () {
         yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
           threadId: harness.projection().thread.id,
-          runId: activeRun.id,
+          runId: run3.id,
         });
-      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder)));
-      expect(buildCalls.at(-1)!.instructionsSession?.lastCompactionId).toBe(compactionId);
-      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain("FULL_INSTRUCTIONS");
-      expect(markCalls).toHaveLength(2);
-      expect(markCalls[1]!.lastCompactionId).toBe(compactionId);
+      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stub.layer)));
+      expect(stub.buildCalls.at(-1)!.instructionsSession?.lastCompactionId).toBe(compactionId);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "FULL_INSTRUCTIONS_REV_7",
+      );
+      expect(stub.markCalls).toHaveLength(2);
+      expect(stub.markCalls[1]!.lastCompactionId).toBe(compactionId);
+      expect(stub.markCalls[1]!.deliveredRunId).toBe(run3.id);
+    }),
+);
+
+effectIt.effect(
+  "partial rollback of the run that delivered rev 2 forces full rev 2 on T3 even while T1 remains completed",
+  () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
+      const harness = makeLocalCommandHarness({
+        text: "Proceed",
+        sideChat: { contextRun: "current" },
+      });
+      const stub = makeStatefulStubContextBuilder(1);
+      const baseProj = harness.projection();
+      const templateRun = baseProj.runs.at(-1)!;
+      const run1 = { ...templateRun, id: RunId.make("rb-run-1"), ordinal: 1 };
+      const run2 = { ...templateRun, id: RunId.make("rb-run-2"), ordinal: 2 };
+      const run3 = { ...templateRun, id: RunId.make("rb-run-3"), ordinal: 3 };
+
+      const setActiveRun = (
+        priorRuns: ReadonlyArray<typeof templateRun>,
+        active: typeof templateRun,
+      ) => {
+        const current = harness.projection();
+        harness.setProjection({
+          ...current,
+          runs: [...priorRuns, { ...active, status: "starting" as const }],
+          attempts: current.attempts.map((a) => ({
+            ...a,
+            runId: active.id,
+            status: "pending" as const,
+          })),
+          nodes: current.nodes.map((n) => ({ ...n, runId: active.id, status: "pending" as const })),
+          messages: current.messages.map((m) => ({ ...m, runId: active.id })),
+          checkpointScopes: current.checkpointScopes.map((s) => ({ ...s, runId: active.id })),
+          contextHandoffs: current.contextHandoffs.map((h) => ({ ...h, targetRunId: active.id })),
+        });
+      };
+
+      const startRun = (id: RunId) =>
+        Effect.gen(function* () {
+          yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+            threadId: harness.projection().thread.id,
+            runId: id,
+          });
+        }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stub.layer)));
+
+      // T1 completes delivering rev 1.
+      setActiveRun([], run1);
+      yield* startRun(run1.id);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "FULL_INSTRUCTIONS_REV_1",
+      );
+
+      // User edits INSTRUCTIONS.md to rev 2; T2 delivers rev 2 and is accepted.
+      stub.setRevision(2);
+      setActiveRun([{ ...run1, status: "completed" as const, completedAt: now }], run2);
+      yield* startRun(run2.id);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "FULL_INSTRUCTIONS_REV_2",
+      );
+      expect(stub.markCalls.at(-1)?.deliveredRunId).toBe(run2.id);
+
+      // T2 is rolled back while T1 remains completed on the same providerThreadId & nativeThreadId.
+      setActiveRun(
+        [
+          { ...run1, status: "completed" as const, completedAt: now },
+          { ...run2, status: "rolled_back" as const, completedAt: now },
+        ],
+        run3,
+      );
+      yield* startRun(run3.id);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "FULL_INSTRUCTIONS_REV_2",
+      );
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).not.toContain(
+        "STUB_INSTRUCTIONS",
+      );
+      expect(stub.markCalls.at(-1)?.deliveredRunId).toBe(run3.id);
+    }),
+);
+
+effectIt.effect(
+  "post-acceptance prompt drop via loadDroppedInlineHandoffs clears delivered instructions so T3 injects full",
+  () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
+      const harness = makeLocalCommandHarness({
+        text: "Proceed",
+        sideChat: { contextRun: "current" },
+      });
+      const stub = makeStatefulStubContextBuilder(2);
+      const baseProj = harness.projection();
+      const templateRun = baseProj.runs.at(-1)!;
+      const run2 = { ...templateRun, id: RunId.make("drop-run-2"), ordinal: 2 };
+      const run3 = { ...templateRun, id: RunId.make("drop-run-3"), ordinal: 3 };
+
+      const setActiveRun = (
+        priorRuns: ReadonlyArray<typeof templateRun>,
+        active: typeof templateRun,
+      ) => {
+        const current = harness.projection();
+        harness.setProjection({
+          ...current,
+          runs: [...priorRuns, { ...active, status: "starting" as const }],
+          attempts: current.attempts.map((a) => ({
+            ...a,
+            runId: active.id,
+            status: "pending" as const,
+          })),
+          nodes: current.nodes.map((n) => ({ ...n, runId: active.id, status: "pending" as const })),
+          messages: current.messages.map((m) => ({ ...m, runId: active.id })),
+          checkpointScopes: current.checkpointScopes.map((s) => ({ ...s, runId: active.id })),
+          contextHandoffs: current.contextHandoffs.map((h) => ({ ...h, targetRunId: active.id })),
+        });
+      };
+
+      const startRun = (id: RunId) =>
+        Effect.gen(function* () {
+          yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+            threadId: harness.projection().thread.id,
+            runId: id,
+          });
+        }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stub.layer)));
+
+      // T2 delivers rev 2 and acceptance marks it delivered.
+      setActiveRun([], run2);
+      yield* startRun(run2.id);
+      expect(stub.markCalls).toHaveLength(1);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "FULL_INSTRUCTIONS_REV_2",
+      );
+
+      // Terminal reports dropped prompt via loadDroppedInlineHandoffs.
+      const loadDropped = harness.startRootRun.mock.calls.at(-1)?.[0]?.loadDroppedInlineHandoffs;
+      expect(loadDropped).toBeDefined();
+      yield* loadDropped!();
+      expect(stub.clearCalls).toHaveLength(1);
+
+      // Even if T2 were still recorded as completed, clearing delivery forces T3 to inject FULL rev 2.
+      setActiveRun([{ ...run2, status: "completed" as const, completedAt: now }], run3);
+      yield* startRun(run3.id);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "FULL_INSTRUCTIONS_REV_2",
+      );
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).not.toContain(
+        "STUB_INSTRUCTIONS",
+      );
+    }),
+);
+
+effectIt.effect.each([
+  { driver: "claudeAgent" as const, expectsStubOnTurn2: true },
+  { driver: "codex" as const, expectsStubOnTurn2: true },
+  { driver: "antigravity" as const, expectsStubOnTurn2: false },
+  { driver: "cursor" as const, expectsStubOnTurn2: false },
+])(
+  "driver $driver stubbing follows DRIVERS_REPORTING_ALL_COMPACTIONS allowlist",
+  ({ driver, expectsStubOnTurn2 }) =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
+      const harness = makeLocalCommandHarness({
+        text: "Proceed",
+        driver,
+        sideChat: { contextRun: "current" },
+      });
+      const stub = makeStatefulStubContextBuilder(3);
+      const baseProj = harness.projection();
+      const templateRun = baseProj.runs.at(-1)!;
+      const run1 = { ...templateRun, id: RunId.make(`drv-${driver}-1`), ordinal: 1 };
+      const run2 = { ...templateRun, id: RunId.make(`drv-${driver}-2`), ordinal: 2 };
+
+      const setActiveRun = (
+        priorRuns: ReadonlyArray<typeof templateRun>,
+        active: typeof templateRun,
+      ) => {
+        const current = harness.projection();
+        harness.setProjection({
+          ...current,
+          runs: [...priorRuns, { ...active, status: "starting" as const }],
+          attempts: current.attempts.map((a) => ({
+            ...a,
+            runId: active.id,
+            status: "pending" as const,
+          })),
+          nodes: current.nodes.map((n) => ({ ...n, runId: active.id, status: "pending" as const })),
+          messages: current.messages.map((m) => ({ ...m, runId: active.id })),
+          checkpointScopes: current.checkpointScopes.map((s) => ({ ...s, runId: active.id })),
+          contextHandoffs: current.contextHandoffs.map((h) => ({ ...h, targetRunId: active.id })),
+        });
+      };
+
+      const startRun = (id: RunId) =>
+        Effect.gen(function* () {
+          yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+            threadId: harness.projection().thread.id,
+            runId: id,
+          });
+        }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stub.layer)));
+
+      // Turn 1: always injects full.
+      setActiveRun([], run1);
+      yield* startRun(run1.id);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain(
+        "FULL_INSTRUCTIONS_REV_3",
+      );
+
+      // Turn 2 on same nativeThreadId with completed T1.
+      setActiveRun([{ ...run1, status: "completed" as const, completedAt: now }], run2);
+      yield* startRun(run2.id);
+
+      const turn2Text = harness.startTurn.mock.calls.at(-1)?.[0]?.message.text ?? "";
+      if (expectsStubOnTurn2) {
+        expect(stub.buildCalls.at(-1)?.instructionsSession).toBeDefined();
+        expect(stub.markCalls).toHaveLength(1);
+        expect(turn2Text).toContain("STUB_INSTRUCTIONS_REV_3");
+      } else {
+        expect(stub.buildCalls.at(-1)?.instructionsSession).toBeUndefined();
+        expect(stub.markCalls).toHaveLength(0);
+        expect(turn2Text).toContain("FULL_INSTRUCTIONS_REV_3");
+        expect(turn2Text).not.toContain("STUB_INSTRUCTIONS");
+      }
     }),
 );

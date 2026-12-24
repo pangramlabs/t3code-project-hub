@@ -981,6 +981,8 @@ const formatInstructionCleanupOutbox = (input: {
       : base;
   });
   const body = [
+    'Coordinator: read the full proposal list via `project_hub` (`action: "list_outbox"`, `messageId`) before editing `INSTRUCTIONS.md`.',
+    "",
     `Dream flagged ${count} potentially stale or superseded standing rule${count === 1 ? "" : "s"} in \`INSTRUCTIONS.md\`${revLabel}. \`INSTRUCTIONS.md\` has **not** been changed yet.`,
     "",
     ...itemLines,
@@ -3537,11 +3539,11 @@ const make = Effect.gen(function* () {
                 body: cleanupCard.body,
                 dedupeKey: `dream:instructions-cleanup:${projectId}:rev:${instructionsRevision}`,
                 dedupeWindowMinutes: INSTRUCTION_CLEANUP_DEDUPE_WINDOW_MINUTES,
-                replaceUnread: true,
                 options: [
                   {
                     id: "approve_all",
-                    label: "Apply all cleanups & archive retired rules",
+                    label:
+                      "Apply all cleanups (read full Outbox card first & archive retired rules)",
                     recommended: true,
                   },
                   {
