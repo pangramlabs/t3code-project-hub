@@ -153,21 +153,20 @@ describe("graphiteStackCli", () => {
         expect(runner.calls.find((call) => call.args[0] === "track")?.args).toEqual([
           "track",
           "feat/worktree-branch",
-          "--parent",
-          "main",
+          "--parent=main",
           "--no-interactive",
         ]);
-        expect(runner.calls.find((call) => call.args[0] === "submit")?.args).toEqual([
+        const submitArgs = runner.calls.find((call) => call.args[0] === "submit")?.args ?? [];
+        expect(submitArgs).toEqual([
           "submit",
-          "--branch",
-          "feat/worktree-branch",
+          "--branch=feat/worktree-branch",
           "--no-edit",
           "--no-interactive",
           "--ignore-out-of-sync-trunk",
           "--no-ai",
-          "--publish",
           "--no-stack",
         ]);
+        expect(submitArgs).not.toContain("--publish");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -205,7 +204,7 @@ describe("graphiteStackCli", () => {
   );
 
   it.effect(
-    "uses idempotent --update-only sync on existing PRs with --stack and ignores misleading draft log line",
+    "uses idempotent --update-only sync on existing PRs, always passes --no-stack even when stack: true, and ignores misleading draft log line",
     () =>
       Effect.gen(function* () {
         const { worktreeDir, relativeCommonDir } = yield* setupWorktreeWithGraphiteConfig(
@@ -238,23 +237,105 @@ describe("graphiteStackCli", () => {
         expect(runner.calls.find((call) => call.args[0] === "track")?.args).toEqual([
           "track",
           "feat/upstack",
-          "--parent",
-          "feat/downstack",
+          "--parent=feat/downstack",
           "--no-interactive",
         ]);
         const submitArgs = runner.calls.find((call) => call.args[0] === "submit")?.args ?? [];
         expect(submitArgs).toEqual([
           "submit",
-          "--branch",
-          "feat/upstack",
+          "--branch=feat/upstack",
           "--no-edit",
           "--no-interactive",
           "--ignore-out-of-sync-trunk",
           "--update-only",
-          "--stack",
+          "--no-stack",
         ]);
+        expect(submitArgs).not.toContain("--stack");
         expect(submitArgs).not.toContain("--draft");
         expect(submitArgs).not.toContain("--publish");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("rejects flag injection via head or base before invoking gt or git", () =>
+    Effect.gen(function* () {
+      const { worktreeDir } = yield* setupWorktreeWithGraphiteConfig(
+        JSON.stringify({ trunk: "main" }),
+      );
+      const runner = makeRecordedRunner(() => ok("should never run"));
+
+      const badHead = yield* submitWithGraphite({
+        cwd: worktreeDir,
+        headBranch: "--force",
+      }).pipe(Effect.provide(runner.layer), Effect.flip);
+      expect(badHead.reason).toBe("invalid-branch");
+      expect(badHead.message).toContain("head");
+
+      const badBase = yield* submitWithGraphite({
+        cwd: worktreeDir,
+        headBranch: "feat/safe",
+        baseBranch: "--publish",
+      }).pipe(Effect.provide(runner.layer), Effect.flip);
+      expect(badBase.reason).toBe("invalid-branch");
+      expect(badBase.message).toContain("base");
+
+      const whitespaceHead = yield* submitWithGraphite({
+        cwd: worktreeDir,
+        headBranch: "feat/has space",
+      }).pipe(Effect.provide(runner.layer), Effect.flip);
+      expect(whitespaceHead.reason).toBe("invalid-branch");
+
+      const dotdotBase = yield* submitWithGraphite({
+        cwd: worktreeDir,
+        headBranch: "feat/safe",
+        baseBranch: "main..other",
+      }).pipe(Effect.provide(runner.layer), Effect.flip);
+      expect(dotdotBase.reason).toBe("invalid-branch");
+
+      expect(runner.calls).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not misclassify PR numbers like #401 or #1401 as auth errors, while still detecting HTTP 401",
+    () =>
+      Effect.gen(function* () {
+        const { worktreeDir, relativeCommonDir } = yield* setupWorktreeWithGraphiteConfig(
+          JSON.stringify({ trunk: "main" }),
+        );
+
+        const prNumberRunner = makeRecordedRunner((cmd) => {
+          if (cmd.command === "gt" && cmd.args[0] === "--version") return ok("1.8.7\n");
+          if (cmd.command === "git" && cmd.args[1] === "--git-common-dir") {
+            return ok(`${relativeCommonDir}\n`);
+          }
+          if (cmd.command === "gt" && cmd.args[0] === "branch") return ok("Parent: main\n");
+          if (cmd.command === "gt" && cmd.args[0] === "submit") {
+            return fail("ERROR: Failed to push PR #401 (related to #1401): branch diverged");
+          }
+          return fail("unexpected");
+        });
+        const prErr = yield* submitWithGraphite({
+          cwd: worktreeDir,
+          headBranch: "feat/pr-401",
+        }).pipe(Effect.provide(prNumberRunner.layer), Effect.flip);
+        expect(prErr.reason).toBe("command-failed");
+
+        const http401Runner = makeRecordedRunner((cmd) => {
+          if (cmd.command === "gt" && cmd.args[0] === "--version") return ok("1.8.7\n");
+          if (cmd.command === "git" && cmd.args[1] === "--git-common-dir") {
+            return ok(`${relativeCommonDir}\n`);
+          }
+          if (cmd.command === "gt" && cmd.args[0] === "branch") return ok("Parent: main\n");
+          if (cmd.command === "gt" && cmd.args[0] === "submit") {
+            return fail("ERROR: Graphite API returned HTTP 401");
+          }
+          return fail("unexpected");
+        });
+        const httpErr = yield* submitWithGraphite({
+          cwd: worktreeDir,
+          headBranch: "feat/http-401",
+        }).pipe(Effect.provide(http401Runner.layer), Effect.flip);
+        expect(httpErr.reason).toBe("cli-unauthenticated");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 

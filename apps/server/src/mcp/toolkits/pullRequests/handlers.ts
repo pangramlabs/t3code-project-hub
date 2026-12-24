@@ -1670,14 +1670,29 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = yield* pullRequestCwd(thread, project);
+        // The repository's push hooks are its owner's code. Below Full access the agent's own
+        // commands wait for a person, so these do too: by the rule a worktree's commands follow.
+        const fullAccess =
+          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+          "permitted";
         const hubConfig = Option.isSome(projectHubConfig)
-          ? yield* projectHubConfig.value.get(project.id).pipe(Effect.orElseSucceed(() => null))
+          ? yield* projectHubConfig.value.get(project.id).pipe(
+              Effect.mapError(
+                (error) =>
+                  new PullRequestForgeError({
+                    detail: `Could not read Project Hub configuration: ${error.message}`,
+                    cause: error,
+                  }),
+              ),
+            )
           : null;
         if (hubConfig !== null && hubConfig.enabled && hubConfig.prStackCli === "graphite") {
           return yield* createPullRequestWithGraphite({
             cwd,
             project,
             input,
+            skipVerifyHooks: !fullAccess,
+            pushHooksSkippedNote: PUSH_HOOKS_SKIPPED,
             branchPullRequest: thread.branchPullRequest,
             threadBranch: thread.branch,
             listOpenPullRequests: (branch) =>
@@ -1687,7 +1702,12 @@ const make = Effect.gen(function* () {
                   Effect.map((listed) => listed.entries),
                   Effect.orElseSucceed(() => []),
                 ),
-            updatePullRequest: (ref, patch) => pullRequests.update({ ...ref, ...patch }),
+            updatePullRequest: (ref, patch) =>
+              pullRequests.update({ ...ref, ...patch }).pipe(Effect.mapError(forgeFailure)),
+            markReadyForReview: (ref) =>
+              pullRequests
+                .runAction({ ...ref, action: "ready" })
+                .pipe(Effect.mapError(forgeFailure)),
             setLabels: (ref, labels) => pullRequests.setLabels({ ...ref, labels, applied: true }),
             resolveTarget: (url) => resolveTarget({ url }, project),
             targetRef: identityOf,
@@ -1743,11 +1763,6 @@ const make = Effect.gen(function* () {
                     : createFailure(error, actionableErrorDetail(error) ?? error.message),
               ),
             );
-        // The repository's push hooks are its owner's code. Below Full access the agent's own
-        // commands wait for a person, so these do too: by the rule a worktree's commands follow.
-        const fullAccess =
-          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
-          "permitted";
         let hooksSkipped = false;
         const createOnceApproved = Effect.gen(function* () {
           // A client asked by the last call's answer is back with the reply. It is read before

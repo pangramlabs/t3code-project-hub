@@ -48,6 +48,7 @@ export type GraphiteCliFailureReason =
   | "not-initialized"
   | "detached-head"
   | "head-is-trunk"
+  | "invalid-branch"
   | "private-unsupported"
   | "command-failed";
 
@@ -58,6 +59,7 @@ export class GraphiteCliError extends Schema.TaggedError<GraphiteCliError>()("Gr
     "not-initialized",
     "detached-head",
     "head-is-trunk",
+    "invalid-branch",
     "private-unsupported",
     "command-failed",
   ]),
@@ -163,10 +165,43 @@ function parseGraphiteRepoConfigTrunk(rawJson: string): string | null {
 }
 
 function isGraphiteAuthError(output: string): boolean {
-  return /\b(?:not authenticated|authentication required|auth token|gt auth\b|unauthorized|invalid (?:auth )?token|missing (?:auth )?token|401\b)/i.test(
+  return /\b(?:not authenticated|authentication required|auth token|gt auth\b|unauthorized|invalid (?:auth )?token|missing (?:auth )?token|(?:HTTP|status)\s*401\b)/i.test(
     output,
   );
 }
+
+// Reject leading `-` (flag injection), whitespace/control characters, and invalid git ref syntax.
+const UNSAFE_BRANCH_CHAR = /[\x00-\x20\x7f~^:?*[\]\\]/;
+const CONTROL_CHAR = /[\x00-\x1f\x7f]/;
+
+const assertSafeBranchRef = (
+  raw: string,
+  label: "head" | "base" | "trunk",
+): Effect.Effect<string, GraphiteCliError> => {
+  const branch = raw.trim();
+  if (
+    branch.length === 0 ||
+    CONTROL_CHAR.test(raw) ||
+    branch.startsWith("-") ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.includes("//") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    branch === "@" ||
+    UNSAFE_BRANCH_CHAR.test(branch) ||
+    branch.split("/").some((segment) => segment.startsWith(".") || segment.endsWith(".lock"))
+  ) {
+    return Effect.fail(
+      new GraphiteCliError({
+        reason: "invalid-branch",
+        detail: `Invalid ${label} branch name \`${raw}\`: branch names must be valid git refs and cannot start with \`-\` or contain whitespace or control characters.`,
+      }),
+    );
+  }
+  return Effect.succeed(branch);
+};
 
 const isGraphiteUntrackedParentError = (output: string): boolean =>
   /\b(?:not tracked|untracked|must be set to a tracked branch|cannot track)\b/i.test(output);
@@ -317,7 +352,7 @@ const readGraphiteRepoTrunk = Effect.fn("graphiteStackCli.readRepoTrunk")(functi
       detail: NOT_INITIALIZED_DETAIL,
     });
   }
-  return trunk;
+  return yield* assertSafeBranchRef(trunk, "trunk");
 });
 
 const resolveTargetBranch = Effect.fn("graphiteStackCli.resolveTargetBranch")(function* (
@@ -325,8 +360,9 @@ const resolveTargetBranch = Effect.fn("graphiteStackCli.resolveTargetBranch")(fu
   requestedBranch: string | undefined,
   runner: GraphiteCliRunner["Service"],
 ) {
-  const trimmed = requestedBranch?.trim();
-  if (trimmed && trimmed.length > 0) return trimmed;
+  if (requestedBranch !== undefined) {
+    return yield* assertSafeBranchRef(requestedBranch, "head");
+  }
   const result = yield* runner.run({
     command: "git",
     args: ["rev-parse", "--abbrev-ref", "HEAD"],
@@ -347,7 +383,7 @@ const resolveTargetBranch = Effect.fn("graphiteStackCli.resolveTargetBranch")(fu
         "Cannot submit with Graphite from a detached HEAD. Check out a branch or pass `head`.",
     });
   }
-  return current;
+  return yield* assertSafeBranchRef(current, "head");
 });
 
 const ensureBranchTracked = Effect.fn("graphiteStackCli.ensureBranchTracked")(function* (input: {
@@ -358,16 +394,19 @@ const ensureBranchTracked = Effect.fn("graphiteStackCli.ensureBranchTracked")(fu
   readonly runner: GraphiteCliRunner["Service"];
 }) {
   const { cwd, branch, trunk, runner } = input;
-  const requestedBase = input.baseBranch?.trim();
+  const requestedBase =
+    input.baseBranch !== undefined
+      ? yield* assertSafeBranchRef(input.baseBranch, "base")
+      : undefined;
 
   const trackBranch = (targetBranch: string, parent: string) =>
     runner.run({
       command: "gt",
-      args: ["track", targetBranch, "--parent", parent, "--no-interactive"],
+      args: ["track", targetBranch, `--parent=${parent}`, "--no-interactive"],
       cwd,
     });
 
-  if (requestedBase && requestedBase.length > 0) {
+  if (requestedBase !== undefined) {
     let tracked = yield* trackBranch(branch, requestedBase);
     if (tracked.exitCode === 0) return;
     const firstOutput = combineOutput(tracked);
@@ -393,7 +432,7 @@ const ensureBranchTracked = Effect.fn("graphiteStackCli.ensureBranchTracked")(fu
   // Without an explicit base, preserve an existing Graphite parent if the branch is already tracked.
   const info = yield* runner.run({
     command: "gt",
-    args: ["branch", "info", "--branch", branch, "--no-interactive"],
+    args: ["branch", "info", `--branch=${branch}`, "--no-interactive"],
     cwd,
     timeout: GRAPHITE_VERSION_TIMEOUT,
   });
@@ -415,11 +454,14 @@ const ensureBranchTracked = Effect.fn("graphiteStackCli.ensureBranchTracked")(fu
   });
 });
 
-export const submitWithGraphite = Effect.fn("graphiteStackCli.submit")(function* (
+const submitWithGraphiteVerified = Effect.fn("graphiteStackCli.submitVerified")(function* (
   input: GraphiteSubmitInput,
+  runner: GraphiteCliRunner["Service"],
 ) {
-  const runner = yield* resolveRunner;
-  yield* verifyGraphiteCliAvailable(input.cwd, runner);
+  const safeBaseBranch =
+    input.baseBranch !== undefined
+      ? yield* assertSafeBranchRef(input.baseBranch, "base")
+      : undefined;
   const gitCommonDir = yield* resolveGitCommonDir(input.cwd, runner);
   const trunk = yield* readGraphiteRepoTrunk(gitCommonDir);
   const branch = yield* resolveTargetBranch(input.cwd, input.headBranch, runner);
@@ -434,15 +476,14 @@ export const submitWithGraphite = Effect.fn("graphiteStackCli.submit")(function*
     cwd: input.cwd,
     branch,
     trunk,
-    baseBranch: input.baseBranch,
+    baseBranch: safeBaseBranch,
     runner,
   });
 
   const alreadyExisted = input.existingPullRequest != null;
   const submitArgs: Array<string> = [
     "submit",
-    "--branch",
-    branch,
+    `--branch=${branch}`,
     "--no-edit",
     "--no-interactive",
     "--ignore-out-of-sync-trunk",
@@ -451,9 +492,16 @@ export const submitWithGraphite = Effect.fn("graphiteStackCli.submit")(function*
     // Idempotent metadata sync: never force-flip open PRs to draft or overwrite title/body.
     submitArgs.push("--update-only");
   } else {
-    submitArgs.push("--no-ai", input.draft === true ? "--draft" : "--publish");
+    // Never pass `--publish`: `gt submit` publishes every submitted ancestor PR too, which would
+    // flip downstack draft PRs to ready. Non-draft promotion happens per-PR via the forge below.
+    submitArgs.push("--no-ai");
+    if (input.draft === true) {
+      submitArgs.push("--draft");
+    }
   }
-  submitArgs.push(input.stack === true ? "--stack" : "--no-stack");
+  // Always pass `--no-stack`: `pull_request_create`'s `stack` flag joins the base stack, not
+  // Graphite's `--stack` (which pushes unrelated upstack descendants across worktrees).
+  submitArgs.push("--no-stack");
   if (input.skipVerifyHooks === true) {
     submitArgs.push("--no-verify");
   }
@@ -494,6 +542,21 @@ export const submitWithGraphite = Effect.fn("graphiteStackCli.submit")(function*
   } satisfies GraphiteSubmitResult;
 });
 
+export const submitWithGraphite = Effect.fn("graphiteStackCli.submit")(function* (
+  input: GraphiteSubmitInput,
+) {
+  // Validate caller-supplied refs before invoking `gt` or `git`.
+  if (input.headBranch !== undefined) {
+    yield* assertSafeBranchRef(input.headBranch, "head");
+  }
+  if (input.baseBranch !== undefined) {
+    yield* assertSafeBranchRef(input.baseBranch, "base");
+  }
+  const runner = yield* resolveRunner;
+  yield* verifyGraphiteCliAvailable(input.cwd, runner);
+  return yield* submitWithGraphiteVerified(input, runner);
+});
+
 export interface CreatePullRequestWithGraphiteDeps<
   TTarget,
   TResolveError,
@@ -512,6 +575,8 @@ export interface CreatePullRequestWithGraphiteDeps<
     readonly labels?: ReadonlyArray<string> | undefined;
     readonly stack?: boolean | undefined;
   };
+  readonly skipVerifyHooks?: boolean | undefined;
+  readonly pushHooksSkippedNote?: string | undefined;
   readonly branchPullRequest?: { readonly url: string; readonly number: number } | null | undefined;
   readonly threadBranch?: string | null | undefined;
   readonly listOpenPullRequests: (
@@ -520,6 +585,9 @@ export interface CreatePullRequestWithGraphiteDeps<
   readonly updatePullRequest: (
     ref: PullRequestRef,
     patch: { readonly title: string; readonly body?: string | undefined },
+  ) => Effect.Effect<unknown, { readonly message: string }>;
+  readonly markReadyForReview: (
+    ref: PullRequestRef,
   ) => Effect.Effect<unknown, { readonly message: string }>;
   readonly setLabels: (
     ref: PullRequestRef,
@@ -555,6 +623,16 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
       );
     }
 
+    if (input.head !== undefined) {
+      yield* assertSafeBranchRef(input.head, "head").pipe(Effect.mapError(deps.mapGraphiteError));
+    }
+    const safeBase =
+      input.base !== undefined
+        ? yield* assertSafeBranchRef(input.base, "base").pipe(
+            Effect.mapError(deps.mapGraphiteError),
+          )
+        : undefined;
+
     const runner = yield* resolveRunner;
     yield* verifyGraphiteCliAvailable(cwd, runner).pipe(Effect.mapError(deps.mapGraphiteError));
     const branch = yield* resolveTargetBranch(cwd, input.head, runner).pipe(
@@ -574,14 +652,18 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
           ? { url: deps.branchPullRequest.url, number: deps.branchPullRequest.number }
           : null;
 
-    const submitted = yield* submitWithGraphite({
-      cwd,
-      headBranch: branch,
-      baseBranch: input.base,
-      draft: input.draft,
-      stack: input.stack,
-      existingPullRequest,
-    }).pipe(Effect.mapError(deps.mapGraphiteError));
+    const submitted = yield* submitWithGraphiteVerified(
+      {
+        cwd,
+        headBranch: branch,
+        baseBranch: safeBase,
+        draft: input.draft,
+        stack: input.stack,
+        skipVerifyHooks: deps.skipVerifyHooks,
+        existingPullRequest,
+      },
+      runner,
+    ).pipe(Effect.mapError(deps.mapGraphiteError));
 
     const openAfter = yield* deps.listOpenPullRequests(branch);
     const matchedAfter = openAfter.find((entry) => entry.headBranch === branch) ?? null;
@@ -627,6 +709,19 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
           `The PR was created via Graphite, but updating its title/body failed: ${updated}`,
         );
       }
+      // `gt submit --no-interactive` creates new PRs in draft mode by default. Promote ONLY this
+      // target PR to ready for review so downstack draft PRs are never flipped by `--publish`.
+      if (input.draft !== true && matchedAfter?.isDraft !== false) {
+        const markedReady = yield* deps.markReadyForReview(ref).pipe(
+          Effect.as(null),
+          Effect.catch((error) => Effect.succeed(error.message)),
+        );
+        if (markedReady !== null) {
+          notes.push(
+            `The PR was created as a draft via Graphite, and marking it ready for review failed: ${markedReady}`,
+          );
+        }
+      }
     }
 
     if (input.labels !== undefined && input.labels.length > 0) {
@@ -637,6 +732,10 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
       if (!labelsAdded) {
         notes.push(deps.labelsNotAddedNote);
       }
+    }
+
+    if (deps.skipVerifyHooks === true && deps.pushHooksSkippedNote !== undefined) {
+      notes.push(deps.pushHooksSkippedNote);
     }
 
     const graphiteUrl =

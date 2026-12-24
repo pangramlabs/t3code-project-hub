@@ -40,17 +40,10 @@ const isFailedCheck = (check: PullRequestCheck) =>
 
 const COMMON_TRUNK_BRANCHES = new Set(["main", "master", "develop", "trunk"]);
 
-/** True when a PR targets a non-default base branch (i.e., stacked upstack on another PR). */
-function isStackedOnNonDefaultBase(detail: {
-  readonly baseBranch?: string | undefined;
-  readonly defaultBranch?: string | null | undefined;
-}): boolean {
+/** True when a PR targets a non-trunk base branch (i.e., stacked upstack on another PR). */
+function isStackedOnNonDefaultBase(detail: { readonly baseBranch?: string | undefined }): boolean {
   const base = detail.baseBranch?.trim();
   if (!base) return false;
-  const defaultBranch = detail.defaultBranch?.trim();
-  if (defaultBranch) {
-    return base !== defaultBranch;
-  }
   return !COMMON_TRUNK_BRANCHES.has(base.toLowerCase());
 }
 
@@ -63,7 +56,6 @@ export function isNonBlockingGraphiteUpstackCheck(
   check: Pick<PullRequestCheck, "name" | "status" | "url">,
   detail: {
     readonly baseBranch?: string | undefined;
-    readonly defaultBranch?: string | null | undefined;
   },
 ): boolean {
   if (check.status !== "pending") return false;
@@ -107,7 +99,6 @@ export function evaluatePullRequestWatch(
     | "mergeQueueRemoval"
   > & {
     readonly baseBranch?: PullRequestDetail["baseBranch"] | undefined;
-    readonly defaultBranch?: string | null | undefined;
   },
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,

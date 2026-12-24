@@ -38,7 +38,6 @@ const makeCheck = (
 
 const makeDetail = (overrides: {
   readonly baseBranch?: string;
-  readonly defaultBranch?: string | null;
   readonly checks: ReadonlyArray<PullRequestCheck>;
 }) => ({
   capabilities: { checksAlwaysReport: true } as never,
@@ -101,7 +100,7 @@ describe("pullRequestWatch upstack Graphite / mergeability_check", () => {
     expect(report.next.failedChecks).toEqual(["Graphite / mergeability_check"]);
   });
 
-  it("keeps Graphite / mergeability_check pending/blocking on trunk-targeted PRs and respects explicit defaultBranch", () => {
+  it("keeps Graphite / mergeability_check pending/blocking on trunk-targeted PRs", () => {
     const trunkDetail = makeDetail({
       baseBranch: "main",
       checks: [
@@ -117,14 +116,12 @@ describe("pullRequestWatch upstack Graphite / mergeability_check", () => {
 
     expect(
       isNonBlockingGraphiteUpstackCheck(makeCheck("Graphite / mergeability_check", "pending"), {
-        baseBranch: "release",
-        defaultBranch: "release",
+        baseBranch: "main",
       }),
     ).toBe(false);
     expect(
       isNonBlockingGraphiteUpstackCheck(makeCheck("Graphite / mergeability_check", "pending"), {
-        baseBranch: "main",
-        defaultBranch: "release",
+        baseBranch: "feat/downstack-pr",
       }),
     ).toBe(true);
   });
