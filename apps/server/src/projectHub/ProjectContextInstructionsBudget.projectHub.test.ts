@@ -459,7 +459,10 @@ it("preserves a 2,100-char Promoted Laws section in full inside the 3,000-char w
     "Rule 2: Never edit Migrations.ts.",
     "",
     "## Long Runbook",
-    "Operational runbook details. ".repeat(180),
+    ...Array.from({ length: 40 }, (_, i) => `- Step ${i + 1}: Operational runbook details.`),
+    "",
+    "## Hidden Runbook",
+    "More operational details that sit below the fold.",
     "",
     promotedLaws,
   ].join("\n");
@@ -468,7 +471,7 @@ it("preserves a 2,100-char Promoted Laws section in full inside the 3,000-char w
   expect(formatted.length).toBeLessThanOrEqual(3_000);
   expect(formatted).toContain("Rule 1: Always run focused tests.");
   expect(formatted).toContain("Sibling *.projectHub.test.ts(x) tests");
-  expect(formatted).toContain('omitted sections: "Long Runbook"');
+  expect(formatted).toContain('omitted sections: "Hidden Runbook"');
 });
 
 it("buildDreamPrompt informs Dream of the 3,000-char INSTRUCTIONS.md window and skips nudge when Promoted Laws fill the window", () => {
