@@ -144,11 +144,13 @@ it.effect(
           expect(trippedSnapshot.circuitBreaker.maxWakesPerHour).toBe(10);
           expect(trippedSnapshot.circuitBreaker.cooldownUntil).not.toBeNull();
 
-          // Urgent outbox alert includes exact auto-resume ETA and Reset & Resume wording.
+          // Non-urgent attention outbox alert includes exact auto-resume ETA and Reset & Resume wording.
           const outbox = yield* ProjectOutboxService.ProjectOutboxService;
           const alerts = yield* outbox.list(projectId);
-          const breakerAlert = alerts.find((m) => m.level === "urgent");
+          expect(alerts.filter((m) => m.level === "urgent")).toHaveLength(0);
+          const breakerAlert = alerts.find((m) => m.level === "attention");
           expect(breakerAlert).toBeDefined();
+          expect(breakerAlert!.dedupeKey).toBe(`circuit-breaker:${projectId}:hourly_budget`);
           expect(breakerAlert!.title).toBe("Coordinator paused (loop protection)");
           expect(breakerAlert!.body).toContain("10 automatic wakeups in the last hour");
           expect(breakerAlert!.body).toContain("prevent a runaway loop from burning usage");
@@ -518,6 +520,8 @@ it.effect(
             msg.title.includes("loop protection"),
           );
           expect(tightLoopAlert).toBeDefined();
+          expect(tightLoopAlert!.level).toBe("urgent");
+          expect(tightLoopAlert!.dedupeKey).toBe(`circuit-breaker:${projectId}:tight_loop`);
           expect(tightLoopAlert!.body).toContain("5 rapid repeated wakeups in 3 minutes");
           expect(tightLoopAlert!.body).not.toContain("message the Coordinator directly");
           expect(tightLoopAlert!.body).toContain("prevent a runaway loop from burning usage");
@@ -567,6 +571,8 @@ it.effect(
             msg.title.includes("repeated wakeup failures"),
           );
           expect(failureAlert).toBeDefined();
+          expect(failureAlert!.level).toBe("urgent");
+          expect(failureAlert!.dedupeKey).toBe(`circuit-breaker:${projectId}:consecutive_failures`);
           expect(failureAlert!.body).toContain("5 consecutive wakeup failures");
           expect(failureAlert!.body).toContain("burning usage");
           expect(failureAlert!.body).toContain("Check the Coordinator thread's last error");
@@ -1027,6 +1033,304 @@ it.effect(
           const prompt = yield* Deferred.await(resumedDeferred);
           expect(prompt).toContain("QUEUED_FOR_ENABLE_RESUME");
           expect(dispatchedPrompts).toHaveLength(6);
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }),
+      ).pipe(Effect.provide(envLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "enforces minimum hourly cooldown hysteresis instead of micro-thrashing single aged-out slots, while reset and raising maxWakesPerHour still clear promptly",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-breaker-hysteresis-1");
+      const projectId = ProjectId.make("proj-breaker-hysteresis");
+      const coordinatorThreadId = ThreadId.make("thread-coord-hysteresis");
+
+      const dispatchedPrompts: Array<string> = [];
+      const autoResumedDeferred = yield* Deferred.make<string>();
+      const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+        wakeCoordinator: ({ prompt }) =>
+          Effect.gen(function* () {
+            dispatchedPrompts.push(prompt);
+            if (prompt.includes("QUEUED_DURING_HYSTERESIS")) {
+              yield* Deferred.succeed(autoResumedDeferred, prompt).pipe(Effect.ignore);
+            }
+            return { runId: RunId.make(`run-hysteresis-${dispatchedPrompts.length}`) };
+          }),
+      });
+
+      const envLayer = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({
+            projectId,
+            goal: "Verify hourly cooldown hysteresis prevents micro-thrashing",
+            createCoordinatorThread: false,
+            maxWakesPerHour: 5,
+          });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 1_000,
+          });
+          yield* runtime.start();
+
+          // 4 wakes near t=0..15s, then 5th wake at t=59m55s (only 5s before oldest slot ages out).
+          for (let i = 0; i < 4; i += 1) {
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: `early-wake-${i}`,
+              priority: 40,
+              payload: { index: i },
+            });
+            yield* TestClock.adjust("5 seconds");
+          }
+          expect(dispatchedPrompts).toHaveLength(4);
+
+          yield* TestClock.adjust("59 minutes");
+          yield* TestClock.adjust("35 seconds");
+
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "fifth-wake-near-expiry",
+            priority: 40,
+            payload: { index: 4 },
+          });
+          yield* TestClock.adjust("1 seconds");
+          expect(dispatchedPrompts).toHaveLength(5);
+
+          const tripNowMs = yield* nowEpochMs;
+          const tripped = yield* hub.getSnapshot(projectId);
+          expect(tripped.circuitBreaker.tripped).toBe(true);
+          expect(tripped.circuitBreaker.tripReason).toBe("hourly_budget");
+          expect(
+            Date.parse(tripped.circuitBreaker.cooldownUntil!) - tripNowMs,
+          ).toBeGreaterThanOrEqual(ProjectCircuitBreakerService.HOURLY_COOLDOWN_MIN_MS - 1_000);
+
+          // Enqueue 6th event and advance 30s past the 1h mark: old wakes age out (wakesInWindow drops to 1),
+          // yet hysteresis holds the cooldown instead of micro-thrashing 5 seconds later.
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "queued-during-hysteresis",
+            priority: 40,
+            payload: { marker: "QUEUED_DURING_HYSTERESIS" },
+          });
+          yield* TestClock.adjust("30 seconds");
+          expect(dispatchedPrompts).toHaveLength(5);
+          expect(yield* inbox.countPending(projectId)).toBe(1);
+
+          // Unrelated config save must NOT clear the latched hysteresis cooldown.
+          yield* hub.updateConfig({ projectId, goal: "Updated goal during cooldown" });
+          const stillHeld = yield* hub.getSnapshot(projectId);
+          expect(stillHeld.circuitBreaker.tripped).toBe(true);
+          expect(stillHeld.circuitBreaker.wakesInWindow).toBe(1);
+
+          // Once the full HOURLY_COOLDOWN_MIN_MS elapses, the expiry watcher auto-resumes cleanly.
+          yield* TestClock.adjust("5 minutes");
+          const resumedPrompt = yield* Deferred.await(autoResumedDeferred);
+          expect(resumedPrompt).toContain("QUEUED_DURING_HYSTERESIS");
+          expect(dispatchedPrompts).toHaveLength(6);
+
+          // Raising maxWakesPerHour during a subsequent hysteresis latch clears it immediately.
+          for (let i = 0; i < 4; i += 1) {
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: `second-burst-${i}`,
+              priority: 40,
+              payload: { index: i },
+            });
+            yield* TestClock.adjust("5 seconds");
+          }
+          expect((yield* hub.getSnapshot(projectId)).circuitBreaker.tripped).toBe(true);
+
+          yield* hub.updateConfig({ projectId, maxWakesPerHour: 10 });
+          expect((yield* hub.getSnapshot(projectId)).circuitBreaker.tripped).toBe(false);
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }),
+      ).pipe(Effect.provide(envLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "coalesces repeated hourly-budget trips into a single non-urgent Outbox card updated in place with the latest cooldownUntil",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-breaker-outbox-dedupe-1");
+      const projectId = ProjectId.make("proj-breaker-outbox-dedupe");
+      const coordinatorThreadId = ThreadId.make("thread-coord-outbox-dedupe");
+
+      const dispatchedPrompts: Array<string> = [];
+      const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+        wakeCoordinator: ({ prompt }) =>
+          Effect.sync(() => {
+            dispatchedPrompts.push(prompt);
+            return { runId: RunId.make(`run-dedupe-${dispatchedPrompts.length}`) };
+          }),
+      });
+
+      const envLayer = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({
+            projectId,
+            goal: "Verify repeated hourly trips update one non-urgent Outbox card",
+            createCoordinatorThread: false,
+            maxWakesPerHour: 5,
+          });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 1_000,
+          });
+
+          // Trip #1: 4 wakes early, 5th wake near 1h so cooldown is 5m.
+          for (let i = 0; i < 4; i += 1) {
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: `storm-a-${i}`,
+              priority: 40,
+              payload: { index: i },
+            });
+            expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+            yield* TestClock.adjust("5 seconds");
+          }
+          yield* TestClock.adjust("59 minutes");
+          yield* TestClock.adjust("35 seconds");
+
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "storm-a-4",
+            priority: 40,
+            payload: { index: 4 },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+
+          // Blocked drain #1 publishes one attention card.
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "storm-blocked-1",
+            priority: 40,
+            payload: { blocked: 1 },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(false);
+
+          const firstCooldownUntil = (yield* hub.getSnapshot(projectId)).circuitBreaker
+            .cooldownUntil!;
+          const afterTrip1 = yield* outbox.list(projectId);
+          expect(afterTrip1).toHaveLength(1);
+          const firstCard = afterTrip1[0]!;
+          expect(firstCard.level).toBe("attention");
+          expect(firstCard.dedupeKey).toBe(`circuit-breaker:${projectId}:hourly_budget`);
+          expect(firstCard.body).toContain(firstCooldownUntil);
+          expect((yield* outbox.counts(projectId)).urgentUnread).toBe(0);
+
+          // Advance past the 5m cooldown, burn budget again, and hit Trip #2 with a NEW cooldownUntil.
+          yield* TestClock.adjust("6 minutes");
+          for (let i = 0; i < 4; i += 1) {
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: `storm-b-${i}`,
+              priority: 40,
+              payload: { index: i },
+            });
+            expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+            yield* TestClock.adjust("5 seconds");
+          }
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "storm-blocked-2",
+            priority: 40,
+            payload: { blocked: 2 },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(false);
+
+          const secondCooldownUntil = (yield* hub.getSnapshot(projectId)).circuitBreaker
+            .cooldownUntil!;
+          expect(secondCooldownUntil).not.toBe(firstCooldownUntil);
+
+          // Still ONE single unread attention card (same ID), refreshed in place with the new ETA!
+          const afterTrip2 = yield* outbox.list(projectId);
+          expect(afterTrip2).toHaveLength(1);
+          expect(afterTrip2[0]!.id).toBe(firstCard.id);
+          expect(afterTrip2[0]!.level).toBe("attention");
+          expect(afterTrip2[0]!.body).toContain(secondCooldownUntil);
+          expect((yield* outbox.counts(projectId)).urgentUnread).toBe(0);
+
+          // Once the user marks it read and the 60m dedupe window elapses, a new incident creates a fresh card.
+          yield* outbox.markRead(projectId, firstCard.id);
+          yield* TestClock.adjust("65 minutes");
+          yield* hub.resetCircuitBreaker({ projectId });
+          for (let i = 0; i < 5; i += 1) {
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: `storm-c-${i}`,
+              priority: 40,
+              payload: { index: i },
+            });
+            expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+            yield* TestClock.adjust("5 seconds");
+          }
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "storm-blocked-3",
+            priority: 40,
+            payload: { blocked: 3 },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(false);
+
+          const afterTrip3 = yield* outbox.list(projectId);
+          const deliveredCards = afterTrip3.filter((m) => m.status === "delivered");
+          expect(deliveredCards).toHaveLength(1);
+          expect(deliveredCards[0]!.id).not.toBe(firstCard.id);
+          expect(deliveredCards[0]!.level).toBe("attention");
 
           yield* fs.remove(db.rootDir, { recursive: true, force: true });
         }),

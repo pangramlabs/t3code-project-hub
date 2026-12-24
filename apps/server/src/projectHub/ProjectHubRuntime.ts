@@ -30,7 +30,15 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
+import {
+  delegatedTaskProgress,
+  subagentHoldsCompletion,
+} from "@t3tools/provider-core/server/subagentProjection";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+  monitorHoldsWakeCompletion,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   delegatedTaskAwaitsWork,
@@ -3154,15 +3162,16 @@ const make = Effect.gen(function* () {
             breakerCheck.cooldownRemainingMs,
           );
           const tripReason = breakerCheck.state.tripReason ?? "hourly_budget";
-          const cooldownBucket =
-            breakerCheck.state.cooldownUntil ?? String(Math.floor(nowMs / WAKE_WINDOW_MS));
+          const alertLevel = tripReason === "hourly_budget" ? "attention" : "urgent";
           yield* outboxService
             .publish({
               projectId,
-              level: "urgent",
+              level: alertLevel,
               title: alert.title,
               body: alert.body,
-              dedupeKey: `circuit-breaker:${projectId}:${tripReason}:${cooldownBucket}`,
+              dedupeKey: `circuit-breaker:${projectId}:${tripReason}`,
+              dedupeWindowMinutes: 60,
+              replaceUnread: true,
             })
             .pipe(Effect.ignore);
           return {
@@ -6098,6 +6107,63 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const shellAwaitsBackgroundWork = (shell: OrchestrationV2ThreadShell, runId: RunId): boolean =>
+    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+    ((shell.latestRunId === null || shell.latestRunId === runId) &&
+      monitorHoldsWakeCompletion(shell));
+
+  // Inspects live provider-thread/subagent records because `derivePendingBackgroundWork` clears
+  // `shell.pendingBackgroundTasks` if the next monitor wake run already started.
+  const recordsAwaitBackgroundWork = Effect.fn("ProjectHubRuntime.recordsAwaitBackgroundWork")(
+    function* (input: {
+      readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
+      readonly shell: OrchestrationV2ThreadShell;
+      readonly run: OrchestrationV2Run;
+    }) {
+      const records = yield* input.projectionStore
+        .getThreadRecords(input.shell.id, ["providerThreads", "subagents", "messages"], {
+          messageRoles: ["user"],
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (records === null) {
+        return false;
+      }
+      if (records.subagents.some(subagentHoldsCompletion)) {
+        return true;
+      }
+      const activeProviderThreadId = input.shell.activeProviderThreadId;
+      const providerThreads =
+        activeProviderThreadId === null
+          ? records.providerThreads
+          : records.providerThreads.filter((thread) => thread.id === activeProviderThreadId);
+      const providerTasks = providerThreads.flatMap(
+        (thread) => thread.pendingBackgroundTasks ?? [],
+      );
+      if (backgroundWorkHoldsCompletion(providerTasks)) {
+        return true;
+      }
+      if (!providerTasks.some((task) => task.kind === "monitor" && !isPullRequestWatchTask(task))) {
+        return false;
+      }
+      if (
+        input.shell.latestRunBackgroundWake === true &&
+        input.shell.latestRunId === input.run.id
+      ) {
+        return true;
+      }
+      const runUserMessage = records.messages.find(
+        (message) => message.id === input.run.userMessageId || message.runId === input.run.id,
+      );
+      return (
+        runUserMessage?.delegatedCompletion === undefined &&
+        runUserMessage?.notification?.outcome === "updated" &&
+        (runUserMessage.notification.source.kind === "monitor" ||
+          runUserMessage.notification.source.kind === "command" ||
+          runUserMessage.notification.source.kind === "background_task")
+      );
+    },
+  );
+
   const isNativelyDeliveredDelegatedCompletion = Effect.fn(
     "ProjectHubRuntime.isNativelyDeliveredDelegatedCompletion",
   )(function* (input: {
@@ -7645,6 +7711,9 @@ const make = Effect.gen(function* () {
               if (isPeerOnlyRun) {
                 return;
               }
+              if (status === "completed" && shellAwaitsBackgroundWork(shell, event.payload.id)) {
+                return;
+              }
               // Skip intermediate completed turns of active delegated tasks and runs whose result
               // Orchestrator V2 delivers natively so direct children never cause premature/duplicate wakes.
               if (
@@ -7652,6 +7721,16 @@ const make = Effect.gen(function* () {
                 (yield* isNativelyDeliveredDelegatedCompletion({
                   projectionStore,
                   coordinatorThreadId: config.coordinatorThreadId,
+                  shell,
+                  run: event.payload,
+                }))
+              ) {
+                return;
+              }
+              if (
+                status === "completed" &&
+                (yield* recordsAwaitBackgroundWork({
+                  projectionStore,
                   shell,
                   run: event.payload,
                 }))

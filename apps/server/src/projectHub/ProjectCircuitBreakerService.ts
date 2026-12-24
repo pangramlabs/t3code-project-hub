@@ -18,6 +18,7 @@ import { isoFromEpochMs, nowEpochMs } from "./projectHubUtils.ts";
 
 export const MAX_WAKES_PER_HOUR = DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR;
 export const WAKE_WINDOW_MS = 60 * 60_000;
+export const HOURLY_COOLDOWN_MIN_MS = 5 * 60_000;
 const TIGHT_LOOP_WINDOW_MS = 3 * 60_000;
 export const TIGHT_LOOP_THRESHOLD = 5;
 export const CONSECUTIVE_FAILURE_THRESHOLD = 5;
@@ -104,6 +105,7 @@ interface ProjectBreakerRecord {
   wakeTimestamps: number[];
   consecutiveFailures: number;
   tightLoopTimestampsByKey: Map<string, number[]>;
+  hourlyCooldown: { untilMs: number; trippedLimit: number } | null;
   guardTripReason: "tight_loop" | "consecutive_failures" | null;
   guardCooldownUntilMs: number | null;
   trippedRapidWakesCount: number;
@@ -148,6 +150,10 @@ const make = Effect.gen(function* () {
 
     record.wakeTimestamps = record.wakeTimestamps.filter((ts) => nowMs - ts < WAKE_WINDOW_MS);
 
+    if (record.hourlyCooldown !== null && nowMs >= record.hourlyCooldown.untilMs) {
+      record.hourlyCooldown = null;
+    }
+
     if (record.guardCooldownUntilMs !== null && nowMs >= record.guardCooldownUntilMs) {
       record.guardCooldownUntilMs = null;
       record.guardTripReason = null;
@@ -169,12 +175,43 @@ const make = Effect.gen(function* () {
       record.wakeTimestamps.length === 0 &&
       record.consecutiveFailures === 0 &&
       record.tightLoopTimestampsByKey.size === 0 &&
+      record.hourlyCooldown === null &&
       record.guardCooldownUntilMs === null
     ) {
       records.delete(projectId);
       return null;
     }
     return record;
+  };
+
+  // Latches an hourly cooldown of at least HOURLY_COOLDOWN_MIN_MS so single aged-out wake slots
+  // do not micro-thrash the breaker; raising maxWakesPerHour above the tripped limit clears it.
+  const syncHourlyCooldown = (
+    record: ProjectBreakerRecord,
+    nowMs: number,
+    maxWakesPerHour: number,
+  ): number | null => {
+    const limit = Math.max(1, Math.floor(maxWakesPerHour));
+    if (record.hourlyCooldown !== null && limit > record.hourlyCooldown.trippedLimit) {
+      record.hourlyCooldown = null;
+    }
+    const slotReleaseMs = computeHourlyCooldownUntilMs(record.wakeTimestamps, limit, nowMs);
+    if (slotReleaseMs !== null) {
+      if (record.hourlyCooldown === null) {
+        record.hourlyCooldown = {
+          untilMs: Math.max(slotReleaseMs, nowMs + HOURLY_COOLDOWN_MIN_MS),
+          trippedLimit: limit,
+        };
+      } else {
+        record.hourlyCooldown = {
+          untilMs: Math.max(record.hourlyCooldown.untilMs, slotReleaseMs),
+          trippedLimit: Math.min(record.hourlyCooldown.trippedLimit, limit),
+        };
+      }
+    }
+    return record.hourlyCooldown !== null && record.hourlyCooldown.untilMs > nowMs
+      ? record.hourlyCooldown.untilMs
+      : null;
   };
 
   const evaluateState = (
@@ -185,9 +222,7 @@ const make = Effect.gen(function* () {
     const record = pruneRecord(projectId, nowMs);
     const wakesInWindow = record?.wakeTimestamps.length ?? 0;
     const hourlyCooldownUntilMs =
-      record !== null
-        ? computeHourlyCooldownUntilMs(record.wakeTimestamps, maxWakesPerHour, nowMs)
-        : null;
+      record !== null ? syncHourlyCooldown(record, nowMs, maxWakesPerHour) : null;
     const hourlyTripped = hourlyCooldownUntilMs !== null;
 
     const guardTripped =
@@ -254,6 +289,7 @@ const make = Effect.gen(function* () {
         consider(Math.min(...timestamps) + TIGHT_LOOP_WINDOW_MS);
       }
     }
+    consider(record.hourlyCooldown?.untilMs ?? null);
     consider(record.guardCooldownUntilMs);
     return nextMs;
   };
@@ -327,6 +363,7 @@ const make = Effect.gen(function* () {
         wakeTimestamps: [],
         consecutiveFailures: 0,
         tightLoopTimestampsByKey: new Map(),
+        hourlyCooldown: null,
         guardTripReason: null,
         guardCooldownUntilMs: null,
         trippedRapidWakesCount: 0,
@@ -335,6 +372,7 @@ const make = Effect.gen(function* () {
     }
 
     record.wakeTimestamps.push(nowMs);
+    syncHourlyCooldown(record, nowMs, configService.getMaxWakesPerHourSync(projectId));
 
     if (options?.failed === true) {
       record.consecutiveFailures += 1;
@@ -376,6 +414,9 @@ const make = Effect.gen(function* () {
     const nowMs = yield* nowEpochMs;
     const maxWakesPerHour = configService.getMaxWakesPerHourSync(projectId);
     const checked = evaluateState(projectId, nowMs, maxWakesPerHour);
+    if (records.has(projectId)) {
+      yield* scheduleExpiryWatcher(projectId);
+    }
     if (activeResumeHandler !== null) {
       if (!checked.state.tripped) {
         yield* activeResumeHandler(projectId).pipe(Effect.ignore);

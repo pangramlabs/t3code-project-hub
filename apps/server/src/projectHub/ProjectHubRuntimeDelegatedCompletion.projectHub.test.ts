@@ -972,3 +972,179 @@ it.effect(
       }),
     ),
 );
+
+it.effect(
+  "suppresses intermediate completed turns while threads await monitors or subagents (including pre-rotation and disposed children), while preserving final completions, unawaited dev servers, and failures",
+  () =>
+    withDelegatedCompletionHarness("awaited-monitors", (h) =>
+      Effect.gen(function* () {
+        const rotatedCoordinatorThreadId = ThreadId.make("thread-t356-coord-previous");
+        const rotatedChildThreadId = ThreadId.make("thread-t356-rotated-monitor");
+        const monitorWakeWorkerId = ThreadId.make("thread-t356-monitor-wake");
+        const devServerWorkerId = ThreadId.make("thread-t356-dev-server");
+        const rotatedTaskId = NodeId.make("node-t356-rotated");
+
+        // 1. Pre-rotation child with an awaited monitor on its shell stays quiet on intermediate turns.
+        h.shells.set(rotatedChildThreadId, {
+          ...McpToolAccessTestkit.liveThreadShell(rotatedChildThreadId),
+          projectId: h.projectId,
+          title: "Pre-Rotation Monitor Child",
+          lineage: {
+            parentThreadId: rotatedCoordinatorThreadId,
+            rootThreadId: rotatedCoordinatorThreadId,
+            relationshipToParent: "subagent",
+          },
+          forkedFrom: { type: "node", nodeId: rotatedTaskId },
+          pendingBackgroundTasks: [
+            {
+              taskId: "monitor-ci-1",
+              kind: "monitor",
+              description: "Wait for CI suite",
+              awaited: true,
+            },
+          ],
+        });
+        const rotatedIntermediateRun = makeRun(
+          RunId.make("run-t356-rot-mid"),
+          rotatedChildThreadId,
+          1,
+          "completed",
+        );
+        yield* h.publishRun("ev-t356-rot-mid", rotatedIntermediateRun);
+
+        // 2. Disposed direct child whose shell pendingBackgroundTasks was cleared by an already-started
+        //    next wake still has the awaited monitor on providerThreads -> suppressed!
+        h.parentSubagents = [
+          makeSubagent({
+            id: h.originalTaskId,
+            threadId: h.coordinatorThreadId,
+            childThreadId: h.childThreadId,
+            status: "running",
+            result: null,
+            completionDelivery: { state: "disposed", observedByRunId: null },
+          }),
+        ];
+        const disposedMonitorRun = makeRun(
+          RunId.make("run-t356-disposed-mid"),
+          h.childThreadId,
+          1,
+          "completed",
+        );
+        h.childRuns = [disposedMonitorRun];
+        h.childProviderThreads = [
+          {
+            ...makeProviderThreadWithBgCommand(h.childThreadId, disposedMonitorRun.id, "mon-2"),
+            pendingBackgroundTasks: [
+              {
+                taskId: "mon-2",
+                kind: "monitor",
+                runId: disposedMonitorRun.id,
+                description: "Long-running monitor",
+                awaited: true,
+              },
+            ],
+          },
+        ];
+        yield* h.publishRun("ev-t356-disposed-mid", disposedMonitorRun);
+
+        // 3. Standalone worker on a non-awaited monitor progress wake stays quiet while monitor runs.
+        const monitorWakeRun = makeRun(
+          RunId.make("run-t356-mon-wake"),
+          monitorWakeWorkerId,
+          1,
+          "completed",
+        );
+        h.shells.set(monitorWakeWorkerId, {
+          ...McpToolAccessTestkit.liveThreadShell(monitorWakeWorkerId),
+          projectId: h.projectId,
+          title: "Monitor Progress Worker",
+          latestRunId: monitorWakeRun.id,
+          latestRunBackgroundWake: true,
+          pendingBackgroundTasks: [
+            {
+              taskId: "mon-stream-1",
+              kind: "monitor",
+              description: "Stream build output",
+            },
+          ],
+        });
+        yield* h.publishRun("ev-t356-mon-wake", monitorWakeRun);
+
+        // 4. Child with an active grandchild subagent stays quiet on intermediate turns.
+        const subagentParentRun = makeRun(
+          RunId.make("run-t356-sub-parent"),
+          h.childThreadId,
+          2,
+          "completed",
+        );
+        h.childProviderThreads = [];
+        h.childSubagents = [
+          makeSubagent({
+            id: NodeId.make("node-t356-grandchild-active"),
+            threadId: h.childThreadId,
+            childThreadId: ThreadId.make("thread-t356-grandchild-active"),
+            status: "running",
+            result: null,
+          }),
+        ];
+        yield* h.publishRun("ev-t356-sub-parent", subagentParentRun);
+
+        yield* h.flushReactor("t356-suppressed");
+        expect(yield* h.listRecordedEvents()).toEqual([]);
+
+        // 5. Failures while awaiting a monitor STILL emit thread_failed.
+        const rotatedFailedRun = makeRun(
+          RunId.make("run-t356-rot-failed"),
+          rotatedChildThreadId,
+          2,
+          "failed",
+        );
+        yield* h.publishRun("ev-t356-rot-failed", rotatedFailedRun);
+
+        // 6. Unawaited background command (dev server) does NOT suppress thread_completed.
+        h.shells.set(devServerWorkerId, {
+          ...McpToolAccessTestkit.liveThreadShell(devServerWorkerId),
+          projectId: h.projectId,
+          title: "Dev Server Worker",
+          pendingBackgroundTasks: [
+            {
+              taskId: "cmd-dev-server",
+              kind: "command",
+              description: "vp run dev",
+            },
+          ],
+        });
+        const devServerRun = makeRun(
+          RunId.make("run-t356-dev-server"),
+          devServerWorkerId,
+          1,
+          "completed",
+        );
+        yield* h.publishRun("ev-t356-dev-server", devServerRun);
+
+        // 7. Once the pre-rotation child's awaited monitor finishes, its final turn emits thread_completed.
+        h.shells.set(rotatedChildThreadId, {
+          ...h.shells.get(rotatedChildThreadId)!,
+          pendingBackgroundTasks: [],
+        });
+        const rotatedFinalRun = makeRun(
+          RunId.make("run-t356-rot-final"),
+          rotatedChildThreadId,
+          3,
+          "completed",
+        );
+        yield* h.publishRun("ev-t356-rot-final", rotatedFinalRun);
+
+        yield* h.flushReactor("t356-emitted");
+        const recorded = yield* h.listRecordedEvents();
+        expect(recorded).toEqual(
+          expect.arrayContaining([
+            { kind: "thread_failed", runId: rotatedFailedRun.id },
+            { kind: "thread_completed", runId: devServerRun.id },
+            { kind: "thread_completed", runId: rotatedFinalRun.id },
+          ]),
+        );
+        expect(recorded).toHaveLength(3);
+      }),
+    ),
+);

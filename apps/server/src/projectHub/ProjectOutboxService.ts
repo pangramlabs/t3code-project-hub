@@ -384,6 +384,8 @@ export class ProjectOutboxService extends Context.Service<
       readonly dedupeWindowMinutes?: number | undefined;
       readonly coalescePending?: boolean | undefined;
       readonly coalesceBodyMaxChars?: number | undefined;
+      /** Updates an existing pending or unread delivered row with the same dedupeKey in place. */
+      readonly replaceUnread?: boolean | undefined;
       /**
        * A system producer's durable identity: the first row for `(producer, dedupeKey)` is returned
        * forever after. Ordinary publishes cannot occupy or match it. Set `replacePending: true` to
@@ -681,6 +683,40 @@ const make = Effect.gen(function* () {
 
               // A system identity is its own dedupe; ordinary rows sharing its key never suppress it.
               if (!suppressed && dedupeKey !== null && systemId === null) {
+                if (input.replaceUnread === true) {
+                  const unreadRows = yield* db.sql<OutboxRow>`
+                    SELECT * FROM hub_outbox_messages
+                    WHERE project_id = ${input.projectId}
+                      AND dedupe_key = ${dedupeKey}
+                      AND status IN ('pending', 'delivered')
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                  `;
+                  const unreadRow = unreadRows[0];
+                  if (unreadRow !== undefined) {
+                    const updatedRows = yield* db.sql<OutboxRow>`
+                      UPDATE hub_outbox_messages
+                      SET
+                        level = ${input.level},
+                        title = ${input.title},
+                        body = ${input.body},
+                        source_run_id = COALESCE(${sourceRunId}, source_run_id),
+                        related_task_id = COALESCE(${relatedTaskId}, related_task_id),
+                        related_artifact_id = COALESCE(${relatedArtifactId}, related_artifact_id)
+                      WHERE id = ${unreadRow.id} AND status IN ('pending', 'delivered')
+                      RETURNING *
+                    `;
+                    if (updatedRows[0] !== undefined) {
+                      return {
+                        message: decodeRow(updatedRows[0]),
+                        slackReplyEligible: updatedRows[0].slack_reply_eligible === 1,
+                        inserted: false as const,
+                        updated: true as const,
+                      };
+                    }
+                  }
+                }
+
                 if (input.coalescePending === true) {
                   const pendingRows = yield* db.sql<OutboxRow>`
                     SELECT * FROM hub_outbox_messages

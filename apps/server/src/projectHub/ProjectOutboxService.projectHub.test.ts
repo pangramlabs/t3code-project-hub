@@ -248,3 +248,68 @@ it.effect(
       );
     }).pipe(Effect.provide(layer)),
 );
+
+it.effect(
+  "replaceUnread refreshes an existing unread Outbox card in place and creates a fresh card only after read + dedupe window",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("replace-unread");
+      const hub = yield* ProjectHubService;
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const first = yield* hub.outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Coordinator paused (loop protection)",
+        body: "Auto-resumes at 10:05",
+        dedupeKey: `circuit-breaker:${projectId}:hourly_budget`,
+        dedupeWindowMinutes: 60,
+        replaceUnread: true,
+        nowIso: "2026-12-24T10:00:00.000Z",
+      });
+      expect(first.status).toBe("delivered");
+
+      const refreshed = yield* hub.outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Coordinator paused (loop protection)",
+        body: "Auto-resumes at 10:15",
+        dedupeKey: `circuit-breaker:${projectId}:hourly_budget`,
+        dedupeWindowMinutes: 60,
+        replaceUnread: true,
+        nowIso: "2026-12-24T10:10:00.000Z",
+      });
+      expect(refreshed.id).toBe(first.id);
+      expect(refreshed.body).toBe("Auto-resumes at 10:15");
+      expect(yield* hub.outbox.list(projectId, 10)).toHaveLength(1);
+
+      yield* hub.outbox.markRead(projectId, first.id, "2026-12-24T10:12:00.000Z");
+
+      // Within 60m after read: suppressed rather than reopening or spamming.
+      const suppressed = yield* hub.outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Coordinator paused (loop protection)",
+        body: "Auto-resumes at 10:35",
+        dedupeKey: `circuit-breaker:${projectId}:hourly_budget`,
+        dedupeWindowMinutes: 60,
+        replaceUnread: true,
+        nowIso: "2026-12-24T10:30:00.000Z",
+      });
+      expect(suppressed.status).toBe("suppressed");
+
+      // Past 60m after read: inserts a fresh card for the new incident.
+      const fresh = yield* hub.outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Coordinator paused (loop protection)",
+        body: "Auto-resumes at 11:25",
+        dedupeKey: `circuit-breaker:${projectId}:hourly_budget`,
+        dedupeWindowMinutes: 60,
+        replaceUnread: true,
+        nowIso: "2026-12-24T11:20:00.000Z",
+      });
+      expect(fresh.status).toBe("delivered");
+      expect(fresh.id).not.toBe(first.id);
+    }).pipe(Effect.provide(layer)),
+);
