@@ -12,6 +12,25 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.17-nightly.20261224.52 — 2026-12-24
+
+Full untruncated `INSTRUCTIONS.md` injection with Dream stale-rule cleanup proposals, per-Hub Graphite (`gt`) PR stack workflow support, inbound Slack image forwarding, circuit-breaker hysteresis with coalesced alerts, and cleaner Hub artifact deep links.
+
+### New
+
+- **Graphite (`gt`) PR stack CLI preference**: Configure a Project Hub to use Graphite (`gt`) in Web and Mobile Settings (`PR stack CLI`) so `pull_request_create` runs through `gt` (preserving stack metadata, worktree tracking, push-hook approvals, and `app.graphite.dev` links) and PR Watch handles upstack `Graphite / mergeability_check` checks cleanly.
+- **Dream stale-rule cleanup proposals**: During Dream runs, stale or superseded standing rules in `INSTRUCTIONS.md` are surfaced as a deduplicated 1-tap Outbox approval card (`Apply all cleanups` / `Keep all` / cherry-pick via Other) while operational runbooks are compacted into `topics/*.md` and `## Promoted Laws` stay verbatim intact.
+- **Inbound Slack image forwarding**: Images attached to Slack mentions and thread replies are downloaded safely through Relay (`files:read`) and attached directly into Coordinator turns.
+
+### Improved
+
+- **Full `INSTRUCTIONS.md` injection without silent truncation**: Replaced the 3,000-character per-turn truncation cutoff with full `INSTRUCTIONS.md` injection (sent once per provider session with a concise unchanged stub on subsequent turns for Claude and Codex, and fail-safe full injection on drivers whose auto-compaction does not emit compaction events).
+- **Concise `project_artifact publish` & Board artifact links**: Stripped bloated responses from `project_artifact publish` in favor of `t3-artifact://` and hosted deep links, and persisted `resultArtifactIds` on `project_board update_task`.
+
+### Fixed
+
+- **Hourly circuit breaker micro-thrashing & Urgent Outbox alert spam**: Added a 5-minute cooldown hysteresis to the hourly wake circuit breaker, downgraded hourly budget notices from `Urgent` to coalesced `Attention` alerts updated in place, and suppressed spurious `thread_completed` wakes for turns awaiting background monitors or subagents.
+
 ## v0.1.17-nightly.20261222.51 — 2026-12-22
 
 Unified Slack ergonomics with native @hub autocomplete, per-Hub personas, full-thread context, and searchable pickers; unlimited Record for agent with unblocked Send; 1-click B3 Connect on SSH devboxes; Coordinator wakes when worker threads pause awaiting input; and Upstream T3 Code 0.1.17 sync.

@@ -401,14 +401,52 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.17-nightly.20261222.51">v0.1.17-nightly.20261222.51</a>
+            <a class="release-bar-tag" href="#v0.1.17-nightly.20261224.52">v0.1.17-nightly.20261224.52</a>
             <span class="badge badge-nightly">Nightly</span>
-            <time datetime="2026-12-22">Dec 22, 2026</time>
+            <time datetime="2026-12-24">Dec 24, 2026</time>
           </div>
           <a class="release-bar-link" href="https://github.com/pangramlabs/t3code-project-hub/releases">All GitHub Releases →</a>
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.17-nightly.20261224.52">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.17-nightly.20261224.52">v0.1.17-nightly.20261224.52</a>
+                  <a class="permalink" href="#v0.1.17-nightly.20261224.52" aria-label="Permalink to v0.1.17-nightly.20261224.52">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-24">Dec 24, 2026</time>
+            </header>
+            <p class="release-summary">Full untruncated <code>INSTRUCTIONS.md</code> injection with Dream stale-rule cleanup proposals, per-Hub Graphite (<code>gt</code>) PR stack workflow support, inbound Slack image forwarding, circuit-breaker hysteresis with coalesced alerts, and cleaner Hub artifact deep links.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Graphite (<code>gt</code>) PR stack CLI preference</strong>: Configure a Project Hub to use Graphite (<code>gt</code>) in Web and Mobile Settings (<code>PR stack CLI</code>) so <code>pull_request_create</code> runs through <code>gt</code> (preserving stack metadata, worktree tracking, push-hook approvals, and <code>app.graphite.dev</code> links) and PR Watch handles upstack <code>Graphite / mergeability_check</code> checks cleanly.</li>
+                <li><strong>Dream stale-rule cleanup proposals</strong>: During Dream runs, stale or superseded standing rules in <code>INSTRUCTIONS.md</code> are surfaced as a deduplicated 1-tap Outbox approval card (<code>Apply all cleanups</code> / <code>Keep all</code> / cherry-pick via Other) while operational runbooks are compacted into <code>topics/*.md</code> and <code>## Promoted Laws</code> stay verbatim intact.</li>
+                <li><strong>Inbound Slack image forwarding</strong>: Images attached to Slack mentions and thread replies are downloaded safely through Relay (<code>files:read</code>) and attached directly into Coordinator turns.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Full <code>INSTRUCTIONS.md</code> injection without silent truncation</strong>: Replaced the 3,000-character per-turn truncation cutoff with full <code>INSTRUCTIONS.md</code> injection (sent once per provider session with a concise unchanged stub on subsequent turns for Claude and Codex, and fail-safe full injection on drivers whose auto-compaction does not emit compaction events).</li>
+                <li><strong>Concise <code>project_artifact publish</code> &amp; Board artifact links</strong>: Stripped bloated responses from <code>project_artifact publish</code> in favor of <code>t3-artifact://</code> and hosted deep links, and persisted <code>resultArtifactIds</code> on <code>project_board update_task</code>.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>Hourly circuit breaker micro-thrashing &amp; Urgent Outbox alert spam</strong>: Added a 5-minute cooldown hysteresis to the hourly wake circuit breaker, downgraded hourly budget notices from <code>Urgent</code> to coalesced <code>Attention</code> alerts updated in place, and suppressed spurious <code>thread_completed</code> wakes for turns awaiting background monitors or subagents.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.17-nightly.20261224.52">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.17-nightly.20261222.51">
             <header class="release-header">
               <div class="release-title">
