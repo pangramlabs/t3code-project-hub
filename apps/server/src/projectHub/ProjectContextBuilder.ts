@@ -185,6 +185,13 @@ const snapKeptPrefixBeforeDanglingH2 = (
   headingsInSource: ReadonlyArray<MarkdownH2Section>,
 ): string => {
   let kept = safeSliceUtf16(source, cut).trimEnd();
+  // Avoid slicing a standing rule mid-word when a nearby newline exists.
+  if (kept.length > 0 && kept.length < source.length && source[kept.length] !== "\n") {
+    const lastNewline = kept.lastIndexOf("\n");
+    if (lastNewline >= Math.floor(kept.length * 0.5)) {
+      kept = kept.slice(0, lastNewline).trimEnd();
+    }
+  }
   for (let i = headingsInSource.length - 1; i >= 0; i -= 1) {
     const h = headingsInSource[i]!;
     if (h.startOffset >= kept.length) continue;
@@ -266,12 +273,14 @@ export const formatInstructionsContent = (
     .filter((h) => h.startOffset >= promoted.sectionEndOffset)
     .map((h) => h.rawTitle);
 
+  // Prioritize Promoted Laws while preserving a floor for title, top rules, and TOC marker.
+  const prefixFloor = Math.min(600, Math.floor(maxChars * 0.35));
   const promotedCap =
     beforePromoted.length === 0
       ? afterPromoted.length > 0
         ? Math.max(120, maxChars - 260)
         : maxChars
-      : Math.floor(maxChars * 0.6);
+      : Math.max(120, maxChars - prefixFloor);
   const promotedResult = truncateWithMarker(promotedRaw, promotedCap, {
     newlineBeforeMarker: true,
     sourceHint: PROMOTED_LAWS_SOURCE_HINT,

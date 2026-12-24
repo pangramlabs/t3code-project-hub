@@ -26847,6 +26847,11 @@
   "6ee5c87429089f7b": ["Search collaborators for ", ["project"]],
   "ab54ab4f88328759": "Could not update collaborator role",
   "3e9ba2a0da89418a": "Chat collaborators can message this Hub. Operators can also click ordinary Outbox buttons for this Hub.",
-  "3201532b485dd6e6": ["First ", ["limit"], " chars + Promoted Laws auto-injected each turn."],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " chars"]
+  "20918c68d6ffc983": [
+    "Agents see up to ",
+    ["limit"],
+    " characters (Promoted Laws first). This file has ",
+    ["count"],
+    "."
+  ]
 }

@@ -18021,10 +18021,11 @@
   "98dfcaf7a778e60e": "Każdy na kanale głównym",
   "6eee6b9310fd6d2f": "Każdy w przestrzeni roboczej",
   "1d8e06620291f12a": "Operator",
-  "3201532b485dd6e6": [
-    "Pierwsze ",
+  "20918c68d6ffc983": [
+    "Agenci widzą do ",
     ["limit"],
-    " znaków + Promoted Laws są automatycznie wstrzykiwane w każdej turze."
-  ],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " znaków"]
+    " znaków (najpierw Promoted Laws). Ten plik ma ",
+    ["count"],
+    "."
+  ]
 }

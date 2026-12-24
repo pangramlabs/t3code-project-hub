@@ -375,20 +375,12 @@ export function ProjectHubMemoryTab(props: {
                 {gt`Updated ${{ when: formatHubTimestamp(loadedFile.updatedAt, resolveMessage) }} · ${{ size: formatByteSize(loadedFile.byteSize) }}`}
               </Text>
             ) : null}
-            {selectedTier === "laws" ? (
-              <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-                <Text textRole="caption" className="text-foreground-muted">
-                  {gt`First ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars + Promoted Laws auto-injected each turn.`}
-                </Text>
-                {loadedFile &&
-                loadedFile.content.trim().length > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS ? (
-                  <View className="rounded-full bg-warning px-2 py-0.5">
-                    <Text textRole="micro" className="font-t3-semibold text-warning-foreground">
-                      {gt`${{ count: loadedFile.content.trim().length.toLocaleString() }} / ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars`}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
+            {selectedTier === "laws" &&
+            loadedFile &&
+            loadedFile.content.trim().length > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS ? (
+              <Text textRole="caption" className="pt-0.5 text-foreground-muted">
+                {gt`Agents see up to ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} characters (Promoted Laws first). This file has ${{ count: loadedFile.content.trim().length.toLocaleString() }}.`}
+              </Text>
             ) : null}
           </View>
 

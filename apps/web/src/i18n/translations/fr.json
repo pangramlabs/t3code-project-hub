@@ -27261,10 +27261,11 @@
   "6ee5c87429089f7b": ["Rechercher des collaborateurs pour ", ["project"]],
   "ab54ab4f88328759": "Impossible de mettre à jour le rôle du collaborateur",
   "3e9ba2a0da89418a": "Les collaborateurs Chat peuvent écrire à ce Hub. Les opérateurs peuvent aussi cliquer sur les boutons ordinaires de la boîte d'envoi de ce Hub.",
-  "3201532b485dd6e6": [
-    "Les ",
+  "20918c68d6ffc983": [
+    "Les agents voient jusqu’à ",
     ["limit"],
-    " premiers caractères + Promoted Laws sont injectés automatiquement à chaque tour."
-  ],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " caractères"]
+    " caractères (Promoted Laws en premier). Ce fichier en contient ",
+    ["count"],
+    "."
+  ]
 }

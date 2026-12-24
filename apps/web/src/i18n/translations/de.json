@@ -27223,10 +27223,11 @@
   "6ee5c87429089f7b": ["Mitwirkende suchen für ", ["project"]],
   "ab54ab4f88328759": "Rolle des Mitwirkenden konnte nicht aktualisiert werden",
   "3e9ba2a0da89418a": "Chat-Mitwirkende können diesem Hub schreiben. Operatoren können außerdem reguläre Outbox-Buttons für diesen Hub anklicken.",
-  "3201532b485dd6e6": [
-    "Erste ",
+  "20918c68d6ffc983": [
+    "Agenten sehen bis zu ",
     ["limit"],
-    " Zeichen + Promoted Laws werden bei jedem Zug automatisch eingefügt."
-  ],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " Zeichen"]
+    " Zeichen (Promoted Laws zuerst). Diese Datei hat ",
+    ["count"],
+    "."
+  ]
 }

@@ -27158,10 +27158,11 @@
   "6ee5c87429089f7b": ["Pesquisar colaboradores para ", ["project"]],
   "ab54ab4f88328759": "Não foi possível atualizar a função do colaborador",
   "3e9ba2a0da89418a": "Colaboradores de chat podem enviar mensagens para este Hub. Operadores também podem clicar nos botões comuns da caixa de saída deste Hub.",
-  "3201532b485dd6e6": [
-    "Primeiros ",
+  "20918c68d6ffc983": [
+    "Os agentes veem até ",
     ["limit"],
-    " caracteres + Promoted Laws injetados automaticamente a cada turno."
-  ],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " caracteres"]
+    " caracteres (Promoted Laws primeiro). Este arquivo tem ",
+    ["count"],
+    "."
+  ]
 }

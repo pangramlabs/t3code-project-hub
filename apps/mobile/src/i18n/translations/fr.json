@@ -16871,10 +16871,11 @@
   "98dfcaf7a778e60e": "Tout le monde dans le canal principal",
   "6eee6b9310fd6d2f": "Tout le monde dans l'espace de travail",
   "1d8e06620291f12a": "Opérateur",
-  "3201532b485dd6e6": [
-    "Les ",
+  "20918c68d6ffc983": [
+    "Les agents voient jusqu’à ",
     ["limit"],
-    " premiers caractères + Promoted Laws sont injectés automatiquement à chaque tour."
-  ],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " caractères"]
+    " caractères (Promoted Laws en premier). Ce fichier en contient ",
+    ["count"],
+    "."
+  ]
 }

@@ -441,19 +441,64 @@ it.effect(
     }).pipe(Effect.provide(makeLayer())),
 );
 
-it("buildDreamPrompt informs Dream of the 3,000-char INSTRUCTIONS.md window and compaction guidance", () => {
+it("preserves a 2,100-char Promoted Laws section in full inside the 3,000-char window without cutting the last law", () => {
+  const promotedLaws = [
+    "## Promoted Laws",
+    "- **Law 1:** " + "Keep Hub surfaces flat and compact. ".repeat(14),
+    "- **Law 2:** " + "Reuse native safe-area insets on mobile OLED. ".repeat(10),
+    "- **Law 3:** " + "Preserve existing user-visible unread badges. ".repeat(10),
+    "- **Law 4:** " + "Omit normal-state telemetry pills and jargon. ".repeat(10),
+    "- **Law 5:** Sibling *.projectHub.test.ts(x) tests and zero-force-push upstream merge PRs.",
+  ].join("\n");
+  expect(promotedLaws.length).toBeGreaterThan(2_000);
+  expect(promotedLaws.length).toBeLessThan(2_350);
+
+  const doc = [
+    "# Project Rules",
+    "Rule 1: Always run focused tests.",
+    "Rule 2: Never edit Migrations.ts.",
+    "",
+    "## Long Runbook",
+    "Operational runbook details. ".repeat(180),
+    "",
+    promotedLaws,
+  ].join("\n");
+
+  const formatted = ProjectContextBuilder.formatInstructionsContent(doc, 3_000);
+  expect(formatted.length).toBeLessThanOrEqual(3_000);
+  expect(formatted).toContain("Rule 1: Always run focused tests.");
+  expect(formatted).toContain("Sibling *.projectHub.test.ts(x) tests");
+  expect(formatted).toContain('omitted sections: "Long Runbook"');
+});
+
+it("buildDreamPrompt informs Dream of the 3,000-char INSTRUCTIONS.md window and skips nudge when Promoted Laws fill the window", () => {
   const prompt = ProjectDreamService.buildDreamPrompt({
     goal: "Keep instructions crisp",
     trigger: "manual",
     memoryIndexBytes: 1_200,
     instructionsChars: 6_500,
+    instructionsPromotedLawsChars: 2_000,
     codeDrift: [],
     staleRequestIds: [],
   });
 
-  expect(prompt).toContain("3,000 chars + `## Promoted Laws`");
-  expect(prompt).toContain("`INSTRUCTIONS.md` is 6500 chars (3500 chars over");
+  expect(prompt).toContain(
+    "up to 3,000 characters on every turn (`## Promoted Laws` prioritized first",
+  );
+  expect(prompt).toContain("Non-Promoted-Laws content in `INSTRUCTIONS.md` is 4500 chars");
   expect(prompt).toContain("topics/*.md");
   expect(prompt).toContain("leave `## Promoted Laws` untouched verbatim");
   expect(prompt).toContain("propose_habit");
+
+  // When Promoted Laws alone already fill the 3,000-char window, do not nag Dream to move standing rules.
+  const saturatedPrompt = ProjectDreamService.buildDreamPrompt({
+    goal: "Keep instructions crisp",
+    trigger: "manual",
+    memoryIndexBytes: 1_200,
+    instructionsChars: 4_000,
+    instructionsPromotedLawsChars: 3_100,
+    codeDrift: [],
+    staleRequestIds: [],
+  });
+  expect(saturatedPrompt).not.toContain("Non-Promoted-Laws content in `INSTRUCTIONS.md`");
 });

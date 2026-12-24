@@ -1355,16 +1355,12 @@ export function ProjectHubMemoryTab({
                     const instructionsCharCount = (
                       editing ? contentDraft : (loadedFile?.content ?? "")
                     ).trim().length;
+                    if (instructionsCharCount <= PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS) {
+                      return null;
+                    }
                     return (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-1.5 text-xs text-muted-foreground">
-                        <span>
-                          {gt`First ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars + Promoted Laws auto-injected each turn.`}
-                        </span>
-                        {instructionsCharCount > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS ? (
-                          <Badge variant="warning" size="sm">
-                            {gt`${{ count: instructionsCharCount.toLocaleString() }} / ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars`}
-                          </Badge>
-                        ) : null}
+                      <div className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
+                        {gt`Agents see up to ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} characters (Promoted Laws first). This file has ${{ count: instructionsCharCount.toLocaleString() }}.`}
                       </div>
                     );
                   })()

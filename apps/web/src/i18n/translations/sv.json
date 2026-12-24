@@ -26977,10 +26977,11 @@
   "6ee5c87429089f7b": ["Sök medarbetare för ", ["project"]],
   "ab54ab4f88328759": "Kunde inte uppdatera medarbetarens roll",
   "3e9ba2a0da89418a": "Chattmedarbetare kan skicka meddelanden till denna Hub. Operatörer kan också klicka på vanliga utkorgsknappar för denna Hub.",
-  "3201532b485dd6e6": [
-    "Första ",
+  "20918c68d6ffc983": [
+    "Agenter ser upp till ",
     ["limit"],
-    " tecknen + Promoted Laws injiceras automatiskt varje tur."
-  ],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " tecken"]
+    " tecken (Promoted Laws först). Den här filen har ",
+    ["count"],
+    "."
+  ]
 }

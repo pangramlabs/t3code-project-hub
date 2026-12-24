@@ -62,6 +62,7 @@ import {
   nowEpochMs,
   nowIso,
   parseIsoEpochMs,
+  scanMarkdownH2Sections,
 } from "./projectHubUtils.ts";
 
 /** A soft target: finishing over it asks the dream to move detail out, then warns. */
@@ -208,6 +209,7 @@ export const buildDreamPrompt = (input: {
   readonly reason?: string | undefined;
   readonly memoryIndexBytes: number;
   readonly instructionsChars?: number | undefined;
+  readonly instructionsPromotedLawsChars?: number | undefined;
   readonly codeDrift: ReadonlyArray<ProjectDreamCodeDriftFinding>;
   readonly staleRequestIds: ReadonlyArray<string>;
   readonly openBoardTasks?:
@@ -226,7 +228,7 @@ export const buildDreamPrompt = (input: {
     "You are this Project Hub's dream: a background pass that consolidates its shared memory. Work only through the `project_memory` tool. Do not edit repository files, run commands, or message anyone.",
     "",
     "Memory tiers (strictly enforced by the server):",
-    `- **Human-Signed Laws (\`INSTRUCTIONS.md\`)**: Only the first ${instructionsLimitLabel} chars + \`## Promoted Laws\` are auto-injected on every turn. You may compact an oversized \`INSTRUCTIONS.md\` directly via \`edit\` (strictly shrinking it by extracting long operational runbooks/checklists into \`topics/*.md\` with concise links, keeping must-follow standing rules near the top under ${instructionsLimitLabel} chars). Never delete standing rules, never modify or touch \`## Promoted Laws\`, and never use \`write\`, \`append\`, or \`revert\` on \`INSTRUCTIONS.md\`. Any new candidate rule MUST still go through \`propose_habit\` / \`dream_finish\`.`,
+    `- **Human-Signed Laws (\`INSTRUCTIONS.md\`)**: Agents see up to ${instructionsLimitLabel} characters on every turn (\`## Promoted Laws\` prioritized first, then standing rules from the top). You may compact an oversized \`INSTRUCTIONS.md\` directly via \`edit\` (strictly shrinking it by extracting long operational runbooks/checklists into \`topics/*.md\` with concise links so standing rules fit near the top). Never delete or move out standing rules, never modify or touch \`## Promoted Laws\`, and never use \`write\`, \`append\`, or \`revert\` on \`INSTRUCTIONS.md\`. Any new candidate rule MUST still go through \`propose_habit\` / \`dream_finish\`.`,
     "- **Dated Facts & Incidents (`facts/*.md`)**: Record empirical observations, environment quirks, and incidents with explicit ISO dates and provenance (e.g. `- 2026-12-01 (task #12): ...`). Never write imperative `NEVER` or `ALWAYS` rules in `facts/`.",
     "- **Provisional Habits**: When you notice a recurring preference, workaround, or candidate rule that may merit human review, propose it via `propose_habit` (or `proposedHabits` on `dream_finish`). Provisional habits enter probation and auto-expire on model switch or inactivity unless a human promotes them to `INSTRUCTIONS.md`.",
     "",
@@ -260,16 +262,30 @@ export const buildDreamPrompt = (input: {
       "- Preserve every fact (move, never delete) and keep all open `- [ ] R-...` request lines verbatim.",
     );
   }
+  const promotedLawsChars = Math.max(0, input.instructionsPromotedLawsChars ?? 0);
+  const editableInstructionsChars =
+    input.instructionsChars === undefined
+      ? 0
+      : Math.max(0, input.instructionsChars - promotedLawsChars);
+  const editableInstructionsBudget = Math.max(
+    0,
+    PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS - promotedLawsChars,
+  );
   if (
     input.instructionsChars !== undefined &&
-    input.instructionsChars > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS
+    editableInstructionsBudget > 0 &&
+    editableInstructionsChars > editableInstructionsBudget
   ) {
-    const overChars = input.instructionsChars - PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS;
+    const overChars = editableInstructionsChars - editableInstructionsBudget;
+    const promotedNote =
+      promotedLawsChars > 0
+        ? ` (excluding ${promotedLawsChars} chars of read-only \`## Promoted Laws\`; ${editableInstructionsBudget} chars fit above it)`
+        : ` (${overChars} chars over the ${instructionsLimitLabel}-char window)`;
     lines.push(
       "",
-      `NOTE: \`INSTRUCTIONS.md\` is ${input.instructionsChars} chars (${overChars} chars over the ${instructionsLimitLabel}-char auto-inject window):`,
-      `- Read \`INSTRUCTIONS.md\` and, where long operational runbooks/checklists push standing rules past ${instructionsLimitLabel} chars, extract those runbooks into \`topics/*.md\` and compact \`INSTRUCTIONS.md\` via \`edit\` to link to them.`,
-      "- Keep must-follow standing rules near the top, preserve every rule (move detail, never delete), and leave `## Promoted Laws` untouched verbatim. Propose any new candidate rules via `propose_habit`.",
+      `NOTE: Non-Promoted-Laws content in \`INSTRUCTIONS.md\` is ${editableInstructionsChars} chars${promotedNote}:`,
+      "- Read `INSTRUCTIONS.md` and extract long operational runbooks/checklists into `topics/*.md`, then compact `INSTRUCTIONS.md` via `edit` to link to them.",
+      "- Keep must-follow standing rules near the top (never move standing rules out just to chase the char count), and leave `## Promoted Laws` untouched verbatim. Propose any new candidate rules via `propose_habit`.",
     );
   }
   if (input.codeDrift.length > 0) {
@@ -3672,8 +3688,20 @@ const make = Effect.gen(function* () {
       const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");
       const memoryIndexBytes = index === undefined ? 0 : Buffer.byteLength(index.content, "utf8");
       const instructionsFile = memoryFiles.find((file) => file.relPath === "INSTRUCTIONS.md");
-      const instructionsChars =
-        instructionsFile === undefined ? 0 : instructionsFile.content.trim().length;
+      const instructionsNormalized =
+        instructionsFile === undefined
+          ? ""
+          : instructionsFile.content.replace(/\r\n/g, "\n").trim();
+      const instructionsChars = instructionsNormalized.length;
+      const instructionsPromotedLawsChars = scanMarkdownH2Sections(instructionsNormalized)
+        .filter((section) => section.isPromotedLaws)
+        .reduce(
+          (sum, section) =>
+            sum +
+            instructionsNormalized.slice(section.startOffset, section.sectionEndOffset).trim()
+              .length,
+          0,
+        );
       const codeDrift = yield* detectCodeDriftSafe(input.projectId, memoryFiles);
       // A quiet night costs no model run; Dream Now still starts the worker.
       if (
@@ -3705,6 +3733,7 @@ const make = Effect.gen(function* () {
         reason: input.reason,
         memoryIndexBytes,
         instructionsChars,
+        instructionsPromotedLawsChars,
         codeDrift,
         staleRequestIds: requests.stale,
         openBoardTasks: openBoardTasksResult.tasks,

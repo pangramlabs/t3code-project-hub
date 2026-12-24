@@ -28939,10 +28939,11 @@
   "6ee5c87429089f7b": ["Szukaj współpracowników dla ", ["project"]],
   "ab54ab4f88328759": "Nie udało się zaktualizować roli współpracownika",
   "3e9ba2a0da89418a": "Współpracownicy czatu mogą pisać do tego Hubu. Operatorzy mogą również klikać zwykłe przyciski skrzynki nadawczej dla tego Hubu.",
-  "3201532b485dd6e6": [
-    "Pierwsze ",
+  "20918c68d6ffc983": [
+    "Agenci widzą do ",
     ["limit"],
-    " znaków + Promoted Laws są automatycznie wstrzykiwane w każdej turze."
-  ],
-  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " znaków"]
+    " znaków (najpierw Promoted Laws). Ten plik ma ",
+    ["count"],
+    "."
+  ]
 }
