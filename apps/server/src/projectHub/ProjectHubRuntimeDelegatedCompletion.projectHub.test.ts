@@ -1148,3 +1148,81 @@ it.effect(
       }),
     ),
 );
+
+it.effect(
+  "does not suppress thread_completed when an awaited background task requires user action",
+  () =>
+    withDelegatedCompletionHarness("awaited-needs-user-action", (h) =>
+      Effect.gen(function* () {
+        const userActionWorkerId = ThreadId.make("thread-t356-needs-user-action");
+        const userActionRun = makeRun(
+          RunId.make("run-t356-needs-user-action"),
+          userActionWorkerId,
+          1,
+          "completed",
+        );
+        h.shells.set(userActionWorkerId, {
+          ...McpToolAccessTestkit.liveThreadShell(userActionWorkerId),
+          projectId: h.projectId,
+          title: "OAuth Sign-In Worker",
+          pendingBackgroundTasks: [
+            {
+              taskId: "bg-signin-1",
+              kind: "command",
+              description: "Wait for user OAuth sign-in",
+              awaited: true,
+              needsUserAction: true,
+            },
+          ],
+        });
+        yield* h.publishRun("ev-t356-needs-user-action", userActionRun);
+
+        // Also verify providerThreads path when shell.pendingBackgroundTasks is empty.
+        h.parentSubagents = [
+          makeSubagent({
+            id: h.originalTaskId,
+            threadId: h.coordinatorThreadId,
+            childThreadId: h.childThreadId,
+            status: "running",
+            result: null,
+            completionDelivery: { state: "disposed", observedByRunId: null },
+          }),
+        ];
+        const providerUserActionRun = makeRun(
+          RunId.make("run-t356-provider-user-action"),
+          h.childThreadId,
+          1,
+          "completed",
+        );
+        h.childRuns = [providerUserActionRun];
+        h.childProviderThreads = [
+          {
+            ...makeProviderThreadWithBgCommand(
+              h.childThreadId,
+              providerUserActionRun.id,
+              "bg-signin-2",
+            ),
+            pendingBackgroundTasks: [
+              {
+                taskId: "bg-signin-2",
+                kind: "command",
+                runId: providerUserActionRun.id,
+                description: "Wait for user confirmation",
+                awaited: true,
+                needsUserAction: true,
+              },
+            ],
+          },
+        ];
+        yield* h.publishRun("ev-t356-provider-user-action", providerUserActionRun);
+
+        yield* h.flushReactor("t356-needs-user-action");
+        expect(yield* h.listRecordedEvents()).toEqual(
+          expect.arrayContaining([
+            { kind: "thread_completed", runId: userActionRun.id },
+            { kind: "thread_completed", runId: providerUserActionRun.id },
+          ]),
+        );
+      }),
+    ),
+);

@@ -36,6 +36,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
   backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
   isPullRequestWatchTask,
   monitorHoldsWakeCompletion,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -6107,10 +6108,17 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const shellAwaitsBackgroundWork = (shell: OrchestrationV2ThreadShell, runId: RunId): boolean =>
-    backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
-    ((shell.latestRunId === null || shell.latestRunId === runId) &&
-      monitorHoldsWakeCompletion(shell));
+  const shellAwaitsBackgroundWork = (shell: OrchestrationV2ThreadShell, runId: RunId): boolean => {
+    const tasks = shell.pendingBackgroundTasks ?? [];
+    if (backgroundWorkNeedsUserAction(tasks)) {
+      return false;
+    }
+    return (
+      backgroundWorkHoldsCompletion(tasks) ||
+      ((shell.latestRunId === null || shell.latestRunId === runId) &&
+        monitorHoldsWakeCompletion(shell))
+    );
+  };
 
   // Inspects live provider-thread/subagent records because `derivePendingBackgroundWork` clears
   // `shell.pendingBackgroundTasks` if the next monitor wake run already started.
@@ -6120,6 +6128,9 @@ const make = Effect.gen(function* () {
       readonly shell: OrchestrationV2ThreadShell;
       readonly run: OrchestrationV2Run;
     }) {
+      if (backgroundWorkNeedsUserAction(input.shell.pendingBackgroundTasks ?? [])) {
+        return false;
+      }
       const records = yield* input.projectionStore
         .getThreadRecords(input.shell.id, ["providerThreads", "subagents", "messages"], {
           messageRoles: ["user"],
@@ -6127,9 +6138,6 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => null));
       if (records === null) {
         return false;
-      }
-      if (records.subagents.some(subagentHoldsCompletion)) {
-        return true;
       }
       const activeProviderThreadId = input.shell.activeProviderThreadId;
       const providerThreads =
@@ -6139,6 +6147,12 @@ const make = Effect.gen(function* () {
       const providerTasks = providerThreads.flatMap(
         (thread) => thread.pendingBackgroundTasks ?? [],
       );
+      if (backgroundWorkNeedsUserAction(providerTasks)) {
+        return false;
+      }
+      if (records.subagents.some(subagentHoldsCompletion)) {
+        return true;
+      }
       if (backgroundWorkHoldsCompletion(providerTasks)) {
         return true;
       }

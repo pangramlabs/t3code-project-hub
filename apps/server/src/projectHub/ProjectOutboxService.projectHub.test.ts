@@ -311,5 +311,21 @@ it.effect(
       });
       expect(fresh.status).toBe("delivered");
       expect(fresh.id).not.toBe(first.id);
+
+      // Past 60m while still UNREAD: inserts a fresh card rather than silently overwriting the stale card.
+      const afterUnreadWindow = yield* hub.outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Coordinator paused (loop protection)",
+        body: "New incident after 60m window",
+        dedupeKey: `circuit-breaker:${projectId}:hourly_budget`,
+        dedupeWindowMinutes: 60,
+        replaceUnread: true,
+        nowIso: "2026-12-24T12:25:00.000Z",
+      });
+      expect(afterUnreadWindow.status).toBe("delivered");
+      expect(afterUnreadWindow.id).not.toBe(fresh.id);
+      const allCards = yield* hub.outbox.list(projectId, 10);
+      expect(allCards.filter((card) => card.status === "delivered")).toHaveLength(2);
     }).pipe(Effect.provide(layer)),
 );

@@ -683,12 +683,19 @@ const make = Effect.gen(function* () {
 
               // A system identity is its own dedupe; ordinary rows sharing its key never suppress it.
               if (!suppressed && dedupeKey !== null && systemId === null) {
+                const windowStartIso = isoFromEpochMs(
+                  nowMs - effectiveDedupeWindowMinutes * 60_000,
+                );
                 if (input.replaceUnread === true) {
                   const unreadRows = yield* db.sql<OutboxRow>`
                     SELECT * FROM hub_outbox_messages
                     WHERE project_id = ${input.projectId}
                       AND dedupe_key = ${dedupeKey}
                       AND status IN ('pending', 'delivered')
+                      AND (
+                        status = 'pending'
+                        OR COALESCE(delivered_at, created_at) >= ${windowStartIso}
+                      )
                     ORDER BY created_at DESC
                     LIMIT 1
                   `;
@@ -755,9 +762,6 @@ const make = Effect.gen(function* () {
                   }
                 }
 
-                const windowStartIso = isoFromEpochMs(
-                  nowMs - effectiveDedupeWindowMinutes * 60_000,
-                );
                 const existing = yield* db.sql<{ readonly id: string }>`
                   SELECT id FROM hub_outbox_messages
                   WHERE project_id = ${input.projectId}
