@@ -17988,6 +17988,7 @@
   "d12a179efc5bf053": [["platform"], " недоступен"],
   "66d57dda38bd60f6": "Не настроено на этой машине.",
   "f5b66c481aa3e4df": "Изменить",
+  "418960cda836e846": "Большой (Dream может проверить)",
   "3b20ef0670ae4b0b": "Машина по SSH",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Пул Simlock (альфа)",
@@ -26441,6 +26442,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "Полный файл подставляется один раз за сессию (",
+    ["count"],
+    " симв.). Dream может перенести инструкции в topics/ и предложить убрать устаревшие правила."
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -28769,13 +28775,6 @@
   "6ee5c87429089f7b": ["Поиск участников для ", ["project"]],
   "ab54ab4f88328759": "Не удалось обновить роль участника",
   "3e9ba2a0da89418a": "Участники чата могут писать в этот Hub. Операторы также могут нажимать обычные кнопки исходящих этого Hub.",
-  "20918c68d6ffc983": [
-    "Агенты видят до ",
-    ["limit"],
-    " символов (сначала Promoted Laws). В этом файле ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "По умолчанию (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "CLI стека PR переключён на Graphite (gt)",

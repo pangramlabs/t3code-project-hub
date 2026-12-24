@@ -20,6 +20,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
   ProjectId,
   EnvironmentId,
   type OrchestrationV2ThreadProjection,
@@ -48,6 +49,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectContextBuilder from "../projectHub/ProjectContextBuilder.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
@@ -777,7 +779,11 @@ function makeLocalCommandHarness(input: {
       ),
     ensureThread: fallbackEnsureThread,
   };
-  const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterTurnInput) => Effect.void);
+  const startTurn = vi.fn<
+    (
+      _turn: ProviderAdapter.ProviderAdapterTurnInput,
+    ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterError>
+  >(() => Effect.void);
   const sideChatThread = {
     ...providerThread,
     nativeThreadRef: {
@@ -1179,4 +1185,178 @@ effectIt.effect("starts a fresh native conversation on copied state", () =>
       expect.not.objectContaining({ initialNativeThreadId: expect.anything() }),
     );
   }),
+);
+
+effectIt.effect(
+  "ProviderTurnStartService marks Project Hub INSTRUCTIONS.md delivered only after acceptance and passes compaction and prior-turn state",
+  () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
+      const harness = makeLocalCommandHarness({
+        text: "Proceed",
+        sideChat: { contextRun: "current" },
+      });
+
+      const buildCalls: Array<ProjectContextBuilder.ProjectTurnContextBuildInput> = [];
+      const markCalls: Array<ProjectContextBuilder.MarkInstructionsDeliveredInput> = [];
+      const stubBuilder = Layer.succeed(
+        ProjectContextBuilder.ProjectContextBuilder,
+        ProjectContextBuilder.ProjectContextBuilder.of({
+          hasEnabledHub: () => true,
+          buildTurnContext: () => Effect.succeed(""),
+          buildTurnContextWithMeta: (buildInput) =>
+            Effect.sync(() => {
+              buildCalls.push(buildInput);
+              const cached = markCalls.at(-1);
+              const sess = buildInput.instructionsSession;
+              const isStub =
+                cached !== undefined &&
+                sess !== undefined &&
+                sess.hasPriorCompletedTurn &&
+                sess.nativeThreadId === cached.nativeThreadId &&
+                sess.providerThreadId === cached.providerThreadId &&
+                sess.lastCompactionId === cached.lastCompactionId;
+              return isStub
+                ? {
+                    text: "<t3_project_context>\nSTUB_INSTRUCTIONS\n</t3_project_context>",
+                    fullInstructionsRevision: null,
+                  }
+                : {
+                    text: "<t3_project_context>\nFULL_INSTRUCTIONS\n</t3_project_context>",
+                    fullInstructionsRevision: 7,
+                  };
+            }),
+          markInstructionsDelivered: (markInput) =>
+            Effect.sync(() => {
+              markCalls.push(markInput);
+            }),
+          attachRuntimeDeps: () => Effect.void,
+        }),
+      );
+
+      // 1. Failed startTurn: must NOT call markInstructionsDelivered.
+      harness.startTurn.mockImplementationOnce(() =>
+        Effect.fail(
+          new ProviderAdapter.ProviderAdapterTurnStartError({
+            driver: ProviderDriverKind.make("codex"),
+            threadId: harness.projection().thread.id,
+            providerThreadId: harness.projection().providerThreads[0]!.id,
+            runId: harness.projection().runs.at(-1)!.id,
+            cause: "temporary rejection",
+          }),
+        ),
+      );
+      yield* Effect.exit(
+        Effect.gen(function* () {
+          yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+            threadId: harness.projection().thread.id,
+            runId: harness.projection().runs.at(-1)!.id,
+          });
+        }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder))),
+      );
+      expect(buildCalls).toHaveLength(1);
+      expect(buildCalls[0]!.instructionsSession).toEqual({
+        providerThreadId: harness.projection().providerThreads[0]!.id,
+        nativeThreadId: "side-chat-native",
+        lastCompactionId: null,
+        hasPriorCompletedTurn: false,
+      });
+      expect(markCalls).toHaveLength(0);
+
+      // 2. Accepted turn 1: marks delivered with revision 7 and lastCompactionId null.
+      const baseProj = harness.projection();
+      harness.setProjection({
+        ...baseProj,
+        runs: baseProj.runs.map((r) => ({ ...r, status: "starting" as const })),
+        attempts: baseProj.attempts.map((a) => ({ ...a, status: "pending" as const })),
+      });
+      yield* Effect.gen(function* () {
+        yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+          threadId: harness.projection().thread.id,
+          runId: harness.projection().runs.at(-1)!.id,
+        });
+      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder)));
+      expect(markCalls).toHaveLength(1);
+      expect(markCalls[0]).toEqual({
+        threadId: harness.projection().thread.id,
+        providerThreadId: harness.projection().providerThreads[0]!.id,
+        nativeThreadId: "side-chat-native",
+        revision: 7,
+        lastCompactionId: null,
+      });
+
+      // 3. Turn 2 with a prior completed run on same providerThreadId: passes hasPriorCompletedTurn: true and gets stub.
+      const currentProj = harness.projection();
+      const activeRun = currentProj.runs.at(-1)!;
+      harness.setProjection({
+        ...currentProj,
+        runs: [
+          {
+            ...activeRun,
+            id: RunId.make("prior-completed-run"),
+            ordinal: 1,
+            status: "completed" as const,
+            completedAt: now,
+          },
+          { ...activeRun, ordinal: 2, status: "starting" as const },
+        ],
+        attempts: currentProj.attempts.map((a) => ({ ...a, status: "pending" as const })),
+      });
+      yield* Effect.gen(function* () {
+        yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+          threadId: harness.projection().thread.id,
+          runId: activeRun.id,
+        });
+      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder)));
+      expect(buildCalls.at(-1)!.instructionsSession).toEqual({
+        providerThreadId: activeRun.providerThreadId,
+        nativeThreadId: "side-chat-native",
+        lastCompactionId: null,
+        hasPriorCompletedTurn: true,
+      });
+      // Stub turn did not re-mark delivered.
+      expect(markCalls).toHaveLength(1);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain("STUB_INSTRUCTIONS");
+
+      // 4. Compaction item appears: passes lastCompactionId, re-injects full, and marks delivered with new compaction id.
+      const compactionId = TurnItemId.make("compaction-item-42");
+      const projAfterCompaction = harness.projection();
+      harness.setProjection({
+        ...projAfterCompaction,
+        runs: projAfterCompaction.runs.map((r) =>
+          r.id === activeRun.id ? { ...r, status: "starting" as const } : r,
+        ),
+        attempts: projAfterCompaction.attempts.map((a) => ({ ...a, status: "pending" as const })),
+        turnItems: [
+          {
+            id: compactionId,
+            threadId: projAfterCompaction.thread.id,
+            runId: RunId.make("prior-completed-run"),
+            nodeId: activeRun.rootNodeId,
+            providerThreadId: activeRun.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "compaction",
+            status: "completed",
+            title: null,
+            driver: ProviderDriverKind.make("codex"),
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        ],
+      });
+      yield* Effect.gen(function* () {
+        yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+          threadId: harness.projection().thread.id,
+          runId: activeRun.id,
+        });
+      }).pipe(Effect.provide(Layer.mergeAll(harness.layer, stubBuilder)));
+      expect(buildCalls.at(-1)!.instructionsSession?.lastCompactionId).toBe(compactionId);
+      expect(harness.startTurn.mock.calls.at(-1)?.[0]?.message.text).toContain("FULL_INSTRUCTIONS");
+      expect(markCalls).toHaveLength(2);
+      expect(markCalls[1]!.lastCompactionId).toBe(compactionId);
+    }),
 );

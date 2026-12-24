@@ -99,7 +99,7 @@ const OPEN_USER_REQUESTS_HEADING_PATTERN =
 export const isOpenUserRequestsHeading = (headingText: string): boolean =>
   OPEN_USER_REQUESTS_HEADING_PATTERN.test(headingText.trim());
 
-export interface MarkdownH2Section {
+interface MarkdownH2Section {
   readonly rawTitle: string;
   readonly headingLine: string;
   readonly startOffset: number;
@@ -111,9 +111,7 @@ export interface MarkdownH2Section {
 const PROMOTED_LAWS_TITLE_PATTERN = /^Promoted Laws$/i;
 
 /** Scans level-2 (`##`) Markdown sections outside fenced code blocks with exact character offsets. */
-export const scanMarkdownH2Sections = (
-  normalizedMarkdown: string,
-): ReadonlyArray<MarkdownH2Section> => {
+const scanMarkdownH2Sections = (normalizedMarkdown: string): ReadonlyArray<MarkdownH2Section> => {
   const lines = normalizedMarkdown.split("\n");
   const sections: Array<{
     readonly rawTitle: string;

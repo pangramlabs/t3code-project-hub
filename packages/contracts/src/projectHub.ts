@@ -718,7 +718,16 @@ export const ProjectMemorySearchHit = Schema.Struct({
 });
 export type ProjectMemorySearchHit = typeof ProjectMemorySearchHit.Type;
 
-export const PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS = 3_000;
+export const PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS = 16_000;
+
+export const ProjectDreamProposedInstructionCleanup = Schema.Struct({
+  ruleExcerpt: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+  action: Schema.Literals(["remove", "archive", "update"]),
+  suggestedReplacement: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(400))),
+});
+export type ProjectDreamProposedInstructionCleanup =
+  typeof ProjectDreamProposedInstructionCleanup.Type;
 export const DEFAULT_PROVISIONAL_HABIT_STALE_DAYS = 14;
 export const MAX_PROVISIONAL_HABIT_TITLE_CHARS = 160;
 export const MAX_PROVISIONAL_HABIT_RULE_CHARS = 1_000;

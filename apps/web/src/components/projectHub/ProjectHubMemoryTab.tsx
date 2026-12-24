@@ -13,7 +13,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   classifyMemoryFileTier,
-  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
+  PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS,
   type EnvironmentId,
   type ProjectHubSnapshot,
   type ProjectId,
@@ -1355,12 +1355,17 @@ export function ProjectHubMemoryTab({
                     const instructionsCharCount = (
                       editing ? contentDraft : (loadedFile?.content ?? "")
                     ).trim().length;
-                    if (instructionsCharCount <= PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS) {
+                    if (instructionsCharCount <= PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS) {
                       return null;
                     }
                     return (
-                      <div className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
-                        {gt`Agents see up to ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} characters (Promoted Laws first). This file has ${{ count: instructionsCharCount.toLocaleString() }}.`}
+                      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
+                        <Badge variant="warning" size="sm">
+                          <T>Large (Dream can audit)</T>
+                        </Badge>
+                        <span>
+                          {gt`Full file is injected once per session (${{ count: instructionsCharCount.toLocaleString() }} chars). Dream can move runbooks to topics/ and propose retiring stale rules.`}
+                        </span>
                       </div>
                     );
                   })()

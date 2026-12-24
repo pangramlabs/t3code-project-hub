@@ -15161,6 +15161,11 @@
   "02662c444962cc78": "Todos los archivos",
   "bf9b71e3f3bf5156": ["r", ["revision"]],
   "ae7279f0060e8f0d": ["Actualizado ", ["when"], " · ", ["size"]],
+  "59eadbf4b58851f2": [
+    "El archivo completo se inyecta una vez por sesión (",
+    ["count"],
+    " caracteres). Dream puede mover runbooks a topics/ y proponer retirar reglas obsoletas."
+  ],
   "e70822715981552b": "Buscar en la memoria del proyecto",
   "43e83f6188ff10e0": "Buscar archivos de memoria…",
   "5b94ee79cfc2f548": "…",
@@ -16092,6 +16097,7 @@
   "75cabc06bd371ccb": "Alternar reglas sugeridas",
   "d85f93c89dbb8103": "Reglas del proyecto",
   "df599d5d28354057": "Hechos",
+  "418960cda836e846": "Grande (Dream puede auditarlo)",
   "574daa5135ee17c7": "Reglas sugeridas",
   "370bff78d0d49ae7": "No hay reglas sugeridas activas. Muestra las descartadas para revisar o restaurar reglas descartadas.",
   "e9582dee1da6d8e4": "Sugerida",
@@ -16827,13 +16833,6 @@
   "98dfcaf7a778e60e": "Cualquiera en el canal principal",
   "6eee6b9310fd6d2f": "Cualquiera en el espacio de trabajo",
   "1d8e06620291f12a": "Operador",
-  "20918c68d6ffc983": [
-    "Los agentes ven hasta ",
-    ["limit"],
-    " caracteres (Promoted Laws primero). Este archivo tiene ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Predeterminado (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "5c101261443295d5": "CLI de pila de PR",

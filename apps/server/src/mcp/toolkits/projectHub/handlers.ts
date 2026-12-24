@@ -1900,6 +1900,7 @@ const makeHandlers = (
                     }),
                     proposedTasks: input.proposedTasks,
                     proposedHabits: input.proposedHabits,
+                    proposedInstructionCleanups: input.proposedInstructionCleanups,
                   })
                   .pipe(Effect.mapError(mapDomainError)),
               };

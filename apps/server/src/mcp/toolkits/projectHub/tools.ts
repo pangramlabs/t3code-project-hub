@@ -23,6 +23,7 @@ import {
   ProjectBoardPostKind,
   ProjectBoardTask,
   ProjectBoardTaskStatus,
+  ProjectDreamProposedInstructionCleanup,
   ProjectDreamRun,
   ProjectHubBootstrapArtifactInput,
   ProjectHubBootstrapResult,
@@ -119,7 +120,7 @@ const ProjectMemoryTool = Tool.make("project_memory", {
     "edit (relPath, oldStr, newStr, expectedRevision), append (relPath, text), write (relPath, content, expectedRevision?), revert (relPath, targetRevision),",
     "close_request (requestId, evidence), reopen_request (requestId), propose_habit (title, ruleText),",
     "keep_habit|dismiss_habit|restore_habit (habitId), prune_stale_habits (Coordinator/client),",
-    "dream_inputs, dream_finish (summary, proposedTasks?, proposedHabits?; dream worker).",
+    "dream_inputs, dream_finish (summary, proposedTasks?, proposedHabits?, proposedInstructionCleanups?; dream worker).",
     HUB_ACCESS,
   ].join(" "),
   parameters: Schema.Struct({
@@ -177,6 +178,9 @@ const ProjectMemoryTool = Tool.make("project_memory", {
           rationale: Schema.optional(Schema.String),
         }),
       ),
+    ),
+    proposedInstructionCleanups: Schema.optional(
+      Schema.Array(ProjectDreamProposedInstructionCleanup),
     ),
     reason: Schema.optional(Schema.String),
     limit: Schema.optional(PositiveInt),

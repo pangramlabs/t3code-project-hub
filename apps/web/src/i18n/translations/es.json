@@ -16765,6 +16765,7 @@
   "d12a179efc5bf053": [["platform"], " no disponible"],
   "66d57dda38bd60f6": "No configurado en esta máquina.",
   "f5b66c481aa3e4df": "Editar",
+  "418960cda836e846": "Grande (Dream puede auditarlo)",
   "3b20ef0670ae4b0b": "Máquina por SSH",
   "121ccffacb6b8c6d": "Simuladores de Expo",
   "130b55a1410a8030": "Pool de Simlock (alfa)",
@@ -24911,6 +24912,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "El archivo completo se inyecta una vez por sesión (",
+    ["count"],
+    " caracteres). Dream puede mover runbooks a topics/ y proponer retirar reglas obsoletas."
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -27158,13 +27164,6 @@
   "6ee5c87429089f7b": ["Buscar colaboradores para ", ["project"]],
   "ab54ab4f88328759": "No se pudo actualizar el rol del colaborador",
   "3e9ba2a0da89418a": "Los colaboradores de chat pueden escribir a este Hub. Los operadores también pueden pulsar botones ordinarios de la bandeja de salida de este Hub.",
-  "20918c68d6ffc983": [
-    "Los agentes ven hasta ",
-    ["limit"],
-    " caracteres (Promoted Laws primero). Este archivo tiene ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Predeterminado (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "CLI de pila de PR configurado en Graphite (gt)",

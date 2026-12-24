@@ -14990,6 +14990,11 @@
   "02662c444962cc78": "Alla filer",
   "bf9b71e3f3bf5156": ["r", ["revision"]],
   "ae7279f0060e8f0d": ["Uppdaterad ", ["when"], " · ", ["size"]],
+  "59eadbf4b58851f2": [
+    "Hela filen infogas en gång per session (",
+    ["count"],
+    " tecken). Dream kan flytta runbooks till topics/ och föreslå att ta bort föråldrade regler."
+  ],
   "e70822715981552b": "Sök i projektminne",
   "43e83f6188ff10e0": "Sök i minnesfiler…",
   "5b94ee79cfc2f548": "…",
@@ -15921,6 +15926,7 @@
   "75cabc06bd371ccb": "Växla föreslagna regler",
   "d85f93c89dbb8103": "Projektregler",
   "df599d5d28354057": "Fakta",
+  "418960cda836e846": "Stor (Dream kan granska)",
   "574daa5135ee17c7": "Föreslagna regler",
   "370bff78d0d49ae7": "Inga aktiva föreslagna regler. Visa avfärdade för att granska eller återställa avfärdade regler.",
   "e9582dee1da6d8e4": "Föreslagen",
@@ -16649,13 +16655,6 @@
   "98dfcaf7a778e60e": "Alla i hemkanalen",
   "6eee6b9310fd6d2f": "Alla i arbetsytan",
   "1d8e06620291f12a": "Operatör",
-  "20918c68d6ffc983": [
-    "Agenter ser upp till ",
-    ["limit"],
-    " tecken (Promoted Laws först). Den här filen har ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Standard (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "5c101261443295d5": "PR-stack-CLI",

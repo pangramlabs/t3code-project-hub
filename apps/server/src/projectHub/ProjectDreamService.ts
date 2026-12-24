@@ -4,11 +4,12 @@ import {
   formatProvisionalHabitModelKey,
   isLiveSubagentShell,
   ModelSelection,
-  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
+  PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS,
   type ProjectBoardTask,
   type ProjectDreamCodeDriftFinding,
   type ProjectDreamErrorCategory,
   type ProjectDreamErrorDiagnostic,
+  type ProjectDreamProposedInstructionCleanup,
   type ProjectDreamRun,
   ProjectDreamRunDiagnostics,
   ProjectDreamRunRevision,
@@ -62,7 +63,6 @@ import {
   nowEpochMs,
   nowIso,
   parseIsoEpochMs,
-  scanMarkdownH2Sections,
 } from "./projectHubUtils.ts";
 
 /** A soft target: finishing over it asks the dream to move detail out, then warns. */
@@ -92,6 +92,8 @@ export const DREAM_FINISH_ARCHIVE_GRACE_MS = 60_000;
 export const DREAM_FINISH_FORCE_ARCHIVE_MS = DREAM_FINISH_ARCHIVE_GRACE_MS * 2;
 const MAX_PROPOSED_TASKS_PER_RUN = 3;
 const MAX_PROPOSED_HABITS_PER_RUN = 5;
+const MAX_PROPOSED_INSTRUCTION_CLEANUPS_PER_RUN = 10;
+const INSTRUCTION_CLEANUP_DEDUPE_WINDOW_MINUTES = 10_080;
 export const DREAM_PROPOSED_TASK_LABEL = "proposed-by=dream";
 export const DREAM_PROPOSED_TASK_PRIORITY = 900;
 const WEEKLY_ROLLUP_MIN_AGE_MS = 7 * 86_400_000;
@@ -209,7 +211,6 @@ export const buildDreamPrompt = (input: {
   readonly reason?: string | undefined;
   readonly memoryIndexBytes: number;
   readonly instructionsChars?: number | undefined;
-  readonly instructionsPromotedLawsChars?: number | undefined;
   readonly codeDrift: ReadonlyArray<ProjectDreamCodeDriftFinding>;
   readonly staleRequestIds: ReadonlyArray<string>;
   readonly openBoardTasks?:
@@ -223,12 +224,13 @@ export const buildDreamPrompt = (input: {
       }
     | undefined;
 }): string => {
-  const instructionsLimitLabel = PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString("en-US");
+  const instructionsHygieneLabel =
+    PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS.toLocaleString("en-US");
   const lines = [
     "You are this Project Hub's dream: a background pass that consolidates its shared memory. Work only through the `project_memory` tool. Do not edit repository files, run commands, or message anyone.",
     "",
     "Memory tiers (strictly enforced by the server):",
-    `- **Human-Signed Laws (\`INSTRUCTIONS.md\`)**: Agents see up to ${instructionsLimitLabel} characters on every turn (\`## Promoted Laws\` prioritized first, then standing rules from the top). You may compact an oversized \`INSTRUCTIONS.md\` directly via \`edit\` (strictly shrinking it by extracting long operational runbooks/checklists into \`topics/*.md\` with concise links so standing rules fit near the top). Never delete or move out standing rules, never modify or touch \`## Promoted Laws\`, and never use \`write\`, \`append\`, or \`revert\` on \`INSTRUCTIONS.md\`. Any new candidate rule MUST still go through \`propose_habit\` / \`dream_finish\`.`,
+    "- **Human-Signed Laws (`INSTRUCTIONS.md`)**: The full `INSTRUCTIONS.md` is injected once per provider session (and re-injected whenever its revision changes or after compaction). You may compact an oversized `INSTRUCTIONS.md` directly via `edit` ONLY to extract long operational runbooks/checklists into `topics/*.md` with concise links (strictly shrinking the file while leaving `## Promoted Laws` untouched verbatim). NEVER silently delete or rewrite human-signed standing rules directly, and never use `write`, `append`, or `revert` on `INSTRUCTIONS.md`. Instead, audit `INSTRUCTIONS.md` for stale, superseded, or completed-milestone standing rules (e.g. finished training runs, expired dates/caps, past milestones, superseded repo paths/workflows) and report them via `proposedInstructionCleanups` on `dream_finish` for human approval. Any new candidate rule MUST still go through `propose_habit` / `dream_finish`.",
     "- **Dated Facts & Incidents (`facts/*.md`)**: Record empirical observations, environment quirks, and incidents with explicit ISO dates and provenance (e.g. `- 2026-12-01 (task #12): ...`). Never write imperative `NEVER` or `ALWAYS` rules in `facts/`.",
     "- **Provisional Habits**: When you notice a recurring preference, workaround, or candidate rule that may merit human review, propose it via `propose_habit` (or `proposedHabits` on `dream_finish`). Provisional habits enter probation and auto-expire on model switch or inactivity unless a human promotes them to `INSTRUCTIONS.md`.",
     "",
@@ -241,7 +243,7 @@ export const buildDreamPrompt = (input: {
     "   - When two facts conflict, the newer one wins. Record the change and its date in `decisions.md`.",
     "   - Open requests are lines like `- [ ] R-12 (2026-11-30) text`. Leave each one exactly as written. Close one only with `close_request`, citing evidence such as a completed task or the user's own words.",
     "   - If an edit fails because the revision moved, read the file again and retry.",
-    "4. Finish. Call `dream_finish` with a short summary, at most 3 follow-up tasks worth doing (`proposedTasks`), and any candidate rules for human probation (`proposedHabits`). Do not propose tasks that duplicate or overlap work already tracked by an open or waiting Board task. If nothing new came in, make no edits and finish.",
+    "4. Finish. Call `dream_finish` with a short summary, at most 3 follow-up tasks worth doing (`proposedTasks`), any candidate rules for human probation (`proposedHabits`), and any stale-rule retirement proposals for `INSTRUCTIONS.md` (`proposedInstructionCleanups`). Do not propose tasks that duplicate or overlap work already tracked by an open or waiting Board task. If nothing new came in, make no edits and finish.",
     "",
     `Project goal: ${input.goal.trim() || "(not set)"}`,
     `Trigger: ${input.trigger}${input.reason ? ` (${input.reason.trim()})` : ""}`,
@@ -262,30 +264,15 @@ export const buildDreamPrompt = (input: {
       "- Preserve every fact (move, never delete) and keep all open `- [ ] R-...` request lines verbatim.",
     );
   }
-  const promotedLawsChars = Math.max(0, input.instructionsPromotedLawsChars ?? 0);
-  const editableInstructionsChars =
-    input.instructionsChars === undefined
-      ? 0
-      : Math.max(0, input.instructionsChars - promotedLawsChars);
-  const editableInstructionsBudget = Math.max(
-    0,
-    PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS - promotedLawsChars,
-  );
   if (
     input.instructionsChars !== undefined &&
-    editableInstructionsBudget > 0 &&
-    editableInstructionsChars > editableInstructionsBudget
+    input.instructionsChars > PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS
   ) {
-    const overChars = editableInstructionsChars - editableInstructionsBudget;
-    const promotedNote =
-      promotedLawsChars > 0
-        ? ` (excluding ${promotedLawsChars} chars of read-only \`## Promoted Laws\`; ${editableInstructionsBudget} chars fit above it)`
-        : ` (${overChars} chars over the ${instructionsLimitLabel}-char window)`;
     lines.push(
       "",
-      `NOTE: Non-Promoted-Laws content in \`INSTRUCTIONS.md\` is ${editableInstructionsChars} chars${promotedNote}:`,
-      "- Read `INSTRUCTIONS.md` and extract long operational runbooks/checklists into `topics/*.md`, then compact `INSTRUCTIONS.md` via `edit` to link to them.",
-      "- Keep must-follow standing rules near the top (never move standing rules out just to chase the char count), and leave `## Promoted Laws` untouched verbatim. Propose any new candidate rules via `propose_habit`.",
+      `HYGIENE NOTE: \`INSTRUCTIONS.md\` is ${input.instructionsChars.toLocaleString("en-US")} chars (over the ${instructionsHygieneLabel}-char soft hygiene threshold):`,
+      "- Read `INSTRUCTIONS.md` and extract long operational runbooks/checklists into `topics/*.md`, then compact `INSTRUCTIONS.md` via `edit` to link to them (leaving `## Promoted Laws` untouched verbatim).",
+      "- Audit standing rules for stale, superseded, or completed-milestone items (finished training runs, expired dates/caps, past milestones, replaced repo paths/workflows) and report them via `proposedInstructionCleanups` on `dream_finish`; never delete or rewrite standing rules directly.",
     );
   }
   if (input.codeDrift.length > 0) {
@@ -953,6 +940,56 @@ const buildCodeDriftProposedTask = (
   };
 };
 
+const normalizeProposedInstructionCleanups = (
+  cleanups: ReadonlyArray<ProjectDreamProposedInstructionCleanup> | undefined,
+): ReadonlyArray<ProjectDreamProposedInstructionCleanup> => {
+  if (cleanups === undefined || cleanups.length === 0) return [];
+  const seen = new Set<string>();
+  const out: Array<ProjectDreamProposedInstructionCleanup> = [];
+  for (const item of cleanups) {
+    if (out.length >= MAX_PROPOSED_INSTRUCTION_CLEANUPS_PER_RUN) break;
+    const ruleExcerpt = item.ruleExcerpt.trim().slice(0, 240);
+    const reason = item.reason.trim().slice(0, 300);
+    if (ruleExcerpt.length === 0 || reason.length === 0) continue;
+    const key = ruleExcerpt.replace(/\s+/g, " ").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const replacement = item.suggestedReplacement?.trim().slice(0, 400);
+    out.push({
+      ruleExcerpt,
+      reason,
+      action: item.action,
+      ...(replacement !== undefined && replacement.length > 0
+        ? { suggestedReplacement: replacement }
+        : {}),
+    });
+  }
+  return out;
+};
+
+const formatInstructionCleanupOutbox = (input: {
+  readonly instructionsRevision: number;
+  readonly cleanups: ReadonlyArray<ProjectDreamProposedInstructionCleanup>;
+}): { readonly title: string; readonly body: string } => {
+  const count = input.cleanups.length;
+  const title = `Review ${count} stale rule${count === 1 ? "" : "s"} in INSTRUCTIONS.md`;
+  const revLabel = input.instructionsRevision > 0 ? ` (rev ${input.instructionsRevision})` : "";
+  const itemLines = input.cleanups.map((item, idx) => {
+    const base = `${idx + 1}. **[${item.action}]** "${item.ruleExcerpt}": ${item.reason}`;
+    return item.suggestedReplacement !== undefined
+      ? `${base}\n   Suggested update: ${item.suggestedReplacement}`
+      : base;
+  });
+  const body = [
+    `Dream flagged ${count} potentially stale or superseded standing rule${count === 1 ? "" : "s"} in \`INSTRUCTIONS.md\`${revLabel}. \`INSTRUCTIONS.md\` has **not** been changed yet.`,
+    "",
+    ...itemLines,
+    "",
+    "Tap an option below, or choose **Other** to approve specific item numbers.",
+  ].join("\n");
+  return { title, body };
+};
+
 const formatDreamBriefOutbox = (input: {
   readonly trigger: ProjectDreamTrigger;
   readonly status: "completed" | "partial";
@@ -960,6 +997,7 @@ const formatDreamBriefOutbox = (input: {
   readonly changedPaths: ReadonlyArray<string>;
   readonly codeDrift: ReadonlyArray<ProjectDreamCodeDriftFinding>;
   readonly proposedTasks: ReadonlyArray<ProjectBoardTask>;
+  readonly proposedInstructionCleanupsCount?: number | undefined;
   readonly staleRequestIds: ReadonlyArray<string>;
   readonly remainingInputCount: number;
   readonly boardRotCount?: number | undefined;
@@ -995,6 +1033,14 @@ const formatDreamBriefOutbox = (input: {
   if (input.proposedTasks.length > 0) {
     const shown = input.proposedTasks.map((task) => `#${task.seq} ${task.title}`).join("; ");
     lines.push(`Proposed follow-up tasks (waiting): ${shown}`);
+  }
+  if (
+    input.proposedInstructionCleanupsCount !== undefined &&
+    input.proposedInstructionCleanupsCount > 0
+  ) {
+    lines.push(
+      `Proposed ${input.proposedInstructionCleanupsCount} stale-rule cleanup(s) for INSTRUCTIONS.md (awaiting review in Outbox).`,
+    );
   }
   if (input.boardRotCount !== undefined && input.boardRotCount > 0) {
     lines.push(
@@ -1728,6 +1774,9 @@ export class ProjectDreamService extends Context.Service<
       readonly summary: string;
       readonly proposedTasks?: ReadonlyArray<ProjectDreamProposedTask> | undefined;
       readonly proposedHabits?: ReadonlyArray<ProjectDreamProposedHabit> | undefined;
+      readonly proposedInstructionCleanups?:
+        | ReadonlyArray<ProjectDreamProposedInstructionCleanup>
+        | undefined;
     }) => Effect.Effect<ProjectDreamRun, ProjectHubDomainError>;
     /** Closes runs whose worker stopped or ran past the time cap, keeping their edits. */
     readonly settleDreamWorkers: (
@@ -2986,6 +3035,9 @@ const make = Effect.gen(function* () {
     readonly errorMessage?: string | undefined;
     readonly proposedTasks?: ReadonlyArray<ProjectDreamProposedTask> | undefined;
     readonly proposedHabits?: ReadonlyArray<ProjectDreamProposedHabit> | undefined;
+    readonly proposedInstructionCleanups?:
+      | ReadonlyArray<ProjectDreamProposedInstructionCleanup>
+      | undefined;
     readonly nowIso?: string | undefined;
     readonly suppressOutbox?: boolean | undefined;
     readonly deferArchiveUntilSettled?: boolean | undefined;
@@ -3016,6 +3068,7 @@ const make = Effect.gen(function* () {
       insertedHabitsCount,
       baseSummary,
       memoryIndexBytes,
+      instructionsRevision,
       codeDrift,
       staleRequestIds,
     } = yield* memoryService.withWriteLock((lockedMemory) =>
@@ -3025,6 +3078,8 @@ const make = Effect.gen(function* () {
         const status = input.status === "failed" && revisions.length > 0 ? "partial" : input.status;
         const memoryFiles = yield* readMemoryFiles(projectId).pipe(Effect.orElseSucceed(() => []));
         const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");
+        const instructionsFile = memoryFiles.find((file) => file.relPath === "INSTRUCTIONS.md");
+        const instructionsRevision = instructionsFile?.revision ?? 0;
         const memoryIndexBytes = index === undefined ? 0 : Buffer.byteLength(index.content, "utf8");
         const codeDrift = yield* detectCodeDriftSafe(projectId, memoryFiles);
         const staleRequestIds =
@@ -3215,6 +3270,7 @@ const make = Effect.gen(function* () {
           changedPaths,
           status,
           memoryIndexBytes,
+          instructionsRevision,
           codeDrift,
           staleRequestIds,
           ...txResult,
@@ -3269,10 +3325,16 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
 
+    const instructionCleanups =
+      status === "completed"
+        ? normalizeProposedInstructionCleanups(input.proposedInstructionCleanups)
+        : [];
+
     const meaningful =
       changedPaths.length > 0 ||
       codeDrift.length > 0 ||
       created.length > 0 ||
+      instructionCleanups.length > 0 ||
       staleRequestIds.length > 0 ||
       status === "partial";
 
@@ -3412,6 +3474,7 @@ const make = Effect.gen(function* () {
               changedPaths: briefChangedPaths,
               codeDrift,
               proposedTasks: created,
+              proposedInstructionCleanupsCount: instructionCleanups.length,
               staleRequestIds,
               remainingInputCount,
               boardRotCount: boardGroomingSummary?.suggestionCount,
@@ -3454,6 +3517,52 @@ const make = Effect.gen(function* () {
             if (Option.isSome(published) && published.value.status !== "suppressed") {
               briefOutboxMessageId = published.value.id;
             }
+          }
+
+          if (
+            status === "completed" &&
+            instructionCleanups.length > 0 &&
+            input.suppressOutbox !== true &&
+            Option.isSome(outboxServiceOpt)
+          ) {
+            const cleanupCard = formatInstructionCleanupOutbox({
+              instructionsRevision,
+              cleanups: instructionCleanups,
+            });
+            yield* outboxServiceOpt.value
+              .publish({
+                projectId,
+                level: "attention",
+                title: cleanupCard.title,
+                body: cleanupCard.body,
+                dedupeKey: `dream:instructions-cleanup:${projectId}:rev:${instructionsRevision}`,
+                dedupeWindowMinutes: INSTRUCTION_CLEANUP_DEDUPE_WINDOW_MINUTES,
+                replaceUnread: true,
+                options: [
+                  {
+                    id: "approve_all",
+                    label: "Apply all cleanups & archive retired rules",
+                    recommended: true,
+                  },
+                  {
+                    id: "keep_all",
+                    label: "Keep all (leave INSTRUCTIONS.md as-is)",
+                  },
+                ],
+                nowIso: completedAt,
+              })
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    "ProjectDreamService failed to publish INSTRUCTIONS.md cleanup proposal",
+                    {
+                      projectId,
+                      dreamRunId: row.id,
+                      error: error.message,
+                    },
+                  ),
+                ),
+              );
           }
 
           const committedDiagnostics = {
@@ -3688,20 +3797,10 @@ const make = Effect.gen(function* () {
       const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");
       const memoryIndexBytes = index === undefined ? 0 : Buffer.byteLength(index.content, "utf8");
       const instructionsFile = memoryFiles.find((file) => file.relPath === "INSTRUCTIONS.md");
-      const instructionsNormalized =
+      const instructionsChars =
         instructionsFile === undefined
-          ? ""
-          : instructionsFile.content.replace(/\r\n/g, "\n").trim();
-      const instructionsChars = instructionsNormalized.length;
-      const instructionsPromotedLawsChars = scanMarkdownH2Sections(instructionsNormalized)
-        .filter((section) => section.isPromotedLaws)
-        .reduce(
-          (sum, section) =>
-            sum +
-            instructionsNormalized.slice(section.startOffset, section.sectionEndOffset).trim()
-              .length,
-          0,
-        );
+          ? 0
+          : instructionsFile.content.replace(/\r\n/g, "\n").trim().length;
       const codeDrift = yield* detectCodeDriftSafe(input.projectId, memoryFiles);
       // A quiet night costs no model run; Dream Now still starts the worker.
       if (
@@ -3733,7 +3832,6 @@ const make = Effect.gen(function* () {
         reason: input.reason,
         memoryIndexBytes,
         instructionsChars,
-        instructionsPromotedLawsChars,
         codeDrift,
         staleRequestIds: requests.stale,
         openBoardTasks: openBoardTasksResult.tasks,
@@ -3838,6 +3936,7 @@ const make = Effect.gen(function* () {
       summary: input.summary.trim() || "Memory consolidated.",
       proposedTasks: input.proposedTasks,
       proposedHabits: input.proposedHabits,
+      proposedInstructionCleanups: input.proposedInstructionCleanups,
       deferArchiveUntilSettled: true,
     });
   });

@@ -15845,6 +15845,7 @@
   "d12a179efc5bf053": [["platform"], " 사용할 수 없음"],
   "66d57dda38bd60f6": "이 머신에 설정되지 않았습니다.",
   "f5b66c481aa3e4df": "편집",
+  "418960cda836e846": "큼 (Dream이 감사 가능)",
   "3b20ef0670ae4b0b": "SSH로 연결된 머신",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock 풀(알파)",
@@ -23672,6 +23673,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "세션당 한 번 전체 파일이 주입됩니다(",
+    ["count"],
+    "자). Dream이 런북을 topics/로 옮기고 오래된 규칙 정리를 제안할 수 있습니다."
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -25872,13 +25878,6 @@
   "6ee5c87429089f7b": [["project"], "의 협업자 검색"],
   "ab54ab4f88328759": "협업자 역할을 업데이트하지 못했습니다",
   "3e9ba2a0da89418a": "채팅 협업자는 이 Hub에 메시지를 보낼 수 있습니다. 운영자는 이 Hub의 일반 Outbox 버튼도 클릭할 수 있습니다.",
-  "20918c68d6ffc983": [
-    "에이전트는 최대 ",
-    ["limit"],
-    "자까지 볼 수 있습니다(Promoted Laws 우선). 이 파일은 ",
-    ["count"],
-    "자입니다."
-  ],
   "6b153ff472d6a3ca": "기본값 (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "PR 스택 CLI가 Graphite (gt)로 설정되었습니다",

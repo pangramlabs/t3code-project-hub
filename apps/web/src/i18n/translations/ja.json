@@ -15927,6 +15927,7 @@
   "d12a179efc5bf053": [["platform"], " は利用不可"],
   "66d57dda38bd60f6": "このマシンでは未設定です。",
   "f5b66c481aa3e4df": "編集",
+  "418960cda836e846": "大きめ（Dreamが監査可能）",
   "3b20ef0670ae4b0b": "SSH 経由のマシン",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock プール (アルファ版)",
@@ -23837,6 +23838,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "セッションごとにファイル全体が1回注入されます（",
+    ["count"],
+    "文字）。Dreamはランブックを topics/ に移動し、古いルールの廃止を提案できます。"
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -26037,13 +26043,6 @@
   "6ee5c87429089f7b": [["project"], " のコラボレーターを検索"],
   "ab54ab4f88328759": "コラボレーターのロールを更新できませんでした",
   "3e9ba2a0da89418a": "チャットコラボレーターはこの Hub にメッセージを送信できます。オペレーターはこの Hub の通常の Outbox ボタンも操作できます。",
-  "20918c68d6ffc983": [
-    "エージェントは最大 ",
-    ["limit"],
-    " 文字を表示します（Promoted Laws 優先）。このファイルは ",
-    ["count"],
-    " 文字です。"
-  ],
   "6b153ff472d6a3ca": "デフォルト (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "PR スタック CLI を Graphite (gt) に設定しました",

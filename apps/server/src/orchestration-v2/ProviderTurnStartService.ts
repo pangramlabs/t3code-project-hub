@@ -3357,18 +3357,49 @@ export const layer: Layer.Layer<
             yield* Effect.serviceOption(ProjectContextBuilder.ProjectContextBuilder),
             () => layerProjectContextBuilderOpt,
           );
-          const projectHubContext =
-            compact ||
-            slashCommand ||
-            Option.isNone(projectContextBuilderOpt) ||
-            !projectContextBuilderOpt.value.hasEnabledHub(projection.thread.projectId)
-              ? ""
-              : yield* projectContextBuilderOpt.value
-                  .buildTurnContext({
-                    projectId: projection.thread.projectId,
-                    threadId: projection.thread.id,
-                  })
-                  .pipe(Effect.orElseSucceed(() => ""));
+          const shouldInjectProjectHubContext =
+            !compact &&
+            !slashCommand &&
+            Option.isSome(projectContextBuilderOpt) &&
+            projectContextBuilderOpt.value.hasEnabledHub(projection.thread.projectId);
+          const instructionsSession = !shouldInjectProjectHubContext
+            ? undefined
+            : yield* projectionStore
+                .getThreadRecords(projection.thread.id, ["turnItems"], {
+                  turnItemTypes: ["compaction"],
+                })
+                .pipe(
+                  Effect.map((records) => {
+                    const compactionItems = records.turnItems.filter(
+                      (item) => item.type === "compaction",
+                    );
+                    return {
+                      providerThreadId: targetThread.id,
+                      nativeThreadId: targetThread.nativeThreadRef?.nativeId ?? null,
+                      lastCompactionId: compactionItems.at(-1)?.id ?? null,
+                      hasPriorCompletedTurn:
+                        run.freshContext !== true &&
+                        projection.runs.some(
+                          (source) =>
+                            source.id !== run.id &&
+                            source.ordinal < run.ordinal &&
+                            source.providerThreadId === targetThread.id &&
+                            source.status === "completed",
+                        ),
+                    };
+                  }),
+                  Effect.orElseSucceed(() => undefined),
+                );
+          const projectHubContextResult = !shouldInjectProjectHubContext
+            ? { text: "", fullInstructionsRevision: null }
+            : yield* projectContextBuilderOpt.value
+                .buildTurnContextWithMeta({
+                  projectId: projection.thread.projectId,
+                  threadId: projection.thread.id,
+                  ...(instructionsSession === undefined ? {} : { instructionsSession }),
+                })
+                .pipe(Effect.orElseSucceed(() => ({ text: "", fullInstructionsRevision: null })));
+          const projectHubContext = projectHubContextResult.text;
           const context = [delivery.context, sideChatContext, turnContext, projectHubContext]
             .filter((part) => part !== "")
             .join("\n\n");
@@ -3442,6 +3473,20 @@ export const layer: Layer.Layer<
               yield* Effect.forEach(
                 [
                   delivery.delivered,
+                  ...(Option.isSome(projectContextBuilderOpt) &&
+                  projectHubContextResult.fullInstructionsRevision !== null &&
+                  instructionsSession !== undefined &&
+                  nativeThreadId != null
+                    ? [
+                        projectContextBuilderOpt.value.markInstructionsDelivered({
+                          threadId: projection.thread.id,
+                          providerThreadId: targetThread.id,
+                          nativeThreadId,
+                          revision: projectHubContextResult.fullInstructionsRevision,
+                          lastCompactionId: instructionsSession.lastCompactionId,
+                        }),
+                      ]
+                    : []),
                   ...(deferSideChatContext && redeliveredSideChatHandoff !== undefined
                     ? [persistHandoff(redeliveredSideChatHandoff)]
                     : sideChatContext === "" ||

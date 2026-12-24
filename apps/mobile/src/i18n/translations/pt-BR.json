@@ -15140,6 +15140,11 @@
   "02662c444962cc78": "Todos os arquivos",
   "bf9b71e3f3bf5156": ["r", ["revision"]],
   "ae7279f0060e8f0d": ["Atualizado ", ["when"], " · ", ["size"]],
+  "59eadbf4b58851f2": [
+    "O arquivo completo é injetado uma vez por sessão (",
+    ["count"],
+    " caracteres). O Dream pode mover runbooks para topics/ e propor aposentar regras desatualizadas."
+  ],
   "e70822715981552b": "Pesquisar memória do projeto",
   "43e83f6188ff10e0": "Pesquisar arquivos de memória…",
   "5b94ee79cfc2f548": "…",
@@ -16071,6 +16076,7 @@
   "75cabc06bd371ccb": "Alternar regras sugeridas",
   "d85f93c89dbb8103": "Regras do projeto",
   "df599d5d28354057": "Fatos",
+  "418960cda836e846": "Grande (Dream pode auditar)",
   "574daa5135ee17c7": "Regras sugeridas",
   "370bff78d0d49ae7": "Nenhuma regra sugerida ativa. Mostre as descartadas para revisar ou restaurar regras descartadas.",
   "e9582dee1da6d8e4": "Sugerida",
@@ -16806,13 +16812,6 @@
   "98dfcaf7a778e60e": "Qualquer pessoa no canal principal",
   "6eee6b9310fd6d2f": "Qualquer pessoa no workspace",
   "1d8e06620291f12a": "Operador",
-  "20918c68d6ffc983": [
-    "Os agentes veem até ",
-    ["limit"],
-    " caracteres (Promoted Laws primeiro). Este arquivo tem ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Padrão (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "5c101261443295d5": "CLI de stack de PR",

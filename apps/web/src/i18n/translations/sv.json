@@ -16686,6 +16686,7 @@
   "d12a179efc5bf053": [["platform"], " inte tillgänglig"],
   "66d57dda38bd60f6": "Inte konfigurerad på den här datorn.",
   "f5b66c481aa3e4df": "Redigera",
+  "418960cda836e846": "Stor (Dream kan granska)",
   "3b20ef0670ae4b0b": "Dator via SSH",
   "121ccffacb6b8c6d": "Expo-simulatorer",
   "130b55a1410a8030": "Simlock-pool (alfa)",
@@ -24730,6 +24731,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "Hela filen infogas en gång per session (",
+    ["count"],
+    " tecken). Dream kan flytta runbooks till topics/ och föreslå att ta bort föråldrade regler."
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -26977,13 +26983,6 @@
   "6ee5c87429089f7b": ["Sök medarbetare för ", ["project"]],
   "ab54ab4f88328759": "Kunde inte uppdatera medarbetarens roll",
   "3e9ba2a0da89418a": "Chattmedarbetare kan skicka meddelanden till denna Hub. Operatörer kan också klicka på vanliga utkorgsknappar för denna Hub.",
-  "20918c68d6ffc983": [
-    "Agenter ser upp till ",
-    ["limit"],
-    " tecken (Promoted Laws först). Den här filen har ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Standard (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "PR-stack-CLI satt till Graphite (gt)",

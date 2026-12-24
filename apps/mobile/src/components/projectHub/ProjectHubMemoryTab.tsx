@@ -12,7 +12,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   classifyMemoryFileTier,
-  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
+  PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS,
   type EnvironmentId,
   type ProjectHubSnapshot,
   type ProjectId,
@@ -377,10 +377,19 @@ export function ProjectHubMemoryTab(props: {
             ) : null}
             {selectedTier === "laws" &&
             loadedFile &&
-            loadedFile.content.trim().length > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS ? (
-              <Text textRole="caption" className="pt-0.5 text-foreground-muted">
-                {gt`Agents see up to ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} characters (Promoted Laws first). This file has ${{ count: loadedFile.content.trim().length.toLocaleString() }}.`}
-              </Text>
+            loadedFile.content.trim().length > PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS ? (
+              <View className="gap-1 pt-0.5">
+                <View className="flex-row items-center">
+                  <View className="rounded-full bg-warning px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-warning-foreground">
+                      <T>Large (Dream can audit)</T>
+                    </Text>
+                  </View>
+                </View>
+                <Text textRole="caption" className="text-foreground-muted">
+                  {gt`Full file is injected once per session (${{ count: loadedFile.content.trim().length.toLocaleString() }} chars). Dream can move runbooks to topics/ and propose retiring stale rules.`}
+                </Text>
+              </View>
             ) : null}
           </View>
 

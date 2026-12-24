@@ -16569,6 +16569,7 @@
   "d12a179efc5bf053": [["platform"], " not available"],
   "66d57dda38bd60f6": "Not set up on this machine.",
   "f5b66c481aa3e4df": "Edit",
+  "418960cda836e846": "Large (Dream can audit)",
   "3b20ef0670ae4b0b": "Machine over SSH",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock pool (alpha)",
@@ -24591,6 +24592,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "Full file is injected once per session (",
+    ["count"],
+    " chars). Dream can move runbooks to topics/ and propose retiring stale rules."
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -26847,13 +26853,6 @@
   "6ee5c87429089f7b": ["Search collaborators for ", ["project"]],
   "ab54ab4f88328759": "Could not update collaborator role",
   "3e9ba2a0da89418a": "Chat collaborators can message this Hub. Operators can also click ordinary Outbox buttons for this Hub.",
-  "20918c68d6ffc983": [
-    "Agents see up to ",
-    ["limit"],
-    " characters (Promoted Laws first). This file has ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Default (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "PR stack CLI set to Graphite (gt)",

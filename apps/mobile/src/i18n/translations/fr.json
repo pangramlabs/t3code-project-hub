@@ -15201,6 +15201,11 @@
   "02662c444962cc78": "Tous les fichiers",
   "bf9b71e3f3bf5156": ["r", ["revision"]],
   "ae7279f0060e8f0d": ["Mis à jour ", ["when"], " · ", ["size"]],
+  "59eadbf4b58851f2": [
+    "Le fichier complet est injecté une fois par session (",
+    ["count"],
+    " caractères). Dream peut déplacer les runbooks vers topics/ et proposer de retirer les règles obsolètes."
+  ],
   "e70822715981552b": "Rechercher dans la mémoire du projet",
   "43e83f6188ff10e0": "Rechercher des fichiers mémoire…",
   "5b94ee79cfc2f548": "…",
@@ -16136,6 +16141,7 @@
   "75cabc06bd371ccb": "Afficher ou masquer les règles suggérées",
   "d85f93c89dbb8103": "Règles du projet",
   "df599d5d28354057": "Faits",
+  "418960cda836e846": "Volumineux (Dream peut l’auditer)",
   "574daa5135ee17c7": "Règles suggérées",
   "370bff78d0d49ae7": "Aucune règle suggérée active. Affichez les ignorées pour consulter ou restaurer les règles ignorées.",
   "e9582dee1da6d8e4": "Suggérée",
@@ -16871,13 +16877,6 @@
   "98dfcaf7a778e60e": "Tout le monde dans le canal principal",
   "6eee6b9310fd6d2f": "Tout le monde dans l'espace de travail",
   "1d8e06620291f12a": "Opérateur",
-  "20918c68d6ffc983": [
-    "Les agents voient jusqu’à ",
-    ["limit"],
-    " caractères (Promoted Laws en premier). Ce fichier en contient ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Par défaut (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "5c101261443295d5": "CLI de pile de PR",

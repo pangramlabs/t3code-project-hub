@@ -1,5 +1,4 @@
 import {
-  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
   type ModelSelection,
   type ProjectBoardPeer,
   type ProjectBoardPost,
@@ -24,19 +23,12 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import { listActiveProjectPeers } from "./projectHubPeers.ts";
-import {
-  type MarkdownH2Section,
-  nowEpochMs,
-  scanMarkdownH2Sections,
-  truncateWithMarker,
-} from "./projectHubUtils.ts";
+import { nowEpochMs, truncateWithMarker } from "./projectHubUtils.ts";
 
 const CONTEXT_OPEN_TAG = "<t3_project_context>\n";
 const CONTEXT_CLOSE_TAG = "\n</t3_project_context>";
-const INSTRUCTIONS_SOURCE_HINT =
-  'read full file via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`)';
-const PROMOTED_LAWS_SOURCE_HINT =
-  'read full section via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`, `section: "Promoted Laws"`)';
+const INSTRUCTIONS_UNCHANGED_STUB =
+  'Unchanged since full injection earlier in this session (read anytime via `project_memory` `action: "read"`, `relPath: "INSTRUCTIONS.md"`).';
 const MEMORY_INDEX_SOURCE_HINT =
   'read full file via `project_memory` (`action: "read"`, `relPath: "MEMORY.md"`)';
 const GOAL_SOURCE_HINT = 'read full goal via `project_hub` (`action: "status"`)';
@@ -55,10 +47,7 @@ const MAX_SIBLING_WORKERS_ROWS = 5;
 const MAX_SIBLING_LABEL_CHARS = 72;
 const MAX_SIBLING_BRANCH_CHARS = 48;
 export const REMOTE_SIBLING_ENRICHMENT_TIMEOUT_MS = 1_500;
-const MAX_INSTRUCTIONS_CHARS = PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS;
-const MAX_OMITTED_HEADINGS = 8;
-const MAX_OMITTED_HEADING_CHARS = 80;
-const MAX_OMITTED_HEADINGS_TOC_CHARS = 360;
+const MAX_DELIVERED_INSTRUCTIONS_SESSIONS = 2_000;
 // A per-turn preview, not MEMORY.md's ~20 KB budget: agents read the index with project_memory.
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
@@ -123,211 +112,6 @@ const truncateSectionContent = (text: string, maxChars: number, sourceHint?: str
     newlineBeforeMarker: true,
     sourceHint,
   }).text;
-
-const safeSliceUtf16 = (text: string, maxChars: number): string => {
-  if (maxChars <= 0) return "";
-  if (text.length <= maxChars) return text;
-  const lastCodeUnit = text.charCodeAt(maxChars - 1);
-  const safeCut = lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? maxChars - 1 : maxChars;
-  return text.slice(0, safeCut);
-};
-
-const sanitizeHeadingForToc = (rawTitle: string): string => {
-  const cleaned = neutralizeContextTags(rawTitle)
-    .replace(/["`\r\n\u2028\u2029\x00-\x1f\x7f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return capInline(cleaned, MAX_OMITTED_HEADING_CHARS);
-};
-
-const formatOmittedHeadingsToc = (rawTitles: ReadonlyArray<string>): string => {
-  const unique: Array<string> = [];
-  const seen = new Set<string>();
-  for (const raw of rawTitles) {
-    const clean = sanitizeHeadingForToc(raw);
-    if (clean.length === 0) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(clean);
-  }
-  if (unique.length === 0) return "";
-
-  const shown: Array<string> = [];
-  let totalLen = 0;
-  for (const heading of unique) {
-    if (shown.length >= MAX_OMITTED_HEADINGS) break;
-    const quoted = `"${heading}"`;
-    const addedLen = shown.length === 0 ? quoted.length : 2 + quoted.length;
-    if (shown.length > 0 && totalLen + addedLen > MAX_OMITTED_HEADINGS_TOC_CHARS) break;
-    shown.push(quoted);
-    totalLen += addedLen;
-  }
-  const extraCount = unique.length - shown.length;
-  return extraCount > 0 ? `${shown.join(", ")} (+${extraCount} more)` : shown.join(", ");
-};
-
-const buildInstructionsTruncationMarker = (
-  omittedChars: number,
-  omittedHeadings: ReadonlyArray<string>,
-): string => {
-  const toc = formatOmittedHeadingsToc(omittedHeadings);
-  const hint =
-    toc.length > 0
-      ? `omitted sections: ${toc}; read via \`project_memory\` (\`action: "read"\`, \`relPath: "INSTRUCTIONS.md"\`, \`section: "..."\`)`
-      : INSTRUCTIONS_SOURCE_HINT;
-  return `...[truncated] (${omittedChars} chars omitted; ${hint})`;
-};
-
-const snapKeptPrefixBeforeDanglingH2 = (
-  source: string,
-  cut: number,
-  headingsInSource: ReadonlyArray<MarkdownH2Section>,
-): string => {
-  let kept = safeSliceUtf16(source, cut).trimEnd();
-  // Avoid slicing a standing rule mid-word when a nearby newline exists.
-  if (kept.length > 0 && kept.length < source.length && source[kept.length] !== "\n") {
-    const lastNewline = kept.lastIndexOf("\n");
-    if (lastNewline >= Math.floor(kept.length * 0.5)) {
-      kept = kept.slice(0, lastNewline).trimEnd();
-    }
-  }
-  for (let i = headingsInSource.length - 1; i >= 0; i -= 1) {
-    const h = headingsInSource[i]!;
-    if (h.startOffset >= kept.length) continue;
-    // If cut landed inside a `##` heading line or right after it with no body text,
-    // snap before that heading so it appears cleanly in `omitted sections:`.
-    if (
-      h.lineEndOffset >= kept.length ||
-      source.slice(h.lineEndOffset, kept.length).trim().length === 0
-    ) {
-      kept = source.slice(0, h.startOffset).trimEnd();
-    }
-    break;
-  }
-  return kept;
-};
-
-const truncatePrefixWithOmittedHeadings = (
-  prefixSource: string,
-  headingsInPrefix: ReadonlyArray<MarkdownH2Section>,
-  extraOmittedHeadings: ReadonlyArray<string>,
-  extraOmittedChars: number,
-  budget: number,
-): { readonly text: string; readonly keptLength: number } => {
-  if (budget <= 0) return { text: "", keptLength: 0 };
-  const minMarkerLen = buildInstructionsTruncationMarker(
-    Math.max(1, prefixSource.length + extraOmittedChars),
-    [],
-  ).length;
-  let cut = Math.min(prefixSource.length, Math.max(0, budget - minMarkerLen - 1));
-
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    const kept = snapKeptPrefixBeforeDanglingH2(prefixSource, cut, headingsInPrefix);
-    const omittedHeadings = [
-      ...headingsInPrefix.filter((h) => h.startOffset >= kept.length).map((h) => h.rawTitle),
-      ...extraOmittedHeadings,
-    ];
-    const omittedChars = Math.max(1, prefixSource.length - kept.length + extraOmittedChars);
-    const marker = buildInstructionsTruncationMarker(omittedChars, omittedHeadings);
-    const candidate = kept.length > 0 ? `${kept}\n${marker}` : marker;
-    if (candidate.length <= budget) {
-      return { text: candidate, keptLength: kept.length };
-    }
-    if (kept.length === 0) break;
-    const overflow = candidate.length - budget;
-    cut = Math.max(0, kept.length - overflow);
-  }
-
-  const fallback = truncateWithMarker(prefixSource, budget, {
-    newlineBeforeMarker: true,
-    sourceHint: INSTRUCTIONS_SOURCE_HINT,
-  });
-  return {
-    text: fallback.text,
-    keptLength: Math.max(0, fallback.totalChars - fallback.omittedChars),
-  };
-};
-
-export const formatInstructionsContent = (
-  rawInstructions: string,
-  maxChars: number = MAX_INSTRUCTIONS_CHARS,
-): string => {
-  const normalized = neutralizeContextTags(rawInstructions.replace(/\r\n/g, "\n").trim());
-  if (normalized.length === 0 || maxChars <= 0) return "";
-  if (normalized.length <= maxChars) return normalized;
-
-  const h2Sections = scanMarkdownH2Sections(normalized);
-  const promoted = h2Sections.find((s) => s.isPromotedLaws) ?? null;
-
-  const plain = truncatePrefixWithOmittedHeadings(normalized, h2Sections, [], 0, maxChars);
-  if (promoted === null || plain.keptLength >= promoted.sectionEndOffset) {
-    return plain.text;
-  }
-
-  const beforePromoted = normalized.slice(0, promoted.startOffset).trimEnd();
-  const promotedRaw = normalized.slice(promoted.startOffset, promoted.sectionEndOffset).trim();
-  const afterPromoted = normalized.slice(promoted.sectionEndOffset).trim();
-  const beforeHeadings = h2Sections.filter((h) => h.startOffset < promoted.startOffset);
-  const afterHeadings = h2Sections
-    .filter((h) => h.startOffset >= promoted.sectionEndOffset)
-    .map((h) => h.rawTitle);
-
-  // Prioritize Promoted Laws while preserving a floor for title, top rules, and TOC marker.
-  const prefixFloor = Math.min(600, Math.floor(maxChars * 0.35));
-  const promotedCap =
-    beforePromoted.length === 0
-      ? afterPromoted.length > 0
-        ? Math.max(120, maxChars - 260)
-        : maxChars
-      : Math.max(120, maxChars - prefixFloor);
-  const promotedResult = truncateWithMarker(promotedRaw, promotedCap, {
-    newlineBeforeMarker: true,
-    sourceHint: PROMOTED_LAWS_SOURCE_HINT,
-  });
-  const promotedRendered = promotedResult.text;
-  const extraOmittedChars = afterPromoted.length;
-
-  if (beforePromoted.length === 0) {
-    if (afterPromoted.length === 0) return promotedRendered;
-    const afterBudget = maxChars - promotedRendered.length - 1;
-    const marker = buildInstructionsTruncationMarker(afterPromoted.length, afterHeadings);
-    if (marker.length <= afterBudget) {
-      return `${promotedRendered}\n${marker}`;
-    }
-    const fallbackMarker = truncateWithMarker(marker, Math.max(0, afterBudget)).text;
-    return fallbackMarker.length > 0 ? `${promotedRendered}\n${fallbackMarker}` : promotedRendered;
-  }
-
-  const prefixBudget = maxChars - promotedRendered.length - 2;
-  if (prefixBudget <= 0) {
-    return truncateWithMarker(promotedRaw, maxChars, {
-      newlineBeforeMarker: true,
-      sourceHint: PROMOTED_LAWS_SOURCE_HINT,
-    }).text;
-  }
-
-  if (beforePromoted.length <= prefixBudget) {
-    if (afterPromoted.length === 0) {
-      return `${beforePromoted}\n\n${promotedRendered}`;
-    }
-    const afterMarker = buildInstructionsTruncationMarker(afterPromoted.length, afterHeadings);
-    if (beforePromoted.length + 2 + promotedRendered.length + 1 + afterMarker.length <= maxChars) {
-      return `${beforePromoted}\n\n${promotedRendered}\n${afterMarker}`;
-    }
-  }
-
-  const prefixPart = truncatePrefixWithOmittedHeadings(
-    beforePromoted,
-    beforeHeadings,
-    afterHeadings,
-    extraOmittedChars,
-    prefixBudget,
-  );
-  return prefixPart.text.length > 0
-    ? `${prefixPart.text}\n\n${promotedRendered}`
-    : promotedRendered;
-};
 
 const appendCompleteRows = (
   header: string,
@@ -651,15 +435,44 @@ export interface ProjectContextBuilderRuntimeDeps {
   readonly peerMcpClient?: PeerMcpClient.PeerMcpClient["Service"] | undefined;
 }
 
+export interface ProjectContextInstructionsSession {
+  readonly providerThreadId: string;
+  readonly nativeThreadId: string | null;
+  readonly lastCompactionId: string | null;
+  readonly hasPriorCompletedTurn: boolean;
+}
+
+export interface ProjectTurnContextBuildInput {
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId;
+  readonly remotePeerTimeoutMs?: number | undefined;
+  readonly instructionsSession?: ProjectContextInstructionsSession | undefined;
+}
+
+export interface ProjectTurnContextWithMeta {
+  readonly text: string;
+  readonly fullInstructionsRevision: number | null;
+}
+
+export interface MarkInstructionsDeliveredInput {
+  readonly threadId: ThreadId;
+  readonly providerThreadId: string;
+  readonly nativeThreadId: string;
+  readonly revision: number;
+  readonly lastCompactionId: string | null;
+}
+
 export class ProjectContextBuilder extends Context.Service<
   ProjectContextBuilder,
   {
     readonly hasEnabledHub: (projectId: ProjectId) => boolean;
-    readonly buildTurnContext: (input: {
-      readonly projectId: ProjectId;
-      readonly threadId: ThreadId;
-      readonly remotePeerTimeoutMs?: number | undefined;
-    }) => Effect.Effect<string>;
+    readonly buildTurnContext: (input: ProjectTurnContextBuildInput) => Effect.Effect<string>;
+    readonly buildTurnContextWithMeta: (
+      input: ProjectTurnContextBuildInput,
+    ) => Effect.Effect<ProjectTurnContextWithMeta>;
+    readonly markInstructionsDelivered: (
+      input: MarkInstructionsDeliveredInput,
+    ) => Effect.Effect<void>;
     readonly attachRuntimeDeps: (deps: ProjectContextBuilderRuntimeDeps) => Effect.Effect<void>;
   }
 >()("t3/projectHub/ProjectContextBuilder") {}
@@ -756,405 +569,503 @@ const make = Effect.gen(function* () {
       }
     });
 
+  interface DeliveredInstructionsRecord {
+    readonly revision: number;
+    readonly nativeThreadId: string;
+    readonly lastCompactionId: string | null;
+  }
+
+  const deliveredInstructions = new Map<string, DeliveredInstructionsRecord>();
+  const deliveredInstructionsKey = (threadId: ThreadId, providerThreadId: string): string =>
+    `${threadId}::${providerThreadId}`;
+
+  const markInstructionsDelivered: ProjectContextBuilder["Service"]["markInstructionsDelivered"] = (
+    input,
+  ) =>
+    Effect.sync(() => {
+      const key = deliveredInstructionsKey(input.threadId, input.providerThreadId);
+      deliveredInstructions.delete(key);
+      deliveredInstructions.set(key, {
+        revision: input.revision,
+        nativeThreadId: input.nativeThreadId,
+        lastCompactionId: input.lastCompactionId,
+      });
+      while (deliveredInstructions.size > MAX_DELIVERED_INSTRUCTIONS_SESSIONS) {
+        const oldestKey = deliveredInstructions.keys().next().value;
+        if (oldestKey === undefined) break;
+        deliveredInstructions.delete(oldestKey);
+      }
+    });
+
   const hasEnabledHub: ProjectContextBuilder["Service"]["hasEnabledHub"] = (projectId) =>
     configService.isEnabledSync(projectId);
 
-  const buildTurnContext: ProjectContextBuilder["Service"]["buildTurnContext"] = Effect.fn(
-    "ProjectContextBuilder.buildTurnContext",
-  )(function* ({ projectId, threadId, remotePeerTimeoutMs }) {
-    const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
-    if (config === null || !config.enabled) return "";
-
-    const isCoordinator = config.coordinatorThreadId === threadId;
-
-    const [instructionsFile, memoryIndexFile, memoryList, pinnedArtifacts, tasks] =
-      yield* Effect.all([
-        memoryService.read(projectId, "INSTRUCTIONS.md").pipe(Effect.orElseSucceed(() => null)),
-        memoryService.read(projectId, "MEMORY.md").pipe(Effect.orElseSucceed(() => null)),
-        memoryService.list(projectId).pipe(Effect.orElseSucceed(() => [])),
-        artifactService.list(projectId, { pinnedOnly: true }).pipe(Effect.orElseSucceed(() => [])),
-        boardService.listTasks(projectId).pipe(Effect.orElseSucceed(() => [])),
-      ]);
-
-    const claimedByThisThread = tasks.filter(
-      (task) => task.status === "claimed" && task.claimedByThreadId === threadId,
-    );
-    const claimedTaskDiscussions =
-      claimedByThisThread.length === 0
-        ? []
-        : yield* Effect.forEach(
-            claimedByThisThread.slice(0, MAX_CLAIMED_TASKS_WITH_POSTS),
-            (task) =>
-              boardService
-                .listPosts(projectId, {
-                  taskId: task.id,
-                  limit: MAX_CLAIMED_TASK_FETCH_POSTS_PER_TASK,
-                })
-                .pipe(
-                  Effect.orElseSucceed(() => []),
-                  Effect.map((fetched) => {
-                    const posts = fetched.slice(-MAX_CLAIMED_TASK_POSTS_PER_TASK);
-                    return {
-                      task,
-                      posts,
-                      extraOmitted: Math.max(0, fetched.length - posts.length),
-                      hasMoreBeyondFetchLimit:
-                        fetched.length >= MAX_CLAIMED_TASK_FETCH_POSTS_PER_TASK,
-                    };
-                  }),
-                ),
-          );
-    const readyCount = tasks.filter((t) => t.status === "ready").length;
-    const claimedCount = tasks.filter(
-      (t) => t.status === "claimed" && t.review === undefined,
-    ).length;
-    const blockedCount = tasks.filter((t) => t.status === "blocked").length;
-    const inReviewCount = tasks.filter((t) => t.review !== undefined).length;
-
-    const roleLine = isCoordinator
-      ? PROJECT_COORDINATOR_ROLE
-      : claimedByThisThread.length > 0
-        ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Favor the smallest clean change that solves the task (YAGNI), model non-trivial state as small explicit state machines (never pile booleans/parallel refs/shadow caches), and write focused single-invariant tests; on review-fix passes, raise objections in \`#reviews\` or handoff if a finding adds disproportionate complexity or lacks a realistic trigger within the task's threat model. Publish durable outputs to \`project_artifact\` and update \`project_memory\` with reusable findings when warranted, then finish via \`project_board\` \`complete_task\`.`
-        : "Role: Project Thread. Use `project_board` to create/track Board tasks and post updates, `project_memory` for shared memory, `project_artifact` for artifacts, and `project_hub` for Hub controls.";
-
-    // Validate target environment IDs before applying the 6-task cap so invalid/oversized
-    // target IDs never consume candidate slots and hide valid tasks ranked 7+.
-    const validRemoteTargetedTasks: Array<{
-      readonly task: (typeof tasks)[number];
-      readonly safeTargetEnv: string;
-    }> = [];
-    let skippedRemoteCount = 0;
-    if (isCoordinator) {
-      for (const task of tasks) {
-        if (
-          task.targetEnvironmentId == null ||
-          (task.status !== "ready" && task.status !== "claimed" && task.status !== "blocked")
-        ) {
-          continue;
-        }
-        const safeTargetEnv = sanitizeExactRoutingId(task.targetEnvironmentId);
-        if (safeTargetEnv === null) {
-          skippedRemoteCount += 1;
-          continue;
-        }
-        validRemoteTargetedTasks.push({ task, safeTargetEnv });
+  const buildTurnContextWithMeta: ProjectContextBuilder["Service"]["buildTurnContextWithMeta"] =
+    Effect.fn("ProjectContextBuilder.buildTurnContextWithMeta")(function* ({
+      projectId,
+      threadId,
+      remotePeerTimeoutMs,
+      instructionsSession,
+    }) {
+      const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
+      if (config === null || !config.enabled) {
+        return { text: "", fullInstructionsRevision: null };
       }
-    }
-    const remoteTargetedTasks = validRemoteTargetedTasks.slice(0, MAX_REMOTE_TARGETED_TASKS);
-    const extraOmittedRemoteCount =
-      validRemoteTargetedTasks.length - remoteTargetedTasks.length + skippedRemoteCount;
-    const hubEnvironmentId = Option.isSome(serverEnvironmentOpt)
-      ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
-      : null;
 
-    const remoteProbe =
-      Option.isSome(peerLinksOpt) && Option.isSome(peerMcpClientOpt)
-        ? { peerLinks: peerLinksOpt.value, peerMcpClient: peerMcpClientOpt.value }
+      const isCoordinator = config.coordinatorThreadId === threadId;
+
+      const [instructionsFile, memoryIndexFile, memoryList, pinnedArtifacts, tasks] =
+        yield* Effect.all([
+          memoryService.read(projectId, "INSTRUCTIONS.md").pipe(Effect.orElseSucceed(() => null)),
+          memoryService.read(projectId, "MEMORY.md").pipe(Effect.orElseSucceed(() => null)),
+          memoryService.list(projectId).pipe(Effect.orElseSucceed(() => [])),
+          artifactService
+            .list(projectId, { pinnedOnly: true })
+            .pipe(Effect.orElseSucceed(() => [])),
+          boardService.listTasks(projectId).pipe(Effect.orElseSucceed(() => [])),
+        ]);
+
+      const claimedByThisThread = tasks.filter(
+        (task) => task.status === "claimed" && task.claimedByThreadId === threadId,
+      );
+      const claimedTaskDiscussions =
+        claimedByThisThread.length === 0
+          ? []
+          : yield* Effect.forEach(
+              claimedByThisThread.slice(0, MAX_CLAIMED_TASKS_WITH_POSTS),
+              (task) =>
+                boardService
+                  .listPosts(projectId, {
+                    taskId: task.id,
+                    limit: MAX_CLAIMED_TASK_FETCH_POSTS_PER_TASK,
+                  })
+                  .pipe(
+                    Effect.orElseSucceed(() => []),
+                    Effect.map((fetched) => {
+                      const posts = fetched.slice(-MAX_CLAIMED_TASK_POSTS_PER_TASK);
+                      return {
+                        task,
+                        posts,
+                        extraOmitted: Math.max(0, fetched.length - posts.length),
+                        hasMoreBeyondFetchLimit:
+                          fetched.length >= MAX_CLAIMED_TASK_FETCH_POSTS_PER_TASK,
+                      };
+                    }),
+                  ),
+            );
+      const readyCount = tasks.filter((t) => t.status === "ready").length;
+      const claimedCount = tasks.filter(
+        (t) => t.status === "claimed" && t.review === undefined,
+      ).length;
+      const blockedCount = tasks.filter((t) => t.status === "blocked").length;
+      const inReviewCount = tasks.filter((t) => t.review !== undefined).length;
+
+      const roleLine = isCoordinator
+        ? PROJECT_COORDINATOR_ROLE
+        : claimedByThisThread.length > 0
+          ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Favor the smallest clean change that solves the task (YAGNI), model non-trivial state as small explicit state machines (never pile booleans/parallel refs/shadow caches), and write focused single-invariant tests; on review-fix passes, raise objections in \`#reviews\` or handoff if a finding adds disproportionate complexity or lacks a realistic trigger within the task's threat model. Publish durable outputs to \`project_artifact\` and update \`project_memory\` with reusable findings when warranted, then finish via \`project_board\` \`complete_task\`.`
+          : "Role: Project Thread. Use `project_board` to create/track Board tasks and post updates, `project_memory` for shared memory, `project_artifact` for artifacts, and `project_hub` for Hub controls.";
+
+      // Validate target environment IDs before applying the 6-task cap so invalid/oversized
+      // target IDs never consume candidate slots and hide valid tasks ranked 7+.
+      const validRemoteTargetedTasks: Array<{
+        readonly task: (typeof tasks)[number];
+        readonly safeTargetEnv: string;
+      }> = [];
+      let skippedRemoteCount = 0;
+      if (isCoordinator) {
+        for (const task of tasks) {
+          if (
+            task.targetEnvironmentId == null ||
+            (task.status !== "ready" && task.status !== "claimed" && task.status !== "blocked")
+          ) {
+            continue;
+          }
+          const safeTargetEnv = sanitizeExactRoutingId(task.targetEnvironmentId);
+          if (safeTargetEnv === null) {
+            skippedRemoteCount += 1;
+            continue;
+          }
+          validRemoteTargetedTasks.push({ task, safeTargetEnv });
+        }
+      }
+      const remoteTargetedTasks = validRemoteTargetedTasks.slice(0, MAX_REMOTE_TARGETED_TASKS);
+      const extraOmittedRemoteCount =
+        validRemoteTargetedTasks.length - remoteTargetedTasks.length + skippedRemoteCount;
+      const hubEnvironmentId = Option.isSome(serverEnvironmentOpt)
+        ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
         : null;
 
-    const activeSiblingPeers = isCoordinator
-      ? ([] as ReadonlyArray<ProjectBoardPeer>)
-      : yield* listActiveProjectPeers({
-          projectId,
-          config,
-          tasks,
-          nowMs: yield* nowEpochMs,
-          threadManagement: Option.getOrNull(threadManagementOpt),
-          localEnvironmentId: hubEnvironmentId,
-          remoteProbe,
-          remoteProbeTimeoutMs: remotePeerTimeoutMs ?? REMOTE_SIBLING_ENRICHMENT_TIMEOUT_MS,
-          excludeThreadId: threadId,
-          excludeEnvironmentId: hubEnvironmentId,
-          limit: MAX_SIBLING_WORKERS_ROWS + 4,
-        }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardPeer>));
+      const remoteProbe =
+        Option.isSome(peerLinksOpt) && Option.isSome(peerMcpClientOpt)
+          ? { peerLinks: peerLinksOpt.value, peerMcpClient: peerMcpClientOpt.value }
+          : null;
 
-    // Render Board Summary + Hub Routing FIRST within its reserved budget so long preceding
-    // header, goal, memory, or artifact sections can never push it past the 3,800-char cap.
-    const boardBudget = MAX_BOARD_SECTION_CHARS;
-    let boardSection = `### Project Board Summary\nReady: ${readyCount} | Claimed: ${claimedCount} | Blocked: ${blockedCount} | In review: ${inReviewCount}`;
+      const activeSiblingPeers = isCoordinator
+        ? ([] as ReadonlyArray<ProjectBoardPeer>)
+        : yield* listActiveProjectPeers({
+            projectId,
+            config,
+            tasks,
+            nowMs: yield* nowEpochMs,
+            threadManagement: Option.getOrNull(threadManagementOpt),
+            localEnvironmentId: hubEnvironmentId,
+            remoteProbe,
+            remoteProbeTimeoutMs: remotePeerTimeoutMs ?? REMOTE_SIBLING_ENRICHMENT_TIMEOUT_MS,
+            excludeThreadId: threadId,
+            excludeEnvironmentId: hubEnvironmentId,
+            limit: MAX_SIBLING_WORKERS_ROWS + 4,
+          }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardPeer>));
 
-    if (claimedByThisThread.length > 0) {
-      const claimedBudget =
-        remoteTargetedTasks.length > 0 ? Math.max(0, boardBudget - 600) : boardBudget;
-      const claimedRows = claimedByThisThread.map((task) => {
-        const safeId = sanitizeExactRoutingId(task.id);
-        const safeEnv =
-          task.targetEnvironmentId != null
-            ? sanitizeExactRoutingId(task.targetEnvironmentId)
-            : null;
-        const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
-        return `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""}${safeEnv !== null ? ` [env: ${safeEnv}]` : ""}: ${safeTitle}`;
-      });
-      const claimedHeader = `${boardSection}\nYour active claimed tasks:`;
-      const withClaimed = appendCompleteRows(claimedHeader, claimedRows, claimedBudget);
-      if (withClaimed.length > 0) {
-        boardSection = withClaimed;
+      // Render Board Summary + Hub Routing FIRST within its reserved budget so long preceding
+      // header, goal, memory, or artifact sections can never push it past the 3,800-char cap.
+      const boardBudget = MAX_BOARD_SECTION_CHARS;
+      let boardSection = `### Project Board Summary\nReady: ${readyCount} | Claimed: ${claimedCount} | Blocked: ${blockedCount} | In review: ${inReviewCount}`;
+
+      if (claimedByThisThread.length > 0) {
+        const claimedBudget =
+          remoteTargetedTasks.length > 0 ? Math.max(0, boardBudget - 600) : boardBudget;
+        const claimedRows = claimedByThisThread.map((task) => {
+          const safeId = sanitizeExactRoutingId(task.id);
+          const safeEnv =
+            task.targetEnvironmentId != null
+              ? sanitizeExactRoutingId(task.targetEnvironmentId)
+              : null;
+          const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
+          return `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""}${safeEnv !== null ? ` [env: ${safeEnv}]` : ""}: ${safeTitle}`;
+        });
+        const claimedHeader = `${boardSection}\nYour active claimed tasks:`;
+        const withClaimed = appendCompleteRows(claimedHeader, claimedRows, claimedBudget);
+        if (withClaimed.length > 0) {
+          boardSection = withClaimed;
+        }
       }
-    }
 
-    if (remoteTargetedTasks.length > 0) {
-      const safeProjectId = sanitizeExactRoutingId(projectId);
-      const safeHubEnvId =
-        hubEnvironmentId !== null ? sanitizeExactRoutingId(hubEnvironmentId) : null;
-      const routingCoords: string[] = [];
-      if (safeProjectId !== null) {
-        routingCoords.push(`\`projectId: ${safeProjectId}\``);
-      }
-      if (safeHubEnvId !== null) {
-        routingCoords.push(`\`environmentId: ${safeHubEnvId}\``);
-      }
-      const routingHint =
-        routingCoords.length > 0
-          ? `; pass Hub ${routingCoords.join(" and ")} so workers access this Hub`
-          : "";
-      const remoteHeader = `${boardSection}\nRemote-targeted tasks (delegate with \`target.environmentId\`${routingHint}):`;
-      const remoteRows = remoteTargetedTasks.map(({ task, safeTargetEnv }) => {
-        const safeId = sanitizeExactRoutingId(task.id);
-        const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
-        return `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""} [${task.status} → ${safeTargetEnv}]: ${safeTitle}`;
-      });
-      const withRemote = appendCompleteRows(
-        remoteHeader,
-        remoteRows,
-        boardBudget,
-        extraOmittedRemoteCount,
-      );
-      if (withRemote.length > 0) {
-        boardSection = withRemote;
-      }
-    }
-
-    const trimmedInstructions =
-      instructionsFile !== null ? neutralizeContextTags(instructionsFile.content.trim()) : "";
-    const instructionsHeading =
-      instructionsFile !== null
-        ? `### Instructions (INSTRUCTIONS.md rev ${instructionsFile.revision})`
-        : "### Instructions (INSTRUCTIONS.md)";
-    const formattedInstructionsBody =
-      trimmedInstructions.length > 0
-        ? formatInstructionsContent(trimmedInstructions, MAX_INSTRUCTIONS_CHARS)
-        : "";
-    const instructionsSection =
-      formattedInstructionsBody.length > 0
-        ? `${instructionsHeading}\n${formattedInstructionsBody}`
-        : isCoordinator
-          ? `${instructionsHeading}\nRead standing project rules via \`project_memory\` (\`action: "read"\`, \`relPath: "INSTRUCTIONS.md"\`).`
-          : "";
-    // Reserve the full formatted INSTRUCTIONS.md pocket up front (up to MAX_INSTRUCTIONS_CHARS + heading)
-    // so preceding boilerplate can never starve standing rules for Coordinators or workers.
-    const instructionsReserve = instructionsSection.length > 0 ? instructionsSection.length + 2 : 0;
-
-    const precedingSections: string[] = [];
-    let remainingBeforeBoard = Math.max(
-      0,
-      MAX_BODY_CHARS - boardSection.length - 2 - instructionsReserve,
-    );
-
-    const pushPrecedingSection = (section: string): boolean => {
-      if (section.length === 0) return false;
-      const separatorLen = precedingSections.length > 0 ? 2 : 0;
-      if (separatorLen + section.length > remainingBeforeBoard) return false;
-      precedingSections.push(section);
-      remainingBeforeBoard -= separatorLen + section.length;
-      return true;
-    };
-
-    const headerBase = ["## T3 Project Hub Context", roleLine].join("\n\n");
-    const trimmedGoal = config.goal.trim();
-    if (trimmedGoal.length > 0) {
-      const goalPrefix = "Project Goal: ";
-      const maxGoalAvailable = Math.min(
-        MAX_GOAL_CHARS,
-        Math.max(0, remainingBeforeBoard - headerBase.length - 2 - goalPrefix.length),
-      );
-      if (maxGoalAvailable > 0) {
-        pushPrecedingSection(
-          `${headerBase}\n\n${goalPrefix}${truncateSectionContent(neutralizeContextTags(trimmedGoal), maxGoalAvailable, GOAL_SOURCE_HINT)}`,
+      if (remoteTargetedTasks.length > 0) {
+        const safeProjectId = sanitizeExactRoutingId(projectId);
+        const safeHubEnvId =
+          hubEnvironmentId !== null ? sanitizeExactRoutingId(hubEnvironmentId) : null;
+        const routingCoords: string[] = [];
+        if (safeProjectId !== null) {
+          routingCoords.push(`\`projectId: ${safeProjectId}\``);
+        }
+        if (safeHubEnvId !== null) {
+          routingCoords.push(`\`environmentId: ${safeHubEnvId}\``);
+        }
+        const routingHint =
+          routingCoords.length > 0
+            ? `; pass Hub ${routingCoords.join(" and ")} so workers access this Hub`
+            : "";
+        const remoteHeader = `${boardSection}\nRemote-targeted tasks (delegate with \`target.environmentId\`${routingHint}):`;
+        const remoteRows = remoteTargetedTasks.map(({ task, safeTargetEnv }) => {
+          const safeId = sanitizeExactRoutingId(task.id);
+          const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
+          return `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""} [${task.status} → ${safeTargetEnv}]: ${safeTitle}`;
+        });
+        const withRemote = appendCompleteRows(
+          remoteHeader,
+          remoteRows,
+          boardBudget,
+          extraOmittedRemoteCount,
         );
+        if (withRemote.length > 0) {
+          boardSection = withRemote;
+        }
+      }
+
+      const normalizedInstructions =
+        instructionsFile !== null
+          ? neutralizeContextTags(instructionsFile.content.replace(/\r\n/g, "\n").trim())
+          : "";
+      const instructionsHeading =
+        instructionsFile !== null
+          ? `### Instructions (INSTRUCTIONS.md rev ${instructionsFile.revision})`
+          : "### Instructions (INSTRUCTIONS.md)";
+
+      let emitUnchangedInstructionsStub = false;
+      if (
+        instructionsFile !== null &&
+        normalizedInstructions.length > 0 &&
+        instructionsSession !== undefined &&
+        instructionsSession.hasPriorCompletedTurn === true &&
+        instructionsSession.nativeThreadId !== null
+      ) {
+        const cacheKey = deliveredInstructionsKey(threadId, instructionsSession.providerThreadId);
+        const cached = deliveredInstructions.get(cacheKey);
+        if (
+          cached !== undefined &&
+          cached.revision === instructionsFile.revision &&
+          cached.nativeThreadId === instructionsSession.nativeThreadId &&
+          cached.lastCompactionId === instructionsSession.lastCompactionId
+        ) {
+          deliveredInstructions.delete(cacheKey);
+          deliveredInstructions.set(cacheKey, cached);
+          emitUnchangedInstructionsStub = true;
+        }
+      }
+
+      const fullInstructionsRevision =
+        instructionsFile !== null &&
+        normalizedInstructions.length > 0 &&
+        !emitUnchangedInstructionsStub
+          ? instructionsFile.revision
+          : null;
+      const instructionsSection =
+        normalizedInstructions.length > 0
+          ? `${instructionsHeading}\n${emitUnchangedInstructionsStub ? INSTRUCTIONS_UNCHANGED_STUB : normalizedInstructions}`
+          : isCoordinator
+            ? `${instructionsHeading}\nRead standing project rules via \`project_memory\` (\`action: "read"\`, \`relPath: "INSTRUCTIONS.md"\`).`
+            : "";
+      // Full INSTRUCTIONS.md is injected untruncated once per provider session outside MAX_BODY_CHARS;
+      // stubs and empty-file pointers stay bounded inside MAX_BODY_CHARS with reserved room.
+      const instructionsBounded = fullInstructionsRevision === null;
+      const instructionsReserve =
+        instructionsBounded && instructionsSection.length > 0 ? instructionsSection.length + 2 : 0;
+
+      const beforeInstructionsSections: string[] = [];
+      const afterInstructionsSections: string[] = [];
+      let targetSections = beforeInstructionsSections;
+      let nonInstructionsSectionCount = 0;
+      let remainingBeforeBoard = Math.max(
+        0,
+        MAX_BODY_CHARS - boardSection.length - 2 - instructionsReserve,
+      );
+
+      const pushPrecedingSection = (section: string): boolean => {
+        if (section.length === 0) return false;
+        const separatorLen = nonInstructionsSectionCount > 0 ? 2 : 0;
+        if (separatorLen + section.length > remainingBeforeBoard) return false;
+        targetSections.push(section);
+        nonInstructionsSectionCount += 1;
+        remainingBeforeBoard -= separatorLen + section.length;
+        return true;
+      };
+
+      const headerBase = ["## T3 Project Hub Context", roleLine].join("\n\n");
+      const trimmedGoal = config.goal.trim();
+      if (trimmedGoal.length > 0) {
+        const goalPrefix = "Project Goal: ";
+        const maxGoalAvailable = Math.min(
+          MAX_GOAL_CHARS,
+          Math.max(0, remainingBeforeBoard - headerBase.length - 2 - goalPrefix.length),
+        );
+        if (maxGoalAvailable > 0) {
+          pushPrecedingSection(
+            `${headerBase}\n\n${goalPrefix}${truncateSectionContent(neutralizeContextTags(trimmedGoal), maxGoalAvailable, GOAL_SOURCE_HINT)}`,
+          );
+        } else {
+          pushPrecedingSection(headerBase);
+        }
       } else {
         pushPrecedingSection(headerBase);
       }
-    } else {
-      pushPrecedingSection(headerBase);
-    }
 
-    if (config.prStackCli === "graphite") {
-      pushPrecedingSection(
-        "PR Stack CLI: Graphite (`gt`). `pull_request_create` submits via `gt` and preserves Graphite stack metadata; report `https://app.graphite.dev/github/pr/<owner>/<repo>/<n>` links alongside GitHub PR URLs.",
-      );
-    }
-
-    if (Option.isSome(projectStore)) {
-      const project = yield* projectStore.value.get(projectId).pipe(
-        Effect.map(Option.getOrNull),
-        Effect.orElseSucceed(() => null),
-      );
-      if (project && project.trackedFolders.length > 0) {
-        const folders = project.trackedFolders.slice(0, 8);
-        const row = (name: string, path: string) =>
-          `- ${sanitizeInlineText(name, 48)}: ${sanitizeInlineText(path, 160)}`;
+      if (config.prStackCli === "graphite") {
         pushPrecedingSection(
-          appendCompleteRows(
-            "### Workspace Repositories\nUse `repo:branch` for Board `linkedBranch`.",
-            [
-              `${row(fileBasename(project.workspaceRoot), project.workspaceRoot)} (primary)`,
-              ...folders.map(({ name, path }) => row(name, path)),
-            ],
-            Math.min(600, remainingBeforeBoard - 2),
-            project.trackedFolders.length - folders.length,
-          ),
+          "PR Stack CLI: Graphite (`gt`). `pull_request_create` submits via `gt` and preserves Graphite stack metadata; report `https://app.graphite.dev/github/pr/<owner>/<repo>/<n>` links alongside GitHub PR URLs.",
         );
       }
-    }
 
-    if (isCoordinator) {
-      const workerLines: string[] = [];
-      if (config.workerModelPreferences.implementation !== null) {
-        const target = formatWorkerTarget(config.workerModelPreferences.implementation);
-        if (target !== null) {
-          workerLines.push(
-            `- Default / Implementation (\`role: "implementation"\`, \`"research"\`, \`"design"\`, \`"test"\`, \`"general"\`, or omitted): \`${neutralizeContextTags(target)}\``,
+      if (Option.isSome(projectStore)) {
+        const project = yield* projectStore.value.get(projectId).pipe(
+          Effect.map(Option.getOrNull),
+          Effect.orElseSucceed(() => null),
+        );
+        if (project && project.trackedFolders.length > 0) {
+          const folders = project.trackedFolders.slice(0, 8);
+          const row = (name: string, path: string) =>
+            `- ${sanitizeInlineText(name, 48)}: ${sanitizeInlineText(path, 160)}`;
+          pushPrecedingSection(
+            appendCompleteRows(
+              "### Workspace Repositories\nUse `repo:branch` for Board `linkedBranch`.",
+              [
+                `${row(fileBasename(project.workspaceRoot), project.workspaceRoot)} (primary)`,
+                ...folders.map(({ name, path }) => row(name, path)),
+              ],
+              Math.min(600, remainingBeforeBoard - 2),
+              project.trackedFolders.length - folders.length,
+            ),
           );
         }
       }
-      if (config.workerModelPreferences.review !== null) {
-        const target = formatWorkerTarget(config.workerModelPreferences.review);
-        if (target !== null) {
-          workerLines.push(
-            `- Code Review (\`role: "review"\`): \`${neutralizeContextTags(target)}\``,
+
+      if (isCoordinator) {
+        const workerLines: string[] = [];
+        if (config.workerModelPreferences.implementation !== null) {
+          const target = formatWorkerTarget(config.workerModelPreferences.implementation);
+          if (target !== null) {
+            workerLines.push(
+              `- Default / Implementation (\`role: "implementation"\`, \`"research"\`, \`"design"\`, \`"test"\`, \`"general"\`, or omitted): \`${neutralizeContextTags(target)}\``,
+            );
+          }
+        }
+        if (config.workerModelPreferences.review !== null) {
+          const target = formatWorkerTarget(config.workerModelPreferences.review);
+          if (target !== null) {
+            workerLines.push(
+              `- Code Review (\`role: "review"\`): \`${neutralizeContextTags(target)}\``,
+            );
+          }
+        }
+        if (workerLines.length > 0) {
+          pushPrecedingSection(
+            `### Preferred Worker Models\nAuto-applied by \`delegate_task\` \`role\`; omit \`target\` unless explicitly asked to override:\n${workerLines.join("\n")}`,
           );
         }
+        pushPrecedingSection(formatReviewPolicyGuidance(config.reviewPolicy));
       }
-      if (workerLines.length > 0) {
-        pushPrecedingSection(
-          `### Preferred Worker Models\nAuto-applied by \`delegate_task\` \`role\`; omit \`target\` unless explicitly asked to override:\n${workerLines.join("\n")}`,
+
+      const pushTruncatedSection = (
+        heading: string,
+        rawContent: string,
+        capChars: number,
+        sourceHint: string,
+      ): boolean => {
+        const trimmed = neutralizeContextTags(rawContent.trim());
+        if (trimmed.length === 0) return false;
+        const separatorLen = nonInstructionsSectionCount > 0 ? 2 : 0;
+        const available = remainingBeforeBoard - separatorLen;
+        const fallbackPointer = `${heading}\n...[truncated] (${trimmed.length} chars omitted; ${sourceHint})`;
+        const contentBudget = Math.min(capChars, available - heading.length - 1);
+        if (contentBudget >= trimmed.length) {
+          return pushPrecedingSection(`${heading}\n${trimmed}`);
+        }
+        const markerWithPreviewMinLen =
+          `\n...[truncated] (${trimmed.length} chars omitted; ${sourceHint})`.length + 16;
+        if (contentBudget >= markerWithPreviewMinLen) {
+          const truncated = truncateWithMarker(trimmed, contentBudget, {
+            newlineBeforeMarker: true,
+            sourceHint,
+          });
+          return pushPrecedingSection(`${heading}\n${truncated.text}`);
+        }
+        if (available >= fallbackPointer.length) {
+          return pushPrecedingSection(fallbackPointer);
+        }
+        return false;
+      };
+
+      const pushListSection = (heading: string, rows: ReadonlyArray<string>) => {
+        const separatorLen = nonInstructionsSectionCount > 0 ? 2 : 0;
+        const available = remainingBeforeBoard - separatorLen;
+        if (available <= heading.length + 2) return;
+        const rendered = appendCompleteRows(heading, rows, available);
+        if (rendered.length <= heading.length) return;
+        pushPrecedingSection(rendered);
+      };
+
+      const discussionHeading = "### Claimed Task Discussion";
+      const discussionSeparatorLen = nonInstructionsSectionCount > 0 ? 2 : 0;
+      const discussionBudget = Math.min(
+        MAX_CLAIMED_TASK_DISCUSSION_CHARS,
+        Math.max(0, remainingBeforeBoard - discussionSeparatorLen - discussionHeading.length - 1),
+      );
+      const discussionText = buildClaimedTaskDiscussion(
+        claimedTaskDiscussions,
+        discussionBudget,
+        claimedByThisThread.slice(MAX_CLAIMED_TASKS_WITH_POSTS),
+      );
+      if (discussionText !== null) {
+        pushPrecedingSection(`${discussionHeading}\n${discussionText}`);
+      }
+
+      if (!isCoordinator) {
+        const separatorLen = nonInstructionsSectionCount > 0 ? 2 : 0;
+        const siblingBudget = Math.min(
+          MAX_SIBLING_WORKERS_CHARS,
+          Math.max(0, remainingBeforeBoard - separatorLen),
+        );
+        const siblingSection = buildSiblingWorkersSection(
+          activeSiblingPeers,
+          claimedByThisThread.length > 0,
+          siblingBudget,
+        );
+        if (siblingSection.length > 0) {
+          pushPrecedingSection(siblingSection);
+        }
+      }
+
+      if (instructionsBounded) {
+        remainingBeforeBoard += instructionsReserve;
+        if (instructionsSection.length > 0) {
+          pushPrecedingSection(instructionsSection);
+        }
+      }
+      targetSections = afterInstructionsSections;
+
+      if (memoryIndexFile !== null && memoryIndexFile.content.trim().length > 0) {
+        pushTruncatedSection(
+          `### Memory Index (MEMORY.md rev ${memoryIndexFile.revision})`,
+          memoryIndexFile.content,
+          MAX_MEMORY_INDEX_CHARS,
+          MEMORY_INDEX_SOURCE_HINT,
         );
       }
-      pushPrecedingSection(formatReviewPolicyGuidance(config.reviewPolicy));
-    }
 
-    const pushTruncatedSection = (
-      heading: string,
-      rawContent: string,
-      capChars: number,
-      sourceHint: string,
-    ): boolean => {
-      const trimmed = neutralizeContextTags(rawContent.trim());
-      if (trimmed.length === 0) return false;
-      const separatorLen = precedingSections.length > 0 ? 2 : 0;
-      const available = remainingBeforeBoard - separatorLen;
-      const fallbackPointer = `${heading}\n...[truncated] (${trimmed.length} chars omitted; ${sourceHint})`;
-      const contentBudget = Math.min(capChars, available - heading.length - 1);
-      if (contentBudget >= trimmed.length) {
-        return pushPrecedingSection(`${heading}\n${trimmed}`);
+      const otherMemory = memoryList
+        .filter((file) => file.relPath !== "INSTRUCTIONS.md" && file.relPath !== "MEMORY.md")
+        .slice(0, 8);
+      if (otherMemory.length > 0) {
+        pushListSection(
+          "### Other Memory Files (read on demand with `project_memory`)",
+          otherMemory.map((file) => {
+            const safePath = sanitizeInlineId(file.relPath);
+            const safeSummary = file.summary
+              ? sanitizeInlineText(file.summary, MAX_LIST_SUMMARY_CHARS)
+              : "";
+            return `- \`${safePath}\` (rev ${file.revision})${safeSummary ? `: ${safeSummary}` : ""}`;
+          }),
+        );
       }
-      const markerWithPreviewMinLen =
-        `\n...[truncated] (${trimmed.length} chars omitted; ${sourceHint})`.length + 16;
-      if (contentBudget >= markerWithPreviewMinLen) {
-        const truncated = truncateWithMarker(trimmed, contentBudget, {
-          newlineBeforeMarker: true,
-          sourceHint,
-        });
-        return pushPrecedingSection(`${heading}\n${truncated.text}`);
+
+      if (pinnedArtifacts.length > 0) {
+        pushListSection(
+          "### Pinned Artifacts (read on demand with `project_artifact`)",
+          pinnedArtifacts.slice(0, 8).map((artifact) => {
+            const safeSlug = sanitizeInlineId(artifact.slug);
+            const safeTitle =
+              sanitizeInlineText(artifact.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
+            const safeSummary = artifact.summary
+              ? sanitizeInlineText(artifact.summary, MAX_LIST_SUMMARY_CHARS)
+              : "";
+            return `- \`${safeSlug}\` (${artifact.kind}, v${artifact.currentVersion}): ${safeTitle}${safeSummary ? `: ${safeSummary}` : ""}`;
+          }),
+        );
       }
-      if (available >= fallbackPointer.length) {
-        return pushPrecedingSection(fallbackPointer);
+
+      if (instructionsBounded) {
+        const body = neutralizeContextTags(
+          [...beforeInstructionsSections, ...afterInstructionsSections, boardSection].join("\n\n"),
+        );
+        return {
+          text: `${CONTEXT_OPEN_TAG}${truncateSectionContent(body, MAX_BODY_CHARS, CONTEXT_OVERFLOW_SOURCE_HINT)}${CONTEXT_CLOSE_TAG}`,
+          fullInstructionsRevision: null,
+        };
       }
-      return false;
-    };
 
-    const pushListSection = (heading: string, rows: ReadonlyArray<string>) => {
-      const separatorLen = precedingSections.length > 0 ? 2 : 0;
-      const available = remainingBeforeBoard - separatorLen;
-      if (available <= heading.length + 2) return;
-      const rendered = appendCompleteRows(heading, rows, available);
-      if (rendered.length <= heading.length) return;
-      pushPrecedingSection(rendered);
-    };
-
-    const discussionHeading = "### Claimed Task Discussion";
-    const discussionSeparatorLen = precedingSections.length > 0 ? 2 : 0;
-    const discussionBudget = Math.min(
-      MAX_CLAIMED_TASK_DISCUSSION_CHARS,
-      Math.max(0, remainingBeforeBoard - discussionSeparatorLen - discussionHeading.length - 1),
-    );
-    const discussionText = buildClaimedTaskDiscussion(
-      claimedTaskDiscussions,
-      discussionBudget,
-      claimedByThisThread.slice(MAX_CLAIMED_TASKS_WITH_POSTS),
-    );
-    if (discussionText !== null) {
-      pushPrecedingSection(`${discussionHeading}\n${discussionText}`);
-    }
-
-    if (!isCoordinator) {
-      const separatorLen = precedingSections.length > 0 ? 2 : 0;
-      const siblingBudget = Math.min(
-        MAX_SIBLING_WORKERS_CHARS,
-        Math.max(0, remainingBeforeBoard - separatorLen),
+      const beforeText = neutralizeContextTags(beforeInstructionsSections.join("\n\n"));
+      const afterText = neutralizeContextTags(
+        [...afterInstructionsSections, boardSection].join("\n\n"),
       );
-      const siblingSection = buildSiblingWorkersSection(
-        activeSiblingPeers,
-        claimedByThisThread.length > 0,
-        siblingBudget,
-      );
-      if (siblingSection.length > 0) {
-        pushPrecedingSection(siblingSection);
-      }
-    }
+      const assembled = [beforeText, neutralizeContextTags(instructionsSection), afterText]
+        .filter((part) => part.length > 0)
+        .join("\n\n");
+      return {
+        text: `${CONTEXT_OPEN_TAG}${assembled}${CONTEXT_CLOSE_TAG}`,
+        fullInstructionsRevision,
+      };
+    });
 
-    // Release the reserved Instructions budget now that we are at the Instructions section.
-    remainingBeforeBoard += instructionsReserve;
+  const buildTurnContext: ProjectContextBuilder["Service"]["buildTurnContext"] = (input) =>
+    buildTurnContextWithMeta(input).pipe(Effect.map((result) => result.text));
 
-    if (instructionsSection.length > 0) {
-      pushPrecedingSection(instructionsSection);
-    }
-
-    if (memoryIndexFile !== null && memoryIndexFile.content.trim().length > 0) {
-      pushTruncatedSection(
-        `### Memory Index (MEMORY.md rev ${memoryIndexFile.revision})`,
-        memoryIndexFile.content,
-        MAX_MEMORY_INDEX_CHARS,
-        MEMORY_INDEX_SOURCE_HINT,
-      );
-    }
-
-    const otherMemory = memoryList
-      .filter((file) => file.relPath !== "INSTRUCTIONS.md" && file.relPath !== "MEMORY.md")
-      .slice(0, 8);
-    if (otherMemory.length > 0) {
-      pushListSection(
-        "### Other Memory Files (read on demand with `project_memory`)",
-        otherMemory.map((file) => {
-          const safePath = sanitizeInlineId(file.relPath);
-          const safeSummary = file.summary
-            ? sanitizeInlineText(file.summary, MAX_LIST_SUMMARY_CHARS)
-            : "";
-          return `- \`${safePath}\` (rev ${file.revision})${safeSummary ? `: ${safeSummary}` : ""}`;
-        }),
-      );
-    }
-
-    if (pinnedArtifacts.length > 0) {
-      pushListSection(
-        "### Pinned Artifacts (read on demand with `project_artifact`)",
-        pinnedArtifacts.slice(0, 8).map((artifact) => {
-          const safeSlug = sanitizeInlineId(artifact.slug);
-          const safeTitle =
-            sanitizeInlineText(artifact.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
-          const safeSummary = artifact.summary
-            ? sanitizeInlineText(artifact.summary, MAX_LIST_SUMMARY_CHARS)
-            : "";
-          return `- \`${safeSlug}\` (${artifact.kind}, v${artifact.currentVersion}): ${safeTitle}${safeSummary ? `: ${safeSummary}` : ""}`;
-        }),
-      );
-    }
-
-    const body = neutralizeContextTags([...precedingSections, boardSection].join("\n\n"));
-    return `${CONTEXT_OPEN_TAG}${truncateSectionContent(body, MAX_BODY_CHARS, CONTEXT_OVERFLOW_SOURCE_HINT)}${CONTEXT_CLOSE_TAG}`;
+  return ProjectContextBuilder.of({
+    hasEnabledHub,
+    buildTurnContext,
+    buildTurnContextWithMeta,
+    markInstructionsDelivered,
+    attachRuntimeDeps,
   });
-
-  return ProjectContextBuilder.of({ hasEnabledHub, buildTurnContext, attachRuntimeDeps });
 });
 
 export const layer = Layer.effect(ProjectContextBuilder, make);

@@ -438,8 +438,23 @@ it.effect(
         const finishedReopen = yield* call({
           action: "dream_finish",
           summary: "Reopened R-10.",
+          proposedInstructionCleanups: [
+            {
+              ruleExcerpt: "Legacy staging freeze ended last month.",
+              reason: "Staging freeze has lifted.",
+              action: "remove",
+            },
+          ],
         });
         expect(finishedReopen.failed, finishedReopen.body).toBe(false);
+        const outboxAfterCleanup = yield* hub.outbox.list(projectId, 20);
+        const cleanupOutbox = outboxAfterCleanup.find((m) =>
+          m.dedupeKey?.startsWith(`dream:instructions-cleanup:${projectId}:`),
+        );
+        expect(cleanupOutbox).toBeDefined();
+        expect(cleanupOutbox?.level).toBe("attention");
+        expect(cleanupOutbox?.body).toContain("Legacy staging freeze ended last month.");
+        expect(cleanupOutbox?.options?.map((o) => o.id)).toEqual(["approve_all", "keep_all"]);
         yield* hub.dreams.revertDreamRun({ projectId, dreamRunId: "run-mcp-reopen" });
         expect((yield* hub.memory.read(projectId, archivePath)).content).toBe(
           archiveBeforeReopen.content,

@@ -18194,6 +18194,7 @@
   "d12a179efc5bf053": [["platform"], " niedostępne"],
   "66d57dda38bd60f6": "Nie skonfigurowano na tym komputerze.",
   "f5b66c481aa3e4df": "Edytuj",
+  "418960cda836e846": "Duży (Dream może wykonać audyt)",
   "3b20ef0670ae4b0b": "Komputer przez SSH",
   "121ccffacb6b8c6d": "Symulatory Expo",
   "130b55a1410a8030": "Pula Simlock (alfa)",
@@ -26611,6 +26612,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "Pełny plik jest wstrzykiwany raz na sesję (",
+    ["count"],
+    " znaków). Dream może przenieść runbooki do topics/ i zaproponować wycofanie nieaktualnych reguł."
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -28939,13 +28945,6 @@
   "6ee5c87429089f7b": ["Szukaj współpracowników dla ", ["project"]],
   "ab54ab4f88328759": "Nie udało się zaktualizować roli współpracownika",
   "3e9ba2a0da89418a": "Współpracownicy czatu mogą pisać do tego Hubu. Operatorzy mogą również klikać zwykłe przyciski skrzynki nadawczej dla tego Hubu.",
-  "20918c68d6ffc983": [
-    "Agenci widzą do ",
-    ["limit"],
-    " znaków (najpierw Promoted Laws). Ten plik ma ",
-    ["count"],
-    "."
-  ],
   "6b153ff472d6a3ca": "Domyślny (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "Ustawiono CLI stosu PR na Graphite (gt)",

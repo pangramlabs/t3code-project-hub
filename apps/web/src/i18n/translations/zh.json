@@ -15567,6 +15567,7 @@
   "d12a179efc5bf053": [["platform"], " 不可用"],
   "66d57dda38bd60f6": "此机器尚未配置。",
   "f5b66c481aa3e4df": "编辑",
+  "418960cda836e846": "较大（Dream 可审计）",
   "3b20ef0670ae4b0b": "通过 SSH 连接的机器",
   "121ccffacb6b8c6d": "Expo 模拟器",
   "130b55a1410a8030": "Simlock 池（早期测试）",
@@ -23266,6 +23267,11 @@
   "79b77a8b45980a94": "Search memory files",
   "27d4cf71d1a451a9": "Run memory search",
   "f767b882dd72c687": "New memory file path",
+  "59eadbf4b58851f2": [
+    "每次会话会完整注入一次该文件（",
+    ["count"],
+    " 个字符）。Dream 可以将操作手册移至 topics/，并提议移除过时规则。"
+  ],
   "1ec6f252e1ea28ac": "Short summary for coordinator index...",
   "86e37aabdff880eb": "Memory file summary",
   "9e9a7666432e3b3f": "Optional change note (for revision history)",
@@ -25463,13 +25469,6 @@
   "6ee5c87429089f7b": ["搜索 ", ["project"], " 的协作者"],
   "ab54ab4f88328759": "无法更新协作者角色",
   "3e9ba2a0da89418a": "聊天协作者可以向此 Hub 发消息。操作员还可以点击此 Hub 的常规发件箱按钮。",
-  "20918c68d6ffc983": [
-    "智能体最多可看到 ",
-    ["limit"],
-    " 个字符（优先显示 Promoted Laws）。此文件共有 ",
-    ["count"],
-    " 个字符。"
-  ],
   "6b153ff472d6a3ca": "默认 (GitHub / forge)",
   "daec21026025a685": "Graphite (gt)",
   "57a7c3eca47e12ab": "PR 堆叠 CLI 已设为 Graphite (gt)",

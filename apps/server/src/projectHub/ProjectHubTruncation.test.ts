@@ -712,8 +712,8 @@ it.effect(
             },
           });
 
-          // 1. Long INSTRUCTIONS.md (7,700+ chars, like live Hub) & long MEMORY.md show explicit
-          //    omitted char counts + project_memory read pointers.
+          // 1. Long INSTRUCTIONS.md (7,700+ chars, like live Hub) is injected in full on turn 1,
+          //    while long goal & MEMORY.md show explicit omitted char counts + read pointers.
           const seededInstr = yield* memory.read(projectId, "INSTRUCTIONS.md");
           const seededMemory = yield* memory.read(projectId, "MEMORY.md");
           const longInstructions = `${"Standing operating rule line. ".repeat(260)}\nWorkers always use worktrees.\nR2 is the final review.`;
@@ -737,14 +737,15 @@ it.effect(
             projectId,
             threadId: coordId,
           });
-          expect(coordCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
+          expect(coordCtx.length - longInstructions.length).toBeLessThanOrEqual(
+            ProjectContextBuilder.MAX_CONTEXT_CHARS,
+          );
           expect(coordCtx).toContain(
             `### Instructions (INSTRUCTIONS.md rev ${instrWritten.revision})`,
           );
+          expect(coordCtx).toContain("Workers always use worktrees.");
+          expect(coordCtx).toContain("R2 is the final review.");
           expect(coordCtx).toContain("...[truncated]");
-          expect(coordCtx).toMatch(
-            /\(\d+ chars omitted; read full file via `project_memory` \(`action: "read"`, `relPath: "INSTRUCTIONS\.md"`\)\)/,
-          );
           expect(coordCtx).toContain('read full goal via `project_hub` (`action: "status"`)');
 
           // 2. Even under extreme pressure (max Board Summary + Preferred Worker Models + Review Policy
@@ -781,7 +782,7 @@ it.effect(
             projectId,
             threadId: coordId,
           });
-          expect(crampedCoordCtx.length).toBeLessThanOrEqual(
+          expect(crampedCoordCtx.length - longInstructions.length).toBeLessThanOrEqual(
             ProjectContextBuilder.MAX_CONTEXT_CHARS,
           );
           expect(crampedCoordCtx).toContain(
@@ -792,9 +793,7 @@ it.effect(
           expect(crampedCoordCtx).toContain(
             `### Instructions (INSTRUCTIONS.md rev ${instrWritten.revision})`,
           );
-          expect(crampedCoordCtx).toContain(
-            'read full file via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`)',
-          );
+          expect(crampedCoordCtx).toContain("R2 is the final review.");
 
           // 3. Worker claimed task discussion clips long posts with explicit postId + omitted count,
           //    and also surfaces clipped MEMORY.md pointer when room allows.
@@ -820,7 +819,9 @@ it.effect(
             projectId,
             threadId: workerId,
           });
-          expect(workerCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
+          expect(workerCtx.length - longInstructions.length).toBeLessThanOrEqual(
+            ProjectContextBuilder.MAX_CONTEXT_CHARS,
+          );
           expect(workerCtx).toContain("### Claimed Task Discussion");
           expect(workerCtx).toContain(`project_board get_post postId="${longDiscussionPost.id}"`);
           expect(workerCtx).toMatch(/\(\d+ chars omitted; project_board get_post postId="/);
@@ -889,7 +890,7 @@ it.effect(
             projectId,
             threadId: manyCommentsWorker,
           });
-          expect(manyCommentsCtx.length).toBeLessThanOrEqual(
+          expect(manyCommentsCtx.length - longInstructions.length).toBeLessThanOrEqual(
             ProjectContextBuilder.MAX_CONTEXT_CHARS,
           );
           expect(manyCommentsCtx).toContain("### Claimed Task Discussion");
@@ -939,7 +940,9 @@ it.effect(
             projectId,
             threadId: multiTaskWorker,
           });
-          expect(multiTaskCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
+          expect(multiTaskCtx.length - longInstructions.length).toBeLessThanOrEqual(
+            ProjectContextBuilder.MAX_CONTEXT_CHARS,
+          );
           expect(multiTaskCtx).toContain("+1 other claimed task not previewed");
           expect(multiTaskCtx).toContain(
             `project_board read_channel({ taskId: "${multiTasks[3]!.id}" })`,
