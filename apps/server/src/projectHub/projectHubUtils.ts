@@ -99,6 +99,123 @@ const OPEN_USER_REQUESTS_HEADING_PATTERN =
 export const isOpenUserRequestsHeading = (headingText: string): boolean =>
   OPEN_USER_REQUESTS_HEADING_PATTERN.test(headingText.trim());
 
+export interface MarkdownH2Section {
+  readonly rawTitle: string;
+  readonly headingLine: string;
+  readonly startOffset: number;
+  readonly lineEndOffset: number;
+  readonly sectionEndOffset: number;
+  readonly isPromotedLaws: boolean;
+}
+
+const PROMOTED_LAWS_TITLE_PATTERN = /^Promoted Laws$/i;
+
+/** Scans level-2 (`##`) Markdown sections outside fenced code blocks with exact character offsets. */
+export const scanMarkdownH2Sections = (
+  normalizedMarkdown: string,
+): ReadonlyArray<MarkdownH2Section> => {
+  const lines = normalizedMarkdown.split("\n");
+  const sections: Array<{
+    readonly rawTitle: string;
+    readonly headingLine: string;
+    readonly startOffset: number;
+    readonly lineEndOffset: number;
+    sectionEndOffset: number;
+    readonly isPromotedLaws: boolean;
+  }> = [];
+
+  let inFence = false;
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+  let offset = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const lineStart = offset;
+    const lineEnd = lineStart + line.length;
+    offset = lineEnd + 1;
+
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2] ?? "";
+      const char = marker[0] as "`" | "~";
+      if (!inFence) {
+        if (char !== "`" || !rest.includes("`")) {
+          inFence = true;
+          fenceChar = char;
+          fenceLength = marker.length;
+        }
+      } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
+        inFence = false;
+        fenceChar = null;
+        fenceLength = 0;
+      }
+      continue;
+    }
+
+    if (inFence) continue;
+
+    const headingMatch = /^ {0,3}(#{1,2})(?!#)\s+(.+)$/.exec(line);
+    if (headingMatch === null) continue;
+
+    const level = headingMatch[1]!.length;
+    const prev = sections[sections.length - 1];
+    if (prev !== undefined && prev.sectionEndOffset === normalizedMarkdown.length) {
+      prev.sectionEndOffset = lineStart;
+    }
+
+    if (level === 2) {
+      const rawTitle = headingMatch[2]!.replace(/\s+#+\s*$/, "").trim();
+      sections.push({
+        rawTitle,
+        headingLine: line,
+        startOffset: lineStart,
+        lineEndOffset: lineEnd,
+        sectionEndOffset: normalizedMarkdown.length,
+        isPromotedLaws: PROMOTED_LAWS_TITLE_PATTERN.test(rawTitle),
+      });
+    }
+  }
+
+  return sections;
+};
+
+const extractPromotedLawsBodyLines = (
+  markdown: string,
+): { readonly hasHeading: boolean; readonly lines: ReadonlyArray<string> } => {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const promotedSections = scanMarkdownH2Sections(normalized).filter((s) => s.isPromotedLaws);
+  if (promotedSections.length === 0) {
+    return { hasHeading: false, lines: [] };
+  }
+  const bodyLines: Array<string> = [];
+  for (const section of promotedSections) {
+    const body = normalized.slice(section.lineEndOffset, section.sectionEndOffset);
+    for (const line of body.split("\n")) {
+      const trimmedEnd = line.trimEnd();
+      if (trimmedEnd.trim().length > 0) {
+        bodyLines.push(trimmedEnd);
+      }
+    }
+  }
+  return { hasHeading: true, lines: bodyLines };
+};
+
+export const promotedLawsPreservedVerbatim = (
+  existingContent: string,
+  nextContent: string,
+): boolean => {
+  const before = extractPromotedLawsBodyLines(existingContent);
+  const after = extractPromotedLawsBodyLines(nextContent);
+  if (before.hasHeading !== after.hasHeading) return false;
+  if (before.lines.length !== after.lines.length) return false;
+  for (let i = 0; i < before.lines.length; i += 1) {
+    if (before.lines[i] !== after.lines[i]) return false;
+  }
+  return true;
+};
+
 export interface TruncatedTextResult {
   readonly text: string;
   readonly truncated: boolean;

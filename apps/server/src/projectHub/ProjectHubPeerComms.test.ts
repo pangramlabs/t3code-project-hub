@@ -507,7 +507,7 @@ it.effect(
             projectId: projectA,
             threadId: workerA,
           });
-          expect(workerACtx.length).toBeLessThanOrEqual(3_800);
+          expect(workerACtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           const innerWorker = workerACtx.slice(
             "<t3_project_context>\n".length,
             -"\n</t3_project_context>".length,
@@ -529,7 +529,7 @@ it.effect(
             projectId: projectA,
             threadId: coordId,
           });
-          expect(coordCtx.length).toBeLessThanOrEqual(3_800);
+          expect(coordCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(coordCtx).toContain("### Preferred Worker Models");
           expect(coordCtx).toContain("gemini-4-neon");
           expect(coordCtx).toContain(`projectId: ${projectA}`);

@@ -663,7 +663,7 @@ it.effect(
 );
 
 it.effect(
-  "ProjectContextBuilder always points to INSTRUCTIONS.md, marks clipped instructions/memory/task discussion with source refs, and stays within 3,800 chars",
+  "ProjectContextBuilder always points to INSTRUCTIONS.md, marks clipped instructions/memory/task discussion with source refs, and stays within 8,000 chars",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -737,7 +737,7 @@ it.effect(
             projectId,
             threadId: coordId,
           });
-          expect(coordCtx.length).toBeLessThanOrEqual(3_800);
+          expect(coordCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(coordCtx).toContain(
             `### Instructions (INSTRUCTIONS.md rev ${instrWritten.revision})`,
           );
@@ -781,7 +781,9 @@ it.effect(
             projectId,
             threadId: coordId,
           });
-          expect(crampedCoordCtx.length).toBeLessThanOrEqual(3_800);
+          expect(crampedCoordCtx.length).toBeLessThanOrEqual(
+            ProjectContextBuilder.MAX_CONTEXT_CHARS,
+          );
           expect(crampedCoordCtx).toContain(
             'overrides generic "Ordinary coding tasks need no T3 tools" guidance',
           );
@@ -818,7 +820,7 @@ it.effect(
             projectId,
             threadId: workerId,
           });
-          expect(workerCtx.length).toBeLessThanOrEqual(3_800);
+          expect(workerCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(workerCtx).toContain("### Claimed Task Discussion");
           expect(workerCtx).toContain(`project_board get_post postId="${longDiscussionPost.id}"`);
           expect(workerCtx).toMatch(/\(\d+ chars omitted; project_board get_post postId="/);
@@ -854,7 +856,7 @@ it.effect(
             projectId: emptyInstrProjectId,
             threadId: emptyCoordId,
           });
-          expect(emptyInstrCtx.length).toBeLessThanOrEqual(3_800);
+          expect(emptyInstrCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(emptyInstrCtx).toContain("### Instructions (INSTRUCTIONS.md rev 2)");
           expect(emptyInstrCtx).toContain(
             'Read standing project rules via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`)',
@@ -887,7 +889,9 @@ it.effect(
             projectId,
             threadId: manyCommentsWorker,
           });
-          expect(manyCommentsCtx.length).toBeLessThanOrEqual(3_800);
+          expect(manyCommentsCtx.length).toBeLessThanOrEqual(
+            ProjectContextBuilder.MAX_CONTEXT_CHARS,
+          );
           expect(manyCommentsCtx).toContain("### Claimed Task Discussion");
           expect(manyCommentsCtx).toContain("Discussion item #8:");
           expect(manyCommentsCtx).not.toContain("Discussion item #1:");
@@ -935,7 +939,7 @@ it.effect(
             projectId,
             threadId: multiTaskWorker,
           });
-          expect(multiTaskCtx.length).toBeLessThanOrEqual(3_800);
+          expect(multiTaskCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(multiTaskCtx).toContain("+1 other claimed task not previewed");
           expect(multiTaskCtx).toContain(
             `project_board read_channel({ taskId: "${multiTasks[3]!.id}" })`,

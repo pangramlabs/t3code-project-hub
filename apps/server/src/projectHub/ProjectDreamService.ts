@@ -4,6 +4,7 @@ import {
   formatProvisionalHabitModelKey,
   isLiveSubagentShell,
   ModelSelection,
+  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
   type ProjectBoardTask,
   type ProjectDreamCodeDriftFinding,
   type ProjectDreamErrorCategory,
@@ -206,6 +207,7 @@ export const buildDreamPrompt = (input: {
   readonly trigger: ProjectDreamTrigger;
   readonly reason?: string | undefined;
   readonly memoryIndexBytes: number;
+  readonly instructionsChars?: number | undefined;
   readonly codeDrift: ReadonlyArray<ProjectDreamCodeDriftFinding>;
   readonly staleRequestIds: ReadonlyArray<string>;
   readonly openBoardTasks?:
@@ -219,11 +221,12 @@ export const buildDreamPrompt = (input: {
       }
     | undefined;
 }): string => {
+  const instructionsLimitLabel = PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString("en-US");
   const lines = [
     "You are this Project Hub's dream: a background pass that consolidates its shared memory. Work only through the `project_memory` tool. Do not edit repository files, run commands, or message anyone.",
     "",
     "Memory tiers (strictly enforced by the server):",
-    "- **Human-Signed Laws (`INSTRUCTIONS.md`)**: READ-ONLY to dream workers. Never write, edit, append to, or rewrite `INSTRUCTIONS.md`. Only humans sign standing laws.",
+    `- **Human-Signed Laws (\`INSTRUCTIONS.md\`)**: Only the first ${instructionsLimitLabel} chars + \`## Promoted Laws\` are auto-injected on every turn. You may compact an oversized \`INSTRUCTIONS.md\` directly via \`edit\` (strictly shrinking it by extracting long operational runbooks/checklists into \`topics/*.md\` with concise links, keeping must-follow standing rules near the top under ${instructionsLimitLabel} chars). Never delete standing rules, never modify or touch \`## Promoted Laws\`, and never use \`write\`, \`append\`, or \`revert\` on \`INSTRUCTIONS.md\`. Any new candidate rule MUST still go through \`propose_habit\` / \`dream_finish\`.`,
     "- **Dated Facts & Incidents (`facts/*.md`)**: Record empirical observations, environment quirks, and incidents with explicit ISO dates and provenance (e.g. `- 2026-12-01 (task #12): ...`). Never write imperative `NEVER` or `ALWAYS` rules in `facts/`.",
     "- **Provisional Habits**: When you notice a recurring preference, workaround, or candidate rule that may merit human review, propose it via `propose_habit` (or `proposedHabits` on `dream_finish`). Provisional habits enter probation and auto-expire on model switch or inactivity unless a human promotes them to `INSTRUCTIONS.md`.",
     "",
@@ -255,6 +258,18 @@ export const buildDreamPrompt = (input: {
       "- If `project_memory read` on `MEMORY.md` returns `page.nextOffset`, keep calling `read` with `offset: page.nextOffset` until you have read the entire file.",
       "- Move detailed sections, history, and tables into focused `topics/*.md` or `facts/*.md` files (`write` new files, `append`/`edit` existing ones) and replace those blocks in `MEMORY.md` with concise 1-2 line links.",
       "- Preserve every fact (move, never delete) and keep all open `- [ ] R-...` request lines verbatim.",
+    );
+  }
+  if (
+    input.instructionsChars !== undefined &&
+    input.instructionsChars > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS
+  ) {
+    const overChars = input.instructionsChars - PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS;
+    lines.push(
+      "",
+      `NOTE: \`INSTRUCTIONS.md\` is ${input.instructionsChars} chars (${overChars} chars over the ${instructionsLimitLabel}-char auto-inject window):`,
+      `- Read \`INSTRUCTIONS.md\` and, where long operational runbooks/checklists push standing rules past ${instructionsLimitLabel} chars, extract those runbooks into \`topics/*.md\` and compact \`INSTRUCTIONS.md\` via \`edit\` to link to them.`,
+      "- Keep must-follow standing rules near the top, preserve every rule (move detail, never delete), and leave `## Promoted Laws` untouched verbatim. Propose any new candidate rules via `propose_habit`.",
     );
   }
   if (input.codeDrift.length > 0) {
@@ -3656,6 +3671,9 @@ const make = Effect.gen(function* () {
       const memoryFiles = yield* readMemoryFiles(input.projectId);
       const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");
       const memoryIndexBytes = index === undefined ? 0 : Buffer.byteLength(index.content, "utf8");
+      const instructionsFile = memoryFiles.find((file) => file.relPath === "INSTRUCTIONS.md");
+      const instructionsChars =
+        instructionsFile === undefined ? 0 : instructionsFile.content.trim().length;
       const codeDrift = yield* detectCodeDriftSafe(input.projectId, memoryFiles);
       // A quiet night costs no model run; Dream Now still starts the worker.
       if (
@@ -3686,6 +3704,7 @@ const make = Effect.gen(function* () {
         trigger: input.trigger,
         reason: input.reason,
         memoryIndexBytes,
+        instructionsChars,
         codeDrift,
         staleRequestIds: requests.stale,
         openBoardTasks: openBoardTasksResult.tasks,

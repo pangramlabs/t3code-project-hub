@@ -393,7 +393,7 @@ it.effect(
 );
 
 it.effect(
-  "hard-blocks dream workers from mutating INSTRUCTIONS.md across write/edit/append/revert while allowing facts/ and user/coordinator edits",
+  "blocks dream write/append/revert on INSTRUCTIONS.md while allowing shrinking compaction edits that preserve Promoted Laws verbatim",
   () =>
     Effect.gen(function* () {
       const { projectId, memory } = yield* setup();
@@ -411,17 +411,27 @@ it.effect(
       expect(failure(dreamWrite)).toContain("Human-Signed Laws");
       expect(failure(dreamWrite)).toContain("facts/*.md");
 
-      const dreamEdit = yield* Effect.exit(
+      const dreamBloatEdit = yield* Effect.exit(
         memory.edit({
           projectId,
-          relPath: "instructions.md",
-          oldStr: "nonexistent text",
-          newStr: "changed",
-          expectedRevision: instructions.revision + 99,
+          relPath: "INSTRUCTIONS.md",
+          oldStr: "## Operating Rules",
+          newStr: "## Operating Rules\n- NEVER add new rules directly as dream",
+          expectedRevision: instructions.revision,
           actorKind: "dream",
         }),
       );
-      expect(failure(dreamEdit)).toContain("Human-Signed Laws");
+      expect(failure(dreamBloatEdit)).toContain("strictly shorter");
+
+      const dreamLowercaseWrite = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "instructions.md",
+          content: "# Hijacked\n",
+          actorKind: "dream",
+        }),
+      );
+      expect(failure(dreamLowercaseWrite)).toContain("Human-Signed Laws");
 
       const dreamAppend = yield* Effect.exit(
         memory.append({
@@ -442,6 +452,18 @@ it.effect(
         }),
       );
       expect(failure(dreamRevert)).toContain("Human-Signed Laws");
+
+      // Dream may compact INSTRUCTIONS.md via edit when strictly shrinking and preserving Promoted Laws.
+      const dreamCompact = yield* memory.edit({
+        projectId,
+        relPath: "INSTRUCTIONS.md",
+        oldStr: "- Ask the user before destructive or costly actions.",
+        newStr: "- Ask before destructive actions.",
+        expectedRevision: instructions.revision,
+        actorKind: "dream",
+      });
+      expect(dreamCompact.updatedByActor).toBe("dream");
+      expect(dreamCompact.content.length).toBeLessThan(instructions.content.length);
 
       // Dream may still log dated observations in facts/*.md.
       const factFile = yield* memory.write({

@@ -13,6 +13,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   classifyMemoryFileTier,
+  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
   type EnvironmentId,
   type ProjectHubSnapshot,
   type ProjectId,
@@ -1348,6 +1349,26 @@ export function ProjectHubMemoryTab({
                   ) : null}
                 </div>
               </div>
+
+              {selectedTier === "laws" && !loadingFile && !loadError
+                ? (() => {
+                    const instructionsCharCount = (
+                      editing ? contentDraft : (loadedFile?.content ?? "")
+                    ).trim().length;
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-1.5 text-xs text-muted-foreground">
+                        <span>
+                          {gt`First ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars + Promoted Laws auto-injected each turn.`}
+                        </span>
+                        {instructionsCharCount > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS ? (
+                          <Badge variant="warning" size="sm">
+                            {gt`${{ count: instructionsCharCount.toLocaleString() }} / ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars`}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    );
+                  })()
+                : null}
 
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col">

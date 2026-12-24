@@ -1510,7 +1510,7 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(customReviewCtx).toContain(
         "After R3: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in `#reviews`); if P0/P1 remains, record status in `#reviews`.",
       );
-      expect(customReviewCtx.length).toBeLessThanOrEqual(3_800);
+      expect(customReviewCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
       yield* config.updateExisting({
         projectId,
         reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: true },
@@ -1550,7 +1550,7 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(coordinatorCtx).toContain(
         '{"providerInstanceId":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"high"}}',
       );
-      expect(coordinatorCtx.length).toBeLessThanOrEqual(3_800);
+      expect(coordinatorCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
 
       const workerCtx = yield* contextBuilder.buildTurnContext({
         projectId,
@@ -1619,7 +1619,7 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(budgetedCtx).toContain(
         '{"providerInstanceId":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"high"}}',
       );
-      expect(budgetedCtx.length).toBeLessThanOrEqual(3_800);
+      expect(budgetedCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
 
       // An absurdly long model ID itself exceeding MAX_WORKER_TARGET_CHARS is omitted cleanly.
       yield* config.updateExisting({
@@ -1640,7 +1640,7 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(oversizedModelCtx).toContain(
         '{"providerInstanceId":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"high"}}',
       );
-      expect(oversizedModelCtx.length).toBeLessThanOrEqual(3_800);
+      expect(oversizedModelCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
       yield* config.updateExisting({ projectId, goal: "Autonomous self-hosting loop" });
 
       // Dedupe coalescing in inbox.
@@ -3303,7 +3303,7 @@ it.effect(
           });
           yield* config.updateExisting({ projectId, coordinatorThreadId });
 
-          // Fill INSTRUCTIONS.md, MEMORY.md, 8 other memory files, and 8 pinned artifacts to exceed 3,800 chars.
+          // Fill INSTRUCTIONS.md, MEMORY.md, 8 other memory files, and 8 pinned artifacts to exceed 8,000 chars.
           yield* memory.write({
             projectId,
             relPath: "INSTRUCTIONS.md",
@@ -3365,8 +3365,8 @@ it.effect(
             threadId: coordinatorThreadId,
           });
 
-          // Strictly <= 3,800 chars inclusive of wrapper tags.
-          expect(ctx.length).toBeLessThanOrEqual(3_800);
+          // Strictly <= 8,000 chars inclusive of wrapper tags.
+          expect(ctx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(ctx.startsWith("<t3_project_context>\n")).toBe(true);
           expect(ctx.endsWith("\n</t3_project_context>")).toBe(true);
 
@@ -3419,7 +3419,7 @@ it.effect(
             projectId,
             threadId: workerThreadId,
           });
-          expect(workerCtx.length).toBeLessThanOrEqual(3_800);
+          expect(workerCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(workerCtx).toContain("### Project Board Summary");
           expect(workerCtx).toContain("Your active claimed tasks:");
           expect(workerCtx).toContain("(+17 more)");
@@ -3452,7 +3452,7 @@ it.effect(
             projectId,
             threadId: coordinatorThreadId,
           });
-          expect(ctx.length).toBeLessThanOrEqual(3_800);
+          expect(ctx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(ctx).toContain(`projectId: ${projectId}`);
           expect(ctx).toContain(`[ready → ${targetEnvId}]`);
           expect(ctx).not.toContain("env-hub-too-long-");
@@ -3472,7 +3472,9 @@ it.effect(
             projectId: oversizedProjectId,
             threadId: coordinatorThreadId,
           });
-          expect(oversizedProjCtx.length).toBeLessThanOrEqual(3_800);
+          expect(oversizedProjCtx.length).toBeLessThanOrEqual(
+            ProjectContextBuilder.MAX_CONTEXT_CHARS,
+          );
           expect(oversizedProjCtx).toContain(`[ready → ${targetEnvId}]`);
           expect(oversizedProjCtx).not.toContain("proj-too-long-");
           expect(oversizedProjCtx).not.toContain("projectId:");
@@ -3541,7 +3543,7 @@ it.effect(
             threadId: coordinatorThreadId,
           });
 
-          expect(ctx.length).toBeLessThanOrEqual(3_800);
+          expect(ctx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
           expect(ctx).toContain("### Project Board Summary");
           expect(ctx).toContain(
             `Remote-targeted tasks (delegate with \`target.environmentId\`; pass Hub \`projectId: ${projectId}\` and \`environmentId: ${hubEnvId}\` so workers access this Hub):`,
@@ -3730,7 +3732,7 @@ it.effect(
       expect(workerCtx).toContain(
         "[user/question] You: Please keep the context strictly within budget and preserve Preferred Worker Models.",
       );
-      expect(workerCtx.length).toBeLessThanOrEqual(3_800);
+      expect(workerCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
 
       const coordinatorCtx = yield* contextBuilder.buildTurnContext({
         projectId,
@@ -3741,7 +3743,7 @@ it.effect(
         '{"providerInstanceId":"antigravity","model":"gemini-4-neon","options":{"thought_level":"high"}}',
       );
       expect(coordinatorCtx).not.toContain("### Claimed Task Discussion");
-      expect(coordinatorCtx.length).toBeLessThanOrEqual(3_800);
+      expect(coordinatorCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
 
       // Newest-first discussion selection keeps newest comments chronologically and neutralizes wrapper/heading injection.
       const budgetTask = yield* board.createTask({
@@ -3768,7 +3770,7 @@ it.effect(
         projectId,
         threadId: ThreadId.make("thread-ctx-budget-worker"),
       });
-      expect(budgetWorkerCtx.length).toBeLessThanOrEqual(3_800);
+      expect(budgetWorkerCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
       expect(budgetWorkerCtx.match(/<\/t3_project_context>/g)).toHaveLength(1);
       expect(budgetWorkerCtx.endsWith("\n</t3_project_context>")).toBe(true);
       expect(budgetWorkerCtx).not.toContain("\n### Injected Heading");
@@ -10951,7 +10953,7 @@ it.effect(
             inboxCoalesceMs: 60_000,
           });
 
-          // Verify Coordinator turn context includes compact inline-vs-delegate rubric within 3,800-char cap.
+          // Verify Coordinator turn context includes compact inline-vs-delegate rubric within 8,000-char cap.
           const coordCtx = yield* contextBuilder.buildTurnContext({
             projectId,
             threadId: coordinatorThreadId,
@@ -10965,7 +10967,7 @@ it.effect(
           expect(coordCtx).toContain("inline");
           expect(coordCtx).toContain('isolation: "worktree"');
           expect(coordCtx).toContain("## Open User Requests");
-          expect(coordCtx.length).toBeLessThanOrEqual(3_800);
+          expect(coordCtx.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
 
           // Worker thread context must NOT carry Coordinator-only routing rubric.
           const workerCtx = yield* contextBuilder.buildTurnContext({

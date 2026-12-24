@@ -16857,5 +16857,11 @@
   "2e35d61a577a3064": "Ausgewählte Personen & Gruppen",
   "98dfcaf7a778e60e": "Alle im Startkanal",
   "6eee6b9310fd6d2f": "Alle im Workspace",
-  "1d8e06620291f12a": "Operator"
+  "1d8e06620291f12a": "Operator",
+  "3201532b485dd6e6": [
+    "Erste ",
+    ["limit"],
+    " Zeichen + Promoted Laws werden bei jedem Zug automatisch eingefügt."
+  ],
+  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " Zeichen"]
 }

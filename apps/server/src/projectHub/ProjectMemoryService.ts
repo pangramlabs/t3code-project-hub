@@ -46,11 +46,12 @@ import {
   nowEpochMs,
   nowIso,
   parseIsoEpochMs,
+  promotedLawsPreservedVerbatim,
 } from "./projectHubUtils.ts";
 
 export const MAX_MEMORY_FILE_BYTES = 256 * 1024;
 const DREAM_INSTRUCTIONS_BLOCK_REASON =
-  "INSTRUCTIONS.md holds Human-Signed Laws and is read-only to dream workers. Log dated observations in `facts/*.md` (without imperative NEVER/ALWAYS rules) or record a provisional habit via `propose_habit` / `dream_finish` for human review.";
+  "INSTRUCTIONS.md holds Human-Signed Laws. Dream workers may only compact an existing INSTRUCTIONS.md via `edit` (strictly shrinking it while preserving `## Promoted Laws` verbatim); `write`, `append`, and `revert` are blocked. Log dated observations in `facts/*.md` (without imperative NEVER/ALWAYS rules) or record a provisional habit via `propose_habit` / `dream_finish` for human review.";
 export const defaultInstructionsContent = (goal?: string): string =>
   [
     "# Project Instructions",
@@ -399,9 +400,10 @@ const decodeProvisionalHabit = (row: ProvisionalHabitRow): ProjectProvisionalHab
 const assertDreamWriteTargetAllowed = (
   foldedTarget: string,
   actorKind: ProjectMemoryActorKind,
+  options?: { readonly allowInstructionsCompaction?: boolean | undefined },
 ): Effect.Effect<void, ProjectHubValidationError> => {
   if (actorKind !== "dream") return Effect.void;
-  if (foldedTarget === "instructions.md") {
+  if (foldedTarget === "instructions.md" && options?.allowInstructionsCompaction !== true) {
     return Effect.fail(
       new ProjectHubValidationError({
         field: "relPath",
@@ -414,6 +416,39 @@ const assertDreamWriteTargetAllowed = (
       new ProjectHubValidationError({
         field: "relPath",
         reason: "the dream may not write episodic/weekly/",
+      }),
+    );
+  }
+  return Effect.void;
+};
+
+const validateDreamInstructionsCompaction = (
+  existingContent: string,
+  nextContent: string,
+): Effect.Effect<void, ProjectHubValidationError> => {
+  if (nextContent.trim().length === 0) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "newStr",
+        reason: "Dream compaction of INSTRUCTIONS.md must not leave the file empty.",
+      }),
+    );
+  }
+  if (nextContent.length >= existingContent.length) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "newStr",
+        reason:
+          "Dream may only compact INSTRUCTIONS.md via `edit` (the edited content must be strictly shorter than before). Move long runbooks to `topics/*.md` with concise links, or propose new candidate rules via `propose_habit` / `dream_finish`.",
+      }),
+    );
+  }
+  if (!promotedLawsPreservedVerbatim(existingContent, nextContent)) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "newStr",
+        reason:
+          "Dream edits to INSTRUCTIONS.md must preserve the `## Promoted Laws` section verbatim (human-promoted laws cannot be deleted, altered, or forged).",
       }),
     );
   }
@@ -862,6 +897,8 @@ export class ProjectMemoryService extends Context.Service<
 type WriteInput = Parameters<ProjectMemoryService["Service"]["write"]>[0] & {
   /** Request maintenance and user-initiated restores may change open request lines. */
   readonly allowRequestChanges?: boolean | undefined;
+  /** Validated Dream compaction edits on INSTRUCTIONS.md (strictly shrinking, Promoted Laws verbatim). */
+  readonly allowDreamInstructionsCompaction?: boolean | undefined;
 };
 
 const make = Effect.gen(function* () {
@@ -2153,11 +2190,13 @@ const make = Effect.gen(function* () {
       readonly actorKind: ProjectMemoryActorKind;
       readonly dreamRunId?: string | null | undefined;
       readonly foldedTarget?: string | undefined;
+      readonly allowDreamInstructionsCompaction?: boolean | undefined;
     }) {
       if (
         input.foldedTarget === "instructions.md" &&
         input.actorKind !== "system" &&
-        input.dreamRunId
+        input.dreamRunId &&
+        input.allowDreamInstructionsCompaction !== true
       ) {
         return yield* new ProjectHubValidationError({
           field: "relPath",
@@ -2211,7 +2250,10 @@ const make = Effect.gen(function* () {
           ),
         );
         if (dreamThreadRows.length > 0) {
-          if (input.foldedTarget === "instructions.md") {
+          if (
+            input.foldedTarget === "instructions.md" &&
+            input.allowDreamInstructionsCompaction !== true
+          ) {
             return yield* new ProjectHubValidationError({
               field: "relPath",
               reason: DREAM_INSTRUCTIONS_BLOCK_REASON,
@@ -2232,7 +2274,9 @@ const make = Effect.gen(function* () {
   ) {
     const relPath = yield* normalizeMemoryRelPath(input.relPath);
     const foldedTarget = foldMemoryRelPath(relPath);
-    yield* assertDreamWriteTargetAllowed(foldedTarget, input.actorKind);
+    yield* assertDreamWriteTargetAllowed(foldedTarget, input.actorKind, {
+      allowInstructionsCompaction: input.allowDreamInstructionsCompaction === true,
+    });
 
     const [projectFiles, projectMaxRevisions] = yield* Effect.all([
       db.sql<MemoryFileRow>`
@@ -2396,6 +2440,7 @@ const make = Effect.gen(function* () {
               actorKind: input.actorKind,
               dreamRunId: input.dreamRunId,
               foldedTarget,
+              allowDreamInstructionsCompaction: input.allowDreamInstructionsCompaction,
             });
 
             const preTxRows = yield* db.sql<MemoryFileRow>`
@@ -3510,10 +3555,13 @@ const make = Effect.gen(function* () {
       return yield* writeMutex.withPermits(1)(
         Effect.gen(function* () {
           const normalizedRelPath = yield* normalizeMemoryRelPath(input.relPath);
-          yield* assertDreamWriteTargetAllowed(
-            foldMemoryRelPath(normalizedRelPath),
-            input.actorKind,
-          );
+          const foldedTarget = foldMemoryRelPath(normalizedRelPath);
+          const isDreamInstructionsEdit =
+            foldedTarget === "instructions.md" &&
+            (input.actorKind === "dream" || Boolean(input.dreamRunId));
+          yield* assertDreamWriteTargetAllowed(foldedTarget, input.actorKind, {
+            allowInstructionsCompaction: isDreamInstructionsEdit,
+          });
           const current = yield* read(input.projectId, normalizedRelPath);
           if (current.revision !== input.expectedRevision) {
             return yield* new ProjectHubConflictError({
@@ -3538,15 +3586,20 @@ const make = Effect.gen(function* () {
                   : `found ${matches} times in '${current.relPath}'; include more surrounding text so it matches once`,
             });
           }
+          const nextContent = current.content.replace(input.oldStr, () => input.newStr);
+          if (isDreamInstructionsEdit) {
+            yield* validateDreamInstructionsCompaction(current.content, nextContent);
+          }
           return yield* writeUnlocked({
             projectId: input.projectId,
             relPath: current.relPath,
-            content: current.content.replace(input.oldStr, () => input.newStr),
+            content: nextContent,
             expectedRevision: current.revision,
             ...(input.reason === undefined ? {} : { reason: input.reason }),
             ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
             actorKind: input.actorKind,
             dreamRunId: input.dreamRunId,
+            allowDreamInstructionsCompaction: isDreamInstructionsEdit,
           });
         }),
       );

@@ -12,6 +12,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   classifyMemoryFileTier,
+  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
   type EnvironmentId,
   type ProjectHubSnapshot,
   type ProjectId,
@@ -373,6 +374,21 @@ export function ProjectHubMemoryTab(props: {
               <Text textRole="caption" className="text-foreground-muted">
                 {gt`Updated ${{ when: formatHubTimestamp(loadedFile.updatedAt, resolveMessage) }} · ${{ size: formatByteSize(loadedFile.byteSize) }}`}
               </Text>
+            ) : null}
+            {selectedTier === "laws" ? (
+              <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                <Text textRole="caption" className="text-foreground-muted">
+                  {gt`First ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars + Promoted Laws auto-injected each turn.`}
+                </Text>
+                {loadedFile &&
+                loadedFile.content.trim().length > PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS ? (
+                  <View className="rounded-full bg-warning px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-warning-foreground">
+                      {gt`${{ count: loadedFile.content.trim().length.toLocaleString() }} / ${{ limit: PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS.toLocaleString() }} chars`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
             ) : null}
           </View>
 

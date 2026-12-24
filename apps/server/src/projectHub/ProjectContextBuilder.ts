@@ -1,4 +1,5 @@
 import {
+  PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS,
   type ModelSelection,
   type ProjectBoardPeer,
   type ProjectBoardPost,
@@ -23,12 +24,19 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import { listActiveProjectPeers } from "./projectHubPeers.ts";
-import { nowEpochMs, truncateWithMarker } from "./projectHubUtils.ts";
+import {
+  type MarkdownH2Section,
+  nowEpochMs,
+  scanMarkdownH2Sections,
+  truncateWithMarker,
+} from "./projectHubUtils.ts";
 
 const CONTEXT_OPEN_TAG = "<t3_project_context>\n";
 const CONTEXT_CLOSE_TAG = "\n</t3_project_context>";
 const INSTRUCTIONS_SOURCE_HINT =
   'read full file via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`)';
+const PROMOTED_LAWS_SOURCE_HINT =
+  'read full section via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`, `section: "Promoted Laws"`)';
 const MEMORY_INDEX_SOURCE_HINT =
   'read full file via `project_memory` (`action: "read"`, `relPath: "MEMORY.md"`)';
 const GOAL_SOURCE_HINT = 'read full goal via `project_hub` (`action: "status"`)';
@@ -47,7 +55,10 @@ const MAX_SIBLING_WORKERS_ROWS = 5;
 const MAX_SIBLING_LABEL_CHARS = 72;
 const MAX_SIBLING_BRANCH_CHARS = 48;
 export const REMOTE_SIBLING_ENRICHMENT_TIMEOUT_MS = 1_500;
-const MAX_INSTRUCTIONS_CHARS = 1_200;
+const MAX_INSTRUCTIONS_CHARS = PROJECT_HUB_INSTRUCTIONS_AUTO_INJECT_CHARS;
+const MAX_OMITTED_HEADINGS = 8;
+const MAX_OMITTED_HEADING_CHARS = 80;
+const MAX_OMITTED_HEADINGS_TOC_CHARS = 360;
 // A per-turn preview, not MEMORY.md's ~20 KB budget: agents read the index with project_memory.
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
@@ -56,7 +67,7 @@ const MAX_REMOTE_TARGETED_TASKS = 6;
 const MAX_TASK_TITLE_CHARS = 120;
 const MAX_ID_CHARS = 128;
 const MAX_LIST_SUMMARY_CHARS = 120;
-const MAX_CONTEXT_CHARS = 3_800;
+export const MAX_CONTEXT_CHARS = 8_000;
 const MAX_BODY_CHARS = MAX_CONTEXT_CHARS - CONTEXT_OPEN_TAG.length - CONTEXT_CLOSE_TAG.length;
 
 const CONTEXT_TAG_PATTERN = /<\s*(\/?)\s*t3_project_context/gi;
@@ -112,6 +123,202 @@ const truncateSectionContent = (text: string, maxChars: number, sourceHint?: str
     newlineBeforeMarker: true,
     sourceHint,
   }).text;
+
+const safeSliceUtf16 = (text: string, maxChars: number): string => {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  const lastCodeUnit = text.charCodeAt(maxChars - 1);
+  const safeCut = lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? maxChars - 1 : maxChars;
+  return text.slice(0, safeCut);
+};
+
+const sanitizeHeadingForToc = (rawTitle: string): string => {
+  const cleaned = neutralizeContextTags(rawTitle)
+    .replace(/["`\r\n\u2028\u2029\x00-\x1f\x7f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return capInline(cleaned, MAX_OMITTED_HEADING_CHARS);
+};
+
+const formatOmittedHeadingsToc = (rawTitles: ReadonlyArray<string>): string => {
+  const unique: Array<string> = [];
+  const seen = new Set<string>();
+  for (const raw of rawTitles) {
+    const clean = sanitizeHeadingForToc(raw);
+    if (clean.length === 0) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+  }
+  if (unique.length === 0) return "";
+
+  const shown: Array<string> = [];
+  let totalLen = 0;
+  for (const heading of unique) {
+    if (shown.length >= MAX_OMITTED_HEADINGS) break;
+    const quoted = `"${heading}"`;
+    const addedLen = shown.length === 0 ? quoted.length : 2 + quoted.length;
+    if (shown.length > 0 && totalLen + addedLen > MAX_OMITTED_HEADINGS_TOC_CHARS) break;
+    shown.push(quoted);
+    totalLen += addedLen;
+  }
+  const extraCount = unique.length - shown.length;
+  return extraCount > 0 ? `${shown.join(", ")} (+${extraCount} more)` : shown.join(", ");
+};
+
+const buildInstructionsTruncationMarker = (
+  omittedChars: number,
+  omittedHeadings: ReadonlyArray<string>,
+): string => {
+  const toc = formatOmittedHeadingsToc(omittedHeadings);
+  const hint =
+    toc.length > 0
+      ? `omitted sections: ${toc}; read via \`project_memory\` (\`action: "read"\`, \`relPath: "INSTRUCTIONS.md"\`, \`section: "..."\`)`
+      : INSTRUCTIONS_SOURCE_HINT;
+  return `...[truncated] (${omittedChars} chars omitted; ${hint})`;
+};
+
+const snapKeptPrefixBeforeDanglingH2 = (
+  source: string,
+  cut: number,
+  headingsInSource: ReadonlyArray<MarkdownH2Section>,
+): string => {
+  let kept = safeSliceUtf16(source, cut).trimEnd();
+  for (let i = headingsInSource.length - 1; i >= 0; i -= 1) {
+    const h = headingsInSource[i]!;
+    if (h.startOffset >= kept.length) continue;
+    // If cut landed inside a `##` heading line or right after it with no body text,
+    // snap before that heading so it appears cleanly in `omitted sections:`.
+    if (
+      h.lineEndOffset >= kept.length ||
+      source.slice(h.lineEndOffset, kept.length).trim().length === 0
+    ) {
+      kept = source.slice(0, h.startOffset).trimEnd();
+    }
+    break;
+  }
+  return kept;
+};
+
+const truncatePrefixWithOmittedHeadings = (
+  prefixSource: string,
+  headingsInPrefix: ReadonlyArray<MarkdownH2Section>,
+  extraOmittedHeadings: ReadonlyArray<string>,
+  extraOmittedChars: number,
+  budget: number,
+): { readonly text: string; readonly keptLength: number } => {
+  if (budget <= 0) return { text: "", keptLength: 0 };
+  const minMarkerLen = buildInstructionsTruncationMarker(
+    Math.max(1, prefixSource.length + extraOmittedChars),
+    [],
+  ).length;
+  let cut = Math.min(prefixSource.length, Math.max(0, budget - minMarkerLen - 1));
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const kept = snapKeptPrefixBeforeDanglingH2(prefixSource, cut, headingsInPrefix);
+    const omittedHeadings = [
+      ...headingsInPrefix.filter((h) => h.startOffset >= kept.length).map((h) => h.rawTitle),
+      ...extraOmittedHeadings,
+    ];
+    const omittedChars = Math.max(1, prefixSource.length - kept.length + extraOmittedChars);
+    const marker = buildInstructionsTruncationMarker(omittedChars, omittedHeadings);
+    const candidate = kept.length > 0 ? `${kept}\n${marker}` : marker;
+    if (candidate.length <= budget) {
+      return { text: candidate, keptLength: kept.length };
+    }
+    if (kept.length === 0) break;
+    const overflow = candidate.length - budget;
+    cut = Math.max(0, kept.length - overflow);
+  }
+
+  const fallback = truncateWithMarker(prefixSource, budget, {
+    newlineBeforeMarker: true,
+    sourceHint: INSTRUCTIONS_SOURCE_HINT,
+  });
+  return {
+    text: fallback.text,
+    keptLength: Math.max(0, fallback.totalChars - fallback.omittedChars),
+  };
+};
+
+export const formatInstructionsContent = (
+  rawInstructions: string,
+  maxChars: number = MAX_INSTRUCTIONS_CHARS,
+): string => {
+  const normalized = neutralizeContextTags(rawInstructions.replace(/\r\n/g, "\n").trim());
+  if (normalized.length === 0 || maxChars <= 0) return "";
+  if (normalized.length <= maxChars) return normalized;
+
+  const h2Sections = scanMarkdownH2Sections(normalized);
+  const promoted = h2Sections.find((s) => s.isPromotedLaws) ?? null;
+
+  const plain = truncatePrefixWithOmittedHeadings(normalized, h2Sections, [], 0, maxChars);
+  if (promoted === null || plain.keptLength >= promoted.sectionEndOffset) {
+    return plain.text;
+  }
+
+  const beforePromoted = normalized.slice(0, promoted.startOffset).trimEnd();
+  const promotedRaw = normalized.slice(promoted.startOffset, promoted.sectionEndOffset).trim();
+  const afterPromoted = normalized.slice(promoted.sectionEndOffset).trim();
+  const beforeHeadings = h2Sections.filter((h) => h.startOffset < promoted.startOffset);
+  const afterHeadings = h2Sections
+    .filter((h) => h.startOffset >= promoted.sectionEndOffset)
+    .map((h) => h.rawTitle);
+
+  const promotedCap =
+    beforePromoted.length === 0
+      ? afterPromoted.length > 0
+        ? Math.max(120, maxChars - 260)
+        : maxChars
+      : Math.floor(maxChars * 0.6);
+  const promotedResult = truncateWithMarker(promotedRaw, promotedCap, {
+    newlineBeforeMarker: true,
+    sourceHint: PROMOTED_LAWS_SOURCE_HINT,
+  });
+  const promotedRendered = promotedResult.text;
+  const extraOmittedChars = afterPromoted.length;
+
+  if (beforePromoted.length === 0) {
+    if (afterPromoted.length === 0) return promotedRendered;
+    const afterBudget = maxChars - promotedRendered.length - 1;
+    const marker = buildInstructionsTruncationMarker(afterPromoted.length, afterHeadings);
+    if (marker.length <= afterBudget) {
+      return `${promotedRendered}\n${marker}`;
+    }
+    const fallbackMarker = truncateWithMarker(marker, Math.max(0, afterBudget)).text;
+    return fallbackMarker.length > 0 ? `${promotedRendered}\n${fallbackMarker}` : promotedRendered;
+  }
+
+  const prefixBudget = maxChars - promotedRendered.length - 2;
+  if (prefixBudget <= 0) {
+    return truncateWithMarker(promotedRaw, maxChars, {
+      newlineBeforeMarker: true,
+      sourceHint: PROMOTED_LAWS_SOURCE_HINT,
+    }).text;
+  }
+
+  if (beforePromoted.length <= prefixBudget) {
+    if (afterPromoted.length === 0) {
+      return `${beforePromoted}\n\n${promotedRendered}`;
+    }
+    const afterMarker = buildInstructionsTruncationMarker(afterPromoted.length, afterHeadings);
+    if (beforePromoted.length + 2 + promotedRendered.length + 1 + afterMarker.length <= maxChars) {
+      return `${beforePromoted}\n\n${promotedRendered}\n${afterMarker}`;
+    }
+  }
+
+  const prefixPart = truncatePrefixWithOmittedHeadings(
+    beforePromoted,
+    beforeHeadings,
+    afterHeadings,
+    extraOmittedChars,
+    prefixBudget,
+  );
+  return prefixPart.text.length > 0
+    ? `${prefixPart.text}\n\n${promotedRendered}`
+    : promotedRendered;
+};
 
 const appendCompleteRows = (
   header: string,
@@ -714,16 +921,19 @@ const make = Effect.gen(function* () {
       instructionsFile !== null
         ? `### Instructions (INSTRUCTIONS.md rev ${instructionsFile.revision})`
         : "### Instructions (INSTRUCTIONS.md)";
-    const instructionsFallbackSection =
+    const formattedInstructionsBody =
       trimmedInstructions.length > 0
-        ? `${instructionsHeading}\n...[truncated] (${trimmedInstructions.length} chars omitted; ${INSTRUCTIONS_SOURCE_HINT})`
+        ? formatInstructionsContent(trimmedInstructions, MAX_INSTRUCTIONS_CHARS)
+        : "";
+    const instructionsSection =
+      formattedInstructionsBody.length > 0
+        ? `${instructionsHeading}\n${formattedInstructionsBody}`
         : isCoordinator
           ? `${instructionsHeading}\nRead standing project rules via \`project_memory\` (\`action: "read"\`, \`relPath: "INSTRUCTIONS.md"\`).`
           : "";
-    // Reserve enough room for the compact INSTRUCTIONS.md pointer so preceding sections
-    // can never drop standing instructions without telling the agent where to read them.
-    const instructionsReserve =
-      instructionsFallbackSection.length > 0 ? instructionsFallbackSection.length + 2 : 0;
+    // Reserve the full formatted INSTRUCTIONS.md pocket up front (up to MAX_INSTRUCTIONS_CHARS + heading)
+    // so preceding boilerplate can never starve standing rules for Coordinators or workers.
+    const instructionsReserve = instructionsSection.length > 0 ? instructionsSection.length + 2 : 0;
 
     const precedingSections: string[] = [];
     let remainingBeforeBoard = Math.max(
@@ -881,18 +1091,8 @@ const make = Effect.gen(function* () {
     // Release the reserved Instructions budget now that we are at the Instructions section.
     remainingBeforeBoard += instructionsReserve;
 
-    if (trimmedInstructions.length > 0) {
-      const pushed = pushTruncatedSection(
-        instructionsHeading,
-        trimmedInstructions,
-        MAX_INSTRUCTIONS_CHARS,
-        INSTRUCTIONS_SOURCE_HINT,
-      );
-      if (!pushed && instructionsFallbackSection.length > 0) {
-        pushPrecedingSection(instructionsFallbackSection);
-      }
-    } else if (instructionsFallbackSection.length > 0) {
-      pushPrecedingSection(instructionsFallbackSection);
+    if (instructionsSection.length > 0) {
+      pushPrecedingSection(instructionsSection);
     }
 
     if (memoryIndexFile !== null && memoryIndexFile.content.trim().length > 0) {

@@ -217,15 +217,39 @@ it.effect(
         const [latest] = yield* hub.memory.history(projectId, "decisions.md", 1);
         expect(latest).toMatchObject({ actorKind: "dream", dreamRunId: dreamRun.id });
 
-        // Move 2: dream worker is hard-blocked from mutating INSTRUCTIONS.md, can propose habits,
+        // Move 2: dream worker is blocked from append/write/revert on INSTRUCTIONS.md, can compact
+        // INSTRUCTIONS.md via shrinking edit while preserving Promoted Laws, can propose habits,
         // and cannot self-promote or prune provisional habits.
-        const blockedInstrEdit = yield* call({
+        const blockedInstrAppend = yield* call({
           action: "append",
           relPath: "INSTRUCTIONS.md",
           text: "- NEVER touch config",
         });
-        expect(blockedInstrEdit.failed).toBe(true);
-        expect(blockedInstrEdit.body).toContain("Human-Signed Laws");
+        expect(blockedInstrAppend.failed).toBe(true);
+        expect(blockedInstrAppend.body).toContain("Human-Signed Laws");
+
+        const currentInstr = yield* hub.memory.read(projectId, "INSTRUCTIONS.md");
+        const blockedInstrGrow = yield* call({
+          action: "edit",
+          relPath: "INSTRUCTIONS.md",
+          oldStr: "## Operating Rules",
+          newStr: "## Operating Rules\n- Dream trying to inject a new rule",
+          expectedRevision: currentInstr.revision,
+        });
+        expect(blockedInstrGrow.failed).toBe(true);
+        expect(blockedInstrGrow.body).toContain("strictly shorter");
+
+        const compactedInstr = yield* call({
+          action: "edit",
+          relPath: "INSTRUCTIONS.md",
+          oldStr: "- Ask the user before destructive or costly actions.",
+          newStr: "- Ask before destructive actions.",
+          expectedRevision: currentInstr.revision,
+          reason: "Compact instructions wording",
+        });
+        expect(compactedInstr.failed, compactedInstr.body).toBe(false);
+        const [latestInstrRev] = yield* hub.memory.history(projectId, "INSTRUCTIONS.md", 1);
+        expect(latestInstrRev).toMatchObject({ actorKind: "dream", dreamRunId: dreamRun.id });
 
         const proposedHabitRes = yield* call({
           action: "propose_habit",

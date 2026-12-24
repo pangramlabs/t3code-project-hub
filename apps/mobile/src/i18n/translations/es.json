@@ -16826,5 +16826,11 @@
   "2e35d61a577a3064": "Personas y grupos seleccionados",
   "98dfcaf7a778e60e": "Cualquiera en el canal principal",
   "6eee6b9310fd6d2f": "Cualquiera en el espacio de trabajo",
-  "1d8e06620291f12a": "Operador"
+  "1d8e06620291f12a": "Operador",
+  "3201532b485dd6e6": [
+    "Primeros ",
+    ["limit"],
+    " caracteres + Promoted Laws inyectados automáticamente en cada turno."
+  ],
+  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " caracteres"]
 }

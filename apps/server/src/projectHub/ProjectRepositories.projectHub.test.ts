@@ -79,7 +79,7 @@ it.effect("the Coordinator gets bounded, single-line repositories from the proje
     );
     expect(context).not.toContain("other11");
     expect(context.match(/<\/t3_project_context>/g)).toHaveLength(1);
-    expect(context.length).toBeLessThanOrEqual(3800);
+    expect(context.length).toBeLessThanOrEqual(ProjectContextBuilder.MAX_CONTEXT_CHARS);
     expect(context).toContain("### Project Board Summary");
   }).pipe(Effect.provide(hubLayer)),
 );

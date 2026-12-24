@@ -27157,5 +27157,11 @@
   "e68a44ef11526908": "Buscar personas del espacio de trabajo para añadir…",
   "6ee5c87429089f7b": ["Buscar colaboradores para ", ["project"]],
   "ab54ab4f88328759": "No se pudo actualizar el rol del colaborador",
-  "3e9ba2a0da89418a": "Los colaboradores de chat pueden escribir a este Hub. Los operadores también pueden pulsar botones ordinarios de la bandeja de salida de este Hub."
+  "3e9ba2a0da89418a": "Los colaboradores de chat pueden escribir a este Hub. Los operadores también pueden pulsar botones ordinarios de la bandeja de salida de este Hub.",
+  "3201532b485dd6e6": [
+    "Primeros ",
+    ["limit"],
+    " caracteres + Promoted Laws inyectados automáticamente en cada turno."
+  ],
+  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " caracteres"]
 }

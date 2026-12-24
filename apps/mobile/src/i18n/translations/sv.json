@@ -16648,5 +16648,11 @@
   "2e35d61a577a3064": "Valda personer och grupper",
   "98dfcaf7a778e60e": "Alla i hemkanalen",
   "6eee6b9310fd6d2f": "Alla i arbetsytan",
-  "1d8e06620291f12a": "Operatör"
+  "1d8e06620291f12a": "Operatör",
+  "3201532b485dd6e6": [
+    "Första ",
+    ["limit"],
+    " tecknen + Promoted Laws injiceras automatiskt varje tur."
+  ],
+  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " tecken"]
 }

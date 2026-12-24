@@ -26846,5 +26846,7 @@
   "e68a44ef11526908": "Search workspace people to add…",
   "6ee5c87429089f7b": ["Search collaborators for ", ["project"]],
   "ab54ab4f88328759": "Could not update collaborator role",
-  "3e9ba2a0da89418a": "Chat collaborators can message this Hub. Operators can also click ordinary Outbox buttons for this Hub."
+  "3e9ba2a0da89418a": "Chat collaborators can message this Hub. Operators can also click ordinary Outbox buttons for this Hub.",
+  "3201532b485dd6e6": ["First ", ["limit"], " chars + Promoted Laws auto-injected each turn."],
+  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " chars"]
 }

@@ -16571,5 +16571,7 @@
   "2e35d61a577a3064": "Selected people & groups",
   "98dfcaf7a778e60e": "Anyone in home channel",
   "6eee6b9310fd6d2f": "Anyone in workspace",
-  "1d8e06620291f12a": "Operator"
+  "1d8e06620291f12a": "Operator",
+  "3201532b485dd6e6": ["First ", ["limit"], " chars + Promoted Laws auto-injected each turn."],
+  "ea5971adadfd05c1": [["count"], " / ", ["limit"], " chars"]
 }
