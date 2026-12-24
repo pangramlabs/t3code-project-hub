@@ -1,7 +1,6 @@
 import {
   SourceControlProviderKind,
   type OrchestrationProjectShell,
-  type PullRequestListEntry,
   type PullRequestRef,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -557,6 +556,19 @@ export const submitWithGraphite = Effect.fn("graphiteStackCli.submit")(function*
   return yield* submitWithGraphiteVerified(input, runner);
 });
 
+export type ExistingBranchPullRequestLookup =
+  | {
+      readonly status: "found";
+      readonly pr: {
+        readonly url: string;
+        readonly number: number;
+        readonly repository?: string | undefined;
+        readonly isDraft?: boolean | undefined;
+      };
+    }
+  | { readonly status: "none" }
+  | { readonly status: "unknown" };
+
 export interface CreatePullRequestWithGraphiteDeps<
   TTarget,
   TResolveError,
@@ -579,9 +591,9 @@ export interface CreatePullRequestWithGraphiteDeps<
   readonly pushHooksSkippedNote?: string | undefined;
   readonly branchPullRequest?: { readonly url: string; readonly number: number } | null | undefined;
   readonly threadBranch?: string | null | undefined;
-  readonly listOpenPullRequests: (
+  readonly findOpenBranchPullRequest: (
     branch: string,
-  ) => Effect.Effect<ReadonlyArray<PullRequestListEntry>>;
+  ) => Effect.Effect<ExistingBranchPullRequestLookup>;
   readonly updatePullRequest: (
     ref: PullRequestRef,
     patch: { readonly title: string; readonly body?: string | undefined },
@@ -639,18 +651,20 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
       Effect.mapError(deps.mapGraphiteError),
     );
 
-    const openBefore = yield* deps.listOpenPullRequests(branch);
-    const matchedBefore = openBefore.find((entry) => entry.headBranch === branch) ?? null;
+    const beforeLookup = yield* deps.findOpenBranchPullRequest(branch);
     const existingPullRequest =
-      matchedBefore !== null
+      beforeLookup.status === "found"
         ? {
-            url: matchedBefore.url,
-            number: matchedBefore.number,
-            repository: matchedBefore.repository,
+            url: beforeLookup.pr.url,
+            number: beforeLookup.pr.number,
+            ...(beforeLookup.pr.repository === undefined
+              ? {}
+              : { repository: beforeLookup.pr.repository }),
           }
         : deps.branchPullRequest != null && deps.threadBranch === branch
           ? { url: deps.branchPullRequest.url, number: deps.branchPullRequest.number }
           : null;
+    const existenceUnknown = beforeLookup.status === "unknown" && existingPullRequest === null;
 
     const submitted = yield* submitWithGraphiteVerified(
       {
@@ -665,8 +679,8 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
       runner,
     ).pipe(Effect.mapError(deps.mapGraphiteError));
 
-    const openAfter = yield* deps.listOpenPullRequests(branch);
-    const matchedAfter = openAfter.find((entry) => entry.headBranch === branch) ?? null;
+    const afterLookup = yield* deps.findOpenBranchPullRequest(branch);
+    const matchedAfter = afterLookup.status === "found" ? afterLookup.pr : null;
     const parsedTip = submitted.prRefs.at(-1) ?? null;
     const canonicalUrl =
       matchedAfter?.url ?? existingPullRequest?.url ?? parsedTip?.githubUrl ?? null;
@@ -694,7 +708,7 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
     };
 
     const notes: Array<string> = [];
-    if (!submitted.alreadyExisted) {
+    if (!submitted.alreadyExisted && !existenceUnknown) {
       const updated = yield* deps
         .updatePullRequest(ref, {
           title: input.title,
@@ -750,7 +764,7 @@ export const createPullRequestWithGraphite = Effect.fn("graphiteStackCli.createP
       ...identity,
       ...(graphiteUrl === null ? {} : { graphiteUrl }),
       headBranch: submitted.branch,
-      created: !submitted.alreadyExisted,
+      created: !submitted.alreadyExisted && !existenceUnknown,
       ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
       ...(deps.childNext === undefined ? {} : { next: deps.childNext }),
     };

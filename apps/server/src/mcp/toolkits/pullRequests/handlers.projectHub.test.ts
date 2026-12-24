@@ -227,6 +227,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
                 );
           return { detail, activity, diff: diffResult };
         }),
+      branchPullRequest: () => Effect.succeed(null),
       ...options.git,
     }),
     Layer.mock(WorkspaceFolders.WorkspaceFolders)({
@@ -901,40 +902,35 @@ describe("pull_request_create with Hub prStackCli preference", () => {
             return { stdout: "", stderr: "unexpected", exitCode: 1 };
           },
           git: {
+            branchPullRequest: ({ branch }) => {
+              listCount += 1;
+              return Effect.succeed(
+                listCount === 1
+                  ? null
+                  : {
+                      number: 4029,
+                      title: "Initial commit",
+                      url: "https://github.com/T3Tools/T3Code/pull/4029",
+                      state: "open",
+                      baseRef: "feat/stack-base",
+                      headRef: branch,
+                      isDraft: false,
+                      repositoryKey: "github.com/t3tools/t3code",
+                      updatedAt: "2026-12-24T12:00:00.000Z",
+                    },
+              );
+            },
             createPullRequest: () => {
               gitCreateCalled = true;
               return Effect.die("should not call GitManager.createPullRequest");
             },
           },
           pullRequests: {
-            list: () => {
-              listCount += 1;
-              return Effect.succeed({
-                entries: (listCount === 1
-                  ? []
-                  : [
-                      {
-                        number: 4029,
-                        title: "Initial commit",
-                        url: "https://github.com/T3Tools/T3Code/pull/4029",
-                        repository: "T3Tools/T3Code",
-                        headBranch: "feat/stack-top",
-                        baseBranch: "feat/stack-base",
-                        state: "open",
-                        isDraft: false,
-                      },
-                    ]) as never,
-                errors: [],
-                truncated: false,
-                nextCursors: {},
-                viewers: {},
-                providers: [],
-              });
-            },
             update: (patch) => {
               updatedCalls.push({ title: patch.title, body: patch.body });
               return Effect.succeed({} as never);
             },
+            runAction: () => Effect.undefined,
           },
         });
 
@@ -1005,31 +1001,27 @@ describe("pull_request_create with Hub prStackCli preference", () => {
             }
             return { stdout: "", stderr: "unexpected", exitCode: 1 };
           },
-          pullRequests: {
-            list: () =>
+          git: {
+            // Exact head-branch lookup finds an open draft PR even when its title doesn't mention the branch name.
+            branchPullRequest: () =>
               Effect.succeed({
-                entries: [
-                  {
-                    number: 4024,
-                    title: "Existing PR title",
-                    url: "https://github.com/T3Tools/T3Code/pull/4024",
-                    repository: "T3Tools/T3Code",
-                    headBranch: "feat/existing-stack",
-                    baseBranch: "main",
-                    state: "open",
-                    isDraft: false,
-                  },
-                ] as never,
-                errors: [],
-                truncated: false,
-                nextCursors: {},
-                viewers: {},
-                providers: [],
+                number: 4024,
+                title: "Unrelated draft title without branch slug",
+                url: "https://github.com/T3Tools/T3Code/pull/4024",
+                state: "open",
+                baseRef: "main",
+                headRef: "feat/existing-stack",
+                isDraft: true,
+                repositoryKey: "github.com/t3tools/t3code",
+                updatedAt: "2026-12-24T12:00:00.000Z",
               }),
+          },
+          pullRequests: {
             update: () => {
               updateCalled = true;
               return Effect.succeed({} as never);
             },
+            runAction: () => Effect.die("must not flip an existing draft PR to ready"),
           },
         });
 
@@ -1101,52 +1093,27 @@ describe("pull_request_create with Hub prStackCli preference", () => {
             }
             return { stdout: "", stderr: "unexpected", exitCode: 1 };
           },
-          pullRequests: {
-            list: () => {
+          git: {
+            branchPullRequest: ({ branch }) => {
               listCount += 1;
-              return Effect.succeed({
-                entries: (listCount === 1
-                  ? [
-                      {
-                        number: 4024,
-                        title: "Downstack draft PR",
-                        url: "https://github.com/T3Tools/T3Code/pull/4024",
-                        repository: "T3Tools/T3Code",
-                        headBranch: "feat/downstack-draft",
-                        baseBranch: "main",
-                        state: "open",
-                        isDraft: true,
-                      },
-                    ]
-                  : [
-                      {
-                        number: 4024,
-                        title: "Downstack draft PR",
-                        url: "https://github.com/T3Tools/T3Code/pull/4024",
-                        repository: "T3Tools/T3Code",
-                        headBranch: "feat/downstack-draft",
-                        baseBranch: "main",
-                        state: "open",
-                        isDraft: true,
-                      },
-                      {
-                        number: 4029,
-                        title: "Initial commit",
-                        url: "https://github.com/T3Tools/T3Code/pull/4029",
-                        repository: "T3Tools/T3Code",
-                        headBranch: "feat/upstack-ready",
-                        baseBranch: "feat/downstack-draft",
-                        state: "open",
-                        isDraft: true,
-                      },
-                    ]) as never,
-                errors: [],
-                truncated: false,
-                nextCursors: {},
-                viewers: {},
-                providers: [],
-              });
+              return Effect.succeed(
+                listCount === 1
+                  ? null
+                  : {
+                      number: 4029,
+                      title: "Initial commit",
+                      url: "https://github.com/T3Tools/T3Code/pull/4029",
+                      state: "open",
+                      baseRef: "feat/downstack-draft",
+                      headRef: branch,
+                      isDraft: true,
+                      repositoryKey: "github.com/t3tools/t3code",
+                      updatedAt: "2026-12-24T12:00:00.000Z",
+                    },
+              );
             },
+          },
+          pullRequests: {
             update: () => Effect.void,
             runAction: (input) => {
               actions.push({ number: input.number, action: input.action });
@@ -1222,31 +1189,27 @@ describe("pull_request_create with Hub prStackCli preference", () => {
             }
             return { stdout: "", stderr: "unexpected", exitCode: 1 };
           },
-          pullRequests: {
-            list: () => {
+          git: {
+            branchPullRequest: ({ branch }) => {
               listCount += 1;
-              return Effect.succeed({
-                entries: (listCount === 1
-                  ? []
-                  : [
-                      {
-                        number: 4030,
-                        title: "Supervised PR",
-                        url: "https://github.com/T3Tools/T3Code/pull/4030",
-                        repository: "T3Tools/T3Code",
-                        headBranch: "feat/supervised",
-                        baseBranch: "main",
-                        state: "open",
-                        isDraft: true,
-                      },
-                    ]) as never,
-                errors: [],
-                truncated: false,
-                nextCursors: {},
-                viewers: {},
-                providers: [],
-              });
+              return Effect.succeed(
+                listCount === 1
+                  ? null
+                  : {
+                      number: 4030,
+                      title: "Supervised PR",
+                      url: "https://github.com/T3Tools/T3Code/pull/4030",
+                      state: "open",
+                      baseRef: "main",
+                      headRef: branch,
+                      isDraft: true,
+                      repositoryKey: "github.com/t3tools/t3code",
+                      updatedAt: "2026-12-24T12:00:00.000Z",
+                    },
+              );
             },
+          },
+          pullRequests: {
             update: () => Effect.void,
           },
         });
@@ -1258,7 +1221,76 @@ describe("pull_request_create with Hub prStackCli preference", () => {
 
         const submitCall = gtCalls.find((c) => c.command === "gt" && c.args[0] === "submit");
         expect(submitCall?.args).toContain("--no-verify");
-        expect(result.note).toContain("push hooks were not run");
+        expect(result.note).toContain(
+          "Push hooks were not run: Graphite submits skip them below Full access.",
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed and skips ready-promotion and title overwrite when pre-submit branch PR lookup errors",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const worktree = yield* fs.makeTempDirectoryScoped();
+        const gitDir = path.join(worktree, ".git");
+        yield* fs.makeDirectory(gitDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(gitDir, ".graphite_repo_config"),
+          JSON.stringify({ trunk: "main" }),
+        );
+
+        let updateCalled = false;
+        let readyCalled = false;
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), branch: "feat/lookup-error", worktreePath: worktree },
+          hubConfig: { enabled: true, prStackCli: "graphite" },
+          graphiteRunner: (input) => {
+            if (input.command === "gt" && input.args[0] === "--version") {
+              return { stdout: "1.8.7\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "git" && input.args[1] === "--git-common-dir") {
+              return { stdout: `${gitDir}\n`, stderr: "", exitCode: 0 };
+            }
+            if (input.command === "git" && input.args[1] === "--abbrev-ref") {
+              return { stdout: "feat/lookup-error\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "gt" && input.args[0] === "branch") {
+              return { stdout: "Parent: main\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "gt" && input.args[0] === "submit") {
+              return {
+                stdout: "https://app.graphite.com/github/pr/T3Tools/T3Code/4031\n",
+                stderr: "",
+                exitCode: 0,
+              };
+            }
+            return { stdout: "", stderr: "unexpected", exitCode: 1 };
+          },
+          git: {
+            branchPullRequest: () => Effect.fail({ _tag: "GitManagerError" } as never),
+          },
+          pullRequests: {
+            update: () => {
+              updateCalled = true;
+              return Effect.void;
+            },
+            runAction: () => {
+              readyCalled = true;
+              return Effect.undefined;
+            },
+          },
+        });
+
+        const result = yield* harness.call("pull_request_create", {
+          title: "Should not overwrite when lookup fails",
+          draft: false,
+        });
+        expect(result.number).toBe(4031);
+        expect(result.created).toBe(false);
+        expect(updateCalled).toBe(false);
+        expect(readyCalled).toBe(false);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 

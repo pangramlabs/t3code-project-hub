@@ -40,6 +40,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectHubConfigService from "../../../projectHub/ProjectHubConfigService.ts";
 import {
   createPullRequestWithGraphite,
+  type ExistingBranchPullRequestLookup,
   GraphiteCliRunner,
   resolveGraphiteCliRunner,
 } from "../../../projectHub/graphiteStackCli.ts";
@@ -473,6 +474,9 @@ const PUSH_HOOKS_KEPT_CHANGING =
   "This repository's push hooks kept changing while approval was asked. Nothing was pushed.";
 const LABELS_NOT_ADDED =
   "Its labels could not be added. Add them with pull_request_update, which says why if it fails.";
+const GRAPHITE_PUSH_HOOKS_SKIPPED =
+  "Push hooks were not run: Graphite submits skip them below Full access.";
+
 const PUSH_HOOKS_SKIPPED =
   "The repository's push hooks were not run, because this client cannot ask a person to approve them.";
 
@@ -1692,15 +1696,30 @@ const make = Effect.gen(function* () {
             project,
             input,
             skipVerifyHooks: !fullAccess,
-            pushHooksSkippedNote: PUSH_HOOKS_SKIPPED,
+            pushHooksSkippedNote: GRAPHITE_PUSH_HOOKS_SKIPPED,
             branchPullRequest: thread.branchPullRequest,
             threadBranch: thread.branch,
-            listOpenPullRequests: (branch) =>
-              pullRequests
-                .list({ projectId: project.id, state: "open", limit: 30, query: branch })
+            findOpenBranchPullRequest: (branch) =>
+              git
+                .branchPullRequest({ cwd, branch }, { refresh: true, confirmTerminal: false })
                 .pipe(
-                  Effect.map((listed) => listed.entries),
-                  Effect.orElseSucceed(() => []),
+                  Effect.map((detected): ExistingBranchPullRequestLookup =>
+                    detected !== null && detected.state === "open"
+                      ? {
+                          status: "found",
+                          pr: {
+                            url: detected.url,
+                            number: detected.number,
+                            ...(detected.isDraft === undefined
+                              ? {}
+                              : { isDraft: detected.isDraft }),
+                          },
+                        }
+                      : { status: "none" },
+                  ),
+                  Effect.orElseSucceed((): ExistingBranchPullRequestLookup => ({
+                    status: "unknown",
+                  })),
                 ),
             updatePullRequest: (ref, patch) =>
               pullRequests.update({ ...ref, ...patch }).pipe(Effect.mapError(forgeFailure)),
