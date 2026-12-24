@@ -37,6 +37,12 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ProjectHubConfigService from "../../../projectHub/ProjectHubConfigService.ts";
+import {
+  createPullRequestWithGraphite,
+  GraphiteCliRunner,
+  resolveGraphiteCliRunner,
+} from "../../../projectHub/graphiteStackCli.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import {
   projectHostAndProvider,
@@ -550,6 +556,10 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
 
   const projects = yield* ProjectService.ProjectService;
+  const projectHubConfig = yield* Effect.serviceOption(
+    ProjectHubConfigService.ProjectHubConfigService,
+  );
+  const graphiteCliRunner = yield* resolveGraphiteCliRunner;
   const random = yield* SecureRandom.SecureRandom;
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
@@ -1660,6 +1670,49 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = yield* pullRequestCwd(thread, project);
+        const hubConfig = Option.isSome(projectHubConfig)
+          ? yield* projectHubConfig.value.get(project.id).pipe(Effect.orElseSucceed(() => null))
+          : null;
+        if (hubConfig !== null && hubConfig.enabled && hubConfig.prStackCli === "graphite") {
+          return yield* createPullRequestWithGraphite({
+            cwd,
+            project,
+            input,
+            branchPullRequest: thread.branchPullRequest,
+            threadBranch: thread.branch,
+            listOpenPullRequests: (branch) =>
+              pullRequests
+                .list({ projectId: project.id, state: "open", limit: 30, query: branch })
+                .pipe(
+                  Effect.map((listed) => listed.entries),
+                  Effect.orElseSucceed(() => []),
+                ),
+            updatePullRequest: (ref, patch) => pullRequests.update({ ...ref, ...patch }),
+            setLabels: (ref, labels) => pullRequests.setLabels({ ...ref, labels, applied: true }),
+            resolveTarget: (url) => resolveTarget({ url }, project),
+            targetRef: identityOf,
+            linkToThread: (target) => linkToThread(thread, target),
+            mapGraphiteError: (error) =>
+              new PullRequestForgeError({
+                detail: error.detail,
+                ...(error.reason === "cli-missing"
+                  ? { reason: "missing-tool" as const }
+                  : error.reason === "cli-unauthenticated"
+                    ? { reason: "unauthenticated" as const }
+                    : {}),
+                cause: error,
+              }),
+            labelsNotAddedNote: LABELS_NOT_ADDED,
+            childNext:
+              thread.lineage.relationshipToParent === "subagent"
+                ? CHILD_PULL_REQUEST_REPORT_NEXT
+                : undefined,
+          }).pipe(
+            Effect.provideService(GraphiteCliRunner, graphiteCliRunner),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+        }
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]

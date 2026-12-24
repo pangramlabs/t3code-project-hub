@@ -16864,5 +16864,10 @@
     " Zeichen (Promoted Laws zuerst). Diese Datei hat ",
     ["count"],
     "."
-  ]
+  ],
+  "6b153ff472d6a3ca": "Standard (GitHub / Forge)",
+  "daec21026025a685": "Graphite (gt)",
+  "5c101261443295d5": "PR-Stack-CLI",
+  "d44d13c6f96225db": "Wählen Sie aus, wie Pull Requests für diesen Hub eingereicht werden. Graphite behält Stack-Metadaten und Kommentare über die gt-CLI bei.",
+  "1bc1096349f8df1f": "PR-Stack-CLI konnte nicht aktualisiert werden"
 }

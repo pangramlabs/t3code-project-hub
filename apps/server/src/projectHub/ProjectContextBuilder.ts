@@ -978,6 +978,12 @@ const make = Effect.gen(function* () {
       pushPrecedingSection(headerBase);
     }
 
+    if (config.prStackCli === "graphite") {
+      pushPrecedingSection(
+        "PR Stack CLI: Graphite (`gt`). `pull_request_create` submits via `gt` and preserves Graphite stack metadata; report `https://app.graphite.dev/github/pr/<owner>/<repo>/<n>` links alongside GitHub PR URLs.",
+      );
+    }
+
     if (Option.isSome(projectStore)) {
       const project = yield* projectStore.value.get(projectId).pipe(
         Effect.map(Option.getOrNull),

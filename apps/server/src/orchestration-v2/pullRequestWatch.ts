@@ -38,6 +38,48 @@ export interface PullRequestWatchReport {
 const isFailedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled";
 
+const COMMON_TRUNK_BRANCHES = new Set(["main", "master", "develop", "trunk"]);
+
+/** True when a PR targets a non-default base branch (i.e., stacked upstack on another PR). */
+function isStackedOnNonDefaultBase(detail: {
+  readonly baseBranch?: string | undefined;
+  readonly defaultBranch?: string | null | undefined;
+}): boolean {
+  const base = detail.baseBranch?.trim();
+  if (!base) return false;
+  const defaultBranch = detail.defaultBranch?.trim();
+  if (defaultBranch) {
+    return base !== defaultBranch;
+  }
+  return !COMMON_TRUNK_BRANCHES.has(base.toLowerCase());
+}
+
+/**
+ * Graphite intentionally leaves `Graphite / mergeability_check` IN_PROGRESS (`pending`) on upstack
+ * PRs while a downstack PR is open (`READY_TO_MERGE_AS_STACK`). Treat that pending check as
+ * non-blocking on stacked PRs while still respecting failures and trunk-targeted PRs.
+ */
+export function isNonBlockingGraphiteUpstackCheck(
+  check: Pick<PullRequestCheck, "name" | "status" | "url">,
+  detail: {
+    readonly baseBranch?: string | undefined;
+    readonly defaultBranch?: string | null | undefined;
+  },
+): boolean {
+  if (check.status !== "pending") return false;
+  if (!isStackedOnNonDefaultBase(detail)) return false;
+  const normalizedName = check.name.trim().toLowerCase();
+  if (normalizedName === "graphite / mergeability_check") return true;
+  if (
+    normalizedName === "mergeability_check" &&
+    check.url !== null &&
+    /app\.graphite\.(?:dev|com)\b/i.test(check.url)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 // A GitHub Actions job's URL extends its workflow run's URL; their names need not match.
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const approvalKey = (check: PullRequestCheck) => workflowRunOf(check.url) ?? check.name;
@@ -63,7 +105,10 @@ export function evaluatePullRequestWatch(
     | "author"
     | "rebaseRequired"
     | "mergeQueueRemoval"
-  >,
+  > & {
+    readonly baseBranch?: PullRequestDetail["baseBranch"] | undefined;
+    readonly defaultBranch?: string | null | undefined;
+  },
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
 ): PullRequestWatchReport {
@@ -86,7 +131,9 @@ export function evaluatePullRequestWatch(
   let checksPending = headMoved ? false : (watch.checksPending ?? watch.checksAwaitedSince != null);
   // An unavailable approval read cannot establish success or that no checks exist.
   const unread = detail.checks.some((check) => check.placeholder === true);
-  const checks = detail.checks.filter((check) => check.placeholder !== true);
+  const checks = detail.checks.filter(
+    (check) => check.placeholder !== true && !isNonBlockingGraphiteUpstackCheck(check, detail),
+  );
   const failed = checks.filter(isFailedCheck);
   const awaiting = checks.filter((check) => check.status === "action-required");
   const failedBefore = failedChecks;

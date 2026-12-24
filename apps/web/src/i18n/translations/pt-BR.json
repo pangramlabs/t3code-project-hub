@@ -27164,5 +27164,13 @@
     " caracteres (Promoted Laws primeiro). Este arquivo tem ",
     ["count"],
     "."
-  ]
+  ],
+  "6b153ff472d6a3ca": "Padrão (GitHub / forge)",
+  "daec21026025a685": "Graphite (gt)",
+  "57a7c3eca47e12ab": "CLI de stack de PR definido para Graphite (gt)",
+  "226a44889d21599e": "CLI de stack de PR definido para o padrão",
+  "1bc1096349f8df1f": "Falha ao atualizar o CLI de stack de PR",
+  "f8367cec15fbb456": "CLI de stack de PR",
+  "5c101261443295d5": "CLI de stack de PR",
+  "d44d13c6f96225db": "Escolha como os pull requests são enviados para este Hub. O Graphite preserva os metadados e comentários da stack usando o CLI gt."
 }

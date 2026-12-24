@@ -8,6 +8,7 @@ import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   buildQuietHoursPatch,
   computeNextAttentionTransitionMs,
+  DEFAULT_PROJECT_HUB_PR_STACK_CLI,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
@@ -18,6 +19,7 @@ import {
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
+  type ProjectHubPrStackCli,
   type ProjectHubQuietHours,
   type ProjectHubSnapshot,
   type ProjectHubWorkerModelPreferences,
@@ -86,6 +88,17 @@ const ATTENTION_MODES: ReadonlyArray<{
   { value: "quiet", label: msg({ context: "Project Hub attention mode" })`Quiet` },
   { value: "balanced", label: msg({ context: "Project Hub attention mode" })`Balanced` },
   { value: "active", label: msg({ context: "Project Hub attention mode" })`Active` },
+];
+
+const PR_STACK_CLI_OPTIONS: ReadonlyArray<{
+  readonly value: ProjectHubPrStackCli;
+  readonly label: string | Msg;
+}> = [
+  {
+    value: "default",
+    label: msg({ context: "Project Hub PR stack CLI" })`Default (GitHub / forge)`,
+  },
+  { value: "graphite", label: msg({ context: "Project Hub PR stack CLI" })`Graphite (gt)` },
 ];
 
 type WorkerModelRole = keyof ProjectHubWorkerModelPreferences;
@@ -383,6 +396,8 @@ export function ProjectHubSettingsSheet({
   const activeTimers = snapshot.timers.filter((timer) => timer.enabled);
   const goalDirty = goalDraft !== serverGoal;
   const allowCrossProjectMessages = config?.allowCrossProjectMessages ?? true;
+  const serverPrStackCli = config?.prStackCli ?? DEFAULT_PROJECT_HUB_PR_STACK_CLI;
+  const [savingPrStackCli, setSavingPrStackCli] = useState(false);
 
   const currentQuietHoursSummary = formatQuietHoursWindow({
     enabled: quietHoursEnabled,
@@ -437,6 +452,34 @@ export function ProjectHubSettingsSheet({
       other: part`${{ count: activeTimers.length }} active timers`,
     },
   )}`;
+
+  const handlePrStackCliChange = async (next: ProjectHubPrStackCli) => {
+    if (!config || !canUpdateConfig || savingPrStackCli || next === serverPrStackCli) return;
+    setSavingPrStackCli(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        prStackCli: next,
+      },
+    });
+    setSavingPrStackCli(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title:
+          next === "graphite"
+            ? gt`PR stack CLI set to Graphite (gt)`
+            : gt`PR stack CLI set to default`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to update PR stack CLI`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
 
   const handleCrossProjectMessagesChange = async (checked: boolean) => {
     if (!config || !canUpdateConfig) return;
@@ -1452,6 +1495,44 @@ export function ProjectHubSettingsSheet({
                     </Button>
                   </div>
                 ) : null}
+              </section>
+
+              <section
+                aria-label={gt`PR stack CLI`}
+                data-overview-section="pr-stack-cli"
+                className="flex flex-col gap-2.5 py-4"
+              >
+                <div className="flex flex-col gap-0.5">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    <T>PR stack CLI</T>
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Choose how pull requests are submitted for this Hub. Graphite preserves stack
+                      metadata and comments via the gt CLI.
+                    </T>
+                  </p>
+                </div>
+                <ToggleGroup
+                  value={[serverPrStackCli]}
+                  onValueChange={(next) => {
+                    const picked = next[0];
+                    if (picked === "default" || picked === "graphite") {
+                      void handlePrStackCliChange(picked);
+                    }
+                  }}
+                  aria-label={gt`PR stack CLI`}
+                >
+                  {PR_STACK_CLI_OPTIONS.map((option) => (
+                    <Toggle
+                      key={option.value}
+                      value={option.value}
+                      disabled={savingPrStackCli || config === null || !canUpdateConfig}
+                    >
+                      {resolveMessage(option.label)}
+                    </Toggle>
+                  ))}
+                </ToggleGroup>
               </section>
 
               {config?.voiceCallMinutes !== undefined && config.voiceCallUsd !== undefined ? (

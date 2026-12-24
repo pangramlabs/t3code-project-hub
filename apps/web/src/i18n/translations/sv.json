@@ -26983,5 +26983,13 @@
     " tecken (Promoted Laws först). Den här filen har ",
     ["count"],
     "."
-  ]
+  ],
+  "6b153ff472d6a3ca": "Standard (GitHub / forge)",
+  "daec21026025a685": "Graphite (gt)",
+  "57a7c3eca47e12ab": "PR-stack-CLI satt till Graphite (gt)",
+  "226a44889d21599e": "PR-stack-CLI satt till standard",
+  "1bc1096349f8df1f": "Kunde inte uppdatera PR-stack-CLI",
+  "f8367cec15fbb456": "PR-stack-CLI",
+  "5c101261443295d5": "PR-stack-CLI",
+  "d44d13c6f96225db": "Välj hur pull requests skickas in för denna Hub. Graphite bevarar stackmetadata och kommentarer via gt-CLI:t."
 }

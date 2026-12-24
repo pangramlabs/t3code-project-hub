@@ -79,6 +79,10 @@ export type ProjectHubMaxWakesPerHour = typeof ProjectHubMaxWakesPerHour.Type;
 export const ProjectHubAttentionMode = Schema.Literals(["quiet", "balanced", "active"]);
 export type ProjectHubAttentionMode = typeof ProjectHubAttentionMode.Type;
 
+export const ProjectHubPrStackCli = Schema.Literals(["default", "graphite"]);
+export type ProjectHubPrStackCli = typeof ProjectHubPrStackCli.Type;
+export const DEFAULT_PROJECT_HUB_PR_STACK_CLI: ProjectHubPrStackCli = "default";
+
 export const ProjectHubAttentionMinutes = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: MAX_ATTENTION_WINDOW_MINUTES }),
 );
@@ -624,6 +628,8 @@ export const ProjectHubConfig = Schema.Struct({
   maxWakesPerHour: ProjectHubMaxWakesPerHour.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR)),
   ),
+  // Older servers omit prStackCli in snapshots; absent means "default".
+  prStackCli: Schema.optional(ProjectHubPrStackCli),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -1789,6 +1795,7 @@ export const ProjectHubEnableInput = Schema.Struct({
   dreamConfig: Schema.optional(ProjectHubDreamConfigPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
+  prStackCli: Schema.optional(ProjectHubPrStackCli),
   createCoordinatorThread: Schema.optional(Schema.Boolean),
   // Required to re-enable a handed-off Hub; must equal its tombstone's movedTo.
   confirmMovedTo: Schema.optional(TrimmedNonEmptyString),
@@ -1818,6 +1825,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
+  prStackCli: Schema.optional(ProjectHubPrStackCli),
   inboxCoalesceMs: Schema.optional(NonNegativeInt),
   confirmMovedTo: Schema.optional(TrimmedNonEmptyString),
 });

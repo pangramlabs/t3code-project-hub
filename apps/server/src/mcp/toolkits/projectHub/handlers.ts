@@ -3854,7 +3854,7 @@ const makeHandlers = (
                 if (unsupportedFields.length > 0) {
                   const fieldList = unsupportedFields.map((field) => `\`${field}\``).join(", ");
                   return yield* invalid(
-                    `\`project_hub update_config\` does not support ${fieldList} (${hints.join("; ")}). Supported fields: \`coordinatorModelSelection\`, \`workerModelPreferences\`, \`dreamConfig\`, \`nightlyDreamTime\` (HH:MM), \`attentionPolicy\`.`,
+                    `\`project_hub update_config\` does not support ${fieldList} (${hints.join("; ")}). Supported fields: \`coordinatorModelSelection\`, \`workerModelPreferences\`, \`dreamConfig\`, \`nightlyDreamTime\` (HH:MM), \`attentionPolicy\`, \`prStackCli\`.`,
                   );
                 }
                 const patch = {
@@ -3871,10 +3871,11 @@ const makeHandlers = (
                   ...(input.attentionPolicy === undefined
                     ? {}
                     : { attentionPolicy: input.attentionPolicy }),
+                  ...(input.prStackCli === undefined ? {} : { prStackCli: input.prStackCli }),
                 };
                 if (Object.keys(patch).length === 0) {
                   return yield* invalid(
-                    "`project_hub update_config` needs at least one of `coordinatorModelSelection`, `workerModelPreferences`, `dreamConfig`, `nightlyDreamTime` (HH:MM), or `attentionPolicy`.",
+                    "`project_hub update_config` needs at least one of `coordinatorModelSelection`, `workerModelPreferences`, `dreamConfig`, `nightlyDreamTime` (HH:MM), `attentionPolicy`, or `prStackCli`.",
                   );
                 }
                 return {

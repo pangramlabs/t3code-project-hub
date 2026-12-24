@@ -8,6 +8,7 @@ import { newHubTrackedFolders } from "@t3tools/client-runtime/project-hub-new-hu
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   computeNextAttentionTransitionMs,
+  DEFAULT_PROJECT_HUB_PR_STACK_CLI,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
@@ -17,6 +18,7 @@ import {
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
+  type ProjectHubPrStackCli,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubSnapshot,
   type ProjectHubWorkerModelPreferences,
@@ -79,6 +81,17 @@ const ATTENTION_MODES: ReadonlyArray<{
   { value: "quiet", label: msg({ context: "Project Hub attention mode" })`Quiet` },
   { value: "balanced", label: msg({ context: "Project Hub attention mode" })`Balanced` },
   { value: "active", label: msg({ context: "Project Hub attention mode" })`Active` },
+];
+
+const PR_STACK_CLI_OPTIONS: ReadonlyArray<{
+  readonly value: ProjectHubPrStackCli;
+  readonly label: string | Msg;
+}> = [
+  {
+    value: "default",
+    label: msg({ context: "Project Hub PR stack CLI" })`Default (GitHub / forge)`,
+  },
+  { value: "graphite", label: msg({ context: "Project Hub PR stack CLI" })`Graphite (gt)` },
 ];
 
 const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
@@ -341,6 +354,8 @@ export function ProjectHubSettingsSheet(props: {
     digestIntervalMinutes: 60,
   };
   const serverReviewPolicy = config?.reviewPolicy ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY;
+  const serverPrStackCli = config?.prStackCli ?? DEFAULT_PROJECT_HUB_PR_STACK_CLI;
+  const [savingPrStackCli, setSavingPrStackCli] = useState(false);
 
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
@@ -765,6 +780,25 @@ export function ProjectHubSettingsSheet(props: {
     await handleSaveWorkerModel(role, nextSelection);
   };
 
+  const handlePrStackCliChange = async (next: ProjectHubPrStackCli) => {
+    if (!config || !canUpdateConfig || savingPrStackCli || next === serverPrStackCli) return;
+    setSavingPrStackCli(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        prStackCli: next,
+      },
+    });
+    setSavingPrStackCli(false);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt`Failed to update PR stack CLI`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
   const handleSaveReviewPolicy = async (patch: ProjectHubReviewPolicyPatch) => {
     if (!config || !canUpdateConfig || savingReviewPolicy) return;
     setSavingReviewPolicy(true);
@@ -814,6 +848,7 @@ export function ProjectHubSettingsSheet(props: {
           savingGoal ||
           savingAttention ||
           savingReviewPolicy ||
+          savingPrStackCli ||
           savingCoordinatorModel ||
           busyWorkerRoles.size > 0 ||
           disablingHub
@@ -1398,6 +1433,35 @@ export function ProjectHubSettingsSheet(props: {
                   disabled={!canUpdateConfig || savingReviewPolicy || config === null}
                   onValueChange={() => void handleToggleEscalateUnresolvedP1()}
                 />
+              </View>
+            </View>
+          </View>
+
+          <View className="gap-2">
+            <View className="flex-row items-center justify-between gap-2 px-2">
+              <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+                <T>PR stack CLI</T>
+              </Text>
+            </View>
+
+            <View className="gap-2.5 overflow-hidden rounded-2xl border border-border-subtle bg-card px-4 py-3">
+              <Text textRole="caption" className="text-foreground-muted">
+                <T>
+                  Choose how pull requests are submitted for this Hub. Graphite preserves stack
+                  metadata and comments via the gt CLI.
+                </T>
+              </Text>
+              <View className="flex-row flex-wrap gap-1.5">
+                {PR_STACK_CLI_OPTIONS.map((option) => (
+                  <Chip
+                    key={option.value}
+                    label={resolveMessage(option.label)}
+                    size="small"
+                    selected={serverPrStackCli === option.value}
+                    disabled={!canUpdateConfig || savingPrStackCli || config === null}
+                    onPress={() => void handlePrStackCliChange(option.value)}
+                  />
+                ))}
               </View>
             </View>
           </View>

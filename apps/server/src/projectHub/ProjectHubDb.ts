@@ -1393,6 +1393,27 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(30)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const columns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_projects)
+        `;
+        if (columns.length > 0 && !columns.some((column) => column.name === "pr_stack_cli")) {
+          yield* sql`
+            ALTER TABLE hub_projects
+            ADD COLUMN pr_stack_cli TEXT NOT NULL DEFAULT 'default'
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (30, '030_PrStackCliPreference', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

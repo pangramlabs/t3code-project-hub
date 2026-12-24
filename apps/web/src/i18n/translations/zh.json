@@ -25469,5 +25469,13 @@
     " 个字符（优先显示 Promoted Laws）。此文件共有 ",
     ["count"],
     " 个字符。"
-  ]
+  ],
+  "6b153ff472d6a3ca": "默认 (GitHub / forge)",
+  "daec21026025a685": "Graphite (gt)",
+  "57a7c3eca47e12ab": "PR 堆叠 CLI 已设为 Graphite (gt)",
+  "226a44889d21599e": "PR 堆叠 CLI 已设为默认",
+  "1bc1096349f8df1f": "更新 PR 堆叠 CLI 失败",
+  "f8367cec15fbb456": "PR 堆叠 CLI",
+  "5c101261443295d5": "PR 堆叠 CLI",
+  "d44d13c6f96225db": "选择此 Hub 提交拉取请求的方式。Graphite 会通过 gt CLI 保留堆叠元数据和评论。"
 }

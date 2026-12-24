@@ -209,3 +209,20 @@ it("keeps the draft and explains when the server denies a paid call limit change
     .toHaveTextContent("Could not save limits. Use a signed-in web, desktop or mobile app.");
   await expect.element(usd).toHaveValue("0.5");
 });
+
+it("switches PR stack CLI between default and Graphite (gt) and respects update permissions", async () => {
+  using _permission = vi
+    .spyOn(serverEnvironment.projectHubUpdateConfig, "permissionAtom")
+    .mockReturnValue(Atom.make(true));
+  saveLimits.mockReset().mockResolvedValue({ _tag: "Success" });
+  await using _screen = await render(setup(true, true));
+  const section = page.getByRole("region", { name: "PR stack CLI" });
+  await expect
+    .element(section.getByRole("button", { name: "Default (GitHub / forge)" }))
+    .toBeVisible();
+  await section.getByRole("button", { name: "Graphite (gt)" }).click();
+  expect(saveLimits).toHaveBeenCalledWith({
+    environmentId,
+    input: { projectId, prStackCli: "graphite" },
+  });
+});

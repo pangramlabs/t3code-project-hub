@@ -6,6 +6,7 @@ import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_MODEL_DEFAULTS,
+  DEFAULT_PROJECT_HUB_PR_STACK_CLI,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   DEFAULT_PROJECT_OUTBOX_COUNTS,
   EnvironmentId,
@@ -54,6 +55,7 @@ import {
   type ProjectHubHomeInput,
   type ProjectHubHomePage,
   DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
+  type ProjectHubPrStackCli,
   type ProjectHubPrStacksConfig,
   type ProjectHubPrStacksConfigUpdateInput,
   type ProjectHubPrStacksInput,
@@ -284,6 +286,7 @@ export class ProjectHubService extends Context.Service<
       readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
+      readonly prStackCli?: ProjectHubPrStackCli | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
       readonly confirmMovedTo?: string | undefined;
       readonly analyticsSource?: AnalyticsProjectHubEnableSource | undefined;
@@ -311,6 +314,7 @@ export class ProjectHubService extends Context.Service<
         readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
         readonly allowCrossProjectMessages?: boolean | undefined;
         readonly maxWakesPerHour?: number | undefined;
+        readonly prStackCli?: ProjectHubPrStackCli | undefined;
         readonly inboxCoalesceMs?: number | undefined;
         readonly confirmMovedTo?: string | undefined;
         readonly analyticsSource?: AnalyticsProjectHubDisableSource | undefined;
@@ -1239,6 +1243,7 @@ const make = Effect.gen(function* () {
             ...(input.maxWakesPerHour === undefined
               ? {}
               : { maxWakesPerHour: input.maxWakesPerHour }),
+            ...(input.prStackCli === undefined ? {} : { prStackCli: input.prStackCli }),
             ...(input.confirmMovedTo === undefined ? {} : { confirmMovedTo: input.confirmMovedTo }),
           });
           if (upserted.coordinatorThreadId !== null) {
@@ -2481,6 +2486,7 @@ const make = Effect.gen(function* () {
           reviewPolicy: ProjectHubConfigService.DEFAULT_REVIEW_POLICY,
           allowCrossProjectMessages,
           maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+          prStackCli: DEFAULT_PROJECT_HUB_PR_STACK_CLI,
           inboxCoalesceMs: ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS,
           createdAt: now,
           updatedAt: now,

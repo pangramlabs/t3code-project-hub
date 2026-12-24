@@ -16578,5 +16578,10 @@
     " characters (Promoted Laws first). This file has ",
     ["count"],
     "."
-  ]
+  ],
+  "6b153ff472d6a3ca": "Default (GitHub / forge)",
+  "daec21026025a685": "Graphite (gt)",
+  "5c101261443295d5": "PR stack CLI",
+  "d44d13c6f96225db": "Choose how pull requests are submitted for this Hub. Graphite preserves stack metadata and comments via the gt CLI.",
+  "1bc1096349f8df1f": "Failed to update PR stack CLI"
 }

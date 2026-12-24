@@ -27267,5 +27267,13 @@
     " caractères (Promoted Laws en premier). Ce fichier en contient ",
     ["count"],
     "."
-  ]
+  ],
+  "6b153ff472d6a3ca": "Par défaut (GitHub / forge)",
+  "daec21026025a685": "Graphite (gt)",
+  "57a7c3eca47e12ab": "CLI de pile de PR défini sur Graphite (gt)",
+  "226a44889d21599e": "CLI de pile de PR défini par défaut",
+  "1bc1096349f8df1f": "Échec de la mise à jour du CLI de pile de PR",
+  "f8367cec15fbb456": "CLI de pile de PR",
+  "5c101261443295d5": "CLI de pile de PR",
+  "d44d13c6f96225db": "Choisissez comment les pull requests sont soumises pour ce Hub. Graphite préserve les métadonnées et commentaires de pile via le CLI gt."
 }

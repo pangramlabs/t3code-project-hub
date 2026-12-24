@@ -18027,5 +18027,10 @@
     " znaków (najpierw Promoted Laws). Ten plik ma ",
     ["count"],
     "."
-  ]
+  ],
+  "6b153ff472d6a3ca": "Domyślny (GitHub / forge)",
+  "daec21026025a685": "Graphite (gt)",
+  "5c101261443295d5": "CLI stosu PR",
+  "d44d13c6f96225db": "Wybierz sposób wysyłania pull requestów w tym Hubie. Graphite zachowuje metadane i komentarze stosu za pomocą CLI gt.",
+  "1bc1096349f8df1f": "Nie udało się zaktualizować CLI stosu PR"
 }

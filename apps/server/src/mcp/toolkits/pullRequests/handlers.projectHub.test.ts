@@ -20,8 +20,10 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { Tool } from "effect/ai";
@@ -33,6 +35,12 @@ import {
   v2PullRequestThread,
 } from "../../../../testkit/PullRequestFixtures.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ProjectHubConfigService from "../../../projectHub/ProjectHubConfigService.ts";
+import {
+  GraphiteCliRunner,
+  type GraphiteCliCommandInput,
+  type GraphiteCliCommandResult,
+} from "../../../projectHub/graphiteStackCli.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
@@ -124,6 +132,11 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  readonly hubConfig?: {
+    readonly enabled: boolean;
+    readonly prStackCli?: "default" | "graphite";
+  } | null;
+  readonly graphiteRunner?: (input: GraphiteCliCommandInput) => GraphiteCliCommandResult;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -229,6 +242,38 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     NodeServices.layer,
     ServerSettings.layerTest({}, options.managedPolicy),
     McpToolAccessTestkit.liveThreadsLayer,
+    ...(options.hubConfig === undefined
+      ? []
+      : (() => {
+          const hubConfig = options.hubConfig;
+          return [
+            Layer.mock(ProjectHubConfigService.ProjectHubConfigService)({
+              get: () =>
+                Effect.succeed(
+                  hubConfig === null
+                    ? null
+                    : ({
+                        projectId: PROJECT_ID,
+                        enabled: hubConfig.enabled,
+                        prStackCli: hubConfig.prStackCli ?? "default",
+                      } as never),
+                ),
+              isEnabledSync: () => hubConfig?.enabled === true,
+              getHubExposureStateSync: () =>
+                hubConfig === null ? "unconfigured" : hubConfig.enabled ? "enabled" : "disabled",
+              findEnabledProjectByCoordinatorThreadSync: () => null,
+              getMaxWakesPerHourSync: () => 50,
+              getLifecycleVersionSync: () => 0,
+            }),
+          ];
+        })()),
+    ...(options.graphiteRunner === undefined
+      ? []
+      : [
+          Layer.succeed(GraphiteCliRunner, {
+            run: (input) => Effect.sync(() => options.graphiteRunner!(input)),
+          }),
+        ]),
   );
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(
@@ -799,4 +844,269 @@ describe("source control tools", () => {
     expect(JSON.stringify(schema)).toContain("reviews");
     expect(schema.properties).toHaveProperty("number");
   });
+});
+
+describe("pull_request_create with Hub prStackCli preference", () => {
+  it.effect(
+    "routes pull_request_create through gt, updates title/body, links PR to thread, and returns normalized graphiteUrl",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const worktree = yield* fs.makeTempDirectoryScoped();
+        const gitDir = path.join(worktree, ".git");
+        yield* fs.makeDirectory(gitDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(gitDir, ".graphite_repo_config"),
+          JSON.stringify({ trunk: "main" }),
+        );
+
+        const gtCalls: Array<GraphiteCliCommandInput> = [];
+        const updatedCalls: Array<{
+          readonly title?: string | undefined;
+          readonly body?: string | undefined;
+        }> = [];
+        let gitCreateCalled = false;
+        let listCount = 0;
+
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), branch: "feat/stack-top", worktreePath: worktree },
+          hubConfig: { enabled: true, prStackCli: "graphite" },
+          graphiteRunner: (input) => {
+            gtCalls.push(input);
+            if (input.command === "gt" && input.args[0] === "--version") {
+              return { stdout: "1.8.7\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "git" && input.args[1] === "--git-common-dir") {
+              return { stdout: `${gitDir}\n`, stderr: "", exitCode: 0 };
+            }
+            if (input.command === "git" && input.args[1] === "--abbrev-ref") {
+              return { stdout: "feat/stack-top\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "gt" && input.args[0] === "track") {
+              return { stdout: "Tracked\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "gt" && input.args[0] === "submit") {
+              return {
+                stdout: "https://app.graphite.com/github/pr/T3Tools/T3Code/4029\n",
+                stderr: "WARNING: trunk out of sync\n",
+                exitCode: 0,
+              };
+            }
+            return { stdout: "", stderr: "unexpected", exitCode: 1 };
+          },
+          git: {
+            createPullRequest: () => {
+              gitCreateCalled = true;
+              return Effect.die("should not call GitManager.createPullRequest");
+            },
+          },
+          pullRequests: {
+            list: () => {
+              listCount += 1;
+              return Effect.succeed({
+                entries: (listCount === 1
+                  ? []
+                  : [
+                      {
+                        number: 4029,
+                        title: "Initial commit",
+                        url: "https://github.com/T3Tools/T3Code/pull/4029",
+                        repository: "T3Tools/T3Code",
+                        headBranch: "feat/stack-top",
+                        baseBranch: "feat/stack-base",
+                        state: "open",
+                        isDraft: false,
+                      },
+                    ]) as never,
+                errors: [],
+                truncated: false,
+                nextCursors: {},
+                viewers: {},
+                providers: [],
+              });
+            },
+            update: (patch) => {
+              updatedCalls.push({ title: patch.title, body: patch.body });
+              return Effect.succeed({} as never);
+            },
+          },
+        });
+
+        const result = yield* harness.call("pull_request_create", {
+          title: "Add Graphite support",
+          body: "Stack body",
+          base: "feat/stack-base",
+        });
+
+        expect(gitCreateCalled).toBe(false);
+        expect(result.url).toBe("https://github.com/T3Tools/T3Code/pull/4029");
+        expect(result.graphiteUrl).toBe("https://app.graphite.dev/github/pr/t3tools/t3code/4029");
+        expect(result.headBranch).toBe("feat/stack-top");
+        expect(result.created).toBe(true);
+        expect(updatedCalls).toEqual([{ title: "Add Graphite support", body: "Stack body" }]);
+        expect(gtCalls.some((c) => c.command === "gt" && c.args[0] === "submit")).toBe(true);
+        const commands = yield* Ref.get(harness.commands);
+        expect(commands).toContainEqual(
+          expect.objectContaining({
+            type: "thread.pull-request.link",
+            number: 4029,
+            source: "created",
+          }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "uses --update-only without overwriting title/body when an open PR already exists on a Graphite Hub",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const worktree = yield* fs.makeTempDirectoryScoped();
+        const gitDir = path.join(worktree, ".git");
+        yield* fs.makeDirectory(gitDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(gitDir, ".graphite_repo_config"),
+          JSON.stringify({ trunk: "main" }),
+        );
+
+        const gtCalls: Array<GraphiteCliCommandInput> = [];
+        let updateCalled = false;
+
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), branch: "feat/existing-stack", worktreePath: worktree },
+          hubConfig: { enabled: true, prStackCli: "graphite" },
+          graphiteRunner: (input) => {
+            gtCalls.push(input);
+            if (input.command === "gt" && input.args[0] === "--version") {
+              return { stdout: "1.8.7\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "git" && input.args[1] === "--git-common-dir") {
+              return { stdout: `${gitDir}\n`, stderr: "", exitCode: 0 };
+            }
+            if (input.command === "git" && input.args[1] === "--abbrev-ref") {
+              return { stdout: "feat/existing-stack\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "gt" && input.args[0] === "branch") {
+              return { stdout: "Parent: feat/base\n", stderr: "", exitCode: 0 };
+            }
+            if (input.command === "gt" && input.args[0] === "submit") {
+              return {
+                stdout: "https://app.graphite.com/github/pr/T3Tools/T3Code/4024\n",
+                stderr: "new PRs will be created in draft mode\n",
+                exitCode: 0,
+              };
+            }
+            return { stdout: "", stderr: "unexpected", exitCode: 1 };
+          },
+          pullRequests: {
+            list: () =>
+              Effect.succeed({
+                entries: [
+                  {
+                    number: 4024,
+                    title: "Existing PR title",
+                    url: "https://github.com/T3Tools/T3Code/pull/4024",
+                    repository: "T3Tools/T3Code",
+                    headBranch: "feat/existing-stack",
+                    baseBranch: "main",
+                    state: "open",
+                    isDraft: false,
+                  },
+                ] as never,
+                errors: [],
+                truncated: false,
+                nextCursors: {},
+                viewers: {},
+                providers: [],
+              }),
+            update: () => {
+              updateCalled = true;
+              return Effect.succeed({} as never);
+            },
+          },
+        });
+
+        const result = yield* harness.call("pull_request_create", {
+          title: "Should not overwrite",
+          body: "Should not overwrite",
+          stack: true,
+        });
+
+        expect(result.created).toBe(false);
+        expect(result.graphiteUrl).toBe("https://app.graphite.dev/github/pr/t3tools/t3code/4024");
+        expect(updateCalled).toBe(false);
+        const submitCall = gtCalls.find((c) => c.command === "gt" && c.args[0] === "submit");
+        expect(submitCall?.args).toContain("--update-only");
+        expect(submitCall?.args).toContain("--stack");
+        expect(submitCall?.args).not.toContain("--draft");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed when gt is missing on a Graphite-enabled Hub without falling back to GitManager",
+    () =>
+      Effect.gen(function* () {
+        let gitCreateCalled = false;
+        const harness = yield* makeHarness({
+          thread: { ...makeThread([]), branch: "feat/no-gt" },
+          hubConfig: { enabled: true, prStackCli: "graphite" },
+          graphiteRunner: () => ({
+            stdout: "",
+            stderr: "spawn gt ENOENT",
+            exitCode: 127,
+            spawnError: "spawn gt ENOENT",
+            spawnErrorCode: "ENOENT",
+          }),
+          git: {
+            createPullRequest: () => {
+              gitCreateCalled = true;
+              return Effect.die("must not fall back to GitManager.createPullRequest");
+            },
+          },
+        });
+
+        const error = yield* harness
+          .call("pull_request_create", { title: "Title", body: "Body" })
+          .pipe(Effect.flip);
+        expect(gitCreateCalled).toBe(false);
+        expect(error._tag).toBe("PullRequestForgeError");
+        expect(error.message).toContain("Graphite CLI (`gt`) is not installed");
+      }),
+  );
+
+  it.effect("keeps default pull_request_create path untouched when prStackCli is default", () =>
+    Effect.gen(function* () {
+      let gtCalled = false;
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([]), branch: "feat/default-cli" },
+        hubConfig: { enabled: true, prStackCli: "default" },
+        graphiteRunner: () => {
+          gtCalled = true;
+          return { stdout: "", stderr: "", exitCode: 1 };
+        },
+        git: {
+          createPullRequest: () =>
+            Effect.succeed({
+              status: "created",
+              url: "https://github.com/T3Tools/T3Code/pull/99",
+              number: 99,
+              baseBranch: "main",
+              headBranch: "feat/default-cli",
+              title: "Default PR",
+            }),
+        },
+      });
+
+      const result = yield* harness.call("pull_request_create", {
+        title: "Default PR",
+        body: "Body",
+      });
+      expect(gtCalled).toBe(false);
+      expect(result.url).toBe("https://github.com/T3Tools/T3Code/pull/99");
+      expect(result.graphiteUrl).toBeUndefined();
+      expect(result.created).toBe(true);
+    }),
+  );
 });

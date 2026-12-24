@@ -2,6 +2,7 @@ import {
   computeDndPauseUntilIso,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  DEFAULT_PROJECT_HUB_PR_STACK_CLI,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   evaluateAttentionSuppression,
@@ -24,6 +25,7 @@ import {
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
   type ProjectHubDreamConfigPatch,
+  type ProjectHubPrStackCli,
   type ProjectHubQuietHours,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotationConfig,
@@ -423,6 +425,7 @@ interface HubProjectRow {
   readonly review_policy_json?: string | null;
   readonly allow_cross_project_messages?: number | null;
   readonly max_wakes_per_hour?: number | null;
+  readonly pr_stack_cli?: string | null;
   readonly last_user_visit_at?: string | null;
   readonly active_catch_up_brief_json?: string | null;
   readonly handoff_tombstone_json?: string | null;
@@ -795,6 +798,9 @@ const encodeStoredRotationState = (state: StoredRotationState): string =>
     ...(state.modelWatermark === null ? {} : { modelWatermark: state.modelWatermark }),
   });
 
+const normalizePrStackCli = (value: unknown): ProjectHubPrStackCli =>
+  value === "graphite" ? "graphite" : DEFAULT_PROJECT_HUB_PR_STACK_CLI;
+
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   projectId: row.project_id as ProjectId,
   enabled: row.enabled === 1,
@@ -821,6 +827,7 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
       : Number(row.max_wakes_per_hour),
     DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ),
+  prStackCli: normalizePrStackCli(row.pr_stack_cli),
   inboxCoalesceMs: Number(row.inbox_coalesce_ms),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -866,6 +873,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
+      readonly prStackCli?: ProjectHubPrStackCli | undefined;
       readonly inboxCoalesceMs?: number | undefined;
       readonly confirmMovedTo?: string | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubConflictError | ProjectHubStorageError>;
@@ -885,6 +893,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
+      readonly prStackCli?: ProjectHubPrStackCli | undefined;
       readonly inboxCoalesceMs?: number | undefined;
       readonly confirmMovedTo?: string | undefined;
     }) => Effect.Effect<
@@ -1379,6 +1388,9 @@ const make = Effect.gen(function* () {
                   existing?.maxWakesPerHour ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
                 )
               : (existing?.maxWakesPerHour ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR);
+          const prStackCli = normalizePrStackCli(
+            input.prStackCli ?? existing?.prStackCli ?? DEFAULT_PROJECT_HUB_PR_STACK_CLI,
+          );
           const inboxCoalesceMs =
             input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
           const createdAt = existing?.createdAt ?? now;
@@ -1404,6 +1416,7 @@ const make = Effect.gen(function* () {
               review_policy_json,
               allow_cross_project_messages,
               max_wakes_per_hour,
+              pr_stack_cli,
               active_catch_up_brief_json,
               handoff_tombstone_json,
               inbox_coalesce_ms,
@@ -1422,6 +1435,7 @@ const make = Effect.gen(function* () {
               ${encodeJson({ ...reviewPolicy, voiceAutoRun, voiceCallMinutes, voiceCallUsd })},
               ${allowCrossProjectMessages ? 1 : 0},
               ${maxWakesPerHour},
+              ${prStackCli},
               ${activeCatchUpBriefJson},
               ${handoffTombstone === null ? null : encodeJson(handoffTombstone)},
               ${inboxCoalesceMs},
@@ -1440,6 +1454,7 @@ const make = Effect.gen(function* () {
               review_policy_json = excluded.review_policy_json,
               allow_cross_project_messages = excluded.allow_cross_project_messages,
               max_wakes_per_hour = excluded.max_wakes_per_hour,
+              pr_stack_cli = excluded.pr_stack_cli,
               active_catch_up_brief_json = excluded.active_catch_up_brief_json,
               handoff_tombstone_json = excluded.handoff_tombstone_json,
               inbox_coalesce_ms = excluded.inbox_coalesce_ms,
@@ -1474,6 +1489,7 @@ const make = Effect.gen(function* () {
               reviewPolicy,
               allowCrossProjectMessages,
               maxWakesPerHour,
+              prStackCli,
               inboxCoalesceMs,
               createdAt,
               updatedAt: now,

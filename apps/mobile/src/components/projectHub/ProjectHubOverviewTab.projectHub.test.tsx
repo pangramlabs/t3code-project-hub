@@ -1415,3 +1415,44 @@ it("hides +1 review round on mobile when grant permission is denied and tracks o
     vi.unstubAllGlobals();
   }
 });
+
+it("renders PR stack CLI chips in mobile Hub settings and saves graphite preference", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  updateConfigSpy.mockReset().mockResolvedValue({ _tag: "Success" });
+  const snapshot = makeSnapshot();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          onOpenThread={() => {}}
+        />,
+      );
+    });
+    const sheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Hub settings"]',
+    )!;
+    const buttons = Array.from(sheet.querySelectorAll("button"));
+    const graphiteChip = buttons.find((btn) => btn.textContent?.includes("Graphite (gt)"));
+    expect(graphiteChip).toBeDefined();
+    await act(async () => {
+      graphiteChip!.click();
+    });
+    expect(updateConfigSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        prStackCli: "graphite",
+      },
+    });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
