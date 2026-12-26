@@ -614,7 +614,26 @@ export const pageMemoryContent = (
           .trim()
           .toLowerCase() === wanted,
     );
-    if (start === -1) return { ok: false, reason: `no heading '${request.section}' in this file` };
+    if (start === -1) {
+      const headings: Array<string> = [];
+      for (const line of lines) {
+        if (!/^ {0,3}#{1,6}\s/.test(line)) continue;
+        const heading = line.replace(/^ {0,3}#+\s*/, "").trim();
+        if (heading.length > 0) headings.push(heading);
+      }
+      if (headings.length === 0) {
+        return {
+          ok: false,
+          reason: `no heading '${request.section}' in this file (this file has no markdown headings; omit \`section\` to read by \`offset\`/\`limit\`)`,
+        };
+      }
+      const preview = headings.slice(0, 15).join(", ");
+      const more = headings.length > 15 ? ` (+${headings.length - 15} more)` : "";
+      return {
+        ok: false,
+        reason: `no heading '${request.section}' in this file. Available headings: ${preview}${more}`,
+      };
+    }
     const depth = /^ {0,3}(#+)/.exec(lines[start]!)![1]!.length;
     let end = start + 1;
     while (end < lines.length && !new RegExp(`^ {0,3}#{1,${depth}}\\s`).test(lines[end]!)) end += 1;

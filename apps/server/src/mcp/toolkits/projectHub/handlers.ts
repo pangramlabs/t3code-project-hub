@@ -182,11 +182,30 @@ const mapDomainError = (error: ProjectHubDomainError): OrchestratorMcpFailure =>
       if (error.entity === "BoardTask") {
         return invalid(formatTaskNotFoundMessage(error.id));
       }
+      if (error.entity === "BoardPost") {
+        return invalid(
+          `BoardPost '${error.id}' was not found in this Project Hub (pass a full post UUID from \`read_channel\` or \`get_task\`, not a truncated prefix).`,
+        );
+      }
+      if (error.entity === "ProjectArtifact") {
+        return invalid(
+          `ProjectArtifact '${error.id}' was not found in this Project Hub (pass a full artifact UUID or slug; use \`project_artifact list\` to inspect available artifacts).`,
+        );
+      }
+      if (error.entity === "Project") {
+        return invalid(
+          `Project '${error.id}' was not found (call \`project_hub list_hubs\` for exact \`projectId\` values, including any \`mcp:\` prefix).`,
+        );
+      }
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
+    case "ProjectHubNotEnabledError":
+      return new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `${error.message} Call \`project_hub list_hubs\` for exact \`projectId\` values (including any \`mcp:\` prefix) and enabled Hubs.`,
+      });
     case "ProjectHubConflictError":
     case "ProjectHubClaimLostError":
     case "ProjectHubValidationError":
-    case "ProjectHubNotEnabledError":
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "ProjectHubCrossProjectDeniedError":
       return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
@@ -199,6 +218,51 @@ const mapDomainError = (error: ProjectHubDomainError): OrchestratorMcpFailure =>
       return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
   }
 };
+
+const formatBoardChannelNotFound = Effect.fn("ProjectHubMcp.formatBoardChannelNotFound")(function* (
+  hub: ProjectHubService.ProjectHubService["Service"],
+  projectId: ProjectId,
+  rawChannel: string,
+) {
+  const channels = yield* hub.board
+    .listChannels(projectId)
+    .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly name: string }>));
+  const names = channels.map((c) => c.name);
+  const available = names.length > 0 ? ` Available channels: ${names.join(", ")}.` : "";
+  return invalid(
+    `BoardChannel '${rawChannel}' was not found.${available} Pass a matching \`channelName\` (no leading '#') or \`channelId\` from \`channels\`, or create it with \`create_channel\`.`,
+  );
+});
+
+const mapBoardChannelError =
+  (hub: ProjectHubService.ProjectHubService["Service"], projectId: ProjectId) =>
+  <A, R>(effect: Effect.Effect<A, ProjectHubDomainError, R>) =>
+    effect.pipe(
+      Effect.catch((error) =>
+        error._tag === "ProjectHubNotFoundError" && error.entity === "BoardChannel"
+          ? formatBoardChannelNotFound(hub, projectId, error.id).pipe(Effect.flatMap(Effect.fail))
+          : Effect.fail(mapDomainError(error)),
+      ),
+    );
+
+const resolveBoardChannelFilterId = Effect.fn("ProjectHubMcp.resolveBoardChannelFilterId")(
+  function* (
+    hub: ProjectHubService.ProjectHubService["Service"],
+    projectId: ProjectId,
+    channelId: string | undefined,
+    channelName: string | undefined,
+  ) {
+    if (channelId !== undefined) return channelId;
+    if (channelName === undefined) return undefined;
+    const normalized = channelName.trim().replace(/^#+/, "").toLowerCase();
+    const channels = yield* hub.board.listChannels(projectId).pipe(Effect.mapError(mapDomainError));
+    const match = channels.find((c) => c.name.toLowerCase() === normalized);
+    if (match === undefined) {
+      return yield* yield* formatBoardChannelNotFound(hub, projectId, channelName);
+    }
+    return match.id;
+  },
+);
 
 const resolveBoardTaskId = Effect.fn("ProjectHubMcp.resolveBoardTaskId")(function* (
   hub: ProjectHubService.ProjectHubService["Service"],
@@ -2123,25 +2187,27 @@ const makeHandlers = (
           const { hub, projectId } = yield* resolveCallerProject(input.projectId, "read");
           if (input.action === "list") {
             const archivedOnly = input.archivedOnly ?? (input.archived === true ? true : undefined);
+            const allArtifacts = yield* hub.artifacts
+              .list(projectId, {
+                ...(input.includeArchived === undefined
+                  ? {}
+                  : { includeArchived: input.includeArchived }),
+                ...(archivedOnly === undefined ? {} : { archivedOnly }),
+                ...(input.kind === undefined ? {} : { kind: input.kind }),
+                ...(input.tag === undefined ? {} : { tag: input.tag }),
+                ...(input.pinnedOnly === undefined ? {} : { pinnedOnly: input.pinnedOnly }),
+              })
+              .pipe(Effect.mapError(mapDomainError));
             return {
-              artifacts: yield* hub.artifacts
-                .list(projectId, {
-                  ...(input.includeArchived === undefined
-                    ? {}
-                    : { includeArchived: input.includeArchived }),
-                  ...(archivedOnly === undefined ? {} : { archivedOnly }),
-                  ...(input.kind === undefined ? {} : { kind: input.kind }),
-                  ...(input.tag === undefined ? {} : { tag: input.tag }),
-                  ...(input.pinnedOnly === undefined ? {} : { pinnedOnly: input.pinnedOnly }),
-                })
-                .pipe(Effect.mapError(mapDomainError)),
+              artifacts:
+                input.limit === undefined ? allArtifacts : allArtifacts.slice(0, input.limit),
             };
           }
           if (input.action === "history") {
             const artifactId = yield* required(
-              input.artifactId ?? input.artifactIdOrSlug,
+              input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
               "artifactId",
-              { action: "project_artifact history" },
+              { action: "project_artifact history", detail: "artifact UUID or slug" },
             );
             return {
               versions: yield* hub.artifacts
@@ -2361,9 +2427,9 @@ const makeHandlers = (
             }
             if (input.action === "pin") {
               const artifactId = yield* required(
-                input.artifactId ?? input.artifactIdOrSlug,
+                input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
                 "artifactId",
-                { action: "project_artifact pin" },
+                { action: "project_artifact pin", detail: "artifact UUID or slug" },
               );
               const pinned = yield* required(input.pinned, "pinned", {
                 action: "project_artifact pin",
@@ -2564,6 +2630,12 @@ const makeHandlers = (
             };
           }
           if (input.action === "read_channel") {
+            const resolvedChannelId = yield* resolveBoardChannelFilterId(
+              hub,
+              projectId,
+              input.channelId,
+              input.channelName,
+            );
             const resolvedTaskId =
               input.taskId === undefined
                 ? undefined
@@ -2571,7 +2643,7 @@ const makeHandlers = (
             const page = yield* hub.board
               .listPostsPage(projectId, {
                 ...(input.postId === undefined ? {} : { postId: input.postId }),
-                ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+                ...(resolvedChannelId === undefined ? {} : { channelId: resolvedChannelId }),
                 ...(resolvedTaskId === undefined ? {} : { taskId: resolvedTaskId }),
                 ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
                 ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -2629,11 +2701,17 @@ const makeHandlers = (
               nextPostCursor: postPage.nextCursor,
             };
           }
+          const resolvedListChannelId = yield* resolveBoardChannelFilterId(
+            hub,
+            projectId,
+            input.channelId,
+            input.channelName,
+          );
           const taskPage = yield* hub.board
             .listTasksPage(projectId, {
               ...(input.status === undefined ? {} : { status: input.status }),
               ...(input.label === undefined ? {} : { label: input.label }),
-              ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+              ...(resolvedListChannelId === undefined ? {} : { channelId: resolvedListChannelId }),
               ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
               ...(input.limit === undefined ? {} : { limit: input.limit }),
             })
@@ -2733,7 +2811,7 @@ const makeHandlers = (
                       enforceCallerLimits: true,
                     },
                   })
-                  .pipe(Effect.mapError(mapDomainError)),
+                  .pipe(mapBoardChannelError(hub, projectId)),
               };
             }
             if (input.action === "notify_peer") {
@@ -2887,7 +2965,7 @@ const makeHandlers = (
                     explicitTargets,
                   },
                 })
-                .pipe(Effect.mapError(mapDomainError));
+                .pipe(mapBoardChannelError(hub, projectId));
               return {
                 post: created,
                 peers: resolvedTargets.map((target) => target.peer),
@@ -2917,7 +2995,7 @@ const makeHandlers = (
                     : { targetEnvironmentId: input.targetEnvironmentId }),
                   createdByThreadId: threadId,
                 })
-                .pipe(Effect.mapError(mapDomainError));
+                .pipe(mapBoardChannelError(hub, projectId));
               const activeRunId = caller.caller?.activeRunId ?? null;
               if (isCoordinator && activeRunId !== null) {
                 const slackMirrorOpt = yield* Effect.serviceOption(
@@ -2986,16 +3064,15 @@ const makeHandlers = (
                 detail: "task UUID or Board number like '#12' / '12'",
               });
               const taskId = yield* resolveBoardTaskId(hub, projectId, rawTaskId);
-              const leaseToken = yield* required(input.leaseToken, "leaseToken", {
-                action: "project_board renew_lease",
-                detail: "from `claim_task`",
-              });
               return {
                 claim: yield* hub.board
                   .renewLease({
                     projectId,
                     taskId,
-                    leaseToken,
+                    ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                    actorThreadId: effectiveThreadId,
+                    actorEnvironmentId: authorEnvironmentId,
+                    localEnvironmentId: caller.scope.environmentId,
                     ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
                   })
                   .pipe(Effect.mapError(mapDomainError)),
@@ -3013,6 +3090,9 @@ const makeHandlers = (
                     projectId,
                     taskId,
                     ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                    actorThreadId: effectiveThreadId,
+                    actorEnvironmentId: authorEnvironmentId,
+                    localEnvironmentId: caller.scope.environmentId,
                     force: isCoordinator && input.leaseToken === undefined,
                   })
                   .pipe(Effect.mapError(mapDomainError)),
@@ -3023,6 +3103,16 @@ const makeHandlers = (
                 action: "project_board update_task",
                 detail: "task UUID or Board number like '#12' / '12'",
               });
+              if (input.resultSummary !== undefined) {
+                return yield* invalid(
+                  "`project_board update_task` does not update `resultSummary` (use `complete_task` or `fail_task` to record completion/failure results, or update `description` for interim notes).",
+                );
+              }
+              if (input.dependsOn !== undefined) {
+                return yield* invalid(
+                  "`project_board update_task` does not modify `dependsOn` (dependencies are set at `create_task`).",
+                );
+              }
               const taskId = yield* resolveBoardTaskId(hub, projectId, rawTaskId);
               return {
                 task: yield* hub.board
@@ -3046,6 +3136,9 @@ const makeHandlers = (
                       : { targetEnvironmentId: input.targetEnvironmentId }),
                     ...(input.reviewRound === undefined ? {} : { reviewRound: input.reviewRound }),
                     ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                    actorThreadId: effectiveThreadId,
+                    actorEnvironmentId: authorEnvironmentId,
+                    localEnvironmentId: caller.scope.environmentId,
                     force: isCoordinator && input.leaseToken === undefined,
                   })
                   .pipe(Effect.mapError(mapDomainError)),
@@ -3069,6 +3162,7 @@ const makeHandlers = (
                   ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
                   actorThreadId: effectiveThreadId,
                   actorEnvironmentId: authorEnvironmentId,
+                  localEnvironmentId: caller.scope.environmentId,
                   force: isCoordinator && input.leaseToken === undefined,
                   ...(input.resultSummary === undefined
                     ? {}
@@ -3108,6 +3202,9 @@ const makeHandlers = (
                   projectId,
                   taskId,
                   ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                  actorThreadId: effectiveThreadId,
+                  actorEnvironmentId: authorEnvironmentId,
+                  localEnvironmentId: caller.scope.environmentId,
                   force: isCoordinator && input.leaseToken === undefined,
                   ...(input.resultSummary === undefined
                     ? {}
@@ -3937,7 +4034,7 @@ const makeHandlers = (
                   .pipe(Effect.mapError(mapDomainError));
                 if (targetInboxEvent === null) {
                   return yield* invalid(
-                    `\`project_hub notify_user\`: \`replyToInboxEventId\` '${replyToInboxEventId}' was not found in this Project Hub.`,
+                    `\`project_hub notify_user\`: \`replyToInboxEventId\` '${replyToInboxEventId}' was not found in this Project Hub (inspect recent inbox IDs with \`project_hub status\`, or omit \`replyToInboxEventId\` to send a standalone notification).`,
                   );
                 }
               }

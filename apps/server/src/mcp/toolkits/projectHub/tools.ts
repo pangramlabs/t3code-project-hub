@@ -23,7 +23,6 @@ import {
   ProjectBoardPostKind,
   ProjectBoardTask,
   ProjectBoardTaskStatus,
-  ProjectDreamProposedInstructionCleanup,
   ProjectDreamRun,
   ProjectHubBootstrapArtifactInput,
   ProjectHubBootstrapResult,
@@ -113,11 +112,20 @@ const sharedDeps = [
   ProjectHubService.ProjectHubService,
 ] as const;
 
+// Accepts slightly longer draft text from dream workers; ProjectDreamService truncates to contract limits.
+const DreamProposedInstructionCleanupInput = Schema.Struct({
+  ruleExcerpt: TrimmedNonEmptyString.check(Schema.isMaxLength(2_000)),
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(2_000)),
+  action: Schema.Literals(["remove", "archive", "update"]),
+  suggestedReplacement: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_000))),
+});
+
 const ProjectMemoryTool = Tool.make("project_memory", {
   description: [
-    "Project Hub memory (INSTRUCTIONS.md laws, facts/*.md, provisional habits).",
-    "Actions: list, read (relPath=MEMORY.md, offset/limit/section), search (query), history (relPath=MEMORY.md), list_habits,",
-    "edit (relPath, oldStr, newStr, expectedRevision), append (relPath, text), write (relPath, content, expectedRevision?), revert (relPath, targetRevision),",
+    "Project Hub memory (INSTRUCTIONS.md laws, facts/*.md, habits).",
+    "Actions: list, read (relPath=MEMORY.md, offset/limit/section), search (query), history, list_habits,",
+    "edit (relPath, oldStr, newStr, expectedRevision from read; keep open - [ ] R-n lines verbatim; use close_request),",
+    "append (relPath, text), write (relPath, content, expectedRevision?; archive/ is server-managed), revert (relPath, targetRevision),",
     "close_request (requestId, evidence), reopen_request (requestId), propose_habit (title, ruleText),",
     "keep_habit|dismiss_habit|restore_habit (habitId), prune_stale_habits (Coordinator/client),",
     "dream_inputs, dream_finish (summary, proposedTasks?, proposedHabits?, proposedInstructionCleanups?; dream worker).",
@@ -180,7 +188,7 @@ const ProjectMemoryTool = Tool.make("project_memory", {
       ),
     ),
     proposedInstructionCleanups: Schema.optional(
-      Schema.Array(ProjectDreamProposedInstructionCleanup),
+      Schema.Array(DreamProposedInstructionCleanupInput),
     ),
     reason: Schema.optional(Schema.String),
     limit: Schema.optional(PositiveInt),
@@ -227,12 +235,11 @@ const ProjectMemoryTool = Tool.make("project_memory", {
 
 const ProjectArtifactTool = Tool.make("project_artifact", {
   description: [
-    "Project Hub versioned artifacts.",
-    "Actions: list, read (artifactIdOrSlug, version?), history (artifactId),",
-    "publish (slug, title, kind, one of content|feedback (reviewed text-only Markdown brief)|attachmentId|sourcePath; attachmentId: ≤10 MB UTF-8 via t3_attachment_prepare_upload; sourcePath: abs path, local full-access/default Coordinator only; else content/attachmentId; returns metadata + clickable link to cite verbatim),",
-    "pin (artifactId, pinned), archive (artifactId, archived?), restore (artifactId),",
-    "list_comments (artifactId), reply_comment (anchorId, body), resolve_comment (anchorId, resolved?),",
-    "share_status (artifactId?), share_publish|share_update|share_revoke (artifactId; local full-access/default Coordinator/client; email_list only: public links require the human UI).",
+    "Project Hub versioned artifacts (artifactId accepts UUID or slug).",
+    "Actions: list (limit?), read (artifactIdOrSlug, version?), history, pin (pinned), archive (archived?), restore,",
+    "list_comments, reply_comment (anchorId, body), resolve_comment (anchorId, resolved?),",
+    "publish (slug, title, kind [markdown+tags for specs/reports; no vh/dvh in html], one of content|feedback|attachmentId|sourcePath; workers MUST use content or attachmentId ≤10 MB via t3_attachment_prepare_upload, never sourcePath, which is local full-access/default Coordinator only; returns link to cite verbatim),",
+    "share_status, share_publish|share_update|share_revoke (local full-access/default Coordinator/client; email_list only).",
     HUB_ACCESS,
   ].join(" "),
   parameters: Schema.Struct({
@@ -284,6 +291,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
     republishSnapshot: Schema.optional(Schema.Boolean),
     freezeStudioDatasets: Schema.optional(Schema.Boolean),
     acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString),
+    limit: Schema.optional(PositiveInt),
   }),
   success: Schema.Struct({
     artifacts: Schema.optional(Schema.Array(ProjectArtifactMeta)),
@@ -314,11 +322,12 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
 
 const ProjectBoardTool = Tool.make("project_board", {
   description: [
-    'Hub Board. taskId, targetTaskId, dependsOn accept UUID or "#12" / "12".',
-    'Actions: channels, create_channel (name), post (body, mentions?: ["task:#12","<threadId>"]),',
-    "read_channel, get_post (postId), list_peers, notify_peer (body+target; skips Coordinator),",
-    "create_task (title), list_tasks, get_task, claim_task, renew_lease (taskId, leaseToken), release_lease,",
-    "update_task, complete_task (linkedBranch=branch or repo:branch, headSha -> review; fix: deliveryId+headSha; merged: land:true, deliveryId), fail_task.",
+    'Hub Board. taskId/targetTaskId/dependsOn take UUID or "#12" / "12".',
+    'Actions: channels, create_channel (name), post (body, channelId|channelName, kind?, mentions?: ["task:#12","<threadId>"]),',
+    "read_channel (channelId|channelName, taskId?), get_post (full UUID), list_peers, notify_peer (body+target; skips Coordinator),",
+    "create_task (title), list_tasks, get_task, claim_task (ready only),",
+    "renew_lease|release_lease|update_task|fail_task (leaseToken? auto-resolved for owner; update_task refuses status=completed/resultSummary/dependsOn),",
+    "complete_task (linkedBranch or existing branch -> review; fix: deliveryId+headSha by deliverer/Coordinator only; merged: land:true, deliveryId).",
     "Omit projectId for own Hub; full-access/default Coordinators may read other boards (writes via project_hub message_project).",
   ].join(" "),
   parameters: Schema.Struct({
@@ -399,12 +408,13 @@ const ProjectBoardTool = Tool.make("project_board", {
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description: [
     "Project Hub controls. Hub timers live only here via schedule_timer (not schedule_task/cron/OS).",
-    "Access: reads like project_memory; list_hubs: Hub thread/client; writes: Coordinator or full-access/default Coordinator/client; bootstrap_project: +own local full-access/default thread (unconfigured only); message_project: default Coordinators.",
-    "Actions: status, list_timers, list_outbox, list_dreams, list_hubs,",
-    "schedule_timer (title, promptHint, schedule), update_timer (timerId; active only), cancel_timer, resume_timer (paused recurring),",
-    'notify_user (title, body, level?: silent|digest|attention|urgent, relatedTaskId?: UUID|"#12", replyToInboxEventId?: string, options?: 2-6 {id,label,recommended?} for attention|urgent),',
+    "Access: reads like project_memory; list_hubs: Hub thread/client; writes: Coordinator or full-access/default Coordinator/client; bootstrap_project: +own local full-access/default unconfigured thread; message_project: default Coordinators.",
+    "Actions: status (inboxEventId?), list_timers, list_outbox, list_dreams, list_hubs,",
+    'schedule_timer (title, promptHint, schedule: {type:"once",runAt}|{type:"interval",everyMs}|{type:"fixed_time",timeOfDay:"HH:MM",weekdays?,timezone?}),',
+    "update_timer (timerId; active), cancel_timer, resume_timer (paused),",
+    'notify_user (title, body, level?, relatedTaskId?: UUID|"#12", replyToInboxEventId?, options?: 2-6 {id,label,recommended?} for attention|urgent),',
     "trigger_dream, update_config (coordinatorModelSelection|workerModelPreferences|dreamConfig|nightlyDreamTime HH:MM|attentionPolicy|prStackCli),",
-    "start_coordinator, disable (keeps data), bootstrap_project, message_project (targetProjectId, body).",
+    "start_coordinator, disable (keeps data), bootstrap_project, message_project (targetProjectId from list_hubs, body).",
   ].join(" "),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,

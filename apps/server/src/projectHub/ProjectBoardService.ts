@@ -474,6 +474,9 @@ export class ProjectBoardService extends Context.Service<
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly reviewRound?: number | undefined;
       readonly leaseToken?: string | undefined;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
       readonly force?: boolean | undefined;
     }) => Effect.Effect<
       ProjectBoardTask,
@@ -498,7 +501,10 @@ export class ProjectBoardService extends Context.Service<
     readonly renewLease: (input: {
       readonly projectId: ProjectId;
       readonly taskId: string;
-      readonly leaseToken: string;
+      readonly leaseToken?: string | undefined;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
       readonly leaseMs?: number | undefined;
     }) => Effect.Effect<
       ProjectBoardClaimResult,
@@ -508,6 +514,9 @@ export class ProjectBoardService extends Context.Service<
       readonly projectId: ProjectId;
       readonly taskId: string;
       readonly leaseToken?: string | undefined;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
       readonly force?: boolean | undefined;
     }) => Effect.Effect<
       ProjectBoardTask,
@@ -522,6 +531,7 @@ export class ProjectBoardService extends Context.Service<
       readonly leaseToken?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
       readonly force?: boolean | undefined;
       readonly resultSummary?: string | undefined;
       readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
@@ -549,6 +559,9 @@ export class ProjectBoardService extends Context.Service<
       readonly projectId: ProjectId;
       readonly taskId: string;
       readonly leaseToken?: string | undefined;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
       readonly force?: boolean | undefined;
       /** With `force`, fails with `ProjectHubClaimLostError` instead of overwriting a settled task. */
       readonly onlyIfOpen?: boolean | undefined;
@@ -736,7 +749,7 @@ const make = Effect.gen(function* () {
       return decodeChannel(found);
     }
 
-    const targetName = (options.channelName ?? "general").trim().toLowerCase();
+    const targetName = (options.channelName ?? "general").trim().replace(/^#+/, "").toLowerCase();
     let rows = yield* db.sql<ChannelRow>`
       SELECT * FROM hub_channels
       WHERE project_id = ${projectId} AND name = ${targetName}
@@ -1470,19 +1483,77 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  const validateLeaseClaim = (
+  const matchesLeaseOwnerEnvironment = (
+    taskTargetEnv: string | null,
+    actorEnvironmentId: EnvironmentId | null | undefined,
+    localEnvironmentId: EnvironmentId | null | undefined,
+  ): boolean => {
+    if (taskTargetEnv !== null) {
+      return actorEnvironmentId != null && actorEnvironmentId === taskTargetEnv;
+    }
+    return (
+      actorEnvironmentId == null ||
+      (localEnvironmentId != null && actorEnvironmentId === localEnvironmentId)
+    );
+  };
+
+  const isActiveLeaseOwner = (
     row: TaskRow,
-    leaseToken: string | undefined,
+    input: {
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
+    },
+  ): boolean =>
+    row.status === "claimed" &&
+    row.lease_token !== null &&
+    row.claimed_by_thread_id !== null &&
+    input.actorThreadId != null &&
+    row.claimed_by_thread_id === input.actorThreadId &&
+    matchesLeaseOwnerEnvironment(
+      row.target_environment_id,
+      input.actorEnvironmentId,
+      input.localEnvironmentId,
+    );
+
+  const resolveActiveLeaseToken = (
+    row: TaskRow,
+    input: {
+      readonly leaseToken?: string | undefined;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
+    },
     nowMs: number,
-  ): string | null => {
-    if (leaseToken === undefined || row.lease_token !== leaseToken) {
-      return "lease token does not match the active claim";
-    }
+  ):
+    | { readonly ok: true; readonly leaseToken: string }
+    | { readonly ok: false; readonly reason: string } => {
     const expiresMs = row.lease_expires_at === null ? null : parseIsoEpochMs(row.lease_expires_at);
-    if (expiresMs === null || expiresMs <= nowMs) {
-      return "lease has already expired";
+    if (input.leaseToken !== undefined) {
+      if (row.lease_token !== input.leaseToken) {
+        return { ok: false, reason: "lease token does not match the active claim" };
+      }
+      if (expiresMs === null || expiresMs <= nowMs) {
+        return { ok: false, reason: "lease has already expired" };
+      }
+      return { ok: true, leaseToken: input.leaseToken };
     }
-    return null;
+    if (isActiveLeaseOwner(row, input)) {
+      if (expiresMs === null || expiresMs <= nowMs) {
+        return { ok: false, reason: "lease has already expired" };
+      }
+      return { ok: true, leaseToken: row.lease_token! };
+    }
+    if (row.status === "claimed" && expiresMs !== null && expiresMs <= nowMs) {
+      return { ok: false, reason: "lease has already expired" };
+    }
+    return {
+      ok: false,
+      reason:
+        row.claimed_by_thread_id !== null
+          ? "task is actively claimed by another thread; pass the matching leaseToken or act as the local Coordinator"
+          : "task is actively claimed; pass the matching leaseToken or act as the local Coordinator",
+    };
   };
 
   const updateTask: ProjectBoardService["Service"]["updateTask"] = Effect.fn(
@@ -1513,6 +1584,7 @@ const make = Effect.gen(function* () {
             return { _tag: "not_found" as const };
           }
 
+          let effectiveLeaseToken = input.leaseToken;
           if (input.leaseToken !== undefined) {
             if (existing.lease_token !== input.leaseToken) {
               return {
@@ -1537,11 +1609,17 @@ const make = Effect.gen(function* () {
                   ? null
                   : parseIsoEpochMs(existing.lease_expires_at);
               if (expiresMs === null || expiresMs > nowMs) {
-                return {
-                  _tag: "claim_lost" as const,
-                  reason:
-                    "task is actively claimed; pass the matching leaseToken or act as the local Coordinator",
-                };
+                if (isActiveLeaseOwner(existing, input)) {
+                  effectiveLeaseToken = existing.lease_token!;
+                } else {
+                  return {
+                    _tag: "claim_lost" as const,
+                    reason:
+                      existing.claimed_by_thread_id !== null
+                        ? "task is actively claimed by another thread; pass the matching leaseToken or act as the local Coordinator"
+                        : "task is actively claimed; pass the matching leaseToken or act as the local Coordinator",
+                  };
+                }
               }
             } else if (input.status === "claimed") {
               return {
@@ -1628,7 +1706,7 @@ const make = Effect.gen(function* () {
                 WHERE project_id = ${input.projectId} AND id = ${existing.id}
                 RETURNING *
               `
-            : input.leaseToken !== undefined
+            : effectiveLeaseToken !== undefined
               ? yield* db.sql<TaskRow>`
                   UPDATE hub_tasks SET
                     title = ${nextTitle},
@@ -1648,7 +1726,7 @@ const make = Effect.gen(function* () {
                     updated_at = ${currentIso}
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
-                    AND lease_token = ${input.leaseToken}
+                    AND lease_token = ${effectiveLeaseToken}
                     AND (lease_expires_at IS NULL OR lease_expires_at > ${currentIso})
                   RETURNING *
                 `
@@ -1764,9 +1842,17 @@ const make = Effect.gen(function* () {
               return { _tag: "not_found" as const };
             }
             if (target.status !== "ready") {
+              const reason =
+                target.status === "waiting"
+                  ? "task is 'waiting' and cannot be claimed (only 'ready' tasks can be claimed; complete its dependsOn tasks first or move it to 'ready' with `update_task`)"
+                  : target.status === "claimed" && decodeReview(target) !== null
+                    ? "task is in review ('claimed' with an active review delivery) and cannot be claimed; update its delivery with `complete_task` or reopen it to 'ready' with `update_task`"
+                    : target.status === "claimed"
+                      ? "task is 'claimed' and cannot be claimed (wait for the lease to expire or have the owner or Coordinator release it)"
+                      : `task is '${target.status}' and cannot be claimed (only 'ready' tasks can be claimed; move it to 'ready' with \`update_task\` if reopening)`;
               return {
                 _tag: "conflict" as const,
-                reason: `task is '${target.status}' and cannot be claimed`,
+                reason,
               };
             }
             if (!environmentMatchesTask(target.target_environment_id)) {
@@ -1870,10 +1956,11 @@ const make = Effect.gen(function* () {
               reason: `task status is '${existing.status}', not 'claimed'`,
             };
           }
-          const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
-          if (leaseError !== null) {
-            return { _tag: "claim_lost" as const, reason: leaseError };
+          const leaseResolution = resolveActiveLeaseToken(existing, input, nowMs);
+          if (!leaseResolution.ok) {
+            return { _tag: "claim_lost" as const, reason: leaseResolution.reason };
           }
+          const effectiveLeaseToken = leaseResolution.leaseToken;
           const leaseExpiresAt = isoFromEpochMs(nowMs + clampLeaseMs(input.leaseMs));
           const updatedRows = yield* db.sql<TaskRow>`
             UPDATE hub_tasks SET
@@ -1882,7 +1969,7 @@ const make = Effect.gen(function* () {
             WHERE project_id = ${input.projectId}
               AND id = ${existing.id}
               AND status = 'claimed'
-              AND lease_token = ${input.leaseToken}
+              AND lease_token = ${effectiveLeaseToken}
               AND lease_expires_at IS NOT NULL
               AND lease_expires_at > ${currentIso}
             RETURNING *
@@ -1895,7 +1982,12 @@ const make = Effect.gen(function* () {
             };
           }
           const task = yield* hydrateTaskRow(updatedRow);
-          return { _tag: "renewed" as const, task, leaseExpiresAt };
+          return {
+            _tag: "renewed" as const,
+            task,
+            leaseToken: effectiveLeaseToken,
+            leaseExpiresAt,
+          };
         }),
       )
       .pipe(
@@ -1916,7 +2008,7 @@ const make = Effect.gen(function* () {
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
     return {
       task: outcome.task,
-      leaseToken: input.leaseToken,
+      leaseToken: outcome.leaseToken,
       leaseExpiresAt: outcome.leaseExpiresAt,
     };
   });
@@ -1946,11 +2038,13 @@ const make = Effect.gen(function* () {
               reason: `task is in review on '${review.branch}' with no lease to release; reopen it instead`,
             };
           }
+          let effectiveLeaseToken = input.leaseToken;
           if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
-            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
-            if (leaseError !== null) {
-              return { _tag: "claim_lost" as const, reason: leaseError };
+            const leaseResolution = resolveActiveLeaseToken(existing, input, nowMs);
+            if (!leaseResolution.ok) {
+              return { _tag: "claim_lost" as const, reason: leaseResolution.reason };
             }
+            effectiveLeaseToken = leaseResolution.leaseToken;
           }
           const updatedRows = force
             ? yield* db.sql<TaskRow>`
@@ -1964,7 +2058,7 @@ const make = Effect.gen(function* () {
                 WHERE project_id = ${input.projectId} AND id = ${existing.id}
                 RETURNING *
               `
-            : input.leaseToken !== undefined
+            : effectiveLeaseToken !== undefined
               ? yield* db.sql<TaskRow>`
                   UPDATE hub_tasks SET
                     status = 'ready',
@@ -1976,7 +2070,7 @@ const make = Effect.gen(function* () {
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
                     AND status = 'claimed'
-                    AND lease_token = ${input.leaseToken}
+                    AND lease_token = ${effectiveLeaseToken}
                     AND lease_expires_at IS NOT NULL
                     AND lease_expires_at > ${currentIso}
                   RETURNING *
@@ -2196,11 +2290,13 @@ const make = Effect.gen(function* () {
               reason: `task is '${existing.status}' with no delivery in review; land applies only to a delivered branch`,
             };
           }
+          let effectiveLeaseToken = input.leaseToken;
           if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
-            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
-            if (leaseError !== null) {
-              return { _tag: "claim_lost" as const, reason: leaseError };
+            const leaseResolution = resolveActiveLeaseToken(existing, input, nowMs);
+            if (!leaseResolution.ok) {
+              return { _tag: "claim_lost" as const, reason: leaseResolution.reason };
             }
+            effectiveLeaseToken = leaseResolution.leaseToken;
           }
           if (input.land !== undefined && currentReview !== null) {
             const mismatch = landIntentMismatch(currentReview, input.land);
@@ -2273,7 +2369,7 @@ const make = Effect.gen(function* () {
                 WHERE project_id = ${input.projectId} AND id = ${existing.id}
                 RETURNING *
               `
-            : input.leaseToken !== undefined
+            : effectiveLeaseToken !== undefined
               ? yield* db.sql<TaskRow>`
                   UPDATE hub_tasks SET
                     status = ${nextStatus},
@@ -2291,7 +2387,7 @@ const make = Effect.gen(function* () {
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
                     AND status = 'claimed'
-                    AND lease_token = ${input.leaseToken}
+                    AND lease_token = ${effectiveLeaseToken}
                     AND lease_expires_at IS NOT NULL
                     AND lease_expires_at > ${currentIso}
                   RETURNING *
@@ -2445,11 +2541,13 @@ const make = Effect.gen(function* () {
           if (existing === undefined) {
             return { _tag: "not_found" as const };
           }
+          let effectiveLeaseToken = input.leaseToken;
           if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
-            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
-            if (leaseError !== null) {
-              return { _tag: "claim_lost" as const, reason: leaseError };
+            const leaseResolution = resolveActiveLeaseToken(existing, input, nowMs);
+            if (!leaseResolution.ok) {
+              return { _tag: "claim_lost" as const, reason: leaseResolution.reason };
             }
+            effectiveLeaseToken = leaseResolution.leaseToken;
           }
           const resultSummary = input.resultSummary ?? existing.result_summary;
           const updatedRows = force
@@ -2470,7 +2568,7 @@ const make = Effect.gen(function* () {
                   )
                 RETURNING *
               `
-            : input.leaseToken !== undefined
+            : effectiveLeaseToken !== undefined
               ? yield* db.sql<TaskRow>`
                   UPDATE hub_tasks SET
                     status = ${nextStatus},
@@ -2483,7 +2581,7 @@ const make = Effect.gen(function* () {
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
                     AND status = 'claimed'
-                    AND lease_token = ${input.leaseToken}
+                    AND lease_token = ${effectiveLeaseToken}
                     AND lease_expires_at IS NOT NULL
                     AND lease_expires_at > ${currentIso}
                   RETURNING *
