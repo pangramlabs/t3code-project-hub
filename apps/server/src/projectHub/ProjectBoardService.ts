@@ -417,6 +417,7 @@ export class ProjectBoardService extends Context.Service<
     ) => Effect.Effect<ProjectBoardPost, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly createTask: (input: {
       readonly projectId: ProjectId;
+      readonly channelId?: string | undefined;
       readonly channelName?: string | undefined;
       readonly title: string;
       readonly description?: string | undefined;
@@ -1356,9 +1357,13 @@ const make = Effect.gen(function* () {
   const createTask: ProjectBoardService["Service"]["createTask"] = Effect.fn(
     "ProjectBoardService.createTask",
   )(function* (input) {
-    const channel = yield* resolveChannel(input.projectId, {
-      channelName: input.channelName ?? "tasks",
-    });
+    const explicitChannelId = input.channelId?.trim();
+    const channel = yield* resolveChannel(
+      input.projectId,
+      explicitChannelId !== undefined && explicitChannelId.length > 0
+        ? { channelId: explicitChannelId }
+        : { channelName: input.channelName ?? "tasks" },
+    );
     const dependsOn = Array.from(new Set(input.dependsOn ?? []));
     const depRows = new Map<string, TaskRow>();
     for (const depId of dependsOn) {
@@ -1842,14 +1847,27 @@ const make = Effect.gen(function* () {
               return { _tag: "not_found" as const };
             }
             if (target.status !== "ready") {
-              const reason =
-                target.status === "waiting"
-                  ? "task is 'waiting' and cannot be claimed (only 'ready' tasks can be claimed; complete its dependsOn tasks first or move it to 'ready' with `update_task`)"
-                  : target.status === "claimed" && decodeReview(target) !== null
-                    ? "task is in review ('claimed' with an active review delivery) and cannot be claimed; update its delivery with `complete_task` or reopen it to 'ready' with `update_task`"
-                    : target.status === "claimed"
-                      ? "task is 'claimed' and cannot be claimed (wait for the lease to expire or have the owner or Coordinator release it)"
-                      : `task is '${target.status}' and cannot be claimed (only 'ready' tasks can be claimed; move it to 'ready' with \`update_task\` if reopening)`;
+              let reason: string;
+              if (target.status === "waiting") {
+                const unfinishedDeps = yield* db.sql<{ readonly count: number }>`
+                  SELECT COUNT(*) AS count
+                  FROM hub_task_deps d
+                  INNER JOIN hub_tasks parent ON parent.id = d.depends_on_task_id
+                  WHERE d.task_id = ${target.id} AND parent.status != 'completed'
+                `;
+                reason =
+                  Number(unfinishedDeps[0]?.count ?? 0) > 0
+                    ? "task is 'waiting' on unfinished dependencies and cannot be claimed (complete its dependsOn tasks first)"
+                    : "task is 'waiting' and cannot be claimed (only 'ready' tasks can be claimed; have the Coordinator move it to 'ready' with `update_task`)";
+              } else if (target.status === "claimed" && decodeReview(target) !== null) {
+                reason =
+                  "task is in review ('claimed' with an active review delivery) and cannot be claimed; only the original deliverer or Coordinator can update its delivery with `complete_task`, or the Coordinator can reopen it to 'ready' with `update_task` (other workers should work unclaimed and report their branch/commit to the Coordinator)";
+              } else if (target.status === "claimed") {
+                reason =
+                  "task is 'claimed' and cannot be claimed (wait for the lease to expire or have the owner or Coordinator release it)";
+              } else {
+                reason = `task is '${target.status}' and cannot be claimed (only 'ready' tasks can be claimed; move it to 'ready' with \`update_task\` if reopening)`;
+              }
               return {
                 _tag: "conflict" as const,
                 reason,

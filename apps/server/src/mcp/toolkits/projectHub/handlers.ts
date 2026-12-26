@@ -2984,6 +2984,7 @@ const makeHandlers = (
               const createdTask = yield* hub.board
                 .createTask({
                   projectId,
+                  ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
                   ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
                   title,
                   ...(input.description === undefined ? {} : { description: input.description }),

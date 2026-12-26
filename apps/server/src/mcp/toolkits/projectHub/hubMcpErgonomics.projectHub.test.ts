@@ -371,9 +371,24 @@ it.effect(
         });
         expect(claimWaiting.isFailure).toBe(true);
         const claimMsg = (claimWaiting.result as { readonly message: string }).message;
-        expect(claimMsg).toContain("waiting");
-        expect(claimMsg).toContain("only 'ready' tasks can be claimed");
-        expect(claimMsg).toContain("update_task");
+        expect(claimMsg).toContain("unfinished dependencies");
+        expect(claimMsg).toContain("complete its dependsOn tasks first");
+        expect(claimMsg).not.toContain("update_task");
+
+        const unscheduledWaiting = yield* hub.board.createTask({
+          projectId,
+          title: "Proposed waiting task",
+          initialStatus: "waiting",
+        });
+        const claimUnscheduled = yield* callTool(toolkit, scope, "project_board", {
+          action: "claim_task",
+          taskId: unscheduledWaiting.id,
+        });
+        expect(claimUnscheduled.isFailure).toBe(true);
+        const unscheduledMsg = (claimUnscheduled.result as { readonly message: string }).message;
+        expect(unscheduledMsg).toContain("only 'ready' tasks can be claimed");
+        expect(unscheduledMsg).toContain("Coordinator");
+        expect(unscheduledMsg).toContain("update_task");
 
         const dropSummary = yield* callTool(toolkit, scope, "project_board", {
           action: "update_task",
@@ -558,3 +573,99 @@ it("project_memory dream_finish schema accepts verbose proposedInstructionCleanu
   expect(decoded.action).toBe("dream_finish");
   expect(decoded.proposedInstructionCleanups).toHaveLength(1);
 });
+
+it.effect(
+  "project_board create_task honors channelId and returns available channels on invalid channelId",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("env-t329-create-ch");
+      const projectId = ProjectId.make("mcp:proj-t329-create-ch");
+      const workerId = ThreadId.make("thread-t329-create-ch");
+      const scope = makeScope(environmentId, workerId);
+
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+        const createdCh = yield* callTool(toolkit, scope, "project_board", {
+          action: "create_channel",
+          name: "triage",
+        });
+        expect(createdCh.isFailure).toBe(false);
+        const triageChannelId = (createdCh.result as { readonly channel: { readonly id: string } })
+          .channel.id;
+
+        const createdTask = yield* callTool(toolkit, scope, "project_board", {
+          action: "create_task",
+          channelId: triageChannelId,
+          title: "Task created via channelId",
+        });
+        expect(createdTask.isFailure).toBe(false);
+        expect(
+          (createdTask.result as { readonly task: { readonly channelId: string } }).task.channelId,
+        ).toBe(triageChannelId);
+
+        const badChannelId = yield* callTool(toolkit, scope, "project_board", {
+          action: "create_task",
+          channelId: "missing-channel-uuid",
+          title: "Task in invalid channel",
+        });
+        expect(badChannelId.isFailure).toBe(true);
+        const badMsg = (badChannelId.result as { readonly message: string }).message;
+        expect(badMsg).toContain("Available channels:");
+        expect(badMsg).toContain("triage");
+      }).pipe(Effect.provide(makeTestLayer(projectId, {}, "create-ch")));
+    }),
+);
+
+it.effect(
+  "project_board claim_task on an in-review task explains deliverer and Coordinator authority",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("env-t329-in-review");
+      const projectId = ProjectId.make("mcp:proj-t329-in-review");
+      const authorId = ThreadId.make("thread-t329-author");
+      const siblingId = ThreadId.make("thread-t329-sibling");
+      const authorScope = makeScope(environmentId, authorId);
+      const siblingScope = makeScope(environmentId, siblingId);
+
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+        const created = yield* callTool(toolkit, authorScope, "project_board", {
+          action: "create_task",
+          title: "In-review delivery task",
+        });
+        const taskId = (created.result as { readonly task: { readonly id: string } }).task.id;
+
+        const claimed = yield* callTool(toolkit, authorScope, "project_board", {
+          action: "claim_task",
+          taskId,
+        });
+        expect(claimed.isFailure).toBe(false);
+
+        const delivered = yield* callTool(toolkit, authorScope, "project_board", {
+          action: "complete_task",
+          taskId,
+          linkedBranch: "feat/demo-review",
+          headSha: "1234567",
+          resultSummary: "Ready for review",
+        });
+        expect(delivered.isFailure).toBe(false);
+
+        const siblingClaim = yield* callTool(toolkit, siblingScope, "project_board", {
+          action: "claim_task",
+          taskId,
+        });
+        expect(siblingClaim.isFailure).toBe(true);
+        const msg = (siblingClaim.result as { readonly message: string }).message;
+        expect(msg).toContain("in review");
+        expect(msg).toContain("only the original deliverer or Coordinator");
+        expect(msg).toContain("Coordinator can reopen it");
+        expect(msg).toContain("work unclaimed");
+      }).pipe(Effect.provide(makeTestLayer(projectId, {}, "in-review")));
+    }),
+);
