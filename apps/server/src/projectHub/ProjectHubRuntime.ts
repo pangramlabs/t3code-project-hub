@@ -2325,6 +2325,11 @@ export function formatInboxBatchPrompt(
             "For Slack messages in this batch: calling `project_hub` `notify_user` mirrors your concise reply back to the originating Slack thread (you may pass `replyToInboxEventId` explicitly).",
           ]
         : []),
+    ...(hasSlackMessage
+      ? [
+          'Keep Slack replies concise (under ~2,500 chars). For detailed responses (reports, tables, specs, multi-section analyses, or code dumps), publish the full response as an artifact via `project_artifact` (`action: "publish"`), pass its UUID as `relatedArtifactId` on `project_hub` `notify_user`, and send a short executive summary in Slack; keep the artifact private in B3 (don\'t call `share_publish` unless the user asks).',
+        ]
+      : []),
   ];
   const header = headerLines.join("\n");
   const worstFooter = [

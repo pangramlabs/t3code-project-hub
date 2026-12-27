@@ -412,7 +412,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     "Actions: status (inboxEventId?), list_timers, list_outbox, list_dreams, list_hubs,",
     'schedule_timer (title, promptHint, schedule: {type:"once",runAt}|{type:"interval",everyMs}|{type:"fixed_time",timeOfDay:"HH:MM",weekdays?,timezone?}),',
     "update_timer (timerId; active), cancel_timer, resume_timer (paused),",
-    'notify_user (title, body, level?, relatedTaskId?: UUID|"#12", replyToInboxEventId?, options?: 2-6 {id,label,recommended?} for attention|urgent),',
+    'notify_user (title, body, level?, relatedTaskId?: UUID|"#12", relatedArtifactId?: UUID, replyToInboxEventId?, options?: 2-6 {id,label,recommended?} for attention|urgent),',
     "trigger_dream, update_config (coordinatorModelSelection|workerModelPreferences|dreamConfig|nightlyDreamTime HH:MM|attentionPolicy|prStackCli),",
     "start_coordinator, disable (keeps data), bootstrap_project, message_project (targetProjectId from list_hubs, body).",
   ].join(" "),

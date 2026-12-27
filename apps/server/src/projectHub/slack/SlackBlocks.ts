@@ -11,9 +11,15 @@ const SLACK_OUTBOX_OPTION_ACTION_PREFIX = "b3_outbox_opt:";
 export const SLACK_ARTIFACT_LINK_ACTION_ID = "b3_artifact_link";
 export const MAX_LINKED_TASK_IDS = 50;
 
-const MAX_SLACK_FALLBACK_CHARS = 3_900;
-const MAX_SLACK_SECTION_MRKDWN_CHARS = 2_900;
+export const MAX_SLACK_FALLBACK_CHARS = 3_900;
+export const MAX_SLACK_SECTION_MRKDWN_CHARS = 2_900;
+export const MAX_SLACK_BODY_SECTION_BLOCKS = 4;
+export const MAX_SLACK_TOTAL_BODY_MRKDWN_CHARS = 11_000;
 const MAX_SLACK_BUTTON_TEXT_CHARS = 75;
+const SLACK_CODE_FENCE = "```";
+const SLACK_CODE_FENCE_CLOSE_SUFFIX = `\n${SLACK_CODE_FENCE}`;
+const MAX_FENCE_REOPEN_INFO_CHARS = 40;
+const FENCE_REOPEN_RESERVE_CHARS = 32;
 
 const FENCED_CODE_BLOCK_PATTERN = /```[^\n]*\n[\s\S]*?```|```[\s\S]*?```/g;
 const INLINE_CODE_SPAN_PATTERN = /``[^\n]+?``|`[^`\n]+`/g;
@@ -414,6 +420,214 @@ export function formatSlackOutboxAnswerActorLabel(
   return "B3 user";
 }
 
+interface OpenCodeFence {
+  readonly reopenHeader: string;
+  readonly openStart: number;
+  readonly openLineEnd: number;
+  readonly startsOwnLine: boolean;
+}
+
+const safeUtf16CutIndex = (text: string, limit: number): number => {
+  if (limit <= 0) return 0;
+  if (limit >= text.length) return text.length;
+  const prev = text.charCodeAt(limit - 1);
+  return prev >= 0xd800 && prev <= 0xdbff ? limit - 1 : limit;
+};
+
+/** Tracks triple-backtick fence parity across any column or indent to match `FENCED_CODE_BLOCK_PATTERN`. */
+const scanOpenCodeFence = (text: string): OpenCodeFence | null => {
+  let open: OpenCodeFence | null = null;
+  let idx = text.indexOf(SLACK_CODE_FENCE);
+  while (idx !== -1) {
+    if (open === null) {
+      const lineStart = text.lastIndexOf("\n", idx - 1) + 1;
+      const lineEndRaw = text.indexOf("\n", idx + SLACK_CODE_FENCE.length);
+      const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw;
+      const startsOwnLine = text.slice(lineStart, idx).trim().length === 0;
+      const info = text.slice(idx + SLACK_CODE_FENCE.length, lineEnd).trim();
+      const isSimpleLangTag =
+        info.length > 0 &&
+        info.length <= MAX_FENCE_REOPEN_INFO_CHARS &&
+        /^[A-Za-z0-9_+.#-]+$/.test(info);
+      open = {
+        reopenHeader: isSimpleLangTag ? `${SLACK_CODE_FENCE}${info}` : SLACK_CODE_FENCE,
+        openStart: lineStart,
+        openLineEnd: lineEnd,
+        startsOwnLine,
+      };
+    } else {
+      open = null;
+    }
+    idx = text.indexOf(SLACK_CODE_FENCE, idx + SLACK_CODE_FENCE.length);
+  }
+  return open;
+};
+
+const findSplitPoint = (
+  text: string,
+  limit: number,
+  minUsefulPos: number,
+): { readonly cut: number; readonly skip: number } => {
+  const minPos = Math.min(limit, Math.max(1, minUsefulPos));
+  for (const [sep, skip] of [
+    ["\n\n", 2],
+    ["\n", 1],
+    [" ", 1],
+  ] as const) {
+    const idx = text.lastIndexOf(sep, limit);
+    if (idx >= minPos && text.slice(0, idx).trim().length > 0) {
+      return { cut: idx, skip };
+    }
+  }
+  return { cut: Math.max(1, safeUtf16CutIndex(text, limit)), skip: 0 };
+};
+
+const stripLeadingClosingFence = (tail: string): string | null => {
+  const newlineIdx = tail.indexOf("\n");
+  const firstLine = newlineIdx === -1 ? tail : tail.slice(0, newlineIdx);
+  if (!/^[ \t]*```[ \t]*$/.test(firstLine)) return null;
+  return newlineIdx === -1 ? "" : tail.slice(newlineIdx + 1).replace(/^\n+/, "");
+};
+
+const truncateFinalSlackChunk = (text: string, maxChars: number): string => {
+  if (text.length <= maxChars) return text;
+  const initial = truncateWithMarker(text, maxChars, { trim: false });
+  if (scanOpenCodeFence(initial.text) === null) return initial.text;
+  const reducedBudget = maxChars - SLACK_CODE_FENCE_CLOSE_SUFFIX.length;
+  if (reducedBudget <= 0) return initial.text;
+
+  const reduced = truncateWithMarker(text, reducedBudget, {
+    trim: false,
+    newlineBeforeMarker: true,
+  });
+  const markerIndex = reduced.text.lastIndexOf("\n...[truncated]");
+  if (markerIndex < 0) return initial.text;
+
+  const kept = reduced.text.slice(0, markerIndex);
+  const markerPart = reduced.text.slice(markerIndex);
+  const keptOpenFence = scanOpenCodeFence(kept);
+  if (keptOpenFence === null) return reduced.text;
+  if (
+    keptOpenFence.startsOwnLine &&
+    keptOpenFence.openStart > 0 &&
+    kept.slice(keptOpenFence.openLineEnd).trim().length === 0
+  ) {
+    return `${kept.slice(0, keptOpenFence.openStart).trimEnd()}${markerPart}`;
+  }
+  if (kept.length + SLACK_CODE_FENCE_CLOSE_SUFFIX.length + markerPart.length <= maxChars) {
+    return `${kept}${SLACK_CODE_FENCE_CLOSE_SUFFIX}${markerPart}`;
+  }
+  return initial.text;
+};
+
+/**
+ * Splits Slack mrkdwn across up to `maxBlocks` section blocks while respecting Slack's per-section
+ * character cap, preferring paragraph/line breaks, and cleanly closing/reopening fenced code blocks.
+ */
+export function splitSlackMrkdwnSections(
+  text: string,
+  options?: {
+    readonly maxSectionChars?: number | undefined;
+    readonly maxBlocks?: number | undefined;
+    readonly maxTotalChars?: number | undefined;
+  },
+): ReadonlyArray<string> {
+  const maxSectionChars = options?.maxSectionChars ?? MAX_SLACK_SECTION_MRKDWN_CHARS;
+  const maxBlocks = Math.max(1, options?.maxBlocks ?? MAX_SLACK_BODY_SECTION_BLOCKS);
+  const maxTotalChars = options?.maxTotalChars ?? MAX_SLACK_TOTAL_BODY_MRKDWN_CHARS;
+
+  if (text.length <= Math.min(maxSectionChars, maxTotalChars)) {
+    return [text];
+  }
+
+  const chunks: Array<string> = [];
+  let remaining = text;
+  let remainingTotalBudget = maxTotalChars;
+
+  for (let blockIndex = 0; blockIndex < maxBlocks && remaining.trim().length > 0; blockIndex += 1) {
+    const maxChunk = Math.min(maxSectionChars, remainingTotalBudget);
+    if (remaining.length <= maxChunk) {
+      chunks.push(remaining);
+      break;
+    }
+
+    const chunksLeft = maxBlocks - 1 - blockIndex;
+    if (chunksLeft === 0 || remainingTotalBudget <= maxSectionChars) {
+      const finalChunk = truncateFinalSlackChunk(remaining, maxChunk);
+      if (finalChunk.trim().length > 0) chunks.push(finalChunk);
+      break;
+    }
+
+    const pickCandidate = (limit: number) => {
+      const minPos =
+        remaining.length > remainingTotalBudget
+          ? Math.floor(limit * 0.5)
+          : Math.max(
+              1,
+              remaining.length -
+                Math.min(
+                  chunksLeft,
+                  Math.max(1, Math.ceil(remaining.length / maxSectionChars) - 1),
+                ) *
+                  Math.max(1, maxSectionChars - FENCE_REOPEN_RESERVE_CHARS),
+            );
+      let split = findSplitPoint(remaining, limit, minPos < limit ? minPos : 1);
+      let candidate = remaining.slice(0, split.cut);
+      let openFence = scanOpenCodeFence(candidate);
+      if (
+        openFence !== null &&
+        openFence.startsOwnLine &&
+        openFence.openStart > 0 &&
+        candidate.slice(openFence.openLineEnd).trim().length === 0
+      ) {
+        const before =
+          remaining[openFence.openStart - 1] === "\n"
+            ? { cut: openFence.openStart - 1, skip: 1 }
+            : { cut: openFence.openStart, skip: 0 };
+        if (before.cut > 0 && remaining.slice(0, before.cut).trim().length > 0) {
+          split = before;
+          candidate = remaining.slice(0, split.cut);
+          openFence = null;
+        }
+      }
+      return { split, candidate, openFence };
+    };
+
+    let chosen = pickCandidate(maxChunk);
+    if (
+      chosen.openFence !== null &&
+      chosen.candidate.length + SLACK_CODE_FENCE_CLOSE_SUFFIX.length > maxChunk &&
+      maxChunk > SLACK_CODE_FENCE_CLOSE_SUFFIX.length
+    ) {
+      chosen = pickCandidate(maxChunk - SLACK_CODE_FENCE_CLOSE_SUFFIX.length);
+    }
+
+    const canCloseFence =
+      chosen.openFence !== null &&
+      chosen.candidate.length + SLACK_CODE_FENCE_CLOSE_SUFFIX.length <= maxChunk;
+    const chunkText = canCloseFence
+      ? `${chosen.candidate}${SLACK_CODE_FENCE_CLOSE_SUFFIX}`
+      : chosen.candidate;
+    if (chunkText.trim().length > 0) {
+      chunks.push(chunkText);
+      remainingTotalBudget -= chunkText.length;
+    }
+
+    const tail = remaining.slice(chosen.split.cut + chosen.split.skip);
+    if (canCloseFence && chosen.openFence !== null && tail.trim().length > 0) {
+      const afterClosingFence = stripLeadingClosingFence(tail);
+      remaining =
+        afterClosingFence !== null
+          ? afterClosingFence
+          : `${chosen.openFence.reopenHeader}\n${tail}`;
+    } else {
+      remaining = tail;
+    }
+  }
+
+  return chunks.length > 0 ? chunks : [""];
+}
+
 export function renderSlackOutboxCard(input: {
   readonly title: string;
   readonly body: string;
@@ -432,13 +646,11 @@ export function renderSlackOutboxCard(input: {
         ? formattedTitle
         : safeBody;
 
-  const sectionText = truncateWithMarker(combinedBody, MAX_SLACK_SECTION_MRKDWN_CHARS).text;
-  const blocks: Array<SlackBlock> = [
-    {
-      type: "section",
-      text: { type: "mrkdwn", text: sectionText },
-    },
-  ];
+  const bodySections = splitSlackMrkdwnSections(combinedBody);
+  const blocks: Array<SlackBlock> = bodySections.map((sectionText) => ({
+    type: "section",
+    text: { type: "mrkdwn", text: sectionText },
+  }));
 
   let statusLine = "";
   switch (input.cardState.kind) {
