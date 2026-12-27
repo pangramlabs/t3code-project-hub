@@ -1247,7 +1247,8 @@ const make = Effect.gen(function* () {
               addTarget(sharedChannelTarget);
             } else if (
               existingRoute !== null &&
-              !isStaleProvisionalRoute(existingRoute, staleCutoffIso)
+              !isStaleProvisionalRoute(existingRoute, staleCutoffIso) &&
+              !seenInstallationIds.has(existingRoute.installationId)
             ) {
               addTarget(existingRoute);
             } else {

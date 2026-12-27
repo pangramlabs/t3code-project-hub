@@ -183,22 +183,31 @@ export function extractSubteamIds(rawText: string): ReadonlyArray<string> {
   return found;
 }
 
+const SLACK_SUBTEAM_STRIP_GLOBAL = /([ \t]*)<!subteam\^(S[A-Z0-9]+)(?:\|[^>]*)?>([ \t]*)/g;
+
 function stripMatchedSubteamMentions(rawText: string, subteamIds: ReadonlySet<string>): string {
-  const withoutSubteams = rawText.replace(SLACK_SUBTEAM_MENTION_GLOBAL, (full, id: string) =>
-    subteamIds.has(id) ? "" : full,
+  const withoutSubteams = rawText.replace(
+    SLACK_SUBTEAM_STRIP_GLOBAL,
+    (full, before: string, id: string, after: string) => {
+      if (!subteamIds.has(id)) return full;
+      return before.length > 0 && after.length > 0 ? " " : "";
+    },
   );
-  return withoutSubteams
-    .replace(/^[ \t]*[:,]?[ \t]*/, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
+  return withoutSubteams.replace(/^[ \t]*[:,]?[ \t]*/, "").trim();
 }
 
 function stripBotMentionTokens(rawText: string, botUserId: string): string {
   if (botUserId.length === 0) return rawText.trim();
   const escapedId = escapeRegExp(botUserId);
   return rawText
-    .replace(new RegExp(`<@${escapedId}(?:\\|[^>]*)?>[ \\t]*[:,]?[ \\t]*`, "gu"), "")
-    .replace(/[ \t]{2,}/g, " ")
+    .replace(
+      new RegExp(`([ \\t]*)<@${escapedId}(?:\\|[^>]*)?>([ \\t]*[:,]?[ \\t]*)`, "gu"),
+      (_full, before: string, after: string) =>
+        before.length > 0 && after.length > 0 && !after.includes(":") && !after.includes(",")
+          ? " "
+          : "",
+    )
+    .replace(/^[ \t]*[:,]?[ \t]*/, "")
     .trim();
 }
 
@@ -254,13 +263,17 @@ function extractBotMentionContext(rawText: string, botUserId: string): BotMentio
     };
   }
   const leadingCluster = new RegExp(
-    `^\\s*((?:(?:<@[UW][A-Z0-9_]+(?:\\|[^>]*)?>|<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>)[\\s,:;-]*)*?)<@${escapedId}(?:\\|[^>]*)?>\\s*[:,]?\\s*([\\s\\S]*)$`,
+    `^\\s*((?:(?:<@[UW][A-Z0-9_]+(?:\\|[^>]*)?>|<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>)[\\s,:;-]*)*?)<@${escapedId}(?:\\|[^>]*)?>\\s*[:,]?\\s*((?:<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>[\\s,:;-]*)*)([\\s\\S]*)$`,
     "u",
   ).exec(rawText);
   if (leadingCluster !== null) {
-    const leadingOtherMentions = (leadingCluster[1] ?? "").replace(/[\s,:;-]+$/, "").trim();
+    const beforeBot = (leadingCluster[1] ?? "").replace(/[\s,:;-]+$/, "").trim();
+    const afterBotSubteams = (leadingCluster[2] ?? "").replace(/[\s,:;-]+$/, "").trim();
+    const leadingOtherMentions = [beforeBot, afterBotSubteams]
+      .filter((part) => part.length > 0)
+      .join(" ");
     return {
-      stripped: (leadingCluster[2] ?? "").trim(),
+      stripped: (leadingCluster[3] ?? "").trim(),
       leadingOtherMentions,
       mentionedBot: true,
       botInLeadingCluster: true,

@@ -2667,6 +2667,14 @@ const make = Effect.gen(function* () {
       return { outcome: "ignored_side_chatter" };
     }
 
+    // Resolve explicit single/multi targets against ALL enabled Hubs once and intersect with
+    // authorizationByProjectId, so dropping an unauthorized target can never fall back to an
+    // unrelated authorized Hub via handle/label matching.
+    const routingHubs =
+      explicitTarget.kind === "many" || explicitTarget.kind === "single"
+        ? allEnabledRoutableHubs
+        : allowedEnabledHubs;
+
     const isUnauthorizedBoundThread =
       !isEnvironmentAdmin &&
       boundProjectId !== null &&
@@ -2683,12 +2691,16 @@ const make = Effect.gen(function* () {
         channelId: event.channelId,
         isDm: event.isDm,
         boundProjectId: null,
-        enabledHubs: allowedEnabledHubs,
+        enabledHubs: routingHubs,
         hasFiles: event.files.length > 0,
       });
       const isExplicitAuthorizedRoute =
-        crossHubDecision.kind === "route_many" ||
+        (crossHubDecision.kind === "route_many" &&
+          crossHubDecision.targets.some((target) =>
+            authorizationByProjectId.has(target.projectId),
+          )) ||
         (crossHubDecision.kind === "route" &&
+          authorizationByProjectId.has(crossHubDecision.projectId) &&
           (crossHubDecision.matchedBy === "subteam_alias" ||
             crossHubDecision.matchedBy === "channel_tag" ||
             crossHubDecision.matchedBy === "explicit_colon" ||
@@ -2734,7 +2746,7 @@ const make = Effect.gen(function* () {
       channelId: event.channelId,
       isDm: event.isDm,
       boundProjectId: isUnauthorizedBoundThread ? null : boundProjectId,
-      enabledHubs: allowedEnabledHubs,
+      enabledHubs: routingHubs,
       hasFiles: event.files.length > 0,
     });
 
@@ -3082,232 +3094,265 @@ const make = Effect.gen(function* () {
     const dedupeKey = `slack:${event.teamId}:${event.channelId}:${event.ts}`;
     const sourceId = `slack:${event.channelId}:${event.ts}`;
     const committedAt = yield* nowIso;
-    const deliveries: Array<{ readonly projectId: ProjectId; readonly inboxEventId: string }> = [];
 
-    for (const { target, senderAuth } of rateAllowedTargets) {
-      // Routed to a concrete Project Hub: fetch full thread context on initial/cross-hub thread mentions,
-      // AND catch up missed intervening replies (`oldest = last_delivered_ts`) whenever the Hub is
-      // explicitly mentioned in an already-bound thread (so unauthorized teammates' replies in between
-      // are never lost in owner_only / selected Hubs).
-      const isExplicitHubMention =
-        event.eventType === "app_mention" ||
-        mentionsSlackBot(event.rawText, workspace.bot_user_id) ||
-        target.matchedBy === "subteam_alias";
-      const contextPlan:
-        | { readonly source: "channel" }
-        | { readonly source: "thread"; readonly oldest?: string | undefined }
-        | null =
-        event.isDm || botToken === null
-          ? null
-          : event.threadTs === event.ts
-            ? senderAuth.scope === "environment_admin"
-              ? { source: "channel" }
-              : null
-            : isUnauthorizedBoundThread
-              ? null
-              : boundProjectId === null || target.projectId !== boundProjectId
-                ? { source: "thread" }
-                : isExplicitHubMention
-                  ? {
-                      source: "thread",
-                      ...(boundLastDeliveredTs !== null ? { oldest: boundLastDeliveredTs } : {}),
-                    }
-                  : null;
-      const contextResult = yield* loadContextForPlan(contextPlan);
-      const rawRecentContext =
-        contextResult !== null && contextResult.ok ? contextResult.context : null;
-      const processedFiles = yield* processInboundSlackFiles({
-        workspace,
-        botToken,
-        projectId: target.projectId,
-        event,
-        recentContext: rawRecentContext,
-      });
-      const recentContext = processedFiles.recentContext;
-      const messageTextParts: Array<string> = [];
-      if (target.body.length > 0) {
-        messageTextParts.push(target.body);
-      } else if (processedFiles.triggerAttachedNames.length > 0) {
-        messageTextParts.push(
-          `[Shared ${processedFiles.triggerAttachedNames.length === 1 ? "image" : `${processedFiles.triggerAttachedNames.length} images`}: ${processedFiles.triggerAttachedNames.join(", ")}]`,
-        );
-      }
-      if (processedFiles.triggerNotes.length > 0) {
-        messageTextParts.push(...processedFiles.triggerNotes);
-      }
-      const finalMessageText =
-        messageTextParts.length > 0 ? messageTextParts.join("\n") : "[Shared attachment]";
+    // Phase 1: Prepare context and download attachments for ALL targets BEFORE committing any row
+    // or waking any Coordinator, so sibling `hub_slack_messages` rows land atomically together.
+    interface PreparedSlackDelivery {
+      readonly target: (typeof routeTargets)[number];
+      readonly payload: Schema.Json;
+      readonly persistedPaths: ReadonlyArray<string>;
+      readonly shouldTouchThreadBinding: boolean;
+      readonly canAdvanceDeliveredTs: boolean;
+      readonly nextDeliveredTs: string | null;
+      ownershipTransferred: boolean;
+    }
+    const preparedDeliveries: Array<PreparedSlackDelivery> = [];
 
-      const payload = {
-        text: finalMessageText,
-        author:
-          senderAuth.displayName.trim().length > 0
-            ? `${senderAuth.displayName} (${event.userId})`
-            : event.userId,
-        ...(processedFiles.attachments.length > 0
-          ? {
-              attachments: processedFiles.attachments.map((att) => ({
-                type: att.type,
-                id: att.id,
-                name: att.name,
-                mimeType: att.mimeType,
-                sizeBytes: att.sizeBytes,
-              })),
-            }
-          : {}),
-        slack: {
-          teamId: event.teamId,
-          channelId: event.channelId,
-          threadTs: event.threadTs,
-          messageTs: event.ts,
-          userId: event.userId,
-          channelType: event.channelType,
-          isDm: event.isDm,
-          senderScope: senderAuth.scope,
-          senderRole: senderAuth.role,
-          ...(target.handle !== null ? { handle: target.handle } : {}),
-          ...(recentContext !== null ? { recentContext } : {}),
-        },
-      };
-
-      // Never bind a new thread on multi-target fan-out (nor overwrite an existing binding's
-      // project_id), so no single Hub hijacks a shared multi-Hub thread.
-      const shouldTouchThreadBinding = isMultiTarget
-        ? boundProjectId !== null && boundProjectId === target.projectId
-        : boundProjectId === null || boundProjectId === target.projectId;
-      // Only advance last_delivered_ts when thread history coverage is confirmed: either the initial
-      // thread root message or a succeeded conversations.replies catch-up/full fetch.
-      const canAdvanceDeliveredTs =
-        event.threadTs === event.ts ||
-        (contextPlan?.source === "thread" && contextResult !== null && contextResult.ok);
-      const nextDeliveredTs: string | null = canAdvanceDeliveredTs
-        ? boundLastDeliveredTs !== null && compareSlackTs(boundLastDeliveredTs, event.ts) >= 0
-          ? boundLastDeliveredTs
-          : event.ts
-        : boundLastDeliveredTs;
-      let ownershipTransferred = false;
-      const enqueued = yield* inboxService
-        .enqueueIfUnseen({
+    const runCommit = Effect.gen(function* () {
+      for (const { target, senderAuth } of rateAllowedTargets) {
+        const isExplicitHubMention =
+          event.eventType === "app_mention" ||
+          mentionsSlackBot(event.rawText, workspace.bot_user_id) ||
+          target.matchedBy === "subteam_alias";
+        const contextPlan:
+          | { readonly source: "channel" }
+          | { readonly source: "thread"; readonly oldest?: string | undefined }
+          | null =
+          event.isDm || botToken === null
+            ? null
+            : event.threadTs === event.ts
+              ? senderAuth.scope === "environment_admin"
+                ? { source: "channel" }
+                : null
+              : isUnauthorizedBoundThread
+                ? null
+                : boundProjectId === null || target.projectId !== boundProjectId
+                  ? { source: "thread" }
+                  : isExplicitHubMention
+                    ? {
+                        source: "thread",
+                        ...(boundLastDeliveredTs !== null ? { oldest: boundLastDeliveredTs } : {}),
+                      }
+                    : null;
+        const contextResult = yield* loadContextForPlan(contextPlan);
+        const rawRecentContext =
+          contextResult !== null && contextResult.ok ? contextResult.context : null;
+        const processedFiles = yield* processInboundSlackFiles({
+          workspace,
+          botToken,
           projectId: target.projectId,
-          kind: "user_message",
-          sourceType: "user",
-          sourceId,
-          dedupeKey,
-          priority: 10,
-          includeAllStatuses: true,
+          event,
+          recentContext: rawRecentContext,
+        });
+        const recentContext = processedFiles.recentContext;
+        const messageTextParts: Array<string> = [];
+        if (target.body.length > 0) {
+          messageTextParts.push(target.body);
+        } else if (processedFiles.triggerAttachedNames.length > 0) {
+          messageTextParts.push(
+            `[Shared ${processedFiles.triggerAttachedNames.length === 1 ? "image" : `${processedFiles.triggerAttachedNames.length} images`}: ${processedFiles.triggerAttachedNames.join(", ")}]`,
+          );
+        }
+        if (processedFiles.triggerNotes.length > 0) {
+          messageTextParts.push(...processedFiles.triggerNotes);
+        }
+        const finalMessageText =
+          messageTextParts.length > 0 ? messageTextParts.join("\n") : "[Shared attachment]";
+
+        const payload = {
+          text: finalMessageText,
+          author:
+            senderAuth.displayName.trim().length > 0
+              ? `${senderAuth.displayName} (${event.userId})`
+              : event.userId,
+          ...(processedFiles.attachments.length > 0
+            ? {
+                attachments: processedFiles.attachments.map((att) => ({
+                  type: att.type,
+                  id: att.id,
+                  name: att.name,
+                  mimeType: att.mimeType,
+                  sizeBytes: att.sizeBytes,
+                })),
+              }
+            : {}),
+          slack: {
+            teamId: event.teamId,
+            channelId: event.channelId,
+            threadTs: event.threadTs,
+            messageTs: event.ts,
+            userId: event.userId,
+            channelType: event.channelType,
+            isDm: event.isDm,
+            senderScope: senderAuth.scope,
+            senderRole: senderAuth.role,
+            ...(isMultiTarget ? { multiTarget: true } : {}),
+            ...(target.handle !== null ? { handle: target.handle } : {}),
+            ...(recentContext !== null ? { recentContext } : {}),
+          },
+        };
+
+        // Never bind a new thread on multi-target fan-out (nor overwrite an existing binding's
+        // project_id), so no single Hub hijacks a shared multi-Hub thread.
+        const shouldTouchThreadBinding = isMultiTarget
+          ? boundProjectId !== null && boundProjectId === target.projectId
+          : boundProjectId === null || boundProjectId === target.projectId;
+        // Only advance last_delivered_ts when thread history coverage is confirmed: either the initial
+        // thread root message or a succeeded conversations.replies catch-up/full fetch.
+        const canAdvanceDeliveredTs =
+          event.threadTs === event.ts ||
+          (contextPlan?.source === "thread" && contextResult !== null && contextResult.ok);
+        const nextDeliveredTs: string | null = canAdvanceDeliveredTs
+          ? boundLastDeliveredTs !== null && compareSlackTs(boundLastDeliveredTs, event.ts) >= 0
+            ? boundLastDeliveredTs
+            : event.ts
+          : boundLastDeliveredTs;
+
+        preparedDeliveries.push({
+          target,
           payload,
-          // Transactional callback shares the enclosing enqueueIfUnseen span.
-          onInTransaction: Effect.fnUntraced(
-            function* (inboxEvent) {
-              if (shouldTouchThreadBinding) {
-                if (canAdvanceDeliveredTs) {
-                  yield* db.sql`
-                    INSERT INTO hub_slack_threads (
-                      team_id,
-                      channel_id,
-                      thread_ts,
-                      project_id,
-                      initiator_user_id,
-                      linked_task_ids_json,
-                      last_delivered_ts,
-                      updated_at
-                    ) VALUES (
-                      ${event.teamId},
-                      ${event.channelId},
-                      ${event.threadTs},
-                      ${target.projectId},
-                      ${event.userId},
-                      '[]',
-                      ${nextDeliveredTs},
-                      ${committedAt}
-                    )
-                    ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
-                      last_delivered_ts = excluded.last_delivered_ts,
-                      updated_at = excluded.updated_at
-                  `;
-                } else {
-                  yield* db.sql`
-                    INSERT INTO hub_slack_threads (
-                      team_id,
-                      channel_id,
-                      thread_ts,
-                      project_id,
-                      initiator_user_id,
-                      linked_task_ids_json,
-                      last_delivered_ts,
-                      updated_at
-                    ) VALUES (
-                      ${event.teamId},
-                      ${event.channelId},
-                      ${event.threadTs},
-                      ${target.projectId},
-                      ${event.userId},
-                      '[]',
-                      ${nextDeliveredTs},
-                      ${committedAt}
-                    )
-                    ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
-                      updated_at = excluded.updated_at
-                  `;
+          persistedPaths: processedFiles.persistedPaths,
+          shouldTouchThreadBinding,
+          canAdvanceDeliveredTs,
+          nextDeliveredTs,
+          ownershipTransferred: false,
+        });
+      }
+
+      // Phase 2: Commit all sibling `hub_inbox_events` + `hub_slack_messages` rows in ONE atomic
+      // SQLite transaction before publishing Coordinator wakeups.
+      const committedRows = yield* inboxService
+        .enqueueManyIfUnseen(
+          preparedDeliveries.map((entry) => ({
+            projectId: entry.target.projectId,
+            kind: "user_message" as const,
+            sourceType: "user" as const,
+            sourceId,
+            dedupeKey,
+            priority: 10,
+            includeAllStatuses: true,
+            payload: entry.payload,
+            onInTransaction: Effect.fnUntraced(
+              function* (inboxEvent) {
+                if (entry.shouldTouchThreadBinding) {
+                  if (entry.canAdvanceDeliveredTs) {
+                    yield* db.sql`
+                      INSERT INTO hub_slack_threads (
+                        team_id,
+                        channel_id,
+                        thread_ts,
+                        project_id,
+                        initiator_user_id,
+                        linked_task_ids_json,
+                        last_delivered_ts,
+                        updated_at
+                      ) VALUES (
+                        ${event.teamId},
+                        ${event.channelId},
+                        ${event.threadTs},
+                        ${entry.target.projectId},
+                        ${event.userId},
+                        '[]',
+                        ${entry.nextDeliveredTs},
+                        ${committedAt}
+                      )
+                      ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
+                        last_delivered_ts = excluded.last_delivered_ts,
+                        updated_at = excluded.updated_at
+                    `;
+                  } else {
+                    yield* db.sql`
+                      INSERT INTO hub_slack_threads (
+                        team_id,
+                        channel_id,
+                        thread_ts,
+                        project_id,
+                        initiator_user_id,
+                        linked_task_ids_json,
+                        last_delivered_ts,
+                        updated_at
+                      ) VALUES (
+                        ${event.teamId},
+                        ${event.channelId},
+                        ${event.threadTs},
+                        ${entry.target.projectId},
+                        ${event.userId},
+                        '[]',
+                        ${entry.nextDeliveredTs},
+                        ${committedAt}
+                      )
+                      ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
+                        updated_at = excluded.updated_at
+                    `;
+                  }
                 }
-              }
-              yield* db.sql`
-                INSERT INTO hub_slack_messages (
-                  team_id,
-                  channel_id,
-                  ts,
-                  thread_ts,
-                  project_id,
-                  direction,
-                  inbox_event_id,
-                  delivery_state,
-                  created_at
-                ) VALUES (
-                  ${event.teamId},
-                  ${event.channelId},
-                  ${event.ts},
-                  ${event.threadTs},
-                  ${target.projectId},
-                  'inbound',
-                  ${inboxEvent.id},
-                  'accepted',
-                  ${committedAt}
-                )
-              `;
-            },
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "slack.persistInbound", cause }),
+                yield* db.sql`
+                  INSERT INTO hub_slack_messages (
+                    team_id,
+                    channel_id,
+                    ts,
+                    thread_ts,
+                    project_id,
+                    direction,
+                    inbox_event_id,
+                    delivery_state,
+                    created_at
+                  ) VALUES (
+                    ${event.teamId},
+                    ${event.channelId},
+                    ${event.ts},
+                    ${event.threadTs},
+                    ${entry.target.projectId},
+                    'inbound',
+                    ${inboxEvent.id},
+                    'accepted',
+                    ${committedAt}
+                  )
+                `;
+              },
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "slack.persistInbound", cause }),
+              ),
             ),
-          ),
-        })
+          })),
+        )
         .pipe(
-          Effect.tap((row) =>
-            Effect.sync(() => {
-              if (row !== null) {
-                ownershipTransferred = true;
-              }
-            }),
-          ),
           Effect.catch((error) =>
             Effect.logWarning("ProjectHubSlackService failed to enqueue Slack message", {
-              projectId: target.projectId,
+              projectIds: preparedDeliveries.map((d) => d.target.projectId),
               channelId: event.channelId,
               error: String(error),
-            }).pipe(Effect.as(null)),
-          ),
-          Effect.ensuring(
-            Effect.suspend(() =>
-              ownershipTransferred
-                ? Effect.void
-                : cleanupPersistedAttachments(processedFiles.persistedPaths),
-            ),
+            }).pipe(Effect.as(preparedDeliveries.map(() => null))),
           ),
         );
 
-      if (enqueued !== null) {
-        deliveries.push({ projectId: target.projectId, inboxEventId: enqueued.id });
+      const deliveries: Array<{ readonly projectId: ProjectId; readonly inboxEventId: string }> =
+        [];
+      for (let i = 0; i < preparedDeliveries.length; i += 1) {
+        const row = committedRows[i];
+        if (row !== null && row !== undefined) {
+          preparedDeliveries[i]!.ownershipTransferred = true;
+          deliveries.push({
+            projectId: preparedDeliveries[i]!.target.projectId,
+            inboxEventId: row.id,
+          });
+        }
       }
-    }
+      return deliveries;
+    }).pipe(
+      Effect.ensuring(
+        Effect.forEach(
+          preparedDeliveries,
+          (entry) =>
+            entry.ownershipTransferred
+              ? Effect.void
+              : cleanupPersistedAttachments(entry.persistedPaths),
+          { discard: true },
+        ),
+      ),
+    );
+
+    const deliveries = yield* runCommit;
 
     if (deliveries.length === 0) {
       return { outcome: "deduplicated" };

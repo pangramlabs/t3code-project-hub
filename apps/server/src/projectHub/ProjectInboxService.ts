@@ -485,6 +485,21 @@ export class ProjectInboxService extends Context.Service<
         inserted: ProjectInboxEvent,
       ) => Effect.Effect<void, ProjectHubStorageError>;
     }) => Effect.Effect<ProjectInboxEvent | null, ProjectHubStorageError>;
+    readonly enqueueManyIfUnseen: (
+      inputs: ReadonlyArray<{
+        readonly projectId: ProjectId;
+        readonly kind: ProjectInboxEventKind;
+        readonly sourceType: ProjectInboxEventSourceType;
+        readonly sourceId?: string | null;
+        readonly dedupeKey: string;
+        readonly priority?: number;
+        readonly payload: Schema.Json;
+        readonly includeAllStatuses?: boolean | undefined;
+        readonly onInTransaction?: (
+          inserted: ProjectInboxEvent,
+        ) => Effect.Effect<void, ProjectHubStorageError>;
+      }>,
+    ) => Effect.Effect<ReadonlyArray<ProjectInboxEvent | null>, ProjectHubStorageError>;
     readonly enqueueTrackTransitionIfChanged: (input: {
       readonly projectId: ProjectId;
       readonly kind: ProjectInboxEventKind;
@@ -889,6 +904,103 @@ const make = Effect.gen(function* () {
     });
     yield* configService.notifyChange({ projectId: input.projectId, area: "inbox" });
     return decoded;
+  });
+
+  const enqueueManyIfUnseen: ProjectInboxService["Service"]["enqueueManyIfUnseen"] = Effect.fn(
+    "ProjectInboxService.enqueueManyIfUnseen",
+  )(function* (inputs) {
+    if (inputs.length === 0) return [];
+    const now = yield* nowIso;
+    const prepared = yield* Effect.forEach(inputs, (input) =>
+      nextUuid().pipe(
+        Effect.map((newId) => ({
+          input,
+          newId,
+          priority: Math.max(0, Math.min(input.priority ?? 50, 1000)),
+          sourceId: input.sourceId ?? null,
+          payloadJson: encodeJson(input.payload),
+        })),
+      ),
+    );
+
+    const results = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const committed: Array<ProjectInboxEvent | null> = [];
+          for (const item of prepared) {
+            const existing =
+              item.input.includeAllStatuses === true
+                ? yield* db.sql<{ readonly id: string }>`
+                    SELECT id FROM hub_inbox_events
+                    WHERE project_id = ${item.input.projectId}
+                      AND dedupe_key = ${item.input.dedupeKey}
+                    LIMIT 1
+                  `
+                : yield* db.sql<{ readonly id: string }>`
+                    SELECT id FROM hub_inbox_events
+                    WHERE project_id = ${item.input.projectId}
+                      AND dedupe_key = ${item.input.dedupeKey}
+                      AND status IN ('pending', 'processing', 'completed')
+                    LIMIT 1
+                  `;
+            if (existing[0] !== undefined) {
+              committed.push(null);
+              continue;
+            }
+            const inserted = yield* db.sql<InboxRow>`
+              INSERT INTO hub_inbox_events (
+                id,
+                project_id,
+                kind,
+                source_type,
+                source_id,
+                dedupe_key,
+                priority,
+                payload_json,
+                status,
+                created_at
+              ) VALUES (
+                ${item.newId},
+                ${item.input.projectId},
+                ${item.input.kind},
+                ${item.input.sourceType},
+                ${item.sourceId},
+                ${item.input.dedupeKey},
+                ${item.priority},
+                ${item.payloadJson},
+                'pending',
+                ${now}
+              )
+              RETURNING *
+            `;
+            const event = decodeRow(inserted[0]!);
+            if (item.input.onInTransaction !== undefined) {
+              yield* item.input.onInTransaction(event);
+            }
+            committed.push(event);
+          }
+          return committed;
+        }),
+      )
+      .pipe(
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(
+              new ProjectHubStorageError({ operation: "inbox.enqueueManyIfUnseen", cause }),
+            ),
+        }),
+      );
+
+    // Publish wakeups strictly AFTER the atomic transaction commits all sibling rows.
+    for (const decoded of results) {
+      if (decoded === null) continue;
+      yield* PubSub.publish(enqueuedPubSub, {
+        projectId: decoded.projectId,
+        priority: decoded.priority,
+      });
+      yield* configService.notifyChange({ projectId: decoded.projectId, area: "inbox" });
+    }
+    return results;
   });
 
   // Records an already-completed audit event without publishing to enqueuedPubSub (prevents wake loops).
@@ -2599,6 +2711,7 @@ const make = Effect.gen(function* () {
     getMaxActiveCrossProjectHopCount,
     enqueue,
     enqueueIfUnseen,
+    enqueueManyIfUnseen,
     enqueueTrackTransitionIfChanged,
     recordTrackState,
     recordAuditEvent,

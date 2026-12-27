@@ -14,9 +14,11 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as NodeOS from "node:os";
 
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
@@ -102,6 +104,7 @@ const makeHarness = (options: {
           projects: [
             { id: ProjectId.make("project-growth"), title: "Growth Experiments" },
             { id: ProjectId.make("project-infra"), title: "Infra" },
+            { id: ProjectId.make("project-ops"), title: "Ops" },
           ],
         }),
       } as unknown as ProjectService.ProjectService["Service"]);
@@ -2142,4 +2145,310 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeHarness({ suffix: "multi-hub-auth-and-comention" }))),
+);
+
+it.effect(
+  "never falls back from a denied channel tag to an unrelated authorized Hub matching the channel label (P1-1)",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+
+      const growthId = ProjectId.make("project-growth");
+      const infraId = ProjectId.make("project-infra");
+      const opsId = ProjectId.make("project-ops");
+      for (const [projectId, goal, threadId] of [
+        [growthId, "Growth", "thread-growth"],
+        [infraId, "Infra", "thread-infra"],
+        [opsId, "Ops", "thread-ops"],
+      ] as const) {
+        yield* config.upsert({
+          projectId,
+          goal,
+          coordinatorThreadId: ThreadId.make(threadId),
+        });
+      }
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "selected", userGroupIds: [] },
+      });
+      yield* slack.updateHub({
+        projectId: infraId,
+        enabled: true,
+        handle: "infra",
+        homeChannelId: "C09INFRA01",
+        accessPolicy: { mode: "owner_only" },
+      });
+      yield* slack.updateHub({
+        projectId: opsId,
+        enabled: true,
+        handle: "ops",
+        accessPolicy: { mode: "selected", userGroupIds: [] },
+      });
+      // Bob is authorized for Growth and Ops, but DENIED for Infra (whose homeChannelId is C09INFRA01).
+      yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: growthId,
+        userId: "U02BOB01",
+        displayName: "Bob",
+        role: "chat",
+      });
+      yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: opsId,
+        userId: "U02BOB01",
+        displayName: "Bob",
+        role: "chat",
+      });
+
+      // Bob tags Growth + denied Infra channel labeled `ops`: MUST deliver ONLY to Growth, NEVER Ops or Infra!
+      const res = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02BOB01",
+          channel: "C09GEN001",
+          ts: "1733700200.000100",
+          text: "<!subteam^S09GROWTH1|@hub-growth> <@U01BOT> <#C09INFRA01|ops> deploy",
+        },
+      });
+      expect(res.outcome).toBe("enqueued");
+      if (res.outcome === "enqueued") {
+        expect(res.projectId).toBe(growthId);
+      }
+      expect(yield* inbox.listRecent(growthId, 5)).toHaveLength(1);
+      expect(yield* inbox.listRecent(infraId, 5)).toHaveLength(0);
+      expect(yield* inbox.listRecent(opsId, 5)).toHaveLength(0);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarness({ suffix: "p1-1-no-denied-channel-fallback" }))),
+);
+
+it.effect(
+  "delivers async relatedTaskId follow-ups for tasks created during fresh multi-target fan-out without hijacking hub_slack_threads (P1-4)",
+  () => {
+    const posts: Array<RecordedPost> = [];
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+
+      const growthId = ProjectId.make("project-growth");
+      const infraId = ProjectId.make("project-infra");
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* config.upsert({
+        projectId: infraId,
+        goal: "Infra",
+        coordinatorThreadId: ThreadId.make("thread-infra"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "owner_only" },
+      });
+      yield* slack.updateHub({
+        projectId: infraId,
+        enabled: true,
+        handle: "infra",
+        aliasSubteamId: "S09INFRA01",
+        accessPolicy: { mode: "owner_only" },
+      });
+
+      const ts = "1733700300.000100";
+      const fanout = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts,
+          text: "<!subteam^S09GROWTH1> <!subteam^S09INFRA01> create follow-up tasks",
+        },
+      });
+      expect(fanout.outcome).toBe("enqueued_many");
+      if (fanout.outcome !== "enqueued_many") return;
+
+      const runGrowth = RunId.make("run-fanout-growth-1");
+      const runInfra = RunId.make("run-fanout-infra-1");
+      yield* db.sql`
+        UPDATE hub_inbox_events SET coordinator_run_id = ${runGrowth}, status = 'processing'
+        WHERE id = ${fanout.deliveries[0]!.inboxEventId}
+      `;
+      yield* db.sql`
+        UPDATE hub_inbox_events SET coordinator_run_id = ${runInfra}, status = 'processing'
+        WHERE id = ${fanout.deliveries[1]!.inboxEventId}
+      `;
+
+      const growthTask = yield* board.createTask({ projectId: growthId, title: "Growth task" });
+      const infraTask = yield* board.createTask({ projectId: infraId, title: "Infra task" });
+      yield* mirror.recordTaskCreatedDuringRun({
+        projectId: growthId,
+        runId: runGrowth,
+        taskId: growthTask.id,
+      });
+      yield* mirror.recordTaskCreatedDuringRun({
+        projectId: infraId,
+        runId: runInfra,
+        taskId: infraTask.id,
+      });
+
+      // Thread remains unbound in hub_slack_threads, and neither task is marked ambiguous.
+      const boundThreads = yield* db.sql<{ readonly project_id: string }>`
+        SELECT project_id FROM hub_slack_threads WHERE thread_ts = ${ts}
+      `;
+      expect(boundThreads).toHaveLength(0);
+
+      // Even after hub_slack_messages retention pruning, async relatedTaskId follow-ups deliver to the thread!
+      yield* db.sql`DELETE FROM hub_slack_messages`;
+
+      const growthFollowUp = yield* outbox.publish({
+        projectId: growthId,
+        level: "attention",
+        title: "Growth task finished",
+        body: "Growth task is complete.",
+        relatedTaskId: growthTask.id,
+        slackReplyEligible: true,
+      });
+      const infraFollowUp = yield* outbox.publish({
+        projectId: infraId,
+        level: "attention",
+        title: "Infra task finished",
+        body: "Infra task is complete.",
+        relatedTaskId: infraTask.id,
+        slackReplyEligible: true,
+      });
+
+      expect(yield* mirror.deliverOutboxMessage(growthFollowUp)).toMatchObject({
+        delivered: true,
+        channelId: "C09GEN001",
+        threadTs: ts,
+      });
+      expect(yield* mirror.deliverOutboxMessage(infraFollowUp)).toMatchObject({
+        delivered: true,
+        channelId: "C09GEN001",
+        threadTs: ts,
+      });
+      expect(posts.map((p) => p.threadTs)).toEqual([ts, ts]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarness({ suffix: "p1-4-fanout-task-followups", posts })));
+  },
+);
+
+it.effect(
+  "commits all sibling hub_slack_messages rows atomically before waking any Coordinator (P2-5)",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+
+      const growthId = ProjectId.make("project-growth");
+      const infraId = ProjectId.make("project-infra");
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* config.upsert({
+        projectId: infraId,
+        goal: "Infra",
+        coordinatorThreadId: ThreadId.make("thread-infra"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "owner_only" },
+      });
+      yield* slack.updateHub({
+        projectId: infraId,
+        enabled: true,
+        handle: "infra",
+        aliasSubteamId: "S09INFRA01",
+        accessPolicy: { mode: "owner_only" },
+      });
+
+      const ts = "1733700400.000100";
+      // Capture sibling row count visible in SQLite on the VERY FIRST wake signal.
+      const wakeObserver = yield* Effect.forkChild(
+        inbox.enqueued.pipe(
+          Stream.take(1),
+          Stream.runHead,
+          Effect.flatMap(
+            () =>
+              db.sql<{ readonly project_id: string; readonly delivery_state: string }>`
+              SELECT project_id, delivery_state
+              FROM hub_slack_messages
+              WHERE team_id = 'T01TEAM' AND channel_id = 'C09GEN001' AND ts = ${ts}
+              ORDER BY project_id ASC
+            `,
+          ),
+        ),
+      );
+      yield* Effect.yieldNow;
+
+      const fanout = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts,
+          text: "<!subteam^S09GROWTH1> <!subteam^S09INFRA01> atomic wake check",
+        },
+      });
+      expect(fanout.outcome).toBe("enqueued_many");
+
+      const rowsVisibleAtFirstWake = yield* Fiber.join(wakeObserver);
+      expect(rowsVisibleAtFirstWake).toEqual([
+        { project_id: growthId, delivery_state: "accepted" },
+        { project_id: infraId, delivery_state: "accepted" },
+      ]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarness({ suffix: "p2-5-atomic-sibling-commit" }))),
 );

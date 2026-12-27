@@ -9,7 +9,7 @@ import {
   RELAY_SLACK_EVENT_HEADER,
   RELAY_SLACK_EVENT_TYP,
 } from "@t3tools/shared/relayJwt";
-import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, or } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -37,6 +37,7 @@ import {
   relaySlackAliasRoutes,
   relaySlackChannelRoutes,
   relaySlackInstallations,
+  relaySlackThreadGrants,
   relaySlackThreadRoutes,
   relaySlackWorkspaces,
 } from "../persistence/schema.ts";
@@ -241,7 +242,62 @@ const make = Effect.gen(function* () {
           ),
         )
         .returning({ threadTs: relaySlackThreadRoutes.threadTs });
-      return claimed.length === 1;
+      if (claimed.length === 1) {
+        return true;
+      }
+
+      // If this installation owns the primary route and missed the update above, it is within its
+      // per-thread cooldown window.
+      const ownsPrimaryRoute = yield* db
+        .select({ threadTs: relaySlackThreadRoutes.threadTs })
+        .from(relaySlackThreadRoutes)
+        .where(
+          and(
+            eq(relaySlackThreadRoutes.teamId, reply.teamId),
+            eq(relaySlackThreadRoutes.channelId, reply.channelId),
+            eq(relaySlackThreadRoutes.threadTs, reply.threadTs),
+            eq(relaySlackThreadRoutes.installationId, reply.installationId),
+          ),
+        )
+        .limit(1);
+      if (ownsPrimaryRoute.length > 0) {
+        return false;
+      }
+
+      // Grant-only fanned-out installations do not own the primary thread route row; verify an
+      // active thread grant and gate cooldown atomically on the installation row.
+      const activeGrant = yield* db
+        .select({ threadTs: relaySlackThreadGrants.threadTs })
+        .from(relaySlackThreadGrants)
+        .where(
+          and(
+            eq(relaySlackThreadGrants.teamId, reply.teamId),
+            eq(relaySlackThreadGrants.channelId, reply.channelId),
+            eq(relaySlackThreadGrants.threadTs, reply.threadTs),
+            eq(relaySlackThreadGrants.installationId, reply.installationId),
+            gt(relaySlackThreadGrants.expiresAt, nowIso),
+          ),
+        )
+        .limit(1);
+      if (activeGrant.length === 0) {
+        return false;
+      }
+      const claimedGrantCooldown = yield* db
+        .update(relaySlackInstallations)
+        .set({ lastOfflineNoticeAt: nowIso })
+        .where(
+          and(
+            eq(relaySlackInstallations.installationId, reply.installationId),
+            eq(relaySlackInstallations.teamId, reply.teamId),
+            eq(relaySlackInstallations.status, "active"),
+            or(
+              isNull(relaySlackInstallations.lastOfflineNoticeAt),
+              lt(relaySlackInstallations.lastOfflineNoticeAt, cutoffIso),
+            ),
+          ),
+        )
+        .returning({ installationId: relaySlackInstallations.installationId });
+      return claimedGrantCooldown.length === 1;
     },
   );
 

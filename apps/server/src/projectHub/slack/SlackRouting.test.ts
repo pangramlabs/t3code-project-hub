@@ -1067,4 +1067,107 @@ describe("SlackRouting", () => {
       isHumanSideChatterInBoundThread(`<@U99OTHERBOT> <@${BOT_ID}> pangram-next hi`, BOT_ID),
     ).toBe(false);
   });
+
+  it("parses @B3 @foreign-subteam #channel identically to Relay even inside a bound thread (P1-2)", () => {
+    const pangramNext: SlackRoutableHub = {
+      projectId: ProjectId.make("project-pangram-next"),
+      projectTitle: "Pangram Next",
+      handle: "pangram-next",
+      homeChannelId: "C01PANGRAM",
+    };
+
+    expect(
+      resolveSlackRoute({
+        rawText: `<@${BOT_ID}> <!subteam^S99FOREIGN|@kat-agent> <#C01PANGRAM|pangram> compare`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        isDm: false,
+        boundProjectId: HUB_ALPHA.projectId,
+        enabledHubs: [HUB_ALPHA, pangramNext],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: pangramNext.projectId,
+      handle: "pangram-next",
+      body: "<!subteam^S99FOREIGN|@kat-agent> compare",
+      matchedBy: "channel_tag",
+    });
+
+    expect(
+      resolveSlackRoute({
+        rawText: `<@${BOT_ID}> <!subteam^S99FOREIGN|@kat-agent> pangram-next compare`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        isDm: false,
+        boundProjectId: HUB_ALPHA.projectId,
+        enabledHubs: [HUB_ALPHA, pangramNext],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: pangramNext.projectId,
+      handle: "pangram-next",
+      body: "<!subteam^S99FOREIGN|@kat-agent> compare",
+      matchedBy: "explicit_handle",
+    });
+  });
+
+  it("preserves code-block indentation when stripping subteam and bot mentions (P2-7)", () => {
+    const hub1: SlackRoutableHub = {
+      projectId: ProjectId.make("project-hub-1"),
+      projectTitle: "Hub 1",
+      handle: "hub-1",
+      homeChannelId: null,
+      aliasSubteamId: "S0HUB0001",
+    };
+    const hub2: SlackRoutableHub = {
+      projectId: ProjectId.make("project-hub-2"),
+      projectTitle: "Hub 2",
+      handle: "hub-2",
+      homeChannelId: null,
+      aliasSubteamId: "S0HUB0002",
+    };
+    const pythonSnippet = "fix this:\n```python\ndef foo():\n    if True:\n        return 1\n```";
+
+    const single = resolveSlackRoute({
+      rawText: `<!subteam^S0HUB0001|@hub-1> ${pythonSnippet}`,
+      botUserId: BOT_ID,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      enabledHubs: [hub1, hub2],
+    });
+    expect(single).toEqual({
+      kind: "route",
+      projectId: hub1.projectId,
+      handle: "hub-1",
+      body: pythonSnippet,
+      matchedBy: "subteam_alias",
+    });
+
+    const multi = resolveSlackRoute({
+      rawText: `<@${BOT_ID}> <!subteam^S0HUB0001|@hub-1> <!subteam^S0HUB0002|@hub-2> ${pythonSnippet}`,
+      botUserId: BOT_ID,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      enabledHubs: [hub1, hub2],
+    });
+    expect(multi).toEqual({
+      kind: "route_many",
+      targets: [
+        {
+          projectId: hub1.projectId,
+          handle: "hub-1",
+          body: `<!subteam^S0HUB0002|@hub-2> ${pythonSnippet}`,
+          matchedBy: "subteam_alias",
+        },
+        {
+          projectId: hub2.projectId,
+          handle: "hub-2",
+          body: `<!subteam^S0HUB0001|@hub-1> ${pythonSnippet}`,
+          matchedBy: "subteam_alias",
+        },
+      ],
+    });
+  });
 });

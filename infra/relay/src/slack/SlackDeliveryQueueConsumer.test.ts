@@ -8,7 +8,11 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as RelayDb from "../db.ts";
-import { relaySlackInstallations, relaySlackThreadRoutes } from "../persistence/schema.ts";
+import {
+  relaySlackInstallations,
+  relaySlackThreadGrants,
+  relaySlackThreadRoutes,
+} from "../persistence/schema.ts";
 import { SlackDeliveryQueueSender, type SlackDeliveryJob } from "./SlackDeliveryQueue.ts";
 import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
 import {
@@ -525,6 +529,165 @@ describe("SlackDeliveryQueueConsumer", () => {
 
           expect(retried).toBe(1);
           expect(acked).toBe(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "posts offline notices for grant-only fanned-out installations with atomic 5-min cooldown and fails closed without an active grant (P2-6)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-27T17:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const postedNotices: Array<{ readonly url: string; readonly body: string }> = [];
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_primary",
+            environmentId: "env-primary",
+            environmentPublicKey: "pub-primary",
+            label: "Primary Box",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_grant",
+            environmentId: "env-grant",
+            environmentPublicKey: "pub-grant",
+            label: "Katherine Mac",
+          });
+
+          const httpLayer = makeMockHttpClientLayer((req) => {
+            if (req.url.endsWith("/api/project-hub/slack/relay-event")) {
+              return new Response("Tunnel Offline", { status: 530 });
+            }
+            if (req.url.endsWith("/chat.postMessage")) {
+              postedNotices.push({ url: req.url, body: req.bodyText });
+              return new Response(JSON.stringify({ ok: true, channel: "C_MULTI", ts: "2.1" }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            return new Response("unexpected", { status: 500 });
+          });
+
+          const buildLayer = () =>
+            SlackDeliveryQueueConsumer.layer.pipe(
+              Layer.provideMerge(
+                Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+              ),
+              Layer.provideMerge(httpLayer),
+              Layer.provideMerge(makeSignerLayer(config)),
+              Layer.provideMerge(dbLayer),
+            );
+          const layerA = buildLayer();
+          const layerB = buildLayer();
+
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_GRANT",
+            installationId: "inst-primary",
+            slackUserId: "U_PRIMARY",
+            ownerUserId: "user_primary",
+            environmentId: "env-primary",
+            environmentPublicKey: "pub-primary",
+          }).pipe(Effect.provide(layerA));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_GRANT",
+            installationId: "inst-grant",
+            slackUserId: "U_GRANT",
+            ownerUserId: "user_grant",
+            environmentId: "env-grant",
+            environmentPublicKey: "pub-grant",
+          }).pipe(Effect.provide(layerA));
+
+          // Primary owns the thread route; grant-only installation holds an active thread grant.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_GRANT",
+            channelId: "C_MULTI",
+            threadTs: "1700000000.9000",
+            installationId: "inst-primary",
+            environmentId: "env-primary",
+            authorizedMessageTsJson: ["1700000000.9000"],
+            lastInboundAt: "2026-12-27T17:00:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-27T17:00:00.000Z",
+          });
+          yield* db.insert(relaySlackThreadGrants).values({
+            teamId: "T_GRANT",
+            channelId: "C_MULTI",
+            threadTs: "1700000000.9000",
+            installationId: "inst-grant",
+            authorizedMessageTsJson: ["1700000000.9000"],
+            lastInboundAt: "2026-12-27T17:00:00.000Z",
+            expiresAt: "2027-01-27T17:00:00.000Z",
+          });
+
+          const isolateA = yield* SlackDeliveryQueueConsumer.SlackDeliveryService.pipe(
+            Effect.provide(layerA),
+          );
+          const isolateB = yield* SlackDeliveryQueueConsumer.SlackDeliveryService.pipe(
+            Effect.provide(layerB),
+          );
+
+          const grantJob: SlackDeliveryJob = {
+            deliveryId: "del-grant-1",
+            ownerUserId: "user_grant",
+            environmentId: "env-grant",
+            environmentPublicKey: "pub-grant",
+            envelope: {
+              kind: "events_api",
+              deliveryId: "del-grant-1",
+              teamId: "T_GRANT",
+              installationId: "inst-grant",
+              envelope: { type: "event_callback" },
+            },
+            offlineReply: {
+              kind: "events_api_notice",
+              teamId: "T_GRANT",
+              installationId: "inst-grant",
+              channelId: "C_MULTI",
+              threadTs: "1700000000.9000",
+              isDm: false,
+            },
+          };
+
+          // 1. Grant-only installation posts offline notice on tunnel 530.
+          expect(yield* isolateA.processJob(grantJob, { isFinalAttempt: false })).toBe("ack");
+          expect(postedNotices).toHaveLength(1);
+          expect(postedNotices[0]?.body).toContain("Katherine Mac");
+
+          // 2. Second 530 on another isolate within 5 minutes is suppressed by atomic cooldown.
+          yield* TestClock.adjust(Duration.minutes(2));
+          expect(
+            yield* isolateB.processJob(
+              { ...grantJob, deliveryId: "del-grant-2" },
+              { isFinalAttempt: false },
+            ),
+          ).toBe("ack");
+          expect(postedNotices).toHaveLength(1);
+
+          // 3. After 5 minutes, offline notice is allowed again.
+          yield* TestClock.adjust(Duration.minutes(4));
+          expect(
+            yield* isolateB.processJob(
+              { ...grantJob, deliveryId: "del-grant-3" },
+              { isFinalAttempt: false },
+            ),
+          ).toBe("ack");
+          expect(postedNotices).toHaveLength(2);
+
+          // 4. Thread without an active grant for inst-grant fails closed (zero notices).
+          yield* TestClock.adjust(Duration.minutes(6));
+          expect(
+            yield* isolateA.processJob(
+              {
+                ...grantJob,
+                deliveryId: "del-grant-unowned",
+                offlineReply: { ...grantJob.offlineReply!, threadTs: "1700000000.9999" },
+              },
+              { isFinalAttempt: false },
+            ),
+          ).toBe("ack");
+          expect(postedNotices).toHaveLength(2);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

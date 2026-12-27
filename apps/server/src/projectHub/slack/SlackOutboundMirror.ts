@@ -95,6 +95,22 @@ interface OutboundDestinationRow {
   readonly thread_ts: string;
 }
 
+const parseTaskOriginThread = (raw: string | null | undefined): OutboundDestinationRow | null => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    const teamId = typeof rec.teamId === "string" ? rec.teamId.trim() : "";
+    const channelId = typeof rec.channelId === "string" ? rec.channelId.trim() : "";
+    const threadTs = typeof rec.threadTs === "string" ? rec.threadTs.trim() : "";
+    if (teamId.length === 0 || channelId.length === 0 || threadTs.length === 0) return null;
+    return { team_id: teamId, channel_id: channelId, thread_ts: threadTs };
+  } catch {
+    return null;
+  }
+};
+
 interface SlackHubMirrorRow {
   readonly hub_enabled: number;
   readonly slack_enabled: number;
@@ -748,30 +764,64 @@ const make = Effect.gen(function* () {
         Effect.map((rows) => rows.length > 0),
         Effect.orElseSucceed(() => true),
       );
+      const isMultiTargetOrigin = yield* db.sql<{ readonly multi_target: number }>`
+        SELECT 1 AS multi_target
+        FROM hub_inbox_events e
+        INNER JOIN hub_slack_messages m
+          ON m.project_id = e.project_id
+         AND ${slackOriginJoinSql}
+        WHERE e.project_id = ${input.projectId}
+          AND e.coordinator_run_id = ${input.runId}
+          AND e.status IN ('processing', 'completed')
+          AND json_extract(e.payload_json, '$.slack.multiTarget') = 1
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orElseSucceed(() => false),
+      );
       const updatedAt = yield* nowIso;
       yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
-            const rows = restrictToProjectThread
-              ? yield* db.sql<{ readonly linked_task_ids_json: string }>`
-                  SELECT linked_task_ids_json
-                  FROM hub_slack_threads
-                  WHERE project_id = ${input.projectId}
-                    AND team_id = ${target.team_id}
-                    AND channel_id = ${target.channel_id}
-                    AND thread_ts = ${target.thread_ts}
-                  LIMIT 1
-                `
-              : yield* db.sql<{ readonly linked_task_ids_json: string }>`
-                  SELECT linked_task_ids_json
-                  FROM hub_slack_threads
-                  WHERE team_id = ${target.team_id}
-                    AND channel_id = ${target.channel_id}
-                    AND thread_ts = ${target.thread_ts}
-                  LIMIT 1
-                `;
+            const rows = yield* db.sql<{
+              readonly project_id: string;
+              readonly linked_task_ids_json: string;
+            }>`
+              SELECT project_id, linked_task_ids_json
+              FROM hub_slack_threads
+              WHERE team_id = ${target.team_id}
+                AND channel_id = ${target.channel_id}
+                AND thread_ts = ${target.thread_ts}
+              LIMIT 1
+            `;
             const existing = rows[0];
             if (existing === undefined) {
+              if (isMultiTargetOrigin) {
+                // Intentionally unbound fresh multi-target fan-out thread: persist the exact Slack
+                // origin thread on this Hub's task row without creating a default thread binding.
+                const originJson = encodeJson({
+                  teamId: target.team_id,
+                  channelId: target.channel_id,
+                  threadTs: target.thread_ts,
+                });
+                yield* db.sql`
+                  UPDATE hub_tasks
+                  SET slack_origin_thread_json = ${originJson}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${input.taskId}
+                `;
+              } else {
+                // Missing/orphaned thread binding on a single-target run stays fail-closed.
+                yield* db.sql`
+                  UPDATE hub_tasks
+                  SET slack_routing_ambiguous = 1
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${input.taskId}
+                `;
+              }
+              return;
+            }
+            if (restrictToProjectThread && existing.project_id !== input.projectId) {
               yield* db.sql`
                 UPDATE hub_tasks
                 SET slack_routing_ambiguous = 1
@@ -784,24 +834,13 @@ const make = Effect.gen(function* () {
               parseLinkedTaskIds(existing.linked_task_ids_json),
               input.taskId,
             );
-            if (restrictToProjectThread) {
-              yield* db.sql`
-                UPDATE hub_slack_threads
-                SET linked_task_ids_json = ${encodeJson(nextIds)}, updated_at = ${updatedAt}
-                WHERE project_id = ${input.projectId}
-                  AND team_id = ${target.team_id}
-                  AND channel_id = ${target.channel_id}
-                  AND thread_ts = ${target.thread_ts}
-              `;
-            } else {
-              yield* db.sql`
-                UPDATE hub_slack_threads
-                SET linked_task_ids_json = ${encodeJson(nextIds)}, updated_at = ${updatedAt}
-                WHERE team_id = ${target.team_id}
-                  AND channel_id = ${target.channel_id}
-                  AND thread_ts = ${target.thread_ts}
-              `;
-            }
+            yield* db.sql`
+              UPDATE hub_slack_threads
+              SET linked_task_ids_json = ${encodeJson(nextIds)}, updated_at = ${updatedAt}
+              WHERE team_id = ${target.team_id}
+                AND channel_id = ${target.channel_id}
+                AND thread_ts = ${target.thread_ts}
+            `;
           }),
         )
         .pipe(Effect.ignore);
@@ -884,24 +923,32 @@ const make = Effect.gen(function* () {
       }
     }
 
-    // Priority 3: Async relatedTaskId follow-up via hub_slack_threads.linked_task_ids_json.
+    // Priority 3: Async relatedTaskId follow-up via hub_slack_threads.linked_task_ids_json
+    // or per-task hub_tasks.slack_origin_thread_json (for unbound multi-target fan-out threads).
     let taskDest: OutboundDestinationRow | null = null;
     const relatedTaskId = authoritative.relatedTaskId?.trim() ?? "";
     if (relatedTaskId.length > 0) {
-      const taskAmbiguityRows = yield* db.sql<{ readonly slack_routing_ambiguous: number }>`
-        SELECT slack_routing_ambiguous FROM hub_tasks
+      const taskRoutingRows = yield* db.sql<{
+        readonly slack_routing_ambiguous: number;
+        readonly slack_origin_thread_json: string | null;
+      }>`
+        SELECT slack_routing_ambiguous, slack_origin_thread_json FROM hub_tasks
         WHERE project_id = ${authoritative.projectId} AND id = ${relatedTaskId}
         LIMIT 1
       `.pipe(
         Effect.orElseSucceed(
-          () => [] as ReadonlyArray<{ readonly slack_routing_ambiguous: number }>,
+          () =>
+            [] as ReadonlyArray<{
+              readonly slack_routing_ambiguous: number;
+              readonly slack_origin_thread_json: string | null;
+            }>,
         ),
       );
-      if (taskAmbiguityRows[0]?.slack_routing_ambiguous === 1) {
+      if (taskRoutingRows[0]?.slack_routing_ambiguous === 1) {
         return { kind: "none", reason: "multi_destination_refused" };
       }
       const linkedThreads =
-        taskAmbiguityRows.length === 0
+        taskRoutingRows.length === 0
           ? []
           : yield* db.sql<OutboundDestinationRow>`
               SELECT t.team_id, t.channel_id, t.thread_ts
@@ -911,10 +958,21 @@ const make = Effect.gen(function* () {
                 WHERE value = ${relatedTaskId}
               )
             `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
-      if (linkedThreads.length > 1) {
+      const directOrigin = parseTaskOriginThread(taskRoutingRows[0]?.slack_origin_thread_json);
+      const uniqueTaskDests = new Map<string, OutboundDestinationRow>();
+      for (const row of linkedThreads) {
+        uniqueTaskDests.set(`${row.team_id}:${row.channel_id}:${row.thread_ts}`, row);
+      }
+      if (directOrigin !== null) {
+        uniqueTaskDests.set(
+          `${directOrigin.team_id}:${directOrigin.channel_id}:${directOrigin.thread_ts}`,
+          directOrigin,
+        );
+      }
+      if (uniqueTaskDests.size > 1) {
         return { kind: "none", reason: "multi_destination_refused" };
       }
-      taskDest = linkedThreads[0] ?? null;
+      taskDest = [...uniqueTaskDests.values()][0] ?? null;
       if (
         runDest !== null &&
         taskDest !== null &&
@@ -1418,13 +1476,19 @@ const make = Effect.gen(function* () {
               SELECT 1 FROM hub_tasks tk
               WHERE tk.project_id = o.project_id
                 AND tk.id = o.related_task_id
-            )
-            AND EXISTS (
-              SELECT 1 FROM hub_slack_threads t
-              WHERE t.team_id = ${active.teamId}
-                AND EXISTS (
-                  SELECT 1 FROM json_each(t.linked_task_ids_json)
-                  WHERE value = o.related_task_id
+                AND (
+                  (
+                    tk.slack_origin_thread_json IS NOT NULL
+                    AND json_extract(tk.slack_origin_thread_json, '$.teamId') = ${active.teamId}
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM hub_slack_threads t
+                    WHERE t.team_id = ${active.teamId}
+                      AND EXISTS (
+                        SELECT 1 FROM json_each(t.linked_task_ids_json)
+                        WHERE value = o.related_task_id
+                      )
+                  )
                 )
             ))
           OR

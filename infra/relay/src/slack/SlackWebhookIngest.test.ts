@@ -2270,4 +2270,99 @@ describe("SlackWebhookIngest", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "preserves the full multi-installation recipient set across Slack webhook retries after a partial queue failure (P1-3)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_SECONDS * 1_000);
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+          let sendCount = 0;
+
+          const testLayer = SlackWebhookIngest.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => {
+                  sendCount += 1;
+                  // Fail the 2nd send of Attempt 1 so Slack retries the webhook after provisional route creation.
+                  if (sendCount === 2) {
+                    return Effect.die("transient queue outage");
+                  }
+                  return Effect.sync(() => void queued.push(job));
+                },
+              }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          for (const entry of [
+            { idx: 1, slackUserId: "U_OWNER_1" },
+            { idx: 2, slackUserId: "U_OWNER_2" },
+          ]) {
+            yield* seedEnvironmentLink(db, {
+              userId: `user_${entry.idx}`,
+              environmentId: `env-${entry.idx}`,
+              environmentPublicKey: `pub-${entry.idx}`,
+            });
+            yield* seedSlackWorkspaceAndInstallation(db, {
+              teamId: "T_RETRY",
+              installationId: `inst-${entry.idx}`,
+              slackUserId: entry.slackUserId,
+              ownerUserId: `user_${entry.idx}`,
+              environmentId: `env-${entry.idx}`,
+              environmentPublicKey: `pub-${entry.idx}`,
+              hasEnabledHubs: true,
+            }).pipe(Effect.provide(testLayer));
+          }
+          yield* db.insert(relaySlackAliasRoutes).values({
+            teamId: "T_RETRY",
+            aliasType: "subteam",
+            aliasKey: "S0INST1",
+            installationId: "inst-1",
+            environmentId: "env-1",
+            projectId: "proj-1",
+            updatedAt: "2026-12-27T12:00:00.000Z",
+          });
+
+          const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(testLayer),
+          );
+          const rawBody = JSON.stringify({
+            type: "event_callback",
+            team_id: "T_RETRY",
+            api_app_id: TEST_SLACK_APP_ID,
+            event: {
+              type: "app_mention",
+              user: "U_OWNER_2",
+              channel: "C_FRESH",
+              ts: "1800000000.7001",
+              text: "<!subteam^S0INST1|@kat-hub> <@U_BOT_1> pangram-next compare",
+            },
+          });
+
+          // Attempt 1 fails mid-fan-out after inst-1 claimed the fresh provisional thread route.
+          const attempt1 = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody,
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(attempt1)).status).toBe(500);
+
+          // Attempt 2 (Slack retry) must still enqueue BOTH inst-1 and owner inst-2.
+          queued.length = 0;
+          const attempt2 = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody,
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(attempt2)).status).toBe(200);
+          expect(queued.map((j) => j.environmentId)).toEqual(["env-1", "env-2"]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
