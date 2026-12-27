@@ -1414,6 +1414,96 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(31)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const existingTables = yield* sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_master
+          WHERE type = 'table' AND name = 'hub_slack_messages'
+        `;
+        if (existingTables.length > 0) {
+          yield* sql`
+            CREATE TABLE hub_slack_messages_v31 (
+              team_id TEXT NOT NULL,
+              channel_id TEXT NOT NULL,
+              ts TEXT NOT NULL,
+              thread_ts TEXT NOT NULL,
+              project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+              direction TEXT NOT NULL,
+              inbox_event_id TEXT,
+              outbox_id TEXT,
+              outbox_revision INTEGER,
+              delivery_state TEXT NOT NULL DEFAULT 'accepted',
+              action_handles_json TEXT,
+              created_at TEXT NOT NULL,
+              PRIMARY KEY (team_id, channel_id, ts, project_id)
+            )
+          `;
+          yield* sql`
+            INSERT INTO hub_slack_messages_v31 (
+              team_id,
+              channel_id,
+              ts,
+              thread_ts,
+              project_id,
+              direction,
+              inbox_event_id,
+              outbox_id,
+              outbox_revision,
+              delivery_state,
+              action_handles_json,
+              created_at
+            )
+            SELECT
+              team_id,
+              channel_id,
+              ts,
+              thread_ts,
+              project_id,
+              direction,
+              inbox_event_id,
+              outbox_id,
+              outbox_revision,
+              delivery_state,
+              action_handles_json,
+              created_at
+            FROM hub_slack_messages
+          `;
+          yield* sql`DROP TABLE hub_slack_messages`;
+          yield* sql`ALTER TABLE hub_slack_messages_v31 RENAME TO hub_slack_messages`;
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_inbox
+              ON hub_slack_messages(inbox_event_id)
+              WHERE inbox_event_id IS NOT NULL
+          `;
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_outbox
+              ON hub_slack_messages(outbox_id)
+              WHERE outbox_id IS NOT NULL
+          `;
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_created
+              ON hub_slack_messages(created_at)
+          `;
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_delivery
+              ON hub_slack_messages(direction, delivery_state, created_at)
+          `;
+          yield* sql`
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_slack_messages_outbound_ts
+              ON hub_slack_messages(team_id, channel_id, ts)
+              WHERE direction = 'outbound'
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (31, '031_SlackMultiTargetMessages', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

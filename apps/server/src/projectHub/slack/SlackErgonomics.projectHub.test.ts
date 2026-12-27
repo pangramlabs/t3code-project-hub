@@ -8,6 +8,7 @@ import {
   clientRpcRequiredScopes,
   ProjectId,
   RpcScopeAuthorization,
+  RunId,
   ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -49,9 +50,17 @@ interface RecordedPost {
   readonly iconEmoji?: string | undefined;
 }
 
+interface RecordedReaction {
+  readonly op: "add" | "remove";
+  readonly channel: string;
+  readonly timestamp: string;
+  readonly name: string;
+}
+
 const makeHarness = (options: {
   readonly suffix: string;
   readonly posts?: Array<RecordedPost>;
+  readonly reactions?: Array<RecordedReaction>;
   readonly authTestTeamId?: () => string;
   readonly chatPostMessage?: SlackClient.SlackClient["Service"]["chatPostMessage"];
   readonly usersInfo?: SlackClient.SlackClient["Service"]["usersInfo"];
@@ -153,8 +162,24 @@ const makeHarness = (options: {
                 return { channel: input.channel, ts: `1733690000.000${postSeq}` };
               })),
           chatUpdate: (input) => Effect.succeed({ channel: input.channel, ts: input.ts }),
-          addReaction: () => Effect.void,
-          removeReaction: () => Effect.void,
+          addReaction: (input) =>
+            Effect.sync(() => {
+              options.reactions?.push({
+                op: "add",
+                channel: input.channel,
+                timestamp: input.timestamp,
+                name: input.name,
+              });
+            }),
+          removeReaction: (input) =>
+            Effect.sync(() => {
+              options.reactions?.push({
+                op: "remove",
+                channel: input.channel,
+                timestamp: input.timestamp,
+                name: input.name,
+              });
+            }),
           runSocketSession: () => Effect.never,
         }),
       );
@@ -1793,4 +1818,328 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeHarness({ suffix: "p2-2-3-4-validation-aliases-upsert" }))),
+);
+
+it.effect(
+  "fans out same-installation 2-Hub subteam messages, preserves thread isolation, delivers both replies, and coordinates reactions",
+  () => {
+    const posts: Array<RecordedPost> = [];
+    const reactions: Array<RecordedReaction> = [];
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+
+      const growthId = ProjectId.make("project-growth");
+      const infraId = ProjectId.make("project-infra");
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* config.upsert({
+        projectId: infraId,
+        goal: "Infra",
+        coordinatorThreadId: ThreadId.make("thread-infra"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "owner_only" },
+      });
+      yield* slack.updateHub({
+        projectId: infraId,
+        enabled: true,
+        handle: "infra",
+        aliasSubteamId: "S09INFRA01",
+        accessPolicy: { mode: "owner_only" },
+      });
+
+      const ts = "1733700000.000100";
+      const fanoutRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts,
+          text: "<!subteam^S09GROWTH1|@hub-growth> <!subteam^S09INFRA01|@hub-infra> compare deploys",
+        },
+      });
+      expect(fanoutRes.outcome).toBe("enqueued_many");
+      if (fanoutRes.outcome !== "enqueued_many") return;
+      expect(fanoutRes.deliveries.map((d) => d.projectId)).toEqual([growthId, infraId]);
+
+      // Multi-target fan-out does NOT hijack/bind hub_slack_threads to one Hub.
+      const threadBindings = yield* db.sql<{ readonly project_id: string }>`
+        SELECT project_id FROM hub_slack_threads
+        WHERE team_id = 'T01TEAM' AND channel_id = 'C09GEN001' AND thread_ts = ${ts}
+      `;
+      expect(threadBindings).toHaveLength(0);
+
+      // Each Hub's inbox payload preserves the sibling subteam mention so it sees who else was tagged.
+      const growthInbox = yield* inbox.listRecent(growthId, 5);
+      const infraInbox = yield* inbox.listRecent(infraId, 5);
+      expect((growthInbox[0]?.payload as { readonly text?: string } | undefined)?.text).toBe(
+        "<!subteam^S09INFRA01|@hub-infra> compare deploys",
+      );
+      expect((infraInbox[0]?.payload as { readonly text?: string } | undefined)?.text).toBe(
+        "<!subteam^S09GROWTH1|@hub-growth> compare deploys",
+      );
+
+      // Both Hubs reply cleanly back into the same Slack thread via replyToInboxEventId.
+      const growthReply = yield* outbox.publish({
+        projectId: growthId,
+        level: "attention",
+        title: "Growth reply",
+        body: "Growth rollout looks healthy.",
+        replyToInboxEventId: fanoutRes.deliveries[0]!.inboxEventId,
+        slackReplyEligible: true,
+      });
+      const infraReply = yield* outbox.publish({
+        projectId: infraId,
+        level: "attention",
+        title: "Infra reply",
+        body: "Infra latency is nominal.",
+        replyToInboxEventId: fanoutRes.deliveries[1]!.inboxEventId,
+        slackReplyEligible: true,
+      });
+      const growthDeliver = yield* mirror.deliverOutboxMessage(growthReply);
+      const infraDeliver = yield* mirror.deliverOutboxMessage(infraReply);
+      expect(growthDeliver).toMatchObject({
+        delivered: true,
+        channelId: "C09GEN001",
+        threadTs: ts,
+      });
+      expect(infraDeliver).toMatchObject({
+        delivered: true,
+        channelId: "C09GEN001",
+        threadTs: ts,
+      });
+      expect(posts).toHaveLength(2);
+      expect(posts.map((p) => p.threadTs)).toEqual([ts, ts]);
+
+      // Reaction coordination: finishing Hub A while Hub B is still `accepted` keeps :eyes:.
+      const runGrowth = RunId.make("run-growth-1");
+      const runInfra = RunId.make("run-infra-1");
+      yield* db.sql`
+        UPDATE hub_inbox_events SET coordinator_run_id = ${runGrowth}
+        WHERE id = ${fanoutRes.deliveries[0]!.inboxEventId}
+      `;
+      yield* db.sql`
+        UPDATE hub_inbox_events SET coordinator_run_id = ${runInfra}
+        WHERE id = ${fanoutRes.deliveries[1]!.inboxEventId}
+      `;
+
+      reactions.length = 0;
+      yield* mirror.onInboundAccepted({ teamId: "T01TEAM", channelId: "C09GEN001", ts });
+      expect(reactions).toEqual([{ op: "add", channel: "C09GEN001", timestamp: ts, name: "eyes" }]);
+
+      reactions.length = 0;
+      yield* mirror.onCoordinatorRunSettled({
+        projectId: growthId,
+        runId: runGrowth,
+        status: "completed",
+      });
+      expect(reactions).toEqual([]);
+
+      // Once Hub B also finishes, :eyes: is removed and :white_check_mark: is added.
+      yield* mirror.onCoordinatorRunSettled({
+        projectId: infraId,
+        runId: runInfra,
+        status: "completed",
+      });
+      expect(reactions).toEqual([
+        { op: "remove", channel: "C09GEN001", timestamp: ts, name: "eyes" },
+        { op: "add", channel: "C09GEN001", timestamp: ts, name: "white_check_mark" },
+      ]);
+
+      // Mixed settlement (one failure + one completion) settles to :warning: only after both finish.
+      const tsMixed = "1733700000.000200";
+      const mixedRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts: tsMixed,
+          text: "<!subteam^S09GROWTH1> <!subteam^S09INFRA01> run diagnostics",
+        },
+      });
+      expect(mixedRes.outcome).toBe("enqueued_many");
+      if (mixedRes.outcome !== "enqueued_many") return;
+      const runGrowth2 = RunId.make("run-growth-2");
+      const runInfra2 = RunId.make("run-infra-2");
+      yield* db.sql`
+        UPDATE hub_inbox_events SET coordinator_run_id = ${runGrowth2}
+        WHERE id = ${mixedRes.deliveries[0]!.inboxEventId}
+      `;
+      yield* db.sql`
+        UPDATE hub_inbox_events SET coordinator_run_id = ${runInfra2}
+        WHERE id = ${mixedRes.deliveries[1]!.inboxEventId}
+      `;
+
+      reactions.length = 0;
+      yield* mirror.onCoordinatorRunSettled({
+        projectId: growthId,
+        runId: runGrowth2,
+        status: "failed",
+      });
+      // Hub B is still `accepted`: no terminal reaction or :eyes: removal yet.
+      expect(reactions.filter((r) => r.op === "remove" || r.name !== "eyes")).toEqual([]);
+
+      reactions.length = 0;
+      yield* mirror.onCoordinatorRunSettled({
+        projectId: infraId,
+        runId: runInfra2,
+        status: "completed",
+      });
+      expect(reactions.filter((r) => r.op === "remove" || r.name !== "eyes")).toEqual([
+        { op: "remove", channel: "C09GEN001", timestamp: tsMixed, name: "eyes" },
+        { op: "add", channel: "C09GEN001", timestamp: tsMixed, name: "warning" },
+      ]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarness({
+          suffix: "multi-hub-fanout-replies-reactions",
+          posts,
+          reactions,
+        }),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "enforces strict per-Hub authorization on multi-Hub fan-out and supports non-B3 bot co-mentions",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+
+      const growthId = ProjectId.make("project-growth");
+      const infraId = ProjectId.make("project-infra");
+      yield* config.upsert({
+        projectId: growthId,
+        goal: "Growth",
+        coordinatorThreadId: ThreadId.make("thread-growth"),
+      });
+      yield* config.upsert({
+        projectId: infraId,
+        goal: "Infra",
+        coordinatorThreadId: ThreadId.make("thread-infra"),
+      });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01OWNER1", displayName: "Ben" });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C09GROWTH1",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "selected", userGroupIds: [] },
+      });
+      yield* slack.updateHub({
+        projectId: infraId,
+        enabled: true,
+        handle: "infra",
+        aliasSubteamId: "S09INFRA01",
+        accessPolicy: { mode: "owner_only" },
+      });
+      // Bob is authorized ONLY for Growth (selected), NOT for Infra (owner_only).
+      yield* slack.updateUsers({
+        action: "add_hub_collaborator",
+        projectId: growthId,
+        userId: "U02BOB01",
+        displayName: "Bob",
+        role: "chat",
+      });
+
+      // 1. Mixed auth: Bob tags BOTH Growth (authorized) and Infra (unauthorized) -> delivers ONLY to Growth!
+      const mixedAuthRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U02BOB01",
+          channel: "C09GEN001",
+          ts: "1733700100.000100",
+          text: "<!subteam^S09GROWTH1|@hub-growth> <!subteam^S09INFRA01|@hub-infra> help me",
+        },
+      });
+      expect(mixedAuthRes.outcome).toBe("enqueued");
+      if (mixedAuthRes.outcome === "enqueued") {
+        expect(mixedAuthRes.projectId).toBe(growthId);
+      }
+      expect(yield* inbox.listRecent(growthId, 5)).toHaveLength(1);
+      expect(yield* inbox.listRecent(infraId, 5)).toHaveLength(0);
+
+      // 2. All-unauthorized explicit tag in Growth's home channel -> fail-closed, ZERO fallback to Growth!
+      const unauthOnlyRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "channel",
+          user: "U02BOB01",
+          channel: "C09GROWTH1",
+          ts: "1733700100.000200",
+          text: "<!subteam^S09INFRA01|@hub-infra> secret status",
+        },
+      });
+      expect(unauthOnlyRes).toEqual({ outcome: "ignored_unauthorized_hub" });
+      expect(yield* inbox.listRecent(growthId, 5)).toHaveLength(1);
+      expect(yield* inbox.listRecent(infraId, 5)).toHaveLength(0);
+
+      // 3. Co-mentioning another Slack bot before @B3 Hub <hub> routes cleanly and preserves the other bot mention.
+      const comentionRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01OWNER1",
+          channel: "C09GEN001",
+          ts: "1733700100.000300",
+          text: "<@U99OTHERBOT> <@U01BOT> infra check alerts",
+        },
+      });
+      expect(comentionRes.outcome).toBe("enqueued");
+      if (comentionRes.outcome === "enqueued") {
+        expect(comentionRes.projectId).toBe(infraId);
+      }
+      const infraEvents = yield* inbox.listRecent(infraId, 5);
+      expect(infraEvents).toHaveLength(1);
+      expect((infraEvents[0]?.payload as { readonly text?: string } | undefined)?.text).toBe(
+        "<@U99OTHERBOT> check alerts",
+      );
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarness({ suffix: "multi-hub-auth-and-comention" }))),
 );

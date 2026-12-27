@@ -486,15 +486,36 @@ const make = Effect.gen(function* () {
   });
 
   // Serialize cosmetic 👀 and terminal ✅/⚠️ transitions under one mutex so fast turns never
-  // leave a stale 👀 behind.
-  const applyTerminalReactions = Effect.fnUntraced(function* (
+  // leave a stale 👀 behind, and wait until all sibling fanned-out Hubs settle on the same ts.
+  const applyTerminalReactionsIfAllSettled = Effect.fnUntraced(function* (
     botToken: SlackClient.SlackApiAuth,
     activeTeamId: string,
     rows: ReadonlyArray<InboundMessageKey>,
-    terminalName: "white_check_mark" | "warning",
   ) {
+    const seen = new Set<string>();
     for (const row of rows) {
       if (row.team_id !== activeTeamId) continue;
+      const key = `${row.team_id}:${row.channel_id}:${row.ts}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const siblingStates = yield* db.sql<{ readonly delivery_state: string }>`
+        SELECT delivery_state
+        FROM hub_slack_messages
+        WHERE team_id = ${row.team_id}
+          AND channel_id = ${row.channel_id}
+          AND ts = ${row.ts}
+          AND direction = 'inbound'
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly delivery_state: string }>));
+      if (siblingStates.some((sibling) => sibling.delivery_state === "accepted")) {
+        continue;
+      }
+      const terminalName: "white_check_mark" | "warning" = siblingStates.some(
+        (sibling) => sibling.delivery_state === "reacted_error",
+      )
+        ? "warning"
+        : "white_check_mark";
+
       let reauthTriggered = false;
       yield* slackClient
         .removeReaction({
@@ -552,11 +573,12 @@ const make = Effect.gen(function* () {
             AND channel_id = ${input.channelId}
             AND ts = ${input.ts}
             AND direction = 'inbound'
+            AND delivery_state = 'accepted'
           LIMIT 1
         `.pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly delivery_state: string }>),
         );
-        if (rows[0]?.delivery_state !== "accepted") return;
+        if (rows.length === 0) return;
         yield* slackClient
           .addReaction({
             botToken: active.botToken,
@@ -586,7 +608,6 @@ const make = Effect.gen(function* () {
       if (!active.ok) return;
       const isOk = input.status === "completed";
       const deliveryState = isOk ? "reacted_ok" : "reacted_error";
-      const terminalName = isOk ? "white_check_mark" : "warning";
       yield* reactionMutex.withPermits(1)(
         Effect.gen(function* () {
           const rows = yield* db.sql<InboundMessageKey>`
@@ -602,7 +623,7 @@ const make = Effect.gen(function* () {
               )
             RETURNING team_id, channel_id, ts
           `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<InboundMessageKey>));
-          yield* applyTerminalReactions(active.botToken, active.teamId, rows, terminalName);
+          yield* applyTerminalReactionsIfAllSettled(active.botToken, active.teamId, rows);
         }),
       );
     });
@@ -624,7 +645,7 @@ const make = Effect.gen(function* () {
             AND ${db.sql.in("inbox_event_id", input.inboxEventIds)}
           RETURNING team_id, channel_id, ts
         `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<InboundMessageKey>));
-        yield* applyTerminalReactions(active.botToken, active.teamId, rows, "warning");
+        yield* applyTerminalReactionsIfAllSettled(active.botToken, active.teamId, rows);
       }),
     );
   });
@@ -1321,6 +1342,7 @@ const make = Effect.gen(function* () {
           WHERE team_id = ${row.team_id}
             AND channel_id = ${row.channel_id}
             AND ts = ${row.ts}
+            AND project_id = ${input.projectId}
         `.pipe(Effect.ignore);
       }
 

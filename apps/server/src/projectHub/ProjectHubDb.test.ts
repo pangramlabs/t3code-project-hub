@@ -286,7 +286,7 @@ it.effect(
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30,
+            25, 26, 27, 28, 29, 30, 31,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -716,7 +716,7 @@ it.effect(
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30,
+            25, 26, 27, 28, 29, 30, 31,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
@@ -1230,6 +1230,137 @@ it.effect(
               reauth_reason: null,
             },
           ]);
+        }).pipe(Effect.provide(ProjectHubDb.layerAtDir(rootDir)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "upgrades a v30 hub_slack_messages table to v31 preserving rows, allowing multi-Hub inbound rows, and keeping outbound ts unique",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-m31-",
+        });
+        const dbPath = path.join(rootDir, "project-hub.sqlite");
+
+        // Seed a v30 database with the old PRIMARY KEY (team_id, channel_id, ts) on hub_slack_messages.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const rawCtx = yield* Layer.build(
+              NodeSqliteClient.layer({
+                filename: dbPath,
+                readerWorker: false,
+                writerWorker: false,
+              }),
+            );
+            const rawSql = Context.get(rawCtx, SqlClient.SqlClient);
+            yield* rawSql`PRAGMA foreign_keys = ON;`;
+            yield* rawSql`
+              CREATE TABLE hub_schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+              )
+            `;
+            yield* rawSql`
+              CREATE TABLE hub_projects (
+                project_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                goal TEXT NOT NULL DEFAULT '',
+                coordinator_thread_id TEXT,
+                coordinator_model_json TEXT,
+                attention_policy_json TEXT NOT NULL,
+                dream_config_json TEXT NOT NULL,
+                inbox_coalesce_ms INTEGER NOT NULL DEFAULT 5000,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+              )
+            `;
+            yield* rawSql`
+              CREATE TABLE hub_slack_messages (
+                team_id TEXT NOT NULL,
+                channel_id TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                thread_ts TEXT NOT NULL,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                direction TEXT NOT NULL,
+                inbox_event_id TEXT,
+                outbox_id TEXT,
+                outbox_revision INTEGER,
+                delivery_state TEXT NOT NULL DEFAULT 'accepted',
+                action_handles_json TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (team_id, channel_id, ts)
+              )
+            `;
+            for (let v = 1; v <= 30; v += 1) {
+              yield* rawSql`
+                INSERT INTO hub_schema_migrations (version, name, applied_at)
+                VALUES (${v}, ${`m_${v}`}, '2026-12-26T00:00:00.000Z')
+              `;
+            }
+            yield* rawSql`
+              INSERT INTO hub_projects (project_id, enabled, goal, attention_policy_json, dream_config_json, created_at, updated_at)
+              VALUES
+                ('proj-a', 1, 'A', '{}', '{}', '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z'),
+                ('proj-b', 1, 'B', '{}', '{}', '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z')
+            `;
+            yield* rawSql`
+              INSERT INTO hub_slack_messages (
+                team_id, channel_id, ts, thread_ts, project_id, direction, inbox_event_id, delivery_state, created_at
+              ) VALUES
+                ('T01', 'C01', '1700000000.0001', '1700000000.0001', 'proj-a', 'inbound', 'evt-a', 'accepted', '2026-12-26T00:00:00.000Z'),
+                ('T01', 'C01', '1700000000.0002', '1700000000.0001', 'proj-a', 'outbound', NULL, 'sent', '2026-12-26T00:00:01.000Z')
+            `;
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          // Existing rows survive migration 31 verbatim.
+          const preserved = yield* db.sql<{
+            readonly ts: string;
+            readonly project_id: string;
+            readonly direction: string;
+          }>`
+            SELECT ts, project_id, direction
+            FROM hub_slack_messages
+            ORDER BY ts ASC, project_id ASC
+          `;
+          expect(preserved).toEqual([
+            { ts: "1700000000.0001", project_id: "proj-a", direction: "inbound" },
+            { ts: "1700000000.0002", project_id: "proj-a", direction: "outbound" },
+          ]);
+
+          // Inbound multi-Hub fan-out can store a sibling row for the same (team_id, channel_id, ts).
+          yield* db.sql`
+            INSERT INTO hub_slack_messages (
+              team_id, channel_id, ts, thread_ts, project_id, direction, inbox_event_id, delivery_state, created_at
+            ) VALUES (
+              'T01', 'C01', '1700000000.0001', '1700000000.0001', 'proj-b', 'inbound', 'evt-b', 'accepted', '2026-12-26T00:00:02.000Z'
+            )
+          `;
+          const inboundForTs = yield* db.sql<{ readonly project_id: string }>`
+            SELECT project_id FROM hub_slack_messages
+            WHERE team_id = 'T01' AND channel_id = 'C01' AND ts = '1700000000.0001'
+            ORDER BY project_id ASC
+          `;
+          expect(inboundForTs.map((r) => r.project_id)).toEqual(["proj-a", "proj-b"]);
+
+          // Outbound ts remains unique across projects via partial unique index.
+          const dupOutbound = yield* db.sql`
+            INSERT INTO hub_slack_messages (
+              team_id, channel_id, ts, thread_ts, project_id, direction, outbox_id, delivery_state, created_at
+            ) VALUES (
+              'T01', 'C01', '1700000000.0002', '1700000000.0001', 'proj-b', 'outbound', 'out-b', 'sent', '2026-12-26T00:00:03.000Z'
+            )
+          `.pipe(Effect.exit);
+          expect(dupOutbound._tag).toBe("Failure");
         }).pipe(Effect.provide(ProjectHubDb.layerAtDir(rootDir)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

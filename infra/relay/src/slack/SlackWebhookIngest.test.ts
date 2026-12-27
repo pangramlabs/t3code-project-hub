@@ -2003,4 +2003,271 @@ describe("SlackWebhookIngest", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "fans out explicit multi-installation subteam and combined @B3 Hub tags up to MAX_SLACK_FANOUT_TARGETS while preserving confirmed thread isolation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_SECONDS * 1_000);
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+
+          const testLayer = Layer.mergeAll(SlackWebhookIngest.layer, SlackApiProxy.layer).pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(
+              makeMockHttpClientLayer(
+                () =>
+                  new Response(
+                    JSON.stringify({
+                      ok: true,
+                      channel: "C_MULTI",
+                      ts: "1800000099.0001",
+                      messages: [],
+                    }),
+                    {
+                      status: 200,
+                      headers: { "content-type": "application/json" },
+                    },
+                  ),
+              ),
+            ),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          // Seed 6 active installations in the same workspace (T_FANOUT).
+          for (let i = 1; i <= 6; i += 1) {
+            yield* seedEnvironmentLink(db, {
+              userId: `user_${i}`,
+              environmentId: `env-${i}`,
+              environmentPublicKey: `pub-${i}`,
+            });
+            yield* seedSlackWorkspaceAndInstallation(db, {
+              teamId: "T_FANOUT",
+              installationId: `inst-${i}`,
+              slackUserId: `U_OWNER_${i}`,
+              ownerUserId: `user_${i}`,
+              environmentId: `env-${i}`,
+              environmentPublicKey: `pub-${i}`,
+              hasEnabledHubs: true,
+            }).pipe(Effect.provide(testLayer));
+          }
+
+          yield* db.insert(relaySlackAliasRoutes).values([
+            ...Array.from({ length: 6 }, (_, idx) => ({
+              teamId: "T_FANOUT",
+              aliasType: "subteam" as const,
+              aliasKey: `S0INST${idx + 1}`,
+              installationId: `inst-${idx + 1}`,
+              environmentId: `env-${idx + 1}`,
+              projectId: `proj-${idx + 1}`,
+              updatedAt: "2026-12-27T12:00:00.000Z",
+            })),
+            // Second subteam belonging to inst-1 (tests per-installation deduplication).
+            {
+              teamId: "T_FANOUT",
+              aliasType: "subteam",
+              aliasKey: "S0INST1B",
+              installationId: "inst-1",
+              environmentId: "env-1",
+              projectId: "proj-1b",
+              updatedAt: "2026-12-27T12:00:00.000Z",
+            },
+          ]);
+          yield* db.insert(relaySlackChannelRoutes).values({
+            teamId: "T_FANOUT",
+            channelId: "C0INST2",
+            installationId: "inst-2",
+            environmentId: "env-2",
+            updatedAt: "2026-12-27T12:00:00.000Z",
+          });
+          // Seed a confirmed thread owned by inst-1.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_FANOUT",
+            channelId: "C_MULTI",
+            threadTs: "1800000000.5000",
+            installationId: "inst-1",
+            environmentId: "env-1",
+            authorizedMessageTsJson: ["1800000000.5000"],
+            confirmedAt: "2026-12-27T11:55:00.000Z",
+            lastInboundAt: "2026-12-27T11:55:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-02-15T00:00:00.000Z",
+          });
+
+          const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(testLayer),
+          );
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+
+          // 1. Two distinct installations' subteams in one message -> fans out 2 jobs + grants both thread access.
+          const twoSubteamsReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FANOUT",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_UNLINKED",
+                channel: "C_MULTI",
+                ts: "1800000000.6001",
+                text: "<!subteam^S0INST1|@kat-hub> <!subteam^S0INST2|@pangram-next> compare notes",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(twoSubteamsReq)).status).toBe(200);
+          expect(queued.map((j) => j.environmentId)).toEqual(["env-1", "env-2"]);
+
+          // Both installations can read the thread, react to the message, and post replies.
+          for (const caller of [
+            { environmentId: "env-1", environmentPublicKey: "pub-1" },
+            { environmentId: "env-2", environmentPublicKey: "pub-2" },
+          ]) {
+            expect(
+              (yield* proxy.proxy({
+                caller,
+                method: "conversations.replies",
+                body: { channel: "C_MULTI", ts: "1800000000.6001", limit: 20 },
+              })).status,
+            ).toBe(200);
+            expect(
+              (yield* proxy.proxy({
+                caller,
+                method: "chat.postMessage",
+                body: {
+                  channel: "C_MULTI",
+                  thread_ts: "1800000000.6001",
+                  text: `reply from ${caller.environmentId}`,
+                },
+              })).status,
+            ).toBe(200);
+          }
+
+          // 2. Two subteams belonging to the SAME installation deduplicate to 1 delivery job.
+          queued.length = 0;
+          const sameInstReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FANOUT",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_UNLINKED",
+                channel: "C_MULTI",
+                ts: "1800000000.6002",
+                text: "<!subteam^S0INST1> <!subteam^S0INST1B> both on inst-1",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(sameInstReq)).status).toBe(200);
+          expect(queued.map((j) => j.environmentId)).toEqual(["env-1"]);
+
+          // 3. Fan-out is strictly capped at MAX_SLACK_FANOUT_TARGETS (5) in order of appearance.
+          queued.length = 0;
+          const sixSubteamsReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FANOUT",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_UNLINKED",
+                channel: "C_MULTI",
+                ts: "1800000000.6003",
+                text: "<!subteam^S0INST1> <!subteam^S0INST2> <!subteam^S0INST3> <!subteam^S0INST4> <!subteam^S0INST5> <!subteam^S0INST6> all",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(sixSubteamsReq)).status).toBe(200);
+          expect(queued).toHaveLength(SlackWebhookIngest.MAX_SLACK_FANOUT_TARGETS);
+          expect(queued.map((j) => j.environmentId)).toEqual([
+            "env-1",
+            "env-2",
+            "env-3",
+            "env-4",
+            "env-5",
+          ]);
+
+          // 4. Combined subteam (inst-3) + leading <#C0INST2> channel tag (inst-2) fans out to both.
+          queued.length = 0;
+          const subteamPlusChannelTagReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FANOUT",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_UNLINKED",
+                channel: "C_MULTI",
+                ts: "1800000000.6004",
+                text: "<!subteam^S0INST3> <@U_BOT_1> <#C0INST2|inst2> weigh in together",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(subteamPlusChannelTagReq)).status).toBe(200);
+          expect(queued.map((j) => j.environmentId)).toEqual(["env-3", "env-2"]);
+
+          // 5. Combined subteam (inst-2) + @B3 Hub <hub> inside inst-1's confirmed thread fans out
+          // to BOTH without clobbering inst-1's confirmed route.
+          queued.length = 0;
+          const combinedInConfirmedReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FANOUT",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_OWNER_1",
+                channel: "C_MULTI",
+                ts: "1800000000.5010",
+                thread_ts: "1800000000.5000",
+                text: "<!subteam^S0INST2> <@U_BOT_1> pangram-next what do you both think?",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(combinedInConfirmedReq)).status).toBe(200);
+          expect(queued.map((j) => j.environmentId)).toEqual(["env-2", "env-1"]);
+
+          const [confirmedRoute] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.5000"));
+          expect(confirmedRoute?.installationId).toBe("inst-1");
+
+          // 6. Untagged follow-up in the confirmed thread still routes ONLY to inst-1 (zero fan-out).
+          queued.length = 0;
+          const untaggedFollowUpReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_FANOUT",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_UNLINKED",
+                channel: "C_MULTI",
+                ts: "1800000000.5020",
+                thread_ts: "1800000000.5000",
+                text: "thanks, can you clarify part 2?",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(untaggedFollowUpReq)).status).toBe(200);
+          expect(queued.map((j) => j.environmentId)).toEqual(["env-1"]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

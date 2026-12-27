@@ -6,9 +6,11 @@ import {
   buildSlackCreateAppUrl,
   isHumanSideChatterInBoundThread,
   matchSlackHubsByTarget,
+  MAX_SLACK_FANOUT_TARGETS,
   MAX_SLACK_INBOUND_CHARS,
   normalizeSlackHandle,
   parseLinkCommand,
+  resolveExplicitSlackHubTarget,
   resolveSlackRoute,
   SLACK_APP_MANIFEST_YAML,
   type SlackRoutableHub,
@@ -893,5 +895,176 @@ describe("SlackRouting", () => {
       expect(routed.body).toContain("[redacted-private-key]");
       expect(routed.body).not.toContain("SECRET_KEY_MATERIAL");
     }
+  });
+
+  it("fans out across multiple distinct Hub subteams while preserving sibling mentions and enforcing cap", () => {
+    const hubs: ReadonlyArray<SlackRoutableHub> = Array.from({ length: 6 }, (_, idx) => ({
+      projectId: ProjectId.make(`project-hub-${idx + 1}`),
+      projectTitle: `Hub ${idx + 1}`,
+      handle: `hub-${idx + 1}`,
+      homeChannelId: null,
+      aliasSubteamId: `S0HUB000${idx + 1}`,
+    }));
+
+    const twoHubRoute = resolveSlackRoute({
+      rawText: "<!subteam^S0HUB0001|@hub-1> <!subteam^S0HUB0002|@hub-2> compare auth flows",
+      botUserId: BOT_ID,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      enabledHubs: hubs,
+    });
+    expect(twoHubRoute).toEqual({
+      kind: "route_many",
+      targets: [
+        {
+          projectId: ProjectId.make("project-hub-1"),
+          handle: "hub-1",
+          body: "<!subteam^S0HUB0002|@hub-2> compare auth flows",
+          matchedBy: "subteam_alias",
+        },
+        {
+          projectId: ProjectId.make("project-hub-2"),
+          handle: "hub-2",
+          body: "<!subteam^S0HUB0001|@hub-1> compare auth flows",
+          matchedBy: "subteam_alias",
+        },
+      ],
+    });
+
+    // Empty body after stripping all matched subteams returns empty_message.
+    const emptyMulti = resolveSlackRoute({
+      rawText: "<!subteam^S0HUB0001|@hub-1> <!subteam^S0HUB0002|@hub-2>",
+      botUserId: BOT_ID,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      enabledHubs: hubs,
+    });
+    expect(emptyMulti).toEqual({
+      kind: "empty_message",
+      projectId: ProjectId.make("project-hub-1"),
+      handle: "hub-1",
+    });
+
+    // Capped at MAX_SLACK_FANOUT_TARGETS (5) in order of appearance.
+    const capped = resolveSlackRoute({
+      rawText:
+        "<!subteam^S0HUB0001> <!subteam^S0HUB0002> <!subteam^S0HUB0003> <!subteam^S0HUB0004> <!subteam^S0HUB0005> <!subteam^S0HUB0006> status?",
+      botUserId: BOT_ID,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      enabledHubs: hubs,
+    });
+    expect(capped.kind).toBe("route_many");
+    if (capped.kind === "route_many") {
+      expect(capped.targets).toHaveLength(MAX_SLACK_FANOUT_TARGETS);
+      expect(capped.targets.map((t) => t.projectId)).toEqual([
+        ProjectId.make("project-hub-1"),
+        ProjectId.make("project-hub-2"),
+        ProjectId.make("project-hub-3"),
+        ProjectId.make("project-hub-4"),
+        ProjectId.make("project-hub-5"),
+      ]);
+    }
+
+    // Explicit target lookup reports kind: "many" for 2+ distinct Hub subteams.
+    expect(
+      resolveExplicitSlackHubTarget({
+        rawText: "<!subteam^S0HUB0001> <!subteam^S0HUB0002> compare",
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        boundProjectId: null,
+        enabledHubs: hubs,
+      }),
+    ).toEqual({
+      kind: "many",
+      projectIds: [ProjectId.make("project-hub-1"), ProjectId.make("project-hub-2")],
+    });
+  });
+
+  it("routes co-mentions with another bot before @B3 Hub while keeping side-chatter protection intact", () => {
+    const pangramNext: SlackRoutableHub = {
+      projectId: ProjectId.make("project-pangram-next"),
+      projectTitle: "Pangram Next",
+      handle: "pangram-next",
+      homeChannelId: "C01PANGRAM",
+    };
+
+    // Leading non-B3 bot mention before @B3 Hub <handle>
+    expect(
+      resolveSlackRoute({
+        rawText: `<@U99OTHERBOT> <@${BOT_ID}> pangram-next what do you think?`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        isDm: false,
+        boundProjectId: null,
+        enabledHubs: [HUB_ALPHA, pangramNext],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: pangramNext.projectId,
+      handle: "pangram-next",
+      body: "<@U99OTHERBOT> what do you think?",
+      matchedBy: "explicit_handle",
+    });
+
+    // Leading non-B3 bot mention + comma before @B3 Hub <#C_HOME>
+    expect(
+      resolveSlackRoute({
+        rawText: `<@U99OTHERBOT>, <@${BOT_ID}> <#C01PANGRAM|pangram-next> check telemetry`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        isDm: false,
+        boundProjectId: null,
+        enabledHubs: [HUB_ALPHA, pangramNext],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: pangramNext.projectId,
+      handle: "pangram-next",
+      body: "<@U99OTHERBOT> check telemetry",
+      matchedBy: "channel_tag",
+    });
+
+    // Leading foreign subteam (another installation's agent) before @B3 Hub <handle>
+    expect(
+      resolveSlackRoute({
+        rawText: `<!subteam^S99FOREIGN|@kat-agent> <@${BOT_ID}> pangram-next compare specs`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        isDm: false,
+        boundProjectId: null,
+        enabledHubs: [HUB_ALPHA, pangramNext],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: pangramNext.projectId,
+      handle: "pangram-next",
+      body: "<!subteam^S99FOREIGN|@kat-agent> compare specs",
+      matchedBy: "explicit_handle",
+    });
+
+    // Pre-auth explicit target lookup also sees the Hub after co-mentions.
+    expect(
+      resolveExplicitSlackHubTarget({
+        rawText: `<@U99OTHERBOT> <@${BOT_ID}> pangram-next secret query`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        boundProjectId: null,
+        enabledHubs: [HUB_ALPHA, pangramNext],
+      }),
+    ).toEqual({
+      kind: "single",
+      projectId: pangramNext.projectId,
+      matchedBy: "explicit_prefix",
+    });
+
+    // Without @B3 Hub or an allowed subteam, leading <@U_OTHER> stays ignored as side-chatter.
+    expect(isHumanSideChatterInBoundThread("<@U99OTHER> hello there", BOT_ID)).toBe(true);
+    expect(
+      isHumanSideChatterInBoundThread(`<@U99OTHERBOT> <@${BOT_ID}> pangram-next hi`, BOT_ID),
+    ).toBe(false);
   });
 });

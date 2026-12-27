@@ -32,12 +32,14 @@ import * as SlackRateLimiter from "./SlackRateLimiter.ts";
 
 export const SLACK_WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 export const SLACK_DELIVERY_QUEUE_MAX_JOB_BYTES = 110 * 1024;
+export const MAX_SLACK_FANOUT_TARGETS = 5;
 const MAX_COMPACT_SLACK_EVENT_FILES = 8;
 const SLACK_THREAD_ROUTE_TTL = Duration.days(30);
 export const SLACK_PROVISIONAL_TAKEOVER_WINDOW = Duration.seconds(60);
 
 const SLACK_SUBTEAM_TOKEN_PATTERN = /<!subteam\^(S[A-Z0-9]+)(?:\|[^>]*)?>/g;
-const SLACK_LEADING_MENTION_PATTERN = /^(?:<@[UW][A-Z0-9_]+(?:\|[^>]*)?>[\s,:;-]*)+/;
+const SLACK_LEADING_MENTION_PATTERN =
+  /^(?:(?:<@[UW][A-Z0-9_]+(?:\|[^>]*)?>|<!subteam\^S[A-Z0-9]+(?:\|[^>]*)?>)[\s,:;-]*)+/;
 const SLACK_LEADING_CHANNEL_TAG_PATTERN = /^<#([CG][A-Z0-9]+)(?:\|[^>]*)?>/;
 
 /** Extracts deduplicated Slack User Group (`S...`) IDs from message text in order of appearance. */
@@ -79,6 +81,25 @@ export function mentionsUserId(text: string | null, userId: string): boolean {
       return true;
     }
     index = text.indexOf(prefix, index + prefix.length);
+  }
+  return false;
+}
+
+function botMentionDirectlyPrecedesAnySubteam(
+  text: string | null,
+  botUserId: string,
+  matchedSubteamIds: ReadonlySet<string>,
+): boolean {
+  if (text === null || botUserId.length === 0 || matchedSubteamIds.size === 0) return false;
+  const escapedBot = botUserId.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `<@${escapedBot}(?:\\|[^>]*)?>[\\s,:;-]*<!subteam\\^(S[A-Z0-9]+)(?:\\|[^>]*)?>`,
+    "g",
+  );
+  for (const match of text.matchAll(pattern)) {
+    if (match[1] !== undefined && matchedSubteamIds.has(match[1])) {
+      return true;
+    }
   }
   return false;
 }
@@ -500,7 +521,10 @@ const make = Effect.gen(function* () {
 
   const lookupActiveBySubteamAliases = (teamId: string, subteamIds: ReadonlyArray<string>) =>
     subteamIds.length === 0
-      ? Effect.succeed(null as ActiveInstallationTarget | null)
+      ? Effect.succeed({
+          targets: [] as ReadonlyArray<ActiveInstallationTarget>,
+          matchedSubteamIds: new Set<string>() as ReadonlySet<string>,
+        })
       : db
           .select({
             aliasKey: relaySlackAliasRoutes.aliasKey,
@@ -535,14 +559,32 @@ const make = Effect.gen(function* () {
             ),
           )
           .pipe(
-            Effect.map((rows): ActiveInstallationTarget | null => {
-              const byKey = new Map(rows.map((row) => [row.aliasKey, row]));
-              for (const subteamId of subteamIds) {
-                const hit = byKey.get(subteamId);
-                if (hit !== undefined) return hit;
-              }
-              return null;
-            }),
+            Effect.map(
+              (
+                rows,
+              ): {
+                readonly targets: ReadonlyArray<ActiveInstallationTarget>;
+                readonly matchedSubteamIds: ReadonlySet<string>;
+              } => {
+                const byKey = new Map(rows.map((row) => [row.aliasKey, row]));
+                const seenInstallations = new Set<string>();
+                const matchedSubteamIds = new Set<string>();
+                const targets: Array<ActiveInstallationTarget> = [];
+                for (const subteamId of subteamIds) {
+                  const hit = byKey.get(subteamId);
+                  if (hit === undefined) continue;
+                  matchedSubteamIds.add(subteamId);
+                  if (
+                    !seenInstallations.has(hit.installationId) &&
+                    targets.length < MAX_SLACK_FANOUT_TARGETS
+                  ) {
+                    seenInstallations.add(hit.installationId);
+                    targets.push(hit);
+                  }
+                }
+                return { targets, matchedSubteamIds };
+              },
+            ),
           );
 
   const lookupActiveByThreadGrantMessage = (
@@ -1102,21 +1144,36 @@ const make = Effect.gen(function* () {
       const expiresAt = DateTime.formatIso(DateTime.addDuration(now, SLACK_THREAD_ROUTE_TTL));
       const threadTs = explicitThreadTs ?? ts;
 
-      let target: ActiveInstallationTarget | null = null;
+      const targets: Array<ActiveInstallationTarget> = [];
+      const seenInstallationIds = new Set<string>();
+      const addTarget = (candidate: ActiveInstallationTarget | null): boolean => {
+        if (
+          candidate === null ||
+          candidate.botUserId === userId ||
+          seenInstallationIds.has(candidate.installationId) ||
+          targets.length >= MAX_SLACK_FANOUT_TARGETS
+        ) {
+          return false;
+        }
+        seenInstallationIds.add(candidate.installationId);
+        targets.push(candidate);
+        return true;
+      };
       let shouldNotifyOffline = isDm || eventType === "app_mention";
 
       if (isDm) {
         // 1. DM (D...) -> (team_id, event.user) active installation.
-        target = yield* lookupActiveByTeamAndUser(teamId, userId);
-        if (target !== null && target.botUserId === userId) {
+        const dmTarget = yield* lookupActiveByTeamAndUser(teamId, userId);
+        if (dmTarget !== null && dmTarget.botUserId === userId) {
           return HttpServerResponse.empty({ status: 200 });
         }
-        if (target !== null && target.dmChannelId !== channelId) {
+        if (dmTarget !== null && dmTarget.dmChannelId !== channelId) {
           yield* db
             .update(relaySlackInstallations)
             .set({ dmChannelId: channelId, updatedAt: nowIso })
-            .where(eq(relaySlackInstallations.installationId, target.installationId));
+            .where(eq(relaySlackInstallations.installationId, dmTarget.installationId));
         }
+        addTarget(dmTarget);
       } else {
         // Defer bot-addressed channel `message` events to Slack's paired `app_mention` event
         // so cross-owner tags (e.g. `@B3 Hub #growth` inside A's confirmed thread) and bot
@@ -1138,52 +1195,44 @@ const make = Effect.gen(function* () {
           }
         }
 
-        // 2. Explicit <!subteam^S...> alias mention (in message or app_mention).
+        let matchedSubteamIds: ReadonlySet<string> = new Set();
+        let resolvedChannelTagTarget = false;
+
+        // 2. Explicit <!subteam^S...> alias mention(s) (in message or app_mention), bounded fan-out.
         if (subteamIds.length > 0) {
-          const aliasTarget = yield* lookupActiveBySubteamAliases(teamId, subteamIds);
-          if (aliasTarget !== null && aliasTarget.botUserId !== userId) {
-            yield* recordExplicitTagRouteOrGrant({
-              teamId,
-              channelId,
-              threadTs,
-              messageTs: ts,
-              target: aliasTarget,
-              nowIso,
-              staleCutoffIso,
-              expiresAt,
-            });
-            target = aliasTarget;
-            shouldNotifyOffline = true;
-          } else if (eventType === "message" && explicitThreadTs === null) {
+          const aliasLookup = yield* lookupActiveBySubteamAliases(teamId, subteamIds);
+          matchedSubteamIds = aliasLookup.matchedSubteamIds;
+          for (const aliasTarget of aliasLookup.targets) {
+            addTarget(aliasTarget);
+          }
+          if (targets.length === 0 && eventType === "message" && explicitThreadTs === null) {
             // 3. Top-level non-DM message with only unknown human subteam(s): drop silently with zero logging.
             return HttpServerResponse.empty({ status: 200 });
           }
         }
 
         // 4. app_mention with leading <#C...> / <#G...> channel tag -> Shared Hub Channel owner.
-        if (target === null && eventType === "app_mention") {
+        if (eventType === "app_mention") {
           const leadingChannelTagId = extractLeadingChannelTagId(eventText);
           if (leadingChannelTagId !== null) {
             const channelTagTarget = yield* lookupActiveByChannelRoute(teamId, leadingChannelTagId);
             if (channelTagTarget !== null && channelTagTarget.botUserId !== userId) {
-              yield* recordExplicitTagRouteOrGrant({
-                teamId,
-                channelId,
-                threadTs,
-                messageTs: ts,
-                target: channelTagTarget,
-                nowIso,
-                staleCutoffIso,
-                expiresAt,
-              });
-              target = channelTagTarget;
-              shouldNotifyOffline = true;
+              resolvedChannelTagTarget = true;
+              addTarget(channelTagTarget);
             }
           }
         }
 
-        // 5. Confirmed thread route (confirmed_at IS NOT NULL).
-        if (target === null) {
+        // 4b. Combined `@B3 Hub <hub>` + another installation's `<!subteam^S...>`: when `@B3 Hub`
+        // does not directly precede a matched subteam or leading `<#C...>` tag, also fan out to
+        // the installation addressed by `@B3 Hub` (confirmed thread / shared channel / owner).
+        if (
+          targets.length > 0 &&
+          eventType === "app_mention" &&
+          !resolvedChannelTagTarget &&
+          targets.length < MAX_SLACK_FANOUT_TARGETS &&
+          !botMentionDirectlyPrecedesAnySubteam(eventText, targets[0]!.botUserId, matchedSubteamIds)
+        ) {
           const existingRoute = yield* lookupActiveByThreadRoute(
             teamId,
             channelId,
@@ -1191,8 +1240,49 @@ const make = Effect.gen(function* () {
             nowIso,
           );
           if (existingRoute !== null && existingRoute.confirmedAt !== null) {
-            if (existingRoute.botUserId !== userId) {
-              target = existingRoute;
+            addTarget(existingRoute);
+          } else {
+            const sharedChannelTarget = yield* lookupActiveByChannelRoute(teamId, channelId);
+            if (sharedChannelTarget !== null) {
+              addTarget(sharedChannelTarget);
+            } else if (
+              existingRoute !== null &&
+              !isStaleProvisionalRoute(existingRoute, staleCutoffIso)
+            ) {
+              addTarget(existingRoute);
+            } else {
+              const owner = yield* lookupActiveByTeamAndUser(teamId, userId);
+              if (owner !== null && owner.hasEnabledHubs !== false) {
+                addTarget(owner);
+              }
+            }
+          }
+        }
+
+        if (targets.length > 0) {
+          for (const explicitTarget of targets) {
+            yield* recordExplicitTagRouteOrGrant({
+              teamId,
+              channelId,
+              threadTs,
+              messageTs: ts,
+              target: explicitTarget,
+              nowIso,
+              staleCutoffIso,
+              expiresAt,
+            });
+          }
+          shouldNotifyOffline = true;
+        } else {
+          // 5. Confirmed thread route (confirmed_at IS NOT NULL) — single target only, never fan out.
+          const existingRoute = yield* lookupActiveByThreadRoute(
+            teamId,
+            channelId,
+            threadTs,
+            nowIso,
+          );
+          if (existingRoute !== null && existingRoute.confirmedAt !== null) {
+            if (addTarget(existingRoute)) {
               yield* touchThreadRoute({
                 teamId,
                 channelId,
@@ -1208,25 +1298,26 @@ const make = Effect.gen(function* () {
             // 6. app_mention in a Shared Hub Channel -> channel route owner.
             const sharedChannelTarget = yield* lookupActiveByChannelRoute(teamId, channelId);
             if (sharedChannelTarget !== null && sharedChannelTarget.botUserId !== userId) {
-              target = yield* claimOrTakeOverForMention({
-                teamId,
-                channelId,
-                threadTs,
-                messageTs: ts,
-                candidate: sharedChannelTarget,
-                existingRoute,
-                nowIso,
-                staleCutoffIso,
-                expiresAt,
-                senderUserId: userId,
-              });
+              addTarget(
+                yield* claimOrTakeOverForMention({
+                  teamId,
+                  channelId,
+                  threadTs,
+                  messageTs: ts,
+                  candidate: sharedChannelTarget,
+                  existingRoute,
+                  nowIso,
+                  staleCutoffIso,
+                  expiresAt,
+                  senderUserId: userId,
+                }),
+              );
             } else if (
               existingRoute !== null &&
               !isStaleProvisionalRoute(existingRoute, staleCutoffIso)
             ) {
               // In-flight provisional route within 60s grace window: deliver to provisional owner.
-              if (existingRoute.botUserId !== userId) {
-                target = existingRoute;
+              if (addTarget(existingRoute)) {
                 yield* touchThreadRoute({
                   teamId,
                   channelId,
@@ -1242,18 +1333,20 @@ const make = Effect.gen(function* () {
               // 7. app_mention from an active installation owner unless explicitly 0-Hub (has_enabled_hubs = false).
               const owner = yield* lookupActiveByTeamAndUser(teamId, userId);
               if (owner !== null && owner.hasEnabledHubs !== false && owner.botUserId !== userId) {
-                target = yield* claimOrTakeOverForMention({
-                  teamId,
-                  channelId,
-                  threadTs,
-                  messageTs: ts,
-                  candidate: owner,
-                  existingRoute,
-                  nowIso,
-                  staleCutoffIso,
-                  expiresAt,
-                  senderUserId: userId,
-                });
+                addTarget(
+                  yield* claimOrTakeOverForMention({
+                    teamId,
+                    channelId,
+                    threadTs,
+                    messageTs: ts,
+                    candidate: owner,
+                    existingRoute,
+                    nowIso,
+                    staleCutoffIso,
+                    expiresAt,
+                    senderUserId: userId,
+                  }),
+                );
               }
             }
           }
@@ -1261,41 +1354,49 @@ const make = Effect.gen(function* () {
         }
       }
 
-      if (target === null) {
+      if (targets.length === 0) {
         return HttpServerResponse.empty({ status: 200 });
       }
 
-      const deliveryId = yield* random.uuidV4();
-      const boundedJob = fitDeliveryJobToQueueLimit({
-        deliveryId,
-        ownerUserId: target.ownerUserId,
-        environmentId: target.environmentId,
-        environmentPublicKey: target.environmentPublicKey,
-        envelope: {
-          kind: "events_api",
+      const boundedJobs: Array<SlackDeliveryJob> = [];
+      for (const target of targets) {
+        const deliveryId = yield* random.uuidV4();
+        const boundedJob = fitDeliveryJobToQueueLimit({
           deliveryId,
-          teamId,
-          installationId: target.installationId,
-          envelope,
-        },
-        ...(shouldNotifyOffline
-          ? {
-              offlineReply: {
-                kind: "events_api_notice" as const,
-                teamId,
-                installationId: target.installationId,
-                channelId,
-                threadTs,
-                isDm,
-              },
-            }
-          : {}),
-      });
-      if (boundedJob === null) {
+          ownerUserId: target.ownerUserId,
+          environmentId: target.environmentId,
+          environmentPublicKey: target.environmentPublicKey,
+          envelope: {
+            kind: "events_api",
+            deliveryId,
+            teamId,
+            installationId: target.installationId,
+            envelope,
+          },
+          ...(shouldNotifyOffline
+            ? {
+                offlineReply: {
+                  kind: "events_api_notice" as const,
+                  teamId,
+                  installationId: target.installationId,
+                  channelId,
+                  threadTs,
+                  isDm,
+                },
+              }
+            : {}),
+        });
+        if (boundedJob !== null) {
+          boundedJobs.push(boundedJob);
+        }
+      }
+      if (boundedJobs.length === 0) {
         return HttpServerResponse.empty({ status: 413 });
       }
 
-      yield* queueSender.send(boundedJob);
+      for (const job of boundedJobs) {
+        yield* queueSender.send(job);
+      }
       return HttpServerResponse.empty({ status: 200 });
     }).pipe(
       Effect.catchCause((cause) =>

@@ -3,6 +3,7 @@ import { deriveSlackHandleFromProjectTitle, type ProjectId } from "@t3tools/cont
 import { scrubInlineSecrets, truncateWithMarker } from "../projectHubUtils.ts";
 
 export const MAX_SLACK_INBOUND_CHARS = 4000;
+export const MAX_SLACK_FANOUT_TARGETS = 5;
 
 export const SLACK_APP_MANIFEST_YAML = `display_information:
   name: B3 Project Hub
@@ -186,7 +187,19 @@ function stripMatchedSubteamMentions(rawText: string, subteamIds: ReadonlySet<st
   const withoutSubteams = rawText.replace(SLACK_SUBTEAM_MENTION_GLOBAL, (full, id: string) =>
     subteamIds.has(id) ? "" : full,
   );
-  return withoutSubteams.replace(/^\s*[:,]?\s*/, "").trim();
+  return withoutSubteams
+    .replace(/^[ \t]*[:,]?[ \t]*/, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+function stripBotMentionTokens(rawText: string, botUserId: string): string {
+  if (botUserId.length === 0) return rawText.trim();
+  const escapedId = escapeRegExp(botUserId);
+  return rawText
+    .replace(new RegExp(`<@${escapedId}(?:\\|[^>]*)?>[ \\t]*[:,]?[ \\t]*`, "gu"), "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
 }
 
 export function extractAppIdFromAppToken(appToken: string): string | null {
@@ -221,20 +234,57 @@ function escapeRegExp(value: string): string {
   return value.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function stripLeadingBotMention(
-  rawText: string,
-  botUserId: string,
-): { readonly stripped: string; readonly mentionedBot: boolean } {
+interface BotMentionContext {
+  readonly stripped: string;
+  readonly leadingOtherMentions: string;
+  readonly mentionedBot: boolean;
+  readonly botInLeadingCluster: boolean;
+}
+
+function extractBotMentionContext(rawText: string, botUserId: string): BotMentionContext {
   const escapedId = escapeRegExp(botUserId);
   const mentionAnywhere = new RegExp(`<@${escapedId}(?:\\|[^>]*)?>`, "u");
   const mentionedBot = mentionAnywhere.test(rawText);
-  const leadingMention = new RegExp(`^\\s*<@${escapedId}(?:\\|[^>]*)?>\\s*[:,]?\\s*`, "u");
-  const stripped = rawText.replace(leadingMention, "").trim();
-  return { stripped, mentionedBot };
+  if (!mentionedBot) {
+    return {
+      stripped: rawText.trim(),
+      leadingOtherMentions: "",
+      mentionedBot: false,
+      botInLeadingCluster: false,
+    };
+  }
+  const leadingCluster = new RegExp(
+    `^\\s*((?:(?:<@[UW][A-Z0-9_]+(?:\\|[^>]*)?>|<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>)[\\s,:;-]*)*?)<@${escapedId}(?:\\|[^>]*)?>\\s*[:,]?\\s*([\\s\\S]*)$`,
+    "u",
+  ).exec(rawText);
+  if (leadingCluster !== null) {
+    const leadingOtherMentions = (leadingCluster[1] ?? "").replace(/[\s,:;-]+$/, "").trim();
+    return {
+      stripped: (leadingCluster[2] ?? "").trim(),
+      leadingOtherMentions,
+      mentionedBot: true,
+      botInLeadingCluster: true,
+    };
+  }
+  return {
+    stripped: rawText.trim(),
+    leadingOtherMentions: "",
+    mentionedBot: true,
+    botInLeadingCluster: false,
+  };
+}
+
+function composeRoutedBody(leadingOtherMentions: string, bodyPart: string): string {
+  const trimmedBody = bodyPart.trim();
+  if (trimmedBody.length === 0) return "";
+  if (leadingOtherMentions.length === 0) {
+    return unwrapSlackMrkdwn(trimmedBody);
+  }
+  return unwrapSlackMrkdwn(`${leadingOtherMentions} ${trimmedBody}`);
 }
 
 export function mentionsSlackBot(rawText: string, botUserId: string): boolean {
-  return stripLeadingBotMention(rawText, botUserId).mentionedBot;
+  return extractBotMentionContext(rawText, botUserId).mentionedBot;
 }
 
 /**
@@ -251,7 +301,7 @@ export function isHumanSideChatterInBoundThread(
   if (leadingUser === null) return false;
   const targetUserId = leadingUser[1];
   if (targetUserId === undefined || targetUserId === botUserId) return false;
-  const { mentionedBot } = stripLeadingBotMention(rawText, botUserId);
+  const { mentionedBot } = extractBotMentionContext(rawText, botUserId);
   if (mentionedBot) return false;
   if (matchedSubteamIds !== undefined && matchedSubteamIds.size > 0) {
     if (extractSubteamIds(rawText).some((id) => matchedSubteamIds.has(id))) {
@@ -262,7 +312,8 @@ export function isHumanSideChatterInBoundThread(
 }
 
 export function parseLinkCommand(rawText: string, botUserId: string): string | null {
-  const { stripped } = stripLeadingBotMention(rawText, botUserId);
+  const { stripped, leadingOtherMentions } = extractBotMentionContext(rawText, botUserId);
+  if (leadingOtherMentions.length > 0) return null;
   const match = /^link\s+([A-Za-z0-9-]+)$/i.exec(stripped);
   return match?.[1] ? match[1].toUpperCase() : null;
 }
@@ -672,25 +723,38 @@ function findLeadingHomeChannelMatch(
   };
 }
 
+export type SlackExplicitRouteMatchKind =
+  | "subteam_alias"
+  | "channel_tag"
+  | "explicit_colon"
+  | "explicit_handle"
+  | "explicit_tag";
+
+export interface SlackRouteTarget {
+  readonly projectId: ProjectId;
+  readonly handle: string | null;
+  readonly body: string;
+  readonly matchedBy:
+    | "bound_thread"
+    | SlackExplicitRouteMatchKind
+    | "channel_home"
+    | "single_dm_hub"
+    | "single_hub";
+}
+
 export type SlackRouteDecision =
   | { readonly kind: "command"; readonly command: "help" | "hubs" | "home_off" | "home_show" }
   | { readonly kind: "command"; readonly command: "home_set"; readonly handle: string }
   | { readonly kind: "command"; readonly command: "link"; readonly code: string }
+  | ({ readonly kind: "route" } & SlackRouteTarget)
   | {
-      readonly kind: "route";
-      readonly projectId: ProjectId;
-      readonly handle: string | null;
-      readonly body: string;
-      readonly matchedBy:
-        | "bound_thread"
-        | "subteam_alias"
-        | "channel_tag"
-        | "explicit_colon"
-        | "explicit_handle"
-        | "explicit_tag"
-        | "channel_home"
-        | "single_dm_hub"
-        | "single_hub";
+      readonly kind: "route_many";
+      readonly targets: ReadonlyArray<{
+        readonly projectId: ProjectId;
+        readonly handle: string | null;
+        readonly body: string;
+        readonly matchedBy: SlackExplicitRouteMatchKind;
+      }>;
     }
   | {
       readonly kind: "bound_thread_conflict";
@@ -722,8 +786,101 @@ export type SlackRouteDecision =
       readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
     };
 
-// Precedence: (1) bound thread, (2) leading handle/project prefix (longest-match),
-// (3) channel home default, (4) single enabled Hub default, (5) stateless disambiguation hint.
+type SubteamHubResolution =
+  | { readonly kind: "none" }
+  | {
+      readonly kind: "ambiguous";
+      readonly subteamId: string;
+      readonly matchingHubs: ReadonlyArray<SlackRoutableHub>;
+    }
+  | {
+      readonly kind: "matched";
+      readonly hubs: ReadonlyArray<{
+        readonly hub: SlackRoutableHub;
+        readonly subteamId: string;
+      }>;
+    };
+
+function resolveMatchedSubteamHubs(
+  mentionedSubteamIds: ReadonlyArray<string>,
+  enabledHubs: ReadonlyArray<SlackRoutableHub>,
+): SubteamHubResolution {
+  if (mentionedSubteamIds.length === 0) return { kind: "none" };
+  const seenProjectIds = new Set<ProjectId>();
+  const matched: Array<{ readonly hub: SlackRoutableHub; readonly subteamId: string }> = [];
+  for (const subteamId of mentionedSubteamIds) {
+    const hubsForSubteam = enabledHubs.filter((hub) => hub.aliasSubteamId === subteamId);
+    if (hubsForSubteam.length > 1) {
+      return {
+        kind: "ambiguous",
+        subteamId,
+        matchingHubs: hubsForSubteam,
+      };
+    }
+    const singleHub = hubsForSubteam[0];
+    if (
+      singleHub !== undefined &&
+      !seenProjectIds.has(singleHub.projectId) &&
+      matched.length < MAX_SLACK_FANOUT_TARGETS
+    ) {
+      seenProjectIds.add(singleHub.projectId);
+      matched.push({ hub: singleHub, subteamId });
+    }
+  }
+  return matched.length === 0 ? { kind: "none" } : { kind: "matched", hubs: matched };
+}
+
+function findAdditionalBotTargetedHub(input: {
+  readonly botContext: BotMentionContext;
+  readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
+  readonly channelHomeHub: SlackRoutableHub | undefined;
+  readonly boundProjectId: ProjectId | null;
+  readonly alreadyMatchedProjectIds: ReadonlySet<ProjectId>;
+}): {
+  readonly hub: SlackRoutableHub;
+  readonly matchedBy: Exclude<SlackExplicitRouteMatchKind, "subteam_alias">;
+  readonly bodyPart: string;
+} | null {
+  if (!input.botContext.botInLeadingCluster) return null;
+  const leadingChannelTag = findLeadingHomeChannelMatch(
+    input.botContext.stripped,
+    input.enabledHubs,
+  );
+  if (
+    leadingChannelTag !== null &&
+    !input.alreadyMatchedProjectIds.has(leadingChannelTag.hub.projectId)
+  ) {
+    return {
+      hub: leadingChannelTag.hub,
+      matchedBy: "channel_tag",
+      bodyPart: leadingChannelTag.body,
+    };
+  }
+  const explicitOnly = input.boundProjectId !== null ? false : input.channelHomeHub !== undefined;
+  const prefixMatches = findBestPrefixMatches(input.botContext.stripped, input.enabledHubs, {
+    explicitOnly,
+  });
+  if (prefixMatches.length === 1) {
+    const matched = prefixMatches[0]!;
+    if (!input.alreadyMatchedProjectIds.has(matched.hub.projectId)) {
+      return {
+        hub: matched.hub,
+        matchedBy:
+          matched.delimiter === "colon"
+            ? "explicit_colon"
+            : matched.delimiter === "bare"
+              ? "explicit_handle"
+              : "explicit_tag",
+        bodyPart: matched.body,
+      };
+    }
+  }
+  return null;
+}
+
+// Precedence: (0) explicit subteam alias(es) (with multi-Hub fan-out), (1) bound thread,
+// (2) leading channel tag or handle/project prefix (longest-match), (3) channel home default,
+// (4) single enabled Hub default, (5) stateless disambiguation hint.
 export function resolveSlackRoute(input: {
   readonly rawText: string;
   readonly botUserId: string;
@@ -734,73 +891,121 @@ export function resolveSlackRoute(input: {
   readonly hasFiles?: boolean | undefined;
 }): SlackRouteDecision {
   const allowEmptyBody = input.hasFiles === true;
-  const { stripped, mentionedBot } = stripLeadingBotMention(input.rawText, input.botUserId);
+  const botContext = extractBotMentionContext(input.rawText, input.botUserId);
+  const { stripped, leadingOtherMentions, mentionedBot } = botContext;
 
-  if (/^help$/i.test(stripped)) {
-    return { kind: "command", command: "help" };
-  }
-  if (/^hubs$/i.test(stripped)) {
-    return { kind: "command", command: "hubs" };
-  }
-  if (/^home\s+off$/i.test(stripped)) {
-    return { kind: "command", command: "home_off" };
-  }
-  const singleHomeSetMatch = /^home\s+[#@]?([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$/i.exec(stripped);
-  if (singleHomeSetMatch?.[1] !== undefined) {
-    return { kind: "command", command: "home_set", handle: singleHomeSetMatch[1].toLowerCase() };
-  }
-  const multiWordHomeSetMatch = /^home\s+(.+)$/i.exec(stripped);
-  if (
-    multiWordHomeSetMatch?.[1] !== undefined &&
-    matchSlackHubsByTarget(input.enabledHubs, multiWordHomeSetMatch[1]).length > 0
-  ) {
-    return { kind: "command", command: "home_set", handle: multiWordHomeSetMatch[1].trim() };
-  }
-  if (/^home$/i.test(stripped)) {
-    return { kind: "command", command: "home_show" };
-  }
-  const linkMatch = /^link\s+([A-Za-z0-9-]+)$/i.exec(stripped);
-  if (linkMatch?.[1] !== undefined) {
-    return { kind: "command", command: "link", code: linkMatch[1].toUpperCase() };
+  if (leadingOtherMentions.length === 0) {
+    if (/^help$/i.test(stripped)) {
+      return { kind: "command", command: "help" };
+    }
+    if (/^hubs$/i.test(stripped)) {
+      return { kind: "command", command: "hubs" };
+    }
+    if (/^home\s+off$/i.test(stripped)) {
+      return { kind: "command", command: "home_off" };
+    }
+    const singleHomeSetMatch = /^home\s+[#@]?([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$/i.exec(stripped);
+    if (singleHomeSetMatch?.[1] !== undefined) {
+      return { kind: "command", command: "home_set", handle: singleHomeSetMatch[1].toLowerCase() };
+    }
+    const multiWordHomeSetMatch = /^home\s+(.+)$/i.exec(stripped);
+    if (
+      multiWordHomeSetMatch?.[1] !== undefined &&
+      matchSlackHubsByTarget(input.enabledHubs, multiWordHomeSetMatch[1]).length > 0
+    ) {
+      return { kind: "command", command: "home_set", handle: multiWordHomeSetMatch[1].trim() };
+    }
+    if (/^home$/i.test(stripped)) {
+      return { kind: "command", command: "home_show" };
+    }
+    const linkMatch = /^link\s+([A-Za-z0-9-]+)$/i.exec(stripped);
+    if (linkMatch?.[1] !== undefined) {
+      return { kind: "command", command: "link", code: linkMatch[1].toUpperCase() };
+    }
   }
 
-  // Precedence (0): Explicit Slack User Group alias (`<!subteam^S...>`) works without `@B3 Hub`.
+  const channelHomeHub = input.enabledHubs.find((hub) => hub.homeChannelId === input.channelId);
+
+  // Precedence (0): Explicit Slack User Group alias (`<!subteam^S...>`) works without `@B3 Hub`
+  // and fans out across multiple distinct tagged Hubs up to MAX_SLACK_FANOUT_TARGETS.
   const mentionedSubteamIds = extractSubteamIds(input.rawText);
-  if (mentionedSubteamIds.length > 0) {
-    const subteamIdSet = new Set(mentionedSubteamIds);
-    const matchedSubteamHubs = input.enabledHubs.filter(
-      (hub) =>
-        hub.aliasSubteamId !== null &&
-        hub.aliasSubteamId !== undefined &&
-        subteamIdSet.has(hub.aliasSubteamId),
+  const subteamResolution = resolveMatchedSubteamHubs(mentionedSubteamIds, input.enabledHubs);
+  if (subteamResolution.kind === "ambiguous") {
+    return {
+      kind: "ambiguous_tag",
+      requestedTag: `@${subteamResolution.subteamId}`,
+      matchingHubs: subteamResolution.matchingHubs,
+    };
+  }
+  if (subteamResolution.kind === "matched") {
+    const matchedSubteamIds = new Set(subteamResolution.hubs.map((entry) => entry.subteamId));
+    const matchedProjectIds = new Set(subteamResolution.hubs.map((entry) => entry.hub.projectId));
+    const additionalBotTarget =
+      subteamResolution.hubs.length < MAX_SLACK_FANOUT_TARGETS
+        ? findAdditionalBotTargetedHub({
+            botContext,
+            enabledHubs: input.enabledHubs,
+            channelHomeHub,
+            boundProjectId: input.boundProjectId,
+            alreadyMatchedProjectIds: matchedProjectIds,
+          })
+        : null;
+
+    const textWithoutBot = stripBotMentionTokens(input.rawText, input.botUserId);
+    const residualAfterAllMatchedSubteams = stripMatchedSubteamMentions(
+      textWithoutBot,
+      matchedSubteamIds,
     );
-    if (matchedSubteamHubs.length === 1) {
-      const matchedHub = matchedSubteamHubs[0]!;
-      const cleanedBody = unwrapSlackMrkdwn(
-        stripMatchedSubteamMentions(stripped, new Set([matchedHub.aliasSubteamId!])),
-      );
-      if (cleanedBody.length === 0 && !allowEmptyBody) {
-        return {
-          kind: "empty_message",
-          projectId: matchedHub.projectId,
-          handle: matchedHub.handle,
-        };
-      }
+    const hasMessageBody =
+      additionalBotTarget !== null
+        ? additionalBotTarget.bodyPart.trim().length > 0
+        : residualAfterAllMatchedSubteams.length > 0;
+    if (!hasMessageBody && !allowEmptyBody) {
+      const firstHub = subteamResolution.hubs[0]!.hub;
+      return {
+        kind: "empty_message",
+        projectId: firstHub.projectId,
+        handle: firstHub.handle,
+      };
+    }
+
+    const targets: Array<{
+      readonly projectId: ProjectId;
+      readonly handle: string | null;
+      readonly body: string;
+      readonly matchedBy: SlackExplicitRouteMatchKind;
+    }> = subteamResolution.hubs.map(({ hub, subteamId }) => ({
+      projectId: hub.projectId,
+      handle: hub.handle,
+      body: hasMessageBody
+        ? unwrapSlackMrkdwn(stripMatchedSubteamMentions(textWithoutBot, new Set([subteamId])))
+        : "",
+      matchedBy: "subteam_alias" as const,
+    }));
+
+    if (additionalBotTarget !== null) {
+      targets.push({
+        projectId: additionalBotTarget.hub.projectId,
+        handle: additionalBotTarget.hub.handle,
+        body: composeRoutedBody(leadingOtherMentions, additionalBotTarget.bodyPart),
+        matchedBy: additionalBotTarget.matchedBy,
+      });
+    }
+
+    if (targets.length === 1) {
+      const only = targets[0]!;
       return {
         kind: "route",
-        projectId: matchedHub.projectId,
-        handle: matchedHub.handle,
-        body: cleanedBody,
-        matchedBy: "subteam_alias",
+        projectId: only.projectId,
+        handle: only.handle,
+        body: only.body,
+        matchedBy: only.matchedBy,
       };
     }
-    if (matchedSubteamHubs.length > 1) {
-      return {
-        kind: "ambiguous_tag",
-        requestedTag: `@${matchedSubteamHubs[0]!.aliasSubteamId}`,
-        matchingHubs: matchedSubteamHubs,
-      };
-    }
+    return {
+      kind: "route_many",
+      targets,
+    };
   }
 
   // Precedence (1): Bound thread -> pinned project_id (with explicit @bot <other-hub> override).
@@ -812,7 +1017,7 @@ export function resolveSlackRoute(input: {
     const leadingChannelTag = findLeadingHomeChannelMatch(stripped, input.enabledHubs);
     if (mentionedBot) {
       if (leadingChannelTag !== null) {
-        const body = unwrapSlackMrkdwn(leadingChannelTag.body);
+        const body = composeRoutedBody(leadingOtherMentions, leadingChannelTag.body);
         if (body.length === 0 && !allowEmptyBody) {
           return {
             kind: "empty_message",
@@ -834,7 +1039,7 @@ export function resolveSlackRoute(input: {
       });
       if (matches.length === 1) {
         const matched = matches[0]!;
-        const body = unwrapSlackMrkdwn(matched.body);
+        const body = composeRoutedBody(leadingOtherMentions, matched.body);
         if (body.length === 0 && !allowEmptyBody) {
           return {
             kind: "empty_message",
@@ -871,7 +1076,7 @@ export function resolveSlackRoute(input: {
           matchingHubs: matches.map((candidate) => candidate.hub),
         };
       }
-      const body = unwrapSlackMrkdwn(stripped);
+      const body = composeRoutedBody(leadingOtherMentions, stripped);
       if (body.length === 0 && !allowEmptyBody) {
         return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
       }
@@ -886,7 +1091,7 @@ export function resolveSlackRoute(input: {
 
     if (leadingChannelTag !== null) {
       if (leadingChannelTag.hub.projectId === boundHub.projectId) {
-        const body = unwrapSlackMrkdwn(leadingChannelTag.body);
+        const body = composeRoutedBody(leadingOtherMentions, leadingChannelTag.body);
         if (body.length === 0 && !allowEmptyBody) {
           return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
         }
@@ -914,7 +1119,7 @@ export function resolveSlackRoute(input: {
         (candidate) => candidate.hub.projectId === boundHub.projectId,
       );
       if (boundMatch !== undefined) {
-        const body = unwrapSlackMrkdwn(boundMatch.body);
+        const body = composeRoutedBody(leadingOtherMentions, boundMatch.body);
         if (body.length === 0 && !allowEmptyBody) {
           return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
         }
@@ -935,7 +1140,7 @@ export function resolveSlackRoute(input: {
         requestedHandle: explicitMatches[0]!.rawTag,
       };
     }
-    const body = unwrapSlackMrkdwn(stripped);
+    const body = composeRoutedBody(leadingOtherMentions, stripped);
     if (body.length === 0 && !allowEmptyBody) {
       return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
     }
@@ -948,12 +1153,10 @@ export function resolveSlackRoute(input: {
     };
   }
 
-  const channelHomeHub = input.enabledHubs.find((hub) => hub.homeChannelId === input.channelId);
-
   // Precedence (2a): Leading `<#C...>` channel link matched by `homeChannelId` before `#label` fallback.
   const leadingChannelTag = findLeadingHomeChannelMatch(stripped, input.enabledHubs);
   if (leadingChannelTag !== null) {
-    const body = unwrapSlackMrkdwn(leadingChannelTag.body);
+    const body = composeRoutedBody(leadingOtherMentions, leadingChannelTag.body);
     if (body.length === 0 && !allowEmptyBody) {
       return {
         kind: "empty_message",
@@ -976,7 +1179,7 @@ export function resolveSlackRoute(input: {
   });
   if (prefixMatches.length === 1) {
     const matched = prefixMatches[0]!;
-    const body = unwrapSlackMrkdwn(matched.body);
+    const body = composeRoutedBody(leadingOtherMentions, matched.body);
     if (body.length === 0 && !allowEmptyBody) {
       return {
         kind: "empty_message",
@@ -1023,7 +1226,7 @@ export function resolveSlackRoute(input: {
 
   // Precedence (3): Channel default (`home`).
   if (channelHomeHub !== undefined) {
-    const body = unwrapSlackMrkdwn(stripped);
+    const body = composeRoutedBody(leadingOtherMentions, stripped);
     if (body.length === 0 && !allowEmptyBody) {
       return {
         kind: "empty_message",
@@ -1043,7 +1246,7 @@ export function resolveSlackRoute(input: {
   // Precedence (4): Single-enabled-hub default (when only 1 Hub is enabled for Slack).
   if (input.enabledHubs.length === 1) {
     const onlyHub = input.enabledHubs[0]!;
-    const body = unwrapSlackMrkdwn(stripped);
+    const body = composeRoutedBody(leadingOtherMentions, stripped);
     if (body.length === 0 && !allowEmptyBody) {
       return { kind: "empty_message", projectId: onlyHub.projectId, handle: onlyHub.handle };
     }
@@ -1071,6 +1274,10 @@ export type ExplicitSlackHubTarget =
       readonly matchedBy: "subteam_alias" | "channel_tag" | "explicit_prefix";
     }
   | {
+      readonly kind: "many";
+      readonly projectIds: ReadonlyArray<ProjectId>;
+    }
+  | {
       readonly kind: "ambiguous";
       readonly projectIds: ReadonlyArray<ProjectId>;
     }
@@ -1088,48 +1295,64 @@ export function resolveExplicitSlackHubTarget(input: {
   readonly boundProjectId: ProjectId | null;
   readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
 }): ExplicitSlackHubTarget {
-  const { stripped, mentionedBot } = stripLeadingBotMention(input.rawText, input.botUserId);
+  const botContext = extractBotMentionContext(input.rawText, input.botUserId);
+  const { stripped, leadingOtherMentions, mentionedBot } = botContext;
 
-  if (
-    /^help$/i.test(stripped) ||
-    /^hubs$/i.test(stripped) ||
-    /^home\s+off$/i.test(stripped) ||
-    /^home\s+[#@]?([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$/i.test(stripped) ||
-    /^home$/i.test(stripped) ||
-    /^link\s+([A-Za-z0-9-]+)$/i.test(stripped)
-  ) {
-    return { kind: "command" };
-  }
-  const multiWordHomeSetMatch = /^home\s+(.+)$/i.exec(stripped);
-  if (
-    multiWordHomeSetMatch?.[1] !== undefined &&
-    matchSlackHubsByTarget(input.enabledHubs, multiWordHomeSetMatch[1]).length > 0
-  ) {
-    return { kind: "command" };
+  if (leadingOtherMentions.length === 0) {
+    if (
+      /^help$/i.test(stripped) ||
+      /^hubs$/i.test(stripped) ||
+      /^home\s+off$/i.test(stripped) ||
+      /^home\s+[#@]?([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$/i.test(stripped) ||
+      /^home$/i.test(stripped) ||
+      /^link\s+([A-Za-z0-9-]+)$/i.test(stripped)
+    ) {
+      return { kind: "command" };
+    }
+    const multiWordHomeSetMatch = /^home\s+(.+)$/i.exec(stripped);
+    if (
+      multiWordHomeSetMatch?.[1] !== undefined &&
+      matchSlackHubsByTarget(input.enabledHubs, multiWordHomeSetMatch[1]).length > 0
+    ) {
+      return { kind: "command" };
+    }
   }
 
+  const channelHomeHub = input.enabledHubs.find((hub) => hub.homeChannelId === input.channelId);
   const mentionedSubteamIds = extractSubteamIds(input.rawText);
-  if (mentionedSubteamIds.length > 0) {
-    const subteamIdSet = new Set(mentionedSubteamIds);
-    const matchedSubteamHubs = input.enabledHubs.filter(
-      (hub) =>
-        hub.aliasSubteamId !== null &&
-        hub.aliasSubteamId !== undefined &&
-        subteamIdSet.has(hub.aliasSubteamId),
-    );
-    if (matchedSubteamHubs.length === 1) {
+  const subteamResolution = resolveMatchedSubteamHubs(mentionedSubteamIds, input.enabledHubs);
+  if (subteamResolution.kind === "ambiguous") {
+    return {
+      kind: "ambiguous",
+      projectIds: subteamResolution.matchingHubs.map((hub) => hub.projectId),
+    };
+  }
+  if (subteamResolution.kind === "matched") {
+    const projectIds = subteamResolution.hubs.map((entry) => entry.hub.projectId);
+    const additionalBotTarget =
+      projectIds.length < MAX_SLACK_FANOUT_TARGETS
+        ? findAdditionalBotTargetedHub({
+            botContext,
+            enabledHubs: input.enabledHubs,
+            channelHomeHub,
+            boundProjectId: input.boundProjectId,
+            alreadyMatchedProjectIds: new Set(projectIds),
+          })
+        : null;
+    if (additionalBotTarget !== null) {
+      projectIds.push(additionalBotTarget.hub.projectId);
+    }
+    if (projectIds.length === 1) {
       return {
         kind: "single",
-        projectId: matchedSubteamHubs[0]!.projectId,
+        projectId: projectIds[0]!,
         matchedBy: "subteam_alias",
       };
     }
-    if (matchedSubteamHubs.length > 1) {
-      return {
-        kind: "ambiguous",
-        projectIds: matchedSubteamHubs.map((hub) => hub.projectId),
-      };
-    }
+    return {
+      kind: "many",
+      projectIds,
+    };
   }
 
   const leadingChannelTag = findLeadingHomeChannelMatch(stripped, input.enabledHubs);
@@ -1141,7 +1364,6 @@ export function resolveExplicitSlackHubTarget(input: {
     };
   }
 
-  const channelHomeHub = input.enabledHubs.find((hub) => hub.homeChannelId === input.channelId);
   const explicitOnly = input.boundProjectId !== null ? !mentionedBot : channelHomeHub !== undefined;
   const prefixMatches = findBestPrefixMatches(stripped, input.enabledHubs, {
     explicitOnly,
