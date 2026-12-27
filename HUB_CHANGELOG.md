@@ -12,6 +12,22 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.17-nightly.20261227.53 — 2026-12-27
+
+Multi-agent and multi-Hub Slack tagging in a single message, long-response Slack Artifact spillover with multi-section Block Kit rendering, and Project Hub MCP ergonomics fixes.
+
+### New
+
+- **Multi-agent & multi-Hub Slack tagging**: Address multiple B3 Project Hubs—across different people's B3 environments or within the same server—in one Slack message using `@usergroup` aliases (up to 5 targets per message), or co-mention a non-B3 Slack bot alongside `@B3 Hub` in either order so each agent can answer its part of the question.
+
+### Improved
+
+- **Long-response Slack replies & Artifact spillover**: Slack Coordinators are now guided to keep thread replies concise and publish detailed reports, tables, or specs as linked Hub Artifacts (`relatedArtifactId`), while Slack Block Kit cards split longer replies cleanly across up to 4 sections (~11,000 characters) with balanced code fences instead of truncating at 2,900 characters.
+
+### Fixed
+
+- **Project Hub MCP lease, channel, and schema ergonomics**: Made `project_board` lease tokens auto-resolve cleanly for owners, tightened schema/action validation and error guidance across `project_board`, `project_hub`, `project_memory`, and `project_artifact`, and ensured multi-target Slack reactions and task-linked replies stay coordinated.
+
 ## v0.1.17-nightly.20261224.52 — 2026-12-24
 
 Full untruncated `INSTRUCTIONS.md` injection with Dream stale-rule cleanup proposals, per-Hub Graphite (`gt`) PR stack workflow support, inbound Slack image forwarding, circuit-breaker hysteresis with coalesced alerts, and cleaner Hub artifact deep links.

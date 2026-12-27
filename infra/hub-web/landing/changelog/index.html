@@ -401,14 +401,49 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.17-nightly.20261224.52">v0.1.17-nightly.20261224.52</a>
+            <a class="release-bar-tag" href="#v0.1.17-nightly.20261227.53">v0.1.17-nightly.20261227.53</a>
             <span class="badge badge-nightly">Nightly</span>
-            <time datetime="2026-12-24">Dec 24, 2026</time>
+            <time datetime="2026-12-27">Dec 27, 2026</time>
           </div>
           <a class="release-bar-link" href="https://github.com/pangramlabs/t3code-project-hub/releases">All GitHub Releases →</a>
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.17-nightly.20261227.53">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.17-nightly.20261227.53">v0.1.17-nightly.20261227.53</a>
+                  <a class="permalink" href="#v0.1.17-nightly.20261227.53" aria-label="Permalink to v0.1.17-nightly.20261227.53">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-27">Dec 27, 2026</time>
+            </header>
+            <p class="release-summary">Multi-agent and multi-Hub Slack tagging in a single message, long-response Slack Artifact spillover with multi-section Block Kit rendering, and Project Hub MCP ergonomics fixes.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Multi-agent &amp; multi-Hub Slack tagging</strong>: Address multiple B3 Project Hubs—across different people&#39;s B3 environments or within the same server—in one Slack message using <code>@usergroup</code> aliases (up to 5 targets per message), or co-mention a non-B3 Slack bot alongside <code>@B3 Hub</code> in either order so each agent can answer its part of the question.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Long-response Slack replies &amp; Artifact spillover</strong>: Slack Coordinators are now guided to keep thread replies concise and publish detailed reports, tables, or specs as linked Hub Artifacts (<code>relatedArtifactId</code>), while Slack Block Kit cards split longer replies cleanly across up to 4 sections (~11,000 characters) with balanced code fences instead of truncating at 2,900 characters.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>Project Hub MCP lease, channel, and schema ergonomics</strong>: Made <code>project_board</code> lease tokens auto-resolve cleanly for owners, tightened schema/action validation and error guidance across <code>project_board</code>, <code>project_hub</code>, <code>project_memory</code>, and <code>project_artifact</code>, and ensured multi-target Slack reactions and task-linked replies stay coordinated.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.17-nightly.20261227.53">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.17-nightly.20261224.52">
             <header class="release-header">
               <div class="release-title">
