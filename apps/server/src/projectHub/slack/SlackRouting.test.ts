@@ -1109,6 +1109,40 @@ describe("SlackRouting", () => {
       body: "<!subteam^S99FOREIGN|@kat-agent> compare",
       matchedBy: "explicit_handle",
     });
+
+    // Reversed co-mention order: @B3 @OtherBot alpha / <#C_ALPHA> inside a Beta-bound thread.
+    expect(
+      resolveSlackRoute({
+        rawText: `<@${BOT_ID}> <@U99OTHERBOT> alpha hello`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        isDm: false,
+        boundProjectId: HUB_BETA.projectId,
+        enabledHubs: [HUB_ALPHA, HUB_BETA],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: HUB_ALPHA.projectId,
+      handle: "alpha",
+      body: "<@U99OTHERBOT> hello",
+      matchedBy: "explicit_handle",
+    });
+    expect(
+      resolveSlackRoute({
+        rawText: `<@${BOT_ID}> <@U99OTHERBOT> <#C01ALPHA|alpha> hello`,
+        botUserId: BOT_ID,
+        channelId: "C01GENERAL",
+        isDm: false,
+        boundProjectId: HUB_BETA.projectId,
+        enabledHubs: [HUB_ALPHA, HUB_BETA],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: HUB_ALPHA.projectId,
+      handle: "alpha",
+      body: "<@U99OTHERBOT> hello",
+      matchedBy: "channel_tag",
+    });
   });
 
   it("preserves code-block indentation when stripping subteam and bot mentions (P2-7)", () => {

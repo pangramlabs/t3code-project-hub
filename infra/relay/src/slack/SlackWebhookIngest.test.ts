@@ -2282,7 +2282,7 @@ describe("SlackWebhookIngest", () => {
           const queued: Array<SlackDeliveryJob> = [];
           let sendCount = 0;
 
-          const testLayer = SlackWebhookIngest.layer.pipe(
+          const testLayer = Layer.mergeAll(SlackWebhookIngest.layer, SlackApiProxy.layer).pipe(
             Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
             Layer.provideMerge(
               Layer.succeed(SlackDeliveryQueueSender, {
@@ -2297,7 +2297,15 @@ describe("SlackWebhookIngest", () => {
               }),
             ),
             Layer.provideMerge(SlackRateLimiter.layerAllowAll),
-            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(
+              makeMockHttpClientLayer(
+                () =>
+                  new Response(JSON.stringify({ ok: true }), {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  }),
+              ),
+            ),
             Layer.provideMerge(makeSignerLayer(config)),
             Layer.provideMerge(dbLayer),
           );
@@ -2334,6 +2342,7 @@ describe("SlackWebhookIngest", () => {
           const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
             Effect.provide(testLayer),
           );
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
           const rawBody = JSON.stringify({
             type: "event_callback",
             team_id: "T_RETRY",
@@ -2354,13 +2363,46 @@ describe("SlackWebhookIngest", () => {
           }).pipe(Effect.provide(testLayer));
           expect((yield* ingest.handleEvents(attempt1)).status).toBe(500);
 
-          // Attempt 2 (Slack retry) must still enqueue BOTH inst-1 and owner inst-2.
+          // Before Slack retries, inst-1 adds :eyes:, promoting confirmed_at from NULL to non-NULL!
+          const eyesRes = yield* proxy.proxy({
+            caller: { environmentId: "env-1", environmentPublicKey: "pub-1" },
+            method: "reactions.add",
+            body: { channel: "C_FRESH", timestamp: "1800000000.7001", name: "eyes" },
+          });
+          expect(eyesRes.status).toBe(200);
+          const [promotedRoute] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.7001"));
+          expect(promotedRoute?.confirmedAt).not.toBeNull();
+
+          // Attempt 2 (Slack retry) must still enqueue BOTH inst-1 and owner inst-2 even after route promotion.
           queued.length = 0;
           const attempt2 = yield* makeSignedSlackRequest({
             path: "/v1/slack/events",
             rawBody,
           }).pipe(Effect.provide(testLayer));
           expect((yield* ingest.handleEvents(attempt2)).status).toBe(200);
+          expect(queued.map((j) => j.environmentId)).toEqual(["env-1", "env-2"]);
+
+          // Reversed mention order: `@B3 @KatAlias pangram-next compare` also fans out to BOTH inst-1 and owner inst-2 (P1-2).
+          queued.length = 0;
+          const reversedReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_RETRY",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_OWNER_2",
+                channel: "C_FRESH",
+                ts: "1800000000.7002",
+                text: "<@U_BOT_1> <!subteam^S0INST1|@kat-hub> pangram-next compare",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(reversedReq)).status).toBe(200);
           expect(queued.map((j) => j.environmentId)).toEqual(["env-1", "env-2"]);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),

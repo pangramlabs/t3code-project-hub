@@ -2234,6 +2234,31 @@ it.effect(
       expect(yield* inbox.listRecent(infraId, 5)).toHaveLength(0);
       expect(yield* inbox.listRecent(opsId, 5)).toHaveLength(0);
 
+      // Duplicate denied alias + its own channel ID labeled `ops` (for an Ops-only user):
+      // channel-ID match is terminal, so it must fail closed instead of falling back to Ops (R2 P1-1).
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C09GROWTH1",
+        aliasSubteamId: "S09GROWTH1",
+        accessPolicy: { mode: "owner_only" },
+      });
+      const dupDeniedRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02BOB01",
+          channel: "C09GEN001",
+          ts: "1733700200.000200",
+          text: "<!subteam^S09GROWTH1|@hub-growth> <@U01BOT> <#C09GROWTH1|ops> deploy",
+        },
+      });
+      expect(dupDeniedRes).toEqual({ outcome: "ignored_unauthorized_hub" });
+      expect(yield* inbox.listRecent(opsId, 5)).toHaveLength(0);
+
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeHarness({ suffix: "p1-1-no-denied-channel-fallback" }))),
 );
@@ -2361,6 +2386,36 @@ it.effect(
         threadTs: ts,
       });
       expect(posts.map((p) => p.threadTs)).toEqual([ts, ts]);
+
+      // R2 P2: disconnect(clearTokens: true) clears hub_tasks.slack_origin_thread_json and marks
+      // those tasks ambiguous so reconnecting the same team never posts to the old thread or leaks to home channel.
+      yield* slack.disconnect({ clearTokens: true });
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateHub({
+        projectId: growthId,
+        enabled: true,
+        handle: "growth",
+        homeChannelId: "C09PUBLIC",
+        mirrorOutboxMode: "attention",
+      });
+      posts.length = 0;
+      const postDisconnectFollowUp = yield* outbox.publish({
+        projectId: growthId,
+        level: "urgent",
+        title: "Post-disconnect task update",
+        body: "Should not route to old thread or public home channel.",
+        relatedTaskId: growthTask.id,
+        slackReplyEligible: true,
+      });
+      expect(yield* mirror.deliverOutboxMessage(postDisconnectFollowUp)).toEqual({
+        delivered: false,
+        reason: "multi_destination_refused",
+      });
+      expect(posts).toHaveLength(0);
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeHarness({ suffix: "p1-4-fanout-task-followups", posts })));

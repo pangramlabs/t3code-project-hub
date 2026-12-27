@@ -263,13 +263,16 @@ function extractBotMentionContext(rawText: string, botUserId: string): BotMentio
     };
   }
   const leadingCluster = new RegExp(
-    `^\\s*((?:(?:<@[UW][A-Z0-9_]+(?:\\|[^>]*)?>|<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>)[\\s,:;-]*)*?)<@${escapedId}(?:\\|[^>]*)?>\\s*[:,]?\\s*((?:<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>[\\s,:;-]*)*)([\\s\\S]*)$`,
+    `^\\s*((?:(?:<@[UW][A-Z0-9_]+(?:\\|[^>]*)?>|<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>)[\\s,:;-]*)*?)<@${escapedId}(?:\\|[^>]*)?>\\s*[:,]?\\s*((?:(?:<@[UW][A-Z0-9_]+(?:\\|[^>]*)?>|<!subteam\\^S[A-Z0-9]+(?:\\|[^>]*)?>)[\\s,:;-]*)*)([\\s\\S]*)$`,
     "u",
   ).exec(rawText);
   if (leadingCluster !== null) {
     const beforeBot = (leadingCluster[1] ?? "").replace(/[\s,:;-]+$/, "").trim();
-    const afterBotSubteams = (leadingCluster[2] ?? "").replace(/[\s,:;-]+$/, "").trim();
-    const leadingOtherMentions = [beforeBot, afterBotSubteams]
+    const afterBotMentions = stripBotMentionTokens(
+      (leadingCluster[2] ?? "").replace(/[\s,:;-]+$/, "").trim(),
+      botUserId,
+    );
+    const leadingOtherMentions = [beforeBot, afterBotMentions]
       .filter((part) => part.length > 0)
       .join(" ");
     return {
@@ -859,15 +862,15 @@ function findAdditionalBotTargetedHub(input: {
     input.botContext.stripped,
     input.enabledHubs,
   );
-  if (
-    leadingChannelTag !== null &&
-    !input.alreadyMatchedProjectIds.has(leadingChannelTag.hub.projectId)
-  ) {
-    return {
-      hub: leadingChannelTag.hub,
-      matchedBy: "channel_tag",
-      bodyPart: leadingChannelTag.body,
-    };
+  if (leadingChannelTag !== null) {
+    // Explicit channel-ID match is terminal: never fall through to #label prefix matching.
+    return input.alreadyMatchedProjectIds.has(leadingChannelTag.hub.projectId)
+      ? null
+      : {
+          hub: leadingChannelTag.hub,
+          matchedBy: "channel_tag",
+          bodyPart: leadingChannelTag.body,
+        };
   }
   const explicitOnly = input.boundProjectId !== null ? false : input.channelHomeHub !== undefined;
   const prefixMatches = findBestPrefixMatches(input.botContext.stripped, input.enabledHubs, {

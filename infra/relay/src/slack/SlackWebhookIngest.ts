@@ -85,6 +85,9 @@ export function mentionsUserId(text: string | null, userId: string): boolean {
   return false;
 }
 
+const SLACK_EXPLICIT_HUB_PREFIX_PATTERN =
+  /^(?:[#@][a-zA-Z0-9][a-zA-Z0-9_-]{0,31}(?:[:\s]|$)|[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}(?::(?:\s|$)|\s*(?:\u2014|\u2013)\s*|\s+-(?:\s|$))|[a-zA-Z0-9]+[-_][a-zA-Z0-9_-]{0,30}\s+\S)/;
+
 function botMentionDirectlyPrecedesAnySubteam(
   text: string | null,
   botUserId: string,
@@ -102,6 +105,47 @@ function botMentionDirectlyPrecedesAnySubteam(
     }
   }
   return false;
+}
+
+function shouldResolveSecondaryBotTarget(
+  text: string | null,
+  botUserId: string,
+  matchedSubteamIds: ReadonlySet<string>,
+): boolean {
+  if (!botMentionDirectlyPrecedesAnySubteam(text, botUserId, matchedSubteamIds)) {
+    return true;
+  }
+  if (text === null) return false;
+  const afterMentions = text.trim().replace(SLACK_LEADING_MENTION_PATTERN, "").trimStart();
+  return SLACK_EXPLICIT_HUB_PREFIX_PATTERN.test(afterMentions);
+}
+
+function compareSlackTs(a: string, b: string): number {
+  const [aSec = "0", aSub = "0"] = a.split(".");
+  const [bSec = "0", bSub = "0"] = b.split(".");
+  const aSecNum = Number(aSec);
+  const bSecNum = Number(bSec);
+  if (Number.isFinite(aSecNum) && Number.isFinite(bSecNum) && aSecNum !== bSecNum) {
+    return aSecNum - bSecNum;
+  }
+  const aSubNum = Number(aSub);
+  const bSubNum = Number(bSub);
+  if (Number.isFinite(aSubNum) && Number.isFinite(bSubNum) && aSubNum !== bSubNum) {
+    return aSubNum - bSubNum;
+  }
+  return a.localeCompare(b);
+}
+
+function isRouteCreatedByCurrentMessage(
+  route: ActiveThreadRouteTarget,
+  currentTs: string,
+  explicitThreadTs: string | null,
+): boolean {
+  if (explicitThreadTs === null) return true;
+  const authorized = Array.isArray(route.authorizedMessageTsJson)
+    ? route.authorizedMessageTsJson
+    : [];
+  return authorized.every((entry) => compareSlackTs(entry, currentTs) >= 0);
 }
 
 export function isSlackWebhookPath(url: string): boolean {
@@ -303,6 +347,7 @@ interface ActiveInstallationTarget {
 interface ActiveThreadRouteTarget extends ActiveInstallationTarget {
   readonly confirmedAt: string | null;
   readonly lastInboundAt: string | null;
+  readonly authorizedMessageTsJson: ReadonlyArray<string>;
 }
 
 export class SlackWebhookIngest extends Context.Service<
@@ -419,6 +464,7 @@ const make = Effect.gen(function* () {
         hasEnabledHubs: relaySlackInstallations.hasEnabledHubs,
         confirmedAt: relaySlackThreadRoutes.confirmedAt,
         lastInboundAt: relaySlackThreadRoutes.lastInboundAt,
+        authorizedMessageTsJson: relaySlackThreadRoutes.authorizedMessageTsJson,
       })
       .from(relaySlackThreadRoutes)
       .innerJoin(
@@ -460,6 +506,7 @@ const make = Effect.gen(function* () {
         hasEnabledHubs: relaySlackInstallations.hasEnabledHubs,
         confirmedAt: relaySlackThreadRoutes.confirmedAt,
         lastInboundAt: relaySlackThreadRoutes.lastInboundAt,
+        authorizedMessageTsJson: relaySlackThreadRoutes.authorizedMessageTsJson,
       })
       .from(relaySlackThreadRoutes)
       .innerJoin(
@@ -1223,15 +1270,15 @@ const make = Effect.gen(function* () {
           }
         }
 
-        // 4b. Combined `@B3 Hub <hub>` + another installation's `<!subteam^S...>`: when `@B3 Hub`
-        // does not directly precede a matched subteam or leading `<#C...>` tag, also fan out to
-        // the installation addressed by `@B3 Hub` (confirmed thread / shared channel / owner).
+        // 4b. Combined `@B3 Hub <hub>` + another installation's `<!subteam^S...>`: resolve the
+        // secondary `@B3 Hub` target (confirmed thread / shared channel / owner) when `@B3 Hub`
+        // does not solely prefix a matched subteam without an explicit Hub prefix after it.
         if (
           targets.length > 0 &&
           eventType === "app_mention" &&
           !resolvedChannelTagTarget &&
           targets.length < MAX_SLACK_FANOUT_TARGETS &&
-          !botMentionDirectlyPrecedesAnySubteam(eventText, targets[0]!.botUserId, matchedSubteamIds)
+          shouldResolveSecondaryBotTarget(eventText, targets[0]!.botUserId, matchedSubteamIds)
         ) {
           const existingRoute = yield* lookupActiveByThreadRoute(
             teamId,
@@ -1239,7 +1286,15 @@ const make = Effect.gen(function* () {
             threadTs,
             nowIso,
           );
-          if (existingRoute !== null && existingRoute.confirmedAt !== null) {
+          const routeShadowedByCurrentFanout =
+            existingRoute !== null &&
+            seenInstallationIds.has(existingRoute.installationId) &&
+            isRouteCreatedByCurrentMessage(existingRoute, ts, explicitThreadTs);
+          if (
+            existingRoute !== null &&
+            existingRoute.confirmedAt !== null &&
+            !routeShadowedByCurrentFanout
+          ) {
             addTarget(existingRoute);
           } else {
             const sharedChannelTarget = yield* lookupActiveByChannelRoute(teamId, channelId);

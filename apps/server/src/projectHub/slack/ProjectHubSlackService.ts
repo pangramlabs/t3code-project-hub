@@ -978,6 +978,22 @@ const make = Effect.gen(function* () {
           updated_at = ${updatedAt}
     `;
 
+  const clearTaskSlackOriginThreads = (keepTeamId?: string) =>
+    keepTeamId === undefined
+      ? db.sql`
+          UPDATE hub_tasks
+          SET slack_origin_thread_json = NULL,
+              slack_routing_ambiguous = 1
+          WHERE slack_origin_thread_json IS NOT NULL
+        `
+      : db.sql`
+          UPDATE hub_tasks
+          SET slack_origin_thread_json = NULL,
+              slack_routing_ambiguous = 1
+          WHERE slack_origin_thread_json IS NOT NULL
+            AND COALESCE(json_extract(slack_origin_thread_json, '$.teamId'), '') != ${keepTeamId}
+        `;
+
   const hydrateBoundThreads = Effect.fn("ProjectHubSlackService.hydrateBoundThreads")(function* () {
     const rows = yield* db.sql<BoundThreadRow>`
       SELECT team_id, channel_id, thread_ts, project_id, last_delivered_ts
@@ -3937,6 +3953,7 @@ const make = Effect.gen(function* () {
             yield* db.sql`DELETE FROM hub_slack_users WHERE team_id != ${input.teamId}`;
             yield* db.sql`DELETE FROM hub_slack_hub_users WHERE team_id != ${input.teamId}`;
             yield* db.sql`DELETE FROM hub_slack_threads WHERE team_id != ${input.teamId}`;
+            yield* clearTaskSlackOriginThreads(input.teamId);
             if (switchedTeam) {
               yield* resetWorkspaceScopedHubBindings(updatedAt);
             }
@@ -5075,6 +5092,7 @@ const make = Effect.gen(function* () {
               yield* db.sql`DELETE FROM hub_slack_users WHERE team_id != ${authResult.teamId}`;
               yield* db.sql`DELETE FROM hub_slack_hub_users WHERE team_id != ${authResult.teamId}`;
               yield* db.sql`DELETE FROM hub_slack_threads WHERE team_id != ${authResult.teamId}`;
+              yield* clearTaskSlackOriginThreads(authResult.teamId);
               if (switchedTeam) {
                 yield* resetWorkspaceScopedHubBindings(updatedAt);
               }
@@ -5160,6 +5178,7 @@ const make = Effect.gen(function* () {
                 if (input?.clearTokens === true) {
                   yield* db.sql`DELETE FROM hub_slack_hub_users`;
                   yield* db.sql`DELETE FROM hub_slack_threads`;
+                  yield* clearTaskSlackOriginThreads();
                   yield* resetWorkspaceScopedHubBindings(updatedAt);
                 }
               }),
@@ -5182,6 +5201,7 @@ const make = Effect.gen(function* () {
                 yield* db.sql`DELETE FROM hub_slack_workspace`;
                 yield* db.sql`DELETE FROM hub_slack_hub_users`;
                 yield* db.sql`DELETE FROM hub_slack_threads`;
+                yield* clearTaskSlackOriginThreads();
                 yield* resetWorkspaceScopedHubBindings(updatedAt);
               }),
             )
