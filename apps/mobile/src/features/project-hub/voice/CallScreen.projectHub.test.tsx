@@ -1,10 +1,7 @@
-import {
-  DEFAULT_READ_ALOUD_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

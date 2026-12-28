@@ -4,7 +4,7 @@ import type {
   ProjectHubVoiceConfirmInput,
   ProjectHubVoiceConfirmOutput,
   ProjectHubVoiceProposalClearReason,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 import type { ProjectHubCallLifecycleState } from "./projectHubCall.ts";
 

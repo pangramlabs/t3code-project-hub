@@ -5,7 +5,8 @@ import {
   type ProjectHubThreadBucket,
 } from "@t3tools/client-runtime/project-hub-threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ProjectBoardTask, ProjectHubSnapshot, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectBoardTask, ProjectHubSnapshot } from "@t3tools/contracts/projectHub";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";

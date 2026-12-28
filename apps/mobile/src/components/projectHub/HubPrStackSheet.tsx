@@ -1,5 +1,6 @@
 import type { ScopedPrStack } from "@t3tools/client-runtime/project-hub-pr-stacks";
-import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react-native";
 import { Pressable, StyleSheet, View } from "react-native";
 

@@ -7,7 +7,7 @@ import * as Scope from "effect/Scope";
 import type {
   ProjectHubVoiceCallEventBody,
   ProjectHubVoiceFallbackReason,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import type { RealtimePlan } from "./RealtimeBudget.ts";
 import type { VoiceUplinkAudioFrame } from "./VoiceSessionEngine.ts";
 

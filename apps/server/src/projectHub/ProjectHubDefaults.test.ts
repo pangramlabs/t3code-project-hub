@@ -1,13 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_PROJECT_HUB_MODEL_DEFAULTS,
-  type ModelSelection,
   ProjectHubUpdateConfigInput,
-  ProjectId,
-  ProviderInstanceId,
-  ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

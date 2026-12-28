@@ -1,18 +1,16 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
-  EnvironmentId,
   ProjectHubRequestError,
-  ProjectId,
-  ThreadId,
   type ProjectArtifactContent,
   type ProjectArtifactMeta,
   type ProjectArtifactVersion,
   type ProjectBoardTask,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { buildStandaloneArtifactStudioSrcDoc } from "@t3tools/shared/artifactStudio";
 import * as Cause from "effect/Cause";

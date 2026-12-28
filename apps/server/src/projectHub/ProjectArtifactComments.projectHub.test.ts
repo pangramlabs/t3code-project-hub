@@ -1,7 +1,8 @@
 import * as Digest from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectArtifactCommentAnchor, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectArtifactCommentAnchor } from "@t3tools/contracts/projectHub";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

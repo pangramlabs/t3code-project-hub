@@ -1,18 +1,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  PROJECT_OUTBOX_OTHER_OPTION_ID,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROJECT_OUTBOX_OTHER_OPTION_ID } from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as NodeOS from "node:os";
 
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
@@ -33,15 +30,12 @@ interface RecordedAnalyticsEvent {
 const makeRecordedAnalyticsLayer = (recorded: Array<RecordedAnalyticsEvent>) =>
   Layer.succeed(
     AnalyticsService.AnalyticsService,
-    AnalyticsService.AnalyticsService.of({
-      record: (event, properties) =>
-        Effect.sync(() => {
-          recorded.push({ event, properties });
-          return true;
-        }),
-      flush: Effect.void,
-      recordOwners: () => Effect.void,
-    }),
+    makeTestAnalytics((event, properties) =>
+      Effect.sync(() => {
+        recorded.push({ event, properties });
+        return true;
+      }),
+    ),
   );
 
 const makeAnalyticsHubEnv = (

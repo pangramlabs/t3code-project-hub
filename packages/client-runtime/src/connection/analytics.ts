@@ -1,11 +1,10 @@
-import {
-  type AnalyticsEnvironmentKind,
-  type AnalyticsRelayLinkErrorCategory,
-  type ClientAnalyticsEventInput,
-  ClientConnectionMethod,
-  type EnvironmentId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import type {
+  AnalyticsEnvironmentKind,
+  AnalyticsRelayLinkErrorCategory,
+  ClientAnalyticsEventInput,
+} from "@t3tools/contracts/analytics";
+import { ClientConnectionMethod, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";

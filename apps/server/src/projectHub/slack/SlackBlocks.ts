@@ -2,7 +2,7 @@ import {
   isProjectHubMaintainerReviewOutboxMessage,
   type ProjectOutboxAnswerActor,
   type ProjectOutboxOption,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 import { scrubInlineSecrets, truncateWithMarker } from "../projectHubUtils.ts";
 import { isValidSlackUserId, type PinnedSlackWorkspaceIdentity } from "./SlackRouting.ts";

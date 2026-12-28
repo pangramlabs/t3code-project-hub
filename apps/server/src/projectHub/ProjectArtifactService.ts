@@ -1,21 +1,19 @@
-import {
-  type ProjectArtifactCommentAnchor,
-  type ProjectArtifactCommentAnchorKind,
-  type ProjectArtifactCommentThread,
-  type ProjectArtifactContent,
-  type ProjectArtifactExternalCommentInfo,
-  type ProjectArtifactKind,
-  type ProjectArtifactMeta,
-  type ProjectArtifactSharedThreadMeta,
-  type ProjectArtifactVersion,
-  type ProjectBoardAuthorKind,
-  type ProjectBoardPost,
-  type ProjectBoardPostKind,
-  type ProjectId,
-  type RunId,
-  type ShareCommentOrigin,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ShareCommentOrigin } from "@t3tools/contracts/artifactShares";
+import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectArtifactCommentAnchor,
+  ProjectArtifactCommentAnchorKind,
+  ProjectArtifactCommentThread,
+  ProjectArtifactContent,
+  ProjectArtifactExternalCommentInfo,
+  ProjectArtifactKind,
+  ProjectArtifactMeta,
+  ProjectArtifactSharedThreadMeta,
+  ProjectArtifactVersion,
+  ProjectBoardAuthorKind,
+  ProjectBoardPost,
+  ProjectBoardPostKind,
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

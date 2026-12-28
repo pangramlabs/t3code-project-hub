@@ -1,5 +1,6 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, type ProjectHubSummary } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSummary } from "@t3tools/contracts/projectHub";
 import { mSource } from "gt-react-native";
 import { legacyHubMessages } from "../../i18n/legacyHubMessages";
 import { act, type ReactNode } from "react";

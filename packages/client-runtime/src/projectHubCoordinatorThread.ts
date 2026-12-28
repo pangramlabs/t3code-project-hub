@@ -1,11 +1,11 @@
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { GuestMessageAttribution } from "@t3tools/contracts/composerContext";
 import type {
-  GuestMessageAttribution,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2Notification,
   OrchestrationV2TurnItem,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 

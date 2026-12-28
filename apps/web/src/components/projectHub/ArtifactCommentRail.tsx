@@ -1,9 +1,7 @@
-import type {
-  EnvironmentId,
-  ProjectArtifactCommentThread,
-  ResolvedArtifactCommentAnchor,
-  ShareCommentModerationAction,
-} from "@t3tools/contracts";
+import type { ResolvedArtifactCommentAnchor } from "@t3tools/contracts/artifactCommentAnchors";
+import type { ShareCommentModerationAction } from "@t3tools/contracts/artifactShares";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactCommentThread } from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

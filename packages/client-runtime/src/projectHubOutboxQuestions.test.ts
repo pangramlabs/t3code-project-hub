@@ -1,12 +1,12 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProjectHubRequestError,
   type ProjectBoardTask,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
-  type ProjectId,
   type ProjectOutboxMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import { describe, expect, it } from "vite-plus/test";
 

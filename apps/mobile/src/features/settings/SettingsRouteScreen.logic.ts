@@ -4,12 +4,12 @@ import type { MessageResolver } from "../../i18n/messages";
 
 export interface SettingsConnectionRowModel {
   readonly id: string;
-  readonly icon: "person.crop.circle" | "desktopcomputer" | "bell.badge";
+  readonly icon: "person.crop.circle" | "desktopcomputer" | "person.2" | "bell.badge";
   readonly label: string;
   readonly value?: string;
   readonly valuePosition?: "trailing";
   readonly disabled?: boolean;
-  readonly target?: "SettingsEnvironments" | "SettingsNotifications";
+  readonly target?: "SettingsEnvironments" | "SettingsAccess" | "SettingsNotifications";
   readonly onPress?: () => void;
 }
 
@@ -19,6 +19,7 @@ export interface BuildSettingsConnectionRowsInput {
   readonly labels: {
     readonly account?: string;
     readonly environments: string;
+    readonly access?: string;
     readonly notifications: string;
   };
   readonly account?: {
@@ -42,22 +43,29 @@ export function buildSettingsConnectionRows(
       onPress: input.account.onPress,
     });
   }
-  rows.push(
-    {
-      id: "SettingsEnvironments",
-      icon: "desktopcomputer",
-      label: input.labels.environments,
-      value: `${input.environmentCount}`,
-      valuePosition: "trailing",
-      target: "SettingsEnvironments",
-    },
-    {
-      id: "SettingsNotifications",
-      icon: "bell.badge",
-      label: input.labels.notifications,
-      target: "SettingsNotifications",
-    },
-  );
+  rows.push({
+    id: "SettingsEnvironments",
+    icon: "desktopcomputer",
+    label: input.labels.environments,
+    value: `${input.environmentCount}`,
+    valuePosition: "trailing",
+    target: "SettingsEnvironments",
+  });
+  if (input.labels.access) {
+    rows.push({
+      id: "SettingsAccess",
+      icon: "person.2",
+      label: input.labels.access,
+      disabled: input.environmentCount === 0,
+      target: "SettingsAccess",
+    });
+  }
+  rows.push({
+    id: "SettingsNotifications",
+    icon: "bell.badge",
+    label: input.labels.notifications,
+    target: "SettingsNotifications",
+  });
   return rows;
 }
 

@@ -1,4 +1,4 @@
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { it, expect, vi } from "vite-plus/test";
 import { deliverReviewedFeedback } from "./feedbackDelivery";
 const input = {

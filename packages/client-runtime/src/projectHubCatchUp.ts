@@ -1,4 +1,4 @@
-import type { ProjectHubCatchUpBrief } from "@t3tools/contracts";
+import type { ProjectHubCatchUpBrief } from "@t3tools/contracts/projectHub";
 
 export interface ProjectHubCatchUpState {
   readonly brief: ProjectHubCatchUpBrief | null;

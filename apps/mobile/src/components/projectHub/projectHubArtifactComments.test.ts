@@ -1,8 +1,6 @@
-import {
-  extractArtifactCommentAnchorSelector,
-  ProjectId,
-  type ProjectArtifactCommentThread,
-} from "@t3tools/contracts";
+import { extractArtifactCommentAnchorSelector } from "@t3tools/contracts/artifactCommentAnchors";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactCommentThread } from "@t3tools/contracts/projectHub";
 import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText";
 import { describe, expect, it } from "vite-plus/test";
 

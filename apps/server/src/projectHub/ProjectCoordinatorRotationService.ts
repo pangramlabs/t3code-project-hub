@@ -1,25 +1,29 @@
 import {
   CommandId,
+  MessageId,
+  type ProjectId,
+  RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2Actor,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
   DEFAULT_PROJECT_HUB_MODEL_DEFAULTS,
-  MessageId,
-  type ModelSelection,
-  type OrchestrationMessageContext,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ProviderFailure,
-  type OrchestrationV2Actor,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
   type ProjectBoardTask,
   type ProjectHubConfig,
   type ProjectHubRotateCoordinatorResult,
   type ProjectHubWorkerModelPreferences,
-  type ProjectId,
   type ProjectInboxEvent,
-  RunId,
-  type ServerProvider,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

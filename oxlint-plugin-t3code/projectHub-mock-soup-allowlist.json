@@ -1,6 +1,8 @@
 [
   "apps/desktop/src/app/DesktopClerk.projectHub.test.ts",
   "apps/desktop/src/app/DesktopPreReadyPlatform.projectHub.test.ts",
+  "apps/desktop/src/backend/DesktopBackendConfiguration.projectHub.test.ts",
+  "apps/desktop/src/electron/ElectronProtocol.projectHub.test.ts",
   "apps/mobile/modules/t3-hub-voice/src/T3HubVoiceModule.projectHub.test.ts",
   "apps/mobile/src/components/projectHub/HubHome.projectHub.test.tsx",
   "apps/mobile/src/components/projectHub/HubHomeQuestion.projectHub.test.tsx",
@@ -87,7 +89,6 @@
   "apps/server/src/vcs/VcsStatusBroadcaster.projectHub.test.ts",
   "apps/server/src/ws.projectHub.test.ts",
   "apps/web/src/browserHistoryStore.projectHub.test.ts",
-  "apps/web/src/cloud/linkEnvironment.projectHub.test.ts",
   "apps/web/src/components/CommandPalette.composition.projectHub.browser.test.tsx",
   "apps/web/src/components/CommandPalette.newHub.projectHub.browser.test.tsx",
   "apps/web/src/components/CommandPalette.projectHub.browser.test.tsx",
@@ -130,7 +131,9 @@
   "infra/relay/src/shares/ArtifactShares.test.ts",
   "infra/relay/src/slack/SlackHttpBoundary.test.ts",
   "infra/relay/src/slack/SlackOAuth.test.ts",
+  "packages/client-runtime/src/cloudLink.projectHub.test.ts",
   "packages/client-runtime/src/state/commandPermissions.projectHub.test.ts",
   "packages/client-runtime/src/state/server.projectHub.test.ts",
+  "packages/source-control-forgejo/src/server/ForgejoSourceControlProvider.projectHub.test.ts",
   "packages/source-control-gitlab/src/server/GitLabPullRequestProvider.projectHub.test.ts"
 ]

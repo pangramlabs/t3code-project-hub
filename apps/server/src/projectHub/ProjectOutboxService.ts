@@ -1,3 +1,4 @@
+import { type ProjectId, PositiveInt, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
   computeQuietHoursEndIso,
   evaluateAttentionSuppression,
@@ -6,20 +7,17 @@ import {
   isWithinQuietHours,
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
-  type ProjectId,
   ProjectOutboxAnswerActor,
   type ProjectOutboxAnswerChannel,
   type ProjectOutboxLevel,
   MAX_PROJECT_OUTBOX_OPTIONS,
   MIN_PROJECT_OUTBOX_OPTIONS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
-  PositiveInt,
   type ProjectOutboxCounts,
   type ProjectOutboxMessage,
   ProjectOutboxOption,
   type ProjectOutboxStatus,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

@@ -1,15 +1,11 @@
-import {
-  EventId,
-  NodeId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadShell,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EventId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

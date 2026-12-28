@@ -1,15 +1,14 @@
 import * as Exit from "effect/Exit";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { serverEnvironment } from "../../state/server";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
-  AuthOrchestrationOperateScope,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 

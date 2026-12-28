@@ -1,11 +1,10 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectHubSnapshot,
-  type ProjectHubSummariesSnapshot,
-  type ServerConfig,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectHubSnapshot,
+  ProjectHubSummariesSnapshot,
+} from "@t3tools/contracts/projectHub";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

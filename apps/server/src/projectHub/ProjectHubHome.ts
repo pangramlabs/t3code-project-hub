@@ -1,3 +1,4 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   isProjectHubMaintainerReviewOutboxMessage,
   ProjectHubHomeInput,
@@ -6,9 +7,8 @@ import {
   ProjectHubHomeQCursor,
   ProjectHubHomeQuestion,
   ProjectHubHomeTCursor,
-  type ProjectId,
   type ProjectOutboxLevel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { ProjectHubDb } from "./ProjectHubDb.ts";

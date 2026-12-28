@@ -1,6 +1,7 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, SourceControlRepositoryError } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { SourceControlRepositoryError } from "@t3tools/contracts/sourceControl";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

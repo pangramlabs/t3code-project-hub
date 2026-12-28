@@ -1,19 +1,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CLIENT_GUARDED_RPC_SCOPES } from "@t3tools/contracts/clientRpcPermissions";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   boardGroomingSuggestionToAction,
-  CLIENT_GUARDED_RPC_SCOPES,
   PROJECT_BOARD_GROOMING_MAX_ACTIONS,
   PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH,
   PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS,
   ProjectHubBoardGroomApplyInput,
-  ProjectId,
-  ThreadId,
-  WS_METHODS,
   type ProjectBoardTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

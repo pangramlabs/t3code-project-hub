@@ -1,8 +1,8 @@
+import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import type {
   ProjectDreamCodeDriftFinding,
   ProjectMemoryFile,
-  ProjectTrackedFolder,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

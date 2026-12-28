@@ -1,5 +1,5 @@
 import { serverEnvironment } from "../../../state/server";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { environmentPresentations } from "../../../state/presentation";
 import { hubDiscoveryAtom } from "../hubDiscovery";
 export const standupChoicesAtom = Atom.make((get) => {

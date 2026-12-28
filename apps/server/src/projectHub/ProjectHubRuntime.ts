@@ -1,14 +1,18 @@
+import { bucketAnalyticsCount } from "@t3tools/contracts/analytics";
 import {
-  bucketAnalyticsCount,
-  ChatImageAttachment,
   CommandId,
   type EnvironmentId,
-  isOrchestrationV2WorkActive,
-  isRuntimeModeAbove,
-  linkOriginIsFenced,
-  MAX_CROSS_PROJECT_HOP_COUNT,
   MessageId,
   type NodeId,
+  type ProjectId,
+  type RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
+import {
+  isOrchestrationV2WorkActive,
+  linkOriginIsFenced,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -16,20 +20,22 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
-  OrchestratorMcpThreadSendResult,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadSendResult } from "@t3tools/contracts/orchestratorMcp";
+import {
+  MAX_CROSS_PROJECT_HOP_COUNT,
   type ProjectBoardPost,
   type ProjectBoardTask,
   type ProjectHubCircuitBreakerState,
-  type ProjectId,
   type ProjectInboxEvent,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
+} from "@t3tools/contracts/projectHub";
+import {
+  isRuntimeModeAbove,
   ProviderInteractionMode,
   type ProviderRequestKind,
-  type RunId,
   RuntimeMode,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 import {
   delegatedTaskProgress,
   subagentHoldsCompletion,
@@ -6444,7 +6450,7 @@ const make = Effect.gen(function* () {
     // native finalization is about to deliver this exact run as the task result.
     const nativeTaskRuns = ownership.nativeOwnedRunsByTaggedTask.get(task.id) ?? [];
     if (nativeTaskRuns.length > 0) {
-      if (delegatedTaskResultRun(nativeTaskRuns)?.id !== input.run.id) {
+      if (delegatedTaskResultRun(nativeTaskRuns, child.messages ?? [])?.id !== input.run.id) {
         return false;
       }
       return !delegatedTaskAwaitsWork(nativeTaskRuns, {

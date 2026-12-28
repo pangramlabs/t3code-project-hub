@@ -9,13 +9,13 @@ import {
   outboxQuestionChoices,
   type OutboxCustomReplyDraft,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
-  type EnvironmentId,
   type ProjectHubSnapshot,
   type ProjectOutboxMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";

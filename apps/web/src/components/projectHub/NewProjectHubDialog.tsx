@@ -28,15 +28,11 @@ import {
 } from "@t3tools/client-runtime/project-hub-new-hub";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  PROJECT_TRACKED_FOLDERS_MAX,
-  type ProjectTrackedFolder,
-  type DesktopWslState,
-  type EnvironmentId,
-  type ProjectId,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { DesktopWslState } from "@t3tools/contracts/ipc";
+import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { AlertCircleIcon, CheckIcon, FolderOpenIcon, PlusIcon, XIcon } from "lucide-react";

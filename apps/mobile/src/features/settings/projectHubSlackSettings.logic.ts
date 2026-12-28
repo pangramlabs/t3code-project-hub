@@ -8,7 +8,7 @@ import {
   type ProjectHubSlackMirrorOutboxMode,
   type ProjectHubSlackReauthReason,
   type ProjectHubSlackStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { msg, type Msg } from "gt-react-native";
 
 export const SLACK_CONNECTION_STATE_LABELS: Readonly<

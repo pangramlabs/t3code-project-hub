@@ -16,11 +16,9 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { vi } from "vite-plus/test";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
-import type { DesktopPersonalOverlay } from "../app/DesktopPersonalOverlay.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
@@ -66,10 +64,6 @@ function layerEnvironment(
   options?: {
     readonly appPath?: string;
     readonly dirname?: string;
-    readonly homeDirectory?: string;
-    readonly cwd?: string;
-    readonly t3Home?: string | undefined;
-    readonly personalOverlay?: DesktopPersonalOverlay;
     readonly isPackaged?: boolean;
     readonly devServerUrl?: string;
     readonly platform?: NodeJS.Platform;
@@ -83,8 +77,7 @@ function layerEnvironment(
 ) {
   return DesktopEnvironment.layer({
     dirname: options?.dirname ?? "/repo/apps/desktop/src",
-    homeDirectory: options?.homeDirectory ?? baseDir,
-    ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+    homeDirectory: baseDir,
     platform: options?.platform ?? "darwin",
     processArch: options?.processArch ?? "x64",
     appVersion: options?.appVersion ?? "1.2.3",
@@ -92,14 +85,13 @@ function layerEnvironment(
     isPackaged: options?.isPackaged ?? true,
     resourcesPath: options?.resourcesPath ?? "/missing/resources",
     runningUnderArm64Translation: false,
-    ...(options?.personalOverlay !== undefined ? { personalOverlay: options.personalOverlay } : {}),
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
         DesktopConfig.layerTest({
-          T3CODE_HOME: options && "t3Home" in options ? options.t3Home : baseDir,
+          T3CODE_HOME: baseDir,
           T3CODE_PORT: "9999",
           T3CODE_MODE: "desktop",
           T3CODE_DESKTOP_LAN_HOST: "192.168.1.50",
@@ -259,7 +251,6 @@ describe("DesktopBackendConfiguration", () => {
         assert.isUndefined(first.env.T3CODE_PORT);
         assert.isUndefined(first.env.T3CODE_MODE);
         assert.isUndefined(first.env.T3CODE_DESKTOP_LAN_HOST);
-        assert.isUndefined(first.env.T3CODE_HOME);
 
         assert.equal(first.bootstrap.mode, "desktop");
         assert.equal(first.bootstrap.noBrowser, true);
@@ -286,6 +277,39 @@ describe("DesktopBackendConfiguration", () => {
         );
       }),
     ),
+  );
+
+  it.effect("resolvePrimary keeps the app's Windows health detector out of the backend", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-backend-config-test-",
+      });
+      const hostEnv = { __COMPAT_LAYER: "DetectorsAppHealth" };
+
+      const config = yield* Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        return yield* configuration.resolvePrimary;
+      }).pipe(
+        Effect.provide(
+          layerBackendConfiguration().pipe(
+            Layer.provideMerge(layerServerExposure),
+            Layer.provideMerge(DesktopAppSettings.layerTest()),
+            Layer.provideMerge(DesktopWslEnvironment.layerTest()),
+            Layer.provideMerge(DesktopWslServerTree.layerTest()),
+            Layer.provideMerge(layerEnvironment(baseDir, { platform: "win32" })),
+          ),
+        ),
+        Effect.provideService(HostProcess.Environment, hostEnv),
+        Effect.provideService(HostProcess.Platform, "win32"),
+      );
+
+      const backendEnv: Record<string, string | undefined> = {
+        ...(config.extendEnv ? hostEnv : {}),
+        ...config.env,
+      };
+      assert.isUndefined(backendEnv.__COMPAT_LAYER);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("resolveWsl pins a default-tracking run to the concrete default distro", () =>
@@ -715,183 +739,4 @@ describe("DesktopBackendConfiguration", () => {
       await runtime.dispose();
     }
   });
-
-  it.effect(
-    "resolvePrimary overrides inherited colliding T3CODE_HOME and relative paths with the validated absolute coexistence baseDir in child env and bootstrap",
-    () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const sandbox = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-coexist-backend-boundary-",
-        });
-        const fakeHome = path.join(sandbox, "home");
-        const otherCwd = path.join(sandbox, "other-cwd");
-        const officialBase = path.join(fakeHome, ".t3");
-        const expectedPersonalBase = path.join(fakeHome, ".t3-project-hub");
-        yield* fileSystem.makeDirectory(path.join(officialBase, "userdata"), { recursive: true });
-        yield* fileSystem.makeDirectory(otherCwd, { recursive: true });
-
-        const overlay: DesktopPersonalOverlay = {
-          mode: "coexist",
-          productName: "T3 Project Hub",
-          userDataDir: "t3code-project-hub",
-          defaultBaseDir: "~/.t3-project-hub",
-          urlScheme: "t3code-hub",
-          disableAutoUpdate: true,
-        };
-
-        const resolvePrimaryFor = (input: {
-          readonly t3Home: string | undefined;
-          readonly cwd: string;
-        }) =>
-          Effect.gen(function* () {
-            const environment = yield* DesktopEnvironment.DesktopEnvironment;
-            const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
-            const startConfig = yield* configuration.resolvePrimary;
-            return { environment, startConfig };
-          }).pipe(
-            Effect.provide(
-              layerBackendConfiguration().pipe(
-                Layer.provideMerge(layerServerExposure),
-                Layer.provideMerge(DesktopAppSettings.layerTest()),
-                Layer.provideMerge(DesktopWslEnvironment.layerTest()),
-                Layer.provideMerge(DesktopWslServerTree.layerTest()),
-                Layer.provideMerge(
-                  layerEnvironment(fakeHome, {
-                    homeDirectory: fakeHome,
-                    cwd: input.cwd,
-                    t3Home: input.t3Home,
-                    personalOverlay: overlay,
-                    isPackaged: true,
-                  }),
-                ),
-              ),
-            ),
-          );
-
-        const spawnAndInspectChildBaseDir = (
-          startConfig: Awaited<ReturnType<typeof resolvePrimaryFor>> extends never
-            ? never
-            : {
-                readonly cwd: string;
-                readonly env: Record<string, string | undefined>;
-                readonly extendEnv: boolean;
-              },
-        ) =>
-          Effect.gen(function* () {
-            const child = yield* spawner.spawn(
-              ChildProcess.make(
-                process.execPath,
-                [
-                  "-e",
-                  "const path = require('node:path'); process.stdout.write(JSON.stringify({ raw: process.env.T3CODE_HOME ?? null, resolved: process.env.T3CODE_HOME ? path.resolve(process.env.T3CODE_HOME) : null }));",
-                ],
-                {
-                  cwd: startConfig.cwd,
-                  env: startConfig.env,
-                  extendEnv: startConfig.extendEnv,
-                },
-              ),
-            );
-            const [stdout, exitCode] = yield* Effect.all(
-              [Stream.mkString(Stream.decodeText(child.stdout)), child.exitCode],
-              { concurrency: 2 },
-            );
-            assert.equal(exitCode, 0);
-            return JSON.parse(stdout) as {
-              readonly raw: string | null;
-              readonly resolved: string | null;
-            };
-          });
-
-        // 1. Even when parent process.env.T3CODE_HOME points to official ~/.t3 (literal or tilde),
-        // the spawned coexistence server child MUST receive T3CODE_HOME=<personalBaseDir> (never ~/.t3).
-        for (const collidingParentHome of [officialBase, "~/.t3"]) {
-          yield* Effect.sync(() => {
-            vi.stubEnv("T3CODE_HOME", collidingParentHome);
-          }).pipe(
-            Effect.andThen(
-              Effect.gen(function* () {
-                const { environment, startConfig } = yield* resolvePrimaryFor({
-                  t3Home: collidingParentHome,
-                  cwd: otherCwd,
-                });
-                assert.equal(environment.baseDir, expectedPersonalBase);
-                assert.equal(startConfig.bootstrap.t3Home, expectedPersonalBase);
-                assert.equal(startConfig.env.T3CODE_HOME, expectedPersonalBase);
-                assert.equal(startConfig.cwd, fakeHome);
-
-                const observed = yield* spawnAndInspectChildBaseDir(startConfig);
-                assert.equal(observed.raw, expectedPersonalBase);
-                assert.equal(observed.resolved, expectedPersonalBase);
-              }),
-            ),
-            Effect.ensuring(
-              Effect.sync(() => {
-                vi.unstubAllEnvs();
-              }),
-            ),
-          );
-        }
-
-        // 2. Relative runtime T3CODE_HOME=".t3" when cwd !== homeDir resolves to absolute <otherCwd>/.t3
-        // and overrides parent T3CODE_HOME=".t3" so child started with cwd=fakeHome NEVER resolves to ~/.t3.
-        yield* Effect.sync(() => {
-          vi.stubEnv("T3CODE_HOME", ".t3");
-        }).pipe(
-          Effect.andThen(
-            Effect.gen(function* () {
-              const { environment, startConfig } = yield* resolvePrimaryFor({
-                t3Home: ".t3",
-                cwd: otherCwd,
-              });
-              const expectedRelativeAbs = path.join(otherCwd, ".t3");
-              assert.equal(environment.baseDir, expectedRelativeAbs);
-              assert.equal(startConfig.bootstrap.t3Home, expectedRelativeAbs);
-              assert.equal(startConfig.env.T3CODE_HOME, expectedRelativeAbs);
-              assert.equal(startConfig.cwd, fakeHome);
-
-              const observed = yield* spawnAndInspectChildBaseDir(startConfig);
-              assert.equal(observed.raw, expectedRelativeAbs);
-              assert.equal(observed.resolved, expectedRelativeAbs);
-              assert.notEqual(observed.resolved, officialBase);
-            }),
-          ),
-          Effect.ensuring(
-            Effect.sync(() => {
-              vi.unstubAllEnvs();
-            }),
-          ),
-        );
-
-        // 3. Relative runtime T3CODE_HOME=".t3" when cwd === homeDir collides with ~/.t3
-        // and falls back to the validated absolute baked personal baseDir in both bootstrap and child env.
-        yield* Effect.sync(() => {
-          vi.stubEnv("T3CODE_HOME", ".t3");
-        }).pipe(
-          Effect.andThen(
-            Effect.gen(function* () {
-              const { environment, startConfig } = yield* resolvePrimaryFor({
-                t3Home: ".t3",
-                cwd: fakeHome,
-              });
-              assert.equal(environment.baseDir, expectedPersonalBase);
-              assert.equal(startConfig.bootstrap.t3Home, expectedPersonalBase);
-              assert.equal(startConfig.env.T3CODE_HOME, expectedPersonalBase);
-
-              const observed = yield* spawnAndInspectChildBaseDir(startConfig);
-              assert.equal(observed.raw, expectedPersonalBase);
-              assert.equal(observed.resolved, expectedPersonalBase);
-            }),
-          ),
-          Effect.ensuring(
-            Effect.sync(() => {
-              vi.unstubAllEnvs();
-            }),
-          ),
-        );
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  );
 });

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ProjectId, ProjectHubSummary } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSummary } from "@t3tools/contracts/projectHub";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";

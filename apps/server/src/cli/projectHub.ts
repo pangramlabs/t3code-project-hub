@@ -1,5 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -10,7 +10,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import * as CliError from "effect/cli/CliError";
 
 import * as ServerConfig from "../config.ts";

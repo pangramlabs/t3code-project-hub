@@ -1,10 +1,6 @@
-import {
-  AuthAdministrativeClientScopes,
-  AuthStandardClientScopes,
-  EnvironmentId,
-  type DesktopBridge,
-  type DesktopSshEnvironmentTarget,
-} from "@t3tools/contracts";
+import { AuthAdministrativeClientScopes, AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge, DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 

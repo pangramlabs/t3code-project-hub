@@ -1,19 +1,17 @@
 import { resetProjectHubCatchUpStoreForTests } from "@t3tools/client-runtime/project-hub-catch-up";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ModelSelection,
   type ProjectHubAttentionPolicy,
   type ProjectHubCatchUpBrief,
   type ProjectHubCoordinatorSessionState,
   type ProjectHubSnapshot,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -703,7 +701,7 @@ it("displays, updates, and clears the Coordinator Model via projectHubUpdateConf
         />,
       );
 
-      const trigger = page.getByRole("button", { name: "Coordinator model" });
+      const trigger = page.getByRole("button", { name: /^Coordinator model:/ });
       await expect.element(trigger).toBeVisible();
       await expect.element(trigger).toHaveTextContent("Inherit default");
       await expect
@@ -754,7 +752,7 @@ it("displays, updates, and clears the Coordinator Model via projectHubUpdateConf
       );
 
       await expect
-        .element(page.getByRole("button", { name: "Coordinator model" }))
+        .element(page.getByRole("button", { name: /^Coordinator model:/ }))
         .toHaveTextContent("Nova");
       const clearButton = page.getByRole("button", { name: "Reset coordinator model to default" });
       await expect.element(clearButton).toBeVisible();

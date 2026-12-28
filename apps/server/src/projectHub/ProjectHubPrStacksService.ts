@@ -1,7 +1,7 @@
+import { IsoDateTime, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
-  IsoDateTime,
-  ModelSelection,
   ProjectHubPrStack,
   ProjectHubPrStackGroup,
   type ProjectHubPrStacksConfig,
@@ -11,9 +11,8 @@ import {
   type ProjectHubPrStacksResponse,
   type ProjectHubPrStacksScope,
   type ProjectHubPrStacksTopologyState,
-  type ProjectId,
-  type PullRequestListEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

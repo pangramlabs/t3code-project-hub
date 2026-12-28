@@ -1,17 +1,15 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

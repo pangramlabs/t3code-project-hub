@@ -1,18 +1,15 @@
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   ProjectArtifactContent,
   type ProjectArtifactKind,
   ProjectBoardTask,
   type ProjectBoardTaskStatus,
-  type ProjectId,
   ProjectInboxEvent,
   type ProjectInboxEventKind,
   type ProjectInboxEventSourceType,
   ProjectMemoryFile,
   type ProjectMemoryActorKind,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -24,7 +21,9 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
-import { Activity, DurableDeferred, WorkflowEngine } from "effect/workflow";
+import * as Activity from "effect/workflow/Activity";
+import * as DurableDeferred from "effect/workflow/DurableDeferred";
+import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";

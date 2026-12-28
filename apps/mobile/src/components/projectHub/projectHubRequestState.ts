@@ -4,7 +4,7 @@ import {
   PROJECT_HUB_BOARD_PAGE_LIMIT,
   resolveBoardScopedPostsLimit,
 } from "@t3tools/client-runtime/project-hub-board-search";
-import type { ProjectBoardPost } from "@t3tools/contracts";
+import type { ProjectBoardPost } from "@t3tools/contracts/projectHub";
 
 export {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,

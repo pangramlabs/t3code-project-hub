@@ -1,12 +1,8 @@
 import { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProjectHubRequestError,
-  type ProjectHubHomeQuestion,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProjectHubRequestError, type ProjectHubHomeQuestion } from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

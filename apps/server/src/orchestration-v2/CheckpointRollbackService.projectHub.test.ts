@@ -3,15 +3,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import {
   CheckpointId,
-  ProviderDriverKind,
   CheckpointScopeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
   EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -181,7 +180,7 @@ it.effect.each([
           Layer.mock(GitWorkflow.GitWorkflowService)({
             pruneWorktrees: (input) =>
               Effect.sync(() => {
-                assert.deepEqual(input, { cwd: workspaceRoot });
+                assert.deepEqual(input, { cwd: workspaceRoot, path: worktreePath, branch });
                 calls.push("prune");
               }),
             createWorktree: (input) =>

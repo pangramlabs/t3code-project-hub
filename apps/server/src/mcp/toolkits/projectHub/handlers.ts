@@ -1,20 +1,19 @@
-import { feedbackMarkdown } from "@t3tools/contracts";
+import { feedbackMarkdown } from "@t3tools/contracts/feedbackBrief";
 // oxlint-disable effecttsgo/node-builtin-import -- FileSystem.open lacks O_NONBLOCK to reject FIFOs without blocking.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  type EnvironmentId,
   formatProvisionalHabitModelKey,
   MAX_CROSS_PROJECT_HOP_COUNT,
-  OrchestratorMcpFailure,
   type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectBoardAuthorKind,
   type ProjectHubDirectoryEntry,
-  type ProjectId,
   type ProjectMemoryActorKind,
   type ProjectProvisionalHabitSource,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -869,7 +868,7 @@ const resolveCrossProjectHopCountResult = Effect.fn(
         readonly kind: "local";
         readonly hub: ProjectHubService.ProjectHubService["Service"];
         readonly sourceProjectId: ProjectId;
-        readonly activeRunId: import("@t3tools/contracts").RunId | null;
+        readonly activeRunId: import("@t3tools/contracts/baseSchemas").RunId | null;
       }
     | { readonly kind: "peer" | "client" };
   readonly requestedHopCount: number | undefined;
@@ -930,7 +929,7 @@ const resolveCrossProjectHopCount = Effect.fn("ProjectHubMcp.resolveCrossProject
           readonly kind: "local";
           readonly hub: ProjectHubService.ProjectHubService["Service"];
           readonly sourceProjectId: ProjectId;
-          readonly activeRunId: import("@t3tools/contracts").RunId | null;
+          readonly activeRunId: import("@t3tools/contracts/baseSchemas").RunId | null;
         }
       | { readonly kind: "peer" | "client" };
     readonly requestedHopCount: number | undefined;
@@ -948,7 +947,7 @@ const buildLocalFederationSource = Effect.fn("ProjectHubMcp.buildLocalFederation
   function* (auth: {
     readonly caller: Caller;
     readonly sourceProjectId: ProjectId;
-    readonly sourceThreadId: import("@t3tools/contracts").ThreadId;
+    readonly sourceThreadId: import("@t3tools/contracts/baseSchemas").ThreadId;
   }) {
     const projectTitle = yield* resolveProjectTitle(auth.sourceProjectId);
     return {
@@ -3422,7 +3421,9 @@ const makeHandlers = (
                       | "peer"
                       | "client",
                     expectedSourceProjectId?: ProjectId,
-                    expectedSourceThreadId?: import("@t3tools/contracts").ThreadId | null,
+                    expectedSourceThreadId?:
+                      | import("@t3tools/contracts/baseSchemas").ThreadId
+                      | null,
                   ) {
                     const liveAuth = yield* authorizeCrossProjectCaller("bootstrap_project", {
                       bootstrapKey,

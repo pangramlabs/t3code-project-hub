@@ -1,13 +1,9 @@
 import { BearerConnectionTarget, RelayConnectionTarget } from "@t3tools/client-runtime/connection";
-import {
-  EnvironmentId,
-  ProjectHubRequestError,
-  ProjectId,
-  type ProjectOutboxMessage,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProjectHubRequestError, type ProjectOutboxMessage } from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { extractAgentNotificationDeepLink } from "../agent-awareness/notificationPayload";

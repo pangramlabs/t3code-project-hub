@@ -3,14 +3,13 @@ import {
   projectHubAlertKey,
   type ProjectHubAlertEntry,
 } from "@t3tools/client-runtime/project-hub-alerts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   ProjectHubSummary,
-  ProjectId,
   ProjectOutboxLevel,
   ProjectOutboxUrgentAlert,
-  ServerConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { msg } from "gt-react-native";
 
 import { filterProjectHubSupportedEnvironmentIds } from "../../components/projectHub/projectHubCapabilities";

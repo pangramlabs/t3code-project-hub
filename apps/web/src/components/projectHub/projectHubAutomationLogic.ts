@@ -1,7 +1,7 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
-  type ModelSelection,
   type ProjectDreamRunRevision,
   type ProjectHubAttentionPolicy,
   type ProjectHubCircuitBreakerState,
@@ -9,7 +9,7 @@ import {
   type ProjectHubSnapshot,
   type ProjectInboxStatusCounts,
   type ProjectMemoryRevision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 export interface MemoryDiffLine {
   readonly id: string;

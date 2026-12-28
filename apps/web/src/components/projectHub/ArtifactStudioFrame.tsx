@@ -2,14 +2,12 @@ import { m as resolveHubMessage } from "../../i18n/messages";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   ProjectArtifactContent,
   ProjectArtifactMeta,
   ProjectHubSnapshot,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import {
   ARTIFACT_FRAME_ESCAPE_MESSAGE_TYPE,

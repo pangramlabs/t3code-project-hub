@@ -1,4 +1,5 @@
-import type { OrchestrationV2Notification, RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import {
   classifyCoordinatorTurns,
   collapseCoordinatorBackgroundRows,

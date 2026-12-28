@@ -1,4 +1,4 @@
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 
 const FALLBACK_TRIAGE_COMMAND = "t3 triage";
 export const BOOT_ERROR_DOWNLOAD_URL = "https://github.com/pangramlabs/t3code-project-hub/releases";

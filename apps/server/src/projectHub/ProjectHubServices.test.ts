@@ -10,22 +10,25 @@ import {
   MessageId,
   NodeId,
   NonNegativeInt,
-  type OrchestrationV2ContextTransfer,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadShell,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ContextTransfer,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   ProjectHubSnapshot,
   projectHubTimerStatus,
-  ProjectId,
   ProjectInboxEvent,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  type ServerSettingsError,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -6866,6 +6869,8 @@ it.effect(
         );
 
         const eventStoreLayer = Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+          eventLogId: "test-event-log",
+          holdsCursor: () => true,
           readAgentEvents: (input) => {
             const commandId = input?.commandId;
             if (commandId === undefined) return Stream.empty;
@@ -7485,6 +7490,8 @@ it.effect(
       );
 
       const eventStoreLayer = Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+        eventLogId: "test-event-log",
+        holdsCursor: () => true,
         readAgentEvents: (input) => {
           const commandId = input?.commandId;
           if (commandId === undefined) return Stream.empty;

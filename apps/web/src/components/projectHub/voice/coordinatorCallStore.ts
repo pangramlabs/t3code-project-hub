@@ -17,11 +17,10 @@ import {
   type ProjectHubCallActionEffect,
   type ProjectHubCallActionState,
 } from "@t3tools/client-runtime/project-hub-call-actions";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   PROJECT_HUB_VOICE_MAX_UNSENT_INPUT_BYTES,
   ProjectHubVoiceServerControlFrame,
-  type CloudSpeechKeys,
-  type EnvironmentId,
   type ProjectHubVoiceClientControlFrame,
   type ProjectHubVoiceConfirmInput,
   type ProjectHubVoiceConfirmOutput,
@@ -31,7 +30,8 @@ import {
   type ProjectHubVoiceSpeechConfig,
   type ProjectHubVoiceSuspendReason,
   type ProjectHubVoiceVisibilityState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import type { CloudSpeechKeys } from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 
 import { randomUUID } from "~/lib/utils";

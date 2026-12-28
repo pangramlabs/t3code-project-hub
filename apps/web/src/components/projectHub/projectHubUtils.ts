@@ -1,5 +1,5 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   ProjectArtifactKind,
   ProjectBoardPostKind,
   ProjectBoardTaskDisplayStatus,
@@ -7,11 +7,12 @@ import type {
   ProjectHubSummary,
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
-  ProjectId,
   ProjectInboxEventStatus,
   ProjectOutboxLevel,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/projectHub";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg, type Msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";

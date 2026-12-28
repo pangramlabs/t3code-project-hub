@@ -11,19 +11,23 @@ import {
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+} from "@t3tools/contracts/auth";
+import {
   AuthSessionId,
   CommandId,
   EnvironmentId,
-  PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   ProjectId,
-  ProjectHubVoiceConfirmInput,
-  ProjectHubVoiceOpenInput,
   RunId,
   ThreadId,
-  WS_METHODS,
-  clientRpcRequiredScopes,
+} from "@t3tools/contracts/baseSchemas";
+import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
+import {
+  PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+  ProjectHubVoiceConfirmInput,
+  ProjectHubVoiceOpenInput,
   type ProjectHubVoiceHubRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

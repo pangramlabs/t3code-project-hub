@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { McpSchema } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Schema from "effect/Schema";
 
 import { handoffSettings, toolOutcome } from "./ProviderDimensions.ts";

@@ -1,11 +1,8 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  RunId,
-  ThreadId,
-  type ProjectHubVoiceActionProposal,
-  type ProjectHubVoiceCallEvent,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectHubVoiceActionProposal,
+  ProjectHubVoiceCallEvent,
+} from "@t3tools/contracts/projectHub";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

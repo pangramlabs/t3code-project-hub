@@ -1,13 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import {
-  ProviderInstanceId,
-  ThreadId,
-  type AgentFeedbackMode,
-  type OrchestrationV2ThreadShell,
-  type Project,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,6 +20,7 @@ import * as Projects from "../project/ProjectService.ts";
 import * as Providers from "../provider/ProviderRegistry.ts";
 import * as Settings from "../serverSettings.ts";
 import * as Analytics from "../telemetry/AnalyticsService.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import { FEEDBACK_NO_DESTINATION_MESSAGE, FeedbackInput } from "./FeedbackReport.ts";
 import { listFeedbackReports } from "./FeedbackList.ts";
 import * as Feedback from "./FeedbackService.ts";
@@ -67,14 +66,11 @@ it.effect("refuses every report and stores nothing without an ingest destination
           }),
           Layer.succeed(
             Analytics.AnalyticsService,
-            Analytics.AnalyticsService.of({
-              record: (event, properties) =>
-                Ref.update(events, (rows) => [...rows, [event, properties] as const]).pipe(
-                  Effect.as(true),
-                ),
-              flush: Effect.void,
-              recordOwners: () => Effect.void,
-            }),
+            makeTestAnalytics((event, properties) =>
+              Ref.update(events, (rows) => [...rows, [event, properties] as const]).pipe(
+                Effect.as(true),
+              ),
+            ),
           ),
           Layer.succeed(Projects.ProjectService, {
             getById: () =>

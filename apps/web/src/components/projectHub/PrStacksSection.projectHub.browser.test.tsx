@@ -4,15 +4,12 @@ import {
   createProjectHubPrStacks,
   type ProjectHubPrStacksBindings,
 } from "@t3tools/client-runtime/project-hub-pr-stacks";
-import {
-  EnvironmentId,
-  ProjectId,
-  SourceControlProviderKind,
-  ThreadId,
-  type ProjectHubPrStack,
-  type ProjectHubPrStacksResponse,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubPrStack, ProjectHubPrStacksResponse } from "@t3tools/contracts/projectHub";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

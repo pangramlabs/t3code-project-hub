@@ -1,12 +1,6 @@
-import {
-  TurnItemId,
-  MessageId,
-  NodeId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2TurnItem,
-  type ThreadGuestMessage,
-} from "@t3tools/contracts";
+import { TurnItemId, MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it } from "vite-plus/test";
 
 import type {
@@ -673,6 +667,7 @@ describe("coordinatorThreadFeedFilter", () => {
       }),
       {
         type: "html-render",
+        itemId: "html-render-mobile-1" as never,
         id: "html-render-mobile-1",
         createdAt: "2026-12-04T12:02:02Z",
         runId: inboxRenderRunId,
@@ -722,6 +717,7 @@ describe("coordinatorThreadFeedFilter", () => {
       },
       {
         type: "html-render",
+        itemId: "html-render-mobile-2" as never,
         id: "html-render-mobile-2",
         createdAt: "2026-12-04T12:03:02Z",
         runId: wakeRenderRunId,

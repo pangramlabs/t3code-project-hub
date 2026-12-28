@@ -1,18 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthSessionId,
-  CloudSpeechError,
-  EnvironmentId,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
-  ProjectId,
-  SpeechSynthesisError,
-  ThreadId,
   type ProjectHubVoiceHubRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { SpeechSynthesisError } from "@t3tools/contracts/readAloud";
+import { CloudSpeechError } from "@t3tools/contracts/speech";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

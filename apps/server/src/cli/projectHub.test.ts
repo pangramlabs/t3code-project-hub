@@ -8,7 +8,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { projectHubCommand, resolveHubPaths, withHubServerStopped } from "./projectHub.ts";

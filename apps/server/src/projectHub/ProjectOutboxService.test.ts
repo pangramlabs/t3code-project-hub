@@ -1,11 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   MAX_ATTENTION_WINDOW_MINUTES,
   ProjectHubAttentionPolicy,
-  ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

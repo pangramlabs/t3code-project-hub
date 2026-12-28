@@ -14,14 +14,12 @@ import {
 } from "@t3tools/client-runtime/project-hub-catch-up";
 import { countActiveHubWorkers } from "@t3tools/client-runtime/project-hub-threads";
 import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectBoardTaskDisplayStatus,
-  type ProjectHubHandoffTombstone,
-  type ProjectHubSnapshot,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectBoardTaskDisplayStatus,
+  ProjectHubHandoffTombstone,
+  ProjectHubSnapshot,
+} from "@t3tools/contracts/projectHub";
 import { Link, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {

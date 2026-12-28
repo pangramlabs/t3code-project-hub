@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { ProjectId, type ProjectInboxEvent } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectInboxEvent } from "@t3tools/contracts/projectHub";
 
 import { formatInboxBatchPrompt } from "./ProjectHubRuntime.ts";
 

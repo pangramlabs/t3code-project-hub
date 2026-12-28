@@ -1,15 +1,14 @@
 import { expect, it } from "@effect/vitest";
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
-  EnvironmentId,
-  ProjectId,
-  type ArtifactShareSummary,
   type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { act, type ReactNode } from "react";

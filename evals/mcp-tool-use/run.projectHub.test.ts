@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { assert, it } from "@effect/vitest";
 
 import {

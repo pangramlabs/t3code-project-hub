@@ -16,9 +16,9 @@ import {
   type SlackHubSettingsDraft,
 } from "@t3tools/client-runtime/project-hub-slack";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   deriveSlackHandleFromProjectTitle,
-  type EnvironmentId,
   type ProjectHubSlackCapabilities,
   type ProjectHubSlackCreatedLinkCode,
   type ProjectHubSlackDirectory,
@@ -27,7 +27,7 @@ import {
   type ProjectHubSlackRoutingConflict,
   type ProjectHubSlackStatus,
   type ProjectHubSlackUpdateHubInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Pressable, StyleSheet, View } from "react-native";

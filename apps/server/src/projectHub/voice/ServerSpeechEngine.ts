@@ -1,15 +1,17 @@
 import {
-  CLOUD_SPEECH_PROVIDER_NAMES,
-  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
   type ProjectHubVoiceCallEventBody,
   type ProjectHubVoiceCapabilities,
   type ProjectHubVoiceSpeechConfig,
   type ProjectHubVoiceSttConfig,
   type ProjectHubVoiceTtsConfig,
-  type SpeechSynthesisRequest,
+} from "@t3tools/contracts/projectHub";
+import type { SpeechSynthesisRequest } from "@t3tools/contracts/readAloud";
+import {
+  CLOUD_SPEECH_PROVIDER_NAMES,
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   type SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

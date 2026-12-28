@@ -29,22 +29,15 @@ import { Checkbox } from "../ui/checkbox";
 import { deliverReviewedFeedback } from "./feedbackDelivery";
 import { randomUUID } from "../../lib/utils";
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  ProjectHubFeedbackInput,
-  ProjectId,
-  ThreadId,
-  RecordingBrief,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubFeedbackInput, RecordingBrief } from "@t3tools/contracts/projectHub";
+import { feedbackImages, recordingMarkdown, recordingTime } from "@t3tools/contracts/feedbackBrief";
 import {
-  feedbackImages,
-  recordingMarkdown,
-  recordingTime,
-  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   RECORDING_MAX_MARKDOWN_BYTES,
   RECORDING_MAX_PHRASES,
   RECORDING_MAX_PHRASE_BYTES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
 import { useGT, useMessages } from "gt-react";
 import { ScreenShareIcon } from "lucide-react";
 import {

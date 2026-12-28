@@ -6,14 +6,13 @@ import {
   selectAllBoardGroomingSuggestions,
   toggleBoardGroomingSelection,
 } from "@t3tools/client-runtime/project-hub-board-grooming";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   ProjectBoardGroomingCategory,
   ProjectBoardGroomingReport,
   ProjectBoardGroomingSuggestion,
   ProjectBoardTaskStatus,
-  ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { msg, type Msg, part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, View } from "react-native";

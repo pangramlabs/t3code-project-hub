@@ -5,12 +5,12 @@ import {
 } from "@t3tools/client-runtime/rpc";
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import {
-  CloudSpeechError,
   EnvironmentAuthInvalidError,
   EnvironmentInternalError,
   EnvironmentRequestInvalidError,
-  RECORDING_MAX_DURATION_MS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts/projectHub";
+import { CloudSpeechError } from "@t3tools/contracts/speech";
 import {
   PcmBuffer,
   addCandidate,

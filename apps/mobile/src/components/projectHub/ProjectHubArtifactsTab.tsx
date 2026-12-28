@@ -3,17 +3,17 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   isShareableArtifactKind,
   type ArtifactShareSummary,
-  type EnvironmentId,
-  type ProjectArtifactCommentThread,
-  type ProjectArtifactContent,
-  type ProjectArtifactKind,
-  type ProjectArtifactMeta,
-  type ProjectArtifactVersion,
-  type ProjectHubSnapshot,
-  type ProjectId,
   type ShareCommentModerationAction,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactShares";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectArtifactCommentThread,
+  ProjectArtifactContent,
+  ProjectArtifactKind,
+  ProjectArtifactMeta,
+  ProjectArtifactVersion,
+  ProjectHubSnapshot,
+} from "@t3tools/contracts/projectHub";
 import {
   isArtifactStudioHtml,
   parseDeclaredStudioJsonSources,

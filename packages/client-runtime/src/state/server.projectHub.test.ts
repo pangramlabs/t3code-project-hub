@@ -1,12 +1,8 @@
 import * as EnvironmentServers from "./environmentServers.ts";
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectHubSnapshot,
-  ServerSelfUpdateError,
-  type ServerConfig,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSnapshot } from "@t3tools/contracts/projectHub";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { ServerSelfUpdateError, type ServerConfig } from "@t3tools/contracts/server";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
@@ -18,8 +14,10 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { RpcClientError } from "effect/rpc";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
 
 import {

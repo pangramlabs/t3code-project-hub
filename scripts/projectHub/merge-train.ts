@@ -14,7 +14,7 @@ import {
   PROTECTED_UPSTREAM_PREFIX_PATHS,
   SENSITIVE_FORK_RELEASE_EXACT_PATHS,
   SENSITIVE_FORK_RELEASE_PREFIX_PATHS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
@@ -28,7 +28,8 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { vitePlusCommand } from "../check-changed-command.ts";
 import {

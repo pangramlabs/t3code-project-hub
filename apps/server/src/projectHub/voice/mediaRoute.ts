@@ -1,6 +1,5 @@
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   PROJECT_HUB_VOICE_HEARTBEAT_INTERVAL_MS,
   PROJECT_HUB_VOICE_MAX_CONTROL_BYTES,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
@@ -15,7 +14,7 @@ import {
   type ProjectHubVoiceConfirmAction,
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceMediaErrorCode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -27,7 +26,9 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Socket from "effect/socket/Socket";
 
 import { requestUrl } from "../../requestUrl.ts";

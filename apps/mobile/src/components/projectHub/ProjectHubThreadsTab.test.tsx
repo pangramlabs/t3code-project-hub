@@ -1,17 +1,15 @@
 import { RegistryContext } from "@effect/atom-react";
 import { expect, it } from "@effect/vitest";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
@@ -84,7 +82,7 @@ vi.mock("../../lib/copyTextWithHaptic", () => ({
 
 vi.mock("../../state/presentation", async () => {
   const { Atom: EffectAtom } = await import("effect/reactivity");
-  const { EnvironmentId: EnvId } = await import("@t3tools/contracts");
+  const { EnvironmentId: EnvId } = await import("@t3tools/contracts/baseSchemas");
   const envId = EnvId.make("env-hub-threads-tab");
   return {
     threadListEnvironmentsAtom: EffectAtom.make({
@@ -118,7 +116,7 @@ vi.mock("../../state/presentation", async () => {
 
 vi.mock("../../state/thread-row-permissions-atom", async () => {
   const { Atom: EffectAtom } = await import("effect/reactivity");
-  const { EnvironmentId: EnvId } = await import("@t3tools/contracts");
+  const { EnvironmentId: EnvId } = await import("@t3tools/contracts/baseSchemas");
   const envId = EnvId.make("env-hub-threads-tab");
   return {
     threadRowPermissionsAtom: EffectAtom.make(

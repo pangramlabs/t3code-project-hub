@@ -1,13 +1,10 @@
-import {
-  type ProjectId,
-  type PullRequestDetail,
-  type RunId,
-  type ScheduledTaskId,
-  type ThreadId,
-  type ThreadPullRequestLink,
-  type ThreadPullRequestSnapshot,
-  type ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+import type { ProjectId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
+import type {
+  ThreadPullRequestLink,
+  ThreadPullRequestSnapshot,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts/threadPullRequest";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";

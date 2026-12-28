@@ -1,5 +1,16 @@
+import type {
+  AnalyticsProjectHubDisableSource,
+  AnalyticsProjectHubEnableSource,
+} from "@t3tools/contracts/analytics";
 import {
   CommandId,
+  EnvironmentId,
+  type ProjectId,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   computeDndPauseUntilIso,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_CATCHUP_WINDOW_MS,
@@ -9,12 +20,10 @@ import {
   DEFAULT_PROJECT_HUB_PR_STACK_CLI,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   DEFAULT_PROJECT_OUTBOX_COUNTS,
-  EnvironmentId,
   evaluateAttentionSuppression,
   MAX_CROSS_PROJECT_HOP_COUNT,
   MAX_PROJECT_HUB_REVIEW_GRANT_ROUNDS,
   resolveSystemIanaTimezone,
-  type ModelSelection,
   type ProjectArtifactCommentAnchor,
   isValidArtifactCommentAnchor,
   type ProjectArtifactCommentThread,
@@ -69,14 +78,11 @@ import {
   type ProjectHubDreamConfigPatch,
   type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
-  type ProjectId,
   type ProjectInboxEvent,
   type ProjectMemoryActorKind,
   type ProjectMemoryFile,
   type ProjectMemoryRevision,
   type ProjectMemorySearchHit,
-  type AnalyticsProjectHubDisableSource,
-  type AnalyticsProjectHubEnableSource,
   type ProjectOutboxAnswerActor,
   type ProjectOutboxAnswerChannel,
   type ProjectProvisionalHabit,
@@ -84,13 +90,10 @@ import {
   type ProjectOutboxLevel,
   type ProjectOutboxMessage,
   type ProjectOutboxStatus,
-  type ProviderInteractionMode,
-  type RunId,
-  type RuntimeMode,
-  ThreadId,
-  artifactLiveDataMode,
   isProjectHubMaintainerReviewOutboxMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { artifactLiveDataMode } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -866,13 +869,13 @@ const make = Effect.gen(function* () {
   const readyProviders = Option.isSome(providerRegistryOpt)
     ? providerRegistryOpt.value.getProviders.pipe(
         Effect.orElseSucceed(
-          () => [] as ReadonlyArray<import("@t3tools/contracts").ServerProvider>,
+          () => [] as ReadonlyArray<import("@t3tools/contracts/server").ServerProvider>,
         ),
       )
-    : Effect.succeed([] as ReadonlyArray<import("@t3tools/contracts").ServerProvider>);
+    : Effect.succeed([] as ReadonlyArray<import("@t3tools/contracts/server").ServerProvider>);
 
   const isModelReady = (
-    providers: ReadonlyArray<import("@t3tools/contracts").ServerProvider>,
+    providers: ReadonlyArray<import("@t3tools/contracts/server").ServerProvider>,
     selection: ModelSelection,
   ): boolean =>
     providers.some(

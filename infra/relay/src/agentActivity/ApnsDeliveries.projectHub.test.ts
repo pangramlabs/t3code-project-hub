@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
@@ -10,7 +10,10 @@ import * as NodeCrypto from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
   makeApnsDeliveryJobPayload,
@@ -46,6 +49,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   cloudMintPublicKey: "cloud-public-key",
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
+  managedEndpointConnectorTokenKey: Redacted.make("unused"),
 });
 
 const apnsSigningKeyPair = NodeCrypto.generateKeyPairSync("ec", {
@@ -149,8 +153,7 @@ function layerFor(input: {
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(AgentActivityRows.AgentActivityRows, {
-          upsert: () => Effect.void,
-          remove: () => Effect.void,
+          write: () => Effect.succeed(true),
           prune: Effect.void,
           listForUser: () =>
             input.activityStates !== undefined

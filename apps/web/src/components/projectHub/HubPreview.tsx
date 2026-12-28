@@ -1,5 +1,5 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { useGT } from "gt-react";
 import { useEnvironmentSettings } from "~/hooks/useSettings";

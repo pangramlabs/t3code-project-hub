@@ -1,11 +1,7 @@
-import {
-  AuthFilesystemReadScope,
-  AuthOrchestrationOperateScope,
-  DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
-  EnvironmentId,
-  ProjectId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE } from "@t3tools/contracts/projectHub";
+import * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

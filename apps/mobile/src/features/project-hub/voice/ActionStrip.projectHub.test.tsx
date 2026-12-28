@@ -1,11 +1,7 @@
 import type { ProjectHubCallActionState } from "@t3tools/client-runtime/project-hub-call-actions";
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type ProjectHubVoiceActionProposal,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubVoiceActionProposal } from "@t3tools/contracts/projectHub";
+import * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

@@ -1,4 +1,4 @@
-import { GuestMessageId, NodeId, ScheduledTaskId } from "@t3tools/contracts";
+import { GuestMessageId, NodeId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

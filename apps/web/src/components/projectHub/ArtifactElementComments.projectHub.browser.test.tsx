@@ -1,14 +1,13 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
-  EnvironmentId,
-  ProjectId,
   type ProjectArtifactContent,
   type ProjectHubArtifactCreateCommentInput,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

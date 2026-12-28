@@ -4,7 +4,7 @@ import {
   type ProjectHubThreadBucket,
 } from "@t3tools/client-runtime/project-hub-threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, MessageSquareIcon, OrbitIcon } from "lucide-react";
 import { Fragment, useState } from "react";

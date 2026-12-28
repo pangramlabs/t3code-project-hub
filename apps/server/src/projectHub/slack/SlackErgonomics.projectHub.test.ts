@@ -5,13 +5,10 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
-  clientRpcRequiredScopes,
-  ProjectId,
-  RpcScopeAuthorization,
-  RunId,
-  ThreadId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
+import { RpcScopeAuthorization, WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";

@@ -1,9 +1,6 @@
-import {
-  ADOPT_COPIED_STATE_ENV,
-  CopiedStateError,
-  EnvironmentId,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ADOPT_COPIED_STATE_ENV, CopiedStateError } from "@t3tools/contracts/server";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

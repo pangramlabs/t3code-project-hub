@@ -1,12 +1,11 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ModelSelection,
   ProjectHubCoordinatorSessionState,
   ProjectHubUpdateConfigInput,
   ProjectHubWorkerModelPreferences,
-  ProjectId,
-  ProviderOptionDescriptor,
-  ProviderOptionSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import {
   createModelSelection,
   modelSelectionsEqual,

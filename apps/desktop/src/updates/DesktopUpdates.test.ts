@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DESKTOP_UPDATE_RESTART_MARKER_FILE, DesktopUpdateStateSchema } from "@t3tools/contracts";
+import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
+import { DesktopUpdateStateSchema } from "@t3tools/contracts/ipc";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -19,8 +20,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
-import { ReleaseFeedProvider, UPDATE_FEED_EMPTY_CODE } from "./ReleaseFeedProvider.ts";
-import { flushCallbacks, makeHarness } from "./updatesTestHarness.ts";
+import { flushCallbacks, makeHarness, type UpdatesHarnessOptions } from "./updatesTestHarness.ts";
 
 const encodeUpdateState = Schema.encodeEffect(DesktopUpdateStateSchema);
 
@@ -36,9 +36,9 @@ const nextPublishedState = (emit: () => void) =>
   });
 
 describe("DesktopUpdates", () => {
-  it.effect("updates Linux .deb installs and leaves other non-AppImage installs off", () =>
+  it.effect("updates dpkg-owned Linux installs but leaves repackaged copies off", () =>
     Effect.gen(function* () {
-      const linuxState = (packageType: string | undefined) =>
+      const linuxState = (options: UpdatesHarnessOptions) =>
         Effect.scoped(
           Effect.gen(function* () {
             const updates = yield* DesktopUpdates.DesktopUpdates;
@@ -49,13 +49,27 @@ describe("DesktopUpdates", () => {
               canInstallUpdates: yield* Ref.get(desktopState.canInstallUpdates),
             };
           }),
-        ).pipe(Effect.provide(makeHarness({ platform: "linux", packageType }).layer));
+        ).pipe(Effect.provide(makeHarness({ platform: "linux", ...options }).layer));
 
-      const deb = yield* linuxState("deb\n");
+      const listed = yield* linuxState({
+        packageType: "deb\n",
+        dpkgFileList: "/usr/share/doc/t3code\n/opt/T3 Code/t3code\n",
+      });
+      assert.equal(listed.state.status, "idle");
+      assert.isTrue(listed.canInstallUpdates);
+
+      const deb = yield* linuxState({ packageType: "deb\n", dpkgSearchFinds: true });
       assert.equal(deb.state.status, "idle");
       assert.isTrue(deb.canInstallUpdates);
 
-      const unmarked = yield* linuxState(undefined);
+      const repackaged = yield* linuxState({
+        packageType: "deb\n",
+        dpkgFileList: "/opt/T3 Code (Nightly)/t3code\n",
+      });
+      assert.equal(repackaged.state.status, "disabled");
+      assert.isFalse(repackaged.canInstallUpdates);
+
+      const unmarked = yield* linuxState({ dpkgSearchFinds: true });
       assert.equal(unmarked.state.status, "disabled");
       assert.isFalse(unmarked.canInstallUpdates);
     }),
@@ -224,6 +238,35 @@ describe("DesktopUpdates", () => {
         assert.equal(harness.checkCount(), 3);
         assert.equal(harness.downloadCount(), 2);
         assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect.each([
+    ["on a metered network", { metered: true }],
+    ["on a machine that is not always on", { alwaysOn: false }],
+  ] as const)("offers but does not download in the background %s", ([, options]) => {
+    const harness = makeHarness({
+      ...options,
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: "1.2.4" })),
+      downloadUpdate: Effect.sync(() => harness.emit("update-downloaded", { version: "1.2.4" })),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        yield* TestClock.adjust("15 seconds");
+        harness.emit("resume");
+        yield* TestClock.adjust("1 hour");
+        assert.equal(harness.checkCount(), 3);
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal((yield* updates.getState).availableVersion, "1.2.4");
+
+        assert.isTrue((yield* updates.download).completed);
+        assert.equal(harness.downloadCount(), 1);
+        assert.equal((yield* updates.getState).downloadedVersion, "1.2.4");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
@@ -434,122 +477,6 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("offers nothing, without an error, when the feed has nothing published", () => {
-    const harness = makeHarness({
-      checkForUpdates: Effect.fail(
-        new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
-          channel: "nightly",
-          cause: Object.assign(new Error("nothing published"), { code: UPDATE_FEED_EMPTY_CODE }),
-        }),
-      ),
-    });
-
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-
-        assert.isTrue((yield* updates.check("manual")).checked);
-
-        const state = yield* updates.getState;
-        assert.equal(state.status, "up-to-date");
-        assert.isNull(state.message);
-        assert.isNull(state.availableVersion);
-        assert.isNull(state.errorContext);
-      }),
-    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-  });
-
-  it.effect("keeps an undownloaded offer when a check's connection fails", () => {
-    // What electron-updater throws after nightly-mac.yml resets and its latest-mac.yml retry 404s,
-    // once ReleaseFeedProvider reports the reset instead of the 404.
-    let failNextCheck = false;
-    const harness = makeHarness({
-      checkForUpdates: Effect.suspend(() =>
-        failNextCheck
-          ? Effect.fail(
-              new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
-                channel: "nightly",
-                cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
-              }),
-            )
-          : Effect.void,
-      ),
-    });
-
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-        harness.emit("update-available", { version: "1.2.4" });
-        yield* flushCallbacks;
-        assert.equal((yield* updates.getState).availableVersion, "1.2.4");
-
-        failNextCheck = true;
-        yield* updates.check("manual");
-
-        const state = yield* updates.getState;
-        assert.equal(state.status, "error");
-        assert.equal(state.errorContext, "check");
-        assert.equal(state.availableVersion, "1.2.4");
-      }),
-    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-  });
-
-  it.effect("reads a GitHub feed through ReleaseFeedProvider", () => {
-    const harness = makeHarness({
-      env: { T3CODE_DESKTOP_MOCK_UPDATES: "false" },
-      appUpdateYml: "provider: github\nowner: pingdotgg\nrepo: t3code\n",
-    });
-
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-
-        assert.deepEqual(harness.feedUrls(), [
-          {
-            provider: "custom",
-            owner: "pingdotgg",
-            repo: "t3code",
-            updateProvider: ReleaseFeedProvider,
-          } as ElectronUpdater.ElectronUpdaterFeedUrl,
-        ]);
-        // Upstream's own builds follow the npm releases a track switch checks.
-        assert.isUndefined((yield* updates.getState).ownReleases);
-      }),
-    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-  });
-
-  it.effect("switches a fork's own build to Stable at whatever its feed offers", () => {
-    // npm's t3@latest is 0.1.13, which the fork's Stable 0.1.13-hub.2 sorts below.
-    const harness = makeHarness({
-      appVersion: "0.1.13-nightly.20261129.3",
-      beforeSetUpdateChannel: Effect.void,
-      env: { T3CODE_DESKTOP_MOCK_UPDATES: "false" },
-      appUpdateYml: "provider: github\nowner: pangramlabs\nrepo: t3code-project-hub\n",
-    });
-
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-        assert.isTrue((yield* updates.getState).ownReleases);
-
-        yield* updates.setChannel("latest", { minimumVersion: "0.1.13" });
-        harness.emit("update-available", { version: "0.1.13-nightly.20261130.5" });
-        yield* flushCallbacks;
-        assert.isNull((yield* updates.getState).availableVersion);
-
-        harness.emit("update-available", { version: "0.1.13-hub.2" });
-        yield* flushCallbacks;
-        const state = yield* updates.getState;
-        assert.equal(state.availableVersion, "0.1.13-hub.2");
-        assert.isTrue(state.ownReleases);
-      }),
-    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-  });
-
   it.effect("logs the redacted cause of a rejected update check", () => {
     const cause = Object.assign(
       new Error("request failed for https://user:secret@example.com/update?token=secret"),
@@ -690,6 +617,45 @@ describe("DesktopUpdates", () => {
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
+
+  it.effect("an install whose archive is gone waits out a running check and downloads again", () =>
+    Effect.gen(function* () {
+      const checkStarted = yield* Deferred.make<void>();
+      const releaseCheck = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        checkForUpdates: Deferred.succeed(checkStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseCheck)),
+          Effect.andThen(Effect.sync(() => harness.emit("update-available", { version: "1.2.4" }))),
+        ),
+        downloadUpdate: Effect.sync(() => harness.emit("update-downloaded", { version: "1.2.4" })),
+      });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* nextPublishedState(() =>
+            harness.emit("update-downloaded", {
+              version: "1.2.4",
+              downloadedFile: "/cache/update",
+            }),
+          );
+          harness.deletedFiles.add("/cache/update");
+
+          const check = yield* updates.check("poll").pipe(Effect.forkScoped);
+          yield* Deferred.await(checkStarted);
+          const install = yield* updates.install.pipe(Effect.forkScoped);
+          yield* flushCallbacks;
+          yield* Deferred.succeed(releaseCheck, undefined);
+          yield* Fiber.join(check);
+
+          assert.isTrue((yield* Fiber.join(install)).accepted);
+          assert.equal(harness.downloadCount(), 1);
+          assert.equal(harness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    }),
+  );
 
   it.effect("restores download state and permits retry after interruption", () =>
     Effect.gen(function* () {
@@ -881,6 +847,32 @@ describe("DesktopUpdates", () => {
       }),
   );
 
+  // regression: #20103 Squirrel.Mac renamed the app on a channel switch and could not relaunch it
+  it.effect("keeps the installed macOS app name when installing an update", () => {
+    const harness = makeHarness();
+    const statePath = `/tmp/t3-desktop-updates-home-${process.pid}/Library/Caches/com.t3tools.t3code.ShipIt/ShipItState.plist`;
+    const staged = {
+      targetBundleURL: "file:///Applications/T3%20Code%20(Nightly).app/",
+      launchAfterInstallation: false,
+    };
+    harness.files.set(statePath, JSON.stringify({ ...staged, useUpdateBundleName: true }));
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+        yield* updates.install;
+        assert.equal(harness.quitAndInstalls(), 1);
+        assert.deepEqual(JSON.parse(harness.files.get(statePath) ?? ""), {
+          ...staged,
+          useUpdateBundleName: false,
+        });
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("keeps windows and restarts backends when quitAndInstall fails", () => {
     const harness = makeHarness({
       quitAndInstall: Effect.fail(
@@ -903,6 +895,10 @@ describe("DesktopUpdates", () => {
 
         const result = yield* updates.install;
         assert.isTrue(result.accepted);
+        assert.equal(
+          result.state.message,
+          "Electron updater failed to quit and install the update on channel latest (silent: true, force run after: true). Error: installer refused",
+        );
         assert.isFalse(yield* Ref.get(desktopState.quitting));
         assert.deepEqual(harness.installSteps, [
           "closeSshTunnels",
@@ -962,7 +958,12 @@ describe("DesktopUpdates", () => {
         const recovered = yield* Stream.runHead(changes).pipe(Effect.forkChild);
         yield* flushCallbacks;
         harness.emit("error", new Error("native installer refused"));
-        assert.equal(Option.getOrThrow(yield* Fiber.join(recovered)).errorContext, "install");
+        const failed = Option.getOrThrow(yield* Fiber.join(recovered));
+        assert.equal(failed.errorContext, "install");
+        assert.equal(
+          failed.message,
+          "Desktop updater install operation reported an error. Error: native installer refused",
+        );
 
         assert.deepEqual(starts, [wsl.id]);
         assert.isFalse((yield* primary.snapshot).desiredRunning);
@@ -1031,6 +1032,37 @@ describe("DesktopUpdates", () => {
         harness.emit("update-available", { version: "1.2.3" });
         yield* flushCallbacks;
         assert.equal((yield* updates.getState).availableVersion, "1.2.3");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("keeps a track switch's older release offered through later polls", () => {
+    const harness = makeHarness({
+      appVersion: "1.2.4-nightly.20261027.1",
+      alwaysOn: false,
+      beforeSetUpdateChannel: Effect.void,
+      // The updater offers an older release only while downgrades are allowed.
+      checkForUpdates: Effect.sync(() => {
+        if (harness.allowDowngrade()) harness.emit("update-available", { version: "1.2.3" });
+        else harness.emit("update-not-available");
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* TestClock.adjust("15 seconds");
+        yield* updates.setChannel("latest", { minimumVersion: "1.2.3" });
+        yield* flushCallbacks;
+        assert.equal((yield* updates.getState).availableVersion, "1.2.3");
+
+        const checks = harness.checkCount();
+        yield* TestClock.adjust("1 hour");
+        assert.equal(harness.checkCount(), checks + 1);
+        const state = yield* updates.getState;
+        assert.equal(state.status, "available");
+        assert.equal(state.availableVersion, "1.2.3");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

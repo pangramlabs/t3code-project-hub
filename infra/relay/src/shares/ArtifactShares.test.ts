@@ -4,7 +4,7 @@ import {
   MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER,
   MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES,
   MAX_ARTIFACT_SHARES_PER_USER,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactShares";
 import {
   RelayApi,
   RelayEnvironmentAuth,
@@ -998,7 +998,13 @@ describe("ArtifactShares service & URL redaction", () => {
           HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.artifactShares)).pipe(
             Layer.provide(
               layerArtifactSharesApi.pipe(
-                Layer.provide(IdentityProvider.layerClerk),
+                Layer.provide(
+                  Layer.mock(IdentityProvider.IdentityProvider, {
+                    verifySessionToken: () => Effect.die("unused"),
+                    verifyOAuthToken: () => Effect.die("unused"),
+                    getUserEmails: () => Effect.die("unused"),
+                  }),
+                ),
                 Layer.provide(Layer.mergeAll(mockConfig, mockShares, limiterLayer)),
               ),
             ),
@@ -2434,7 +2440,13 @@ describe("ArtifactShares service & URL redaction", () => {
           HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.artifactShares)).pipe(
             Layer.provide(
               layerArtifactSharesApi.pipe(
-                Layer.provide(IdentityProvider.layerClerk),
+                Layer.provide(
+                  Layer.mock(IdentityProvider.IdentityProvider, {
+                    verifySessionToken: () => Effect.die("unused"),
+                    verifyOAuthToken: () => Effect.die("unused"),
+                    getUserEmails: () => Effect.die("unused"),
+                  }),
+                ),
                 Layer.provide(Layer.mergeAll(mockConfig, mockShares, limiterLayer)),
               ),
             ),

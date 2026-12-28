@@ -2,14 +2,11 @@ import { callConsent } from "../../../callConsent";
 import { StandupRoom } from "./StandupRoom";
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
-import {
-  DEFAULT_READ_ALOUD_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

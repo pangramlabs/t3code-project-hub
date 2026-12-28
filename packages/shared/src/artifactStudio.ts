@@ -1,11 +1,10 @@
-import {
-  type ProjectArtifactMeta,
-  type ProjectBoardTask,
-  type ProjectBoardTaskStatus,
-  type ProjectHubSnapshot,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectArtifactMeta,
+  ProjectBoardTask,
+  ProjectBoardTaskStatus,
+  ProjectHubSnapshot,
+} from "@t3tools/contracts/projectHub";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

@@ -1,13 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type {
-  EnvironmentId,
-  ProjectHubSnapshot,
-  ProjectId,
-  ProjectOutboxMessage,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSnapshot, ProjectOutboxMessage } from "@t3tools/contracts/projectHub";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   acknowledgeProjectHubVisit,

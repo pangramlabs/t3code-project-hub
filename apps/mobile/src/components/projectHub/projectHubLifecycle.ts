@@ -1,9 +1,5 @@
-import type {
-  EnvironmentId,
-  ProjectHubConfig,
-  ProjectHubHandoffTombstone,
-  ProjectId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubConfig, ProjectHubHandoffTombstone } from "@t3tools/contracts/projectHub";
 
 export type ProjectHubOnboardingMode = "new" | "disabled" | "handed_off";
 

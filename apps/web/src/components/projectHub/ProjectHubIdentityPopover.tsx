@@ -4,7 +4,8 @@ import {
   mapAtomCommandResult,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type ProjectIconOverride } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { PencilIcon, RotateCcwIcon, SettingsIcon } from "lucide-react";

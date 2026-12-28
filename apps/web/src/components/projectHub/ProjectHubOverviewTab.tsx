@@ -25,20 +25,19 @@ import {
   type OutboxCustomReplyDraft,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   boardTaskDisplayStatus,
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
-  type EnvironmentId,
-  type ModelSelection,
   type ProjectBoardTaskDisplayStatus,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
-  type ProjectId,
   type ProjectOutboxMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,

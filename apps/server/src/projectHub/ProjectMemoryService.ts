@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROVISIONAL_HABIT_STALE_DAYS,
   formatProvisionalHabitModelKey,
@@ -10,7 +11,6 @@ import {
   MAX_PROVISIONAL_HABIT_TITLE_CHARS,
   type ProjectHubProvisionalHabitPromoteResult,
   type ProjectHubProvisionalHabitPruneStaleResult,
-  type ProjectId,
   type ProjectMemoryActorKind,
   type ProjectMemoryFile,
   type ProjectMemoryFileMeta,
@@ -20,8 +20,7 @@ import {
   type ProjectProvisionalHabitSource,
   type ProjectProvisionalHabitStaleReason,
   type ProjectProvisionalHabitStatus,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

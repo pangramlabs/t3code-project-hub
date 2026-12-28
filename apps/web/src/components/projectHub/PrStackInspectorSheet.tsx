@@ -1,5 +1,7 @@
 import type { ScopedPrStack } from "@t3tools/client-runtime/project-hub-pr-stacks";
-import type { EnvironmentId, ProjectHubPrStackItem, ScopedProjectRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ProjectHubPrStackItem } from "@t3tools/contracts/projectHub";
 import { Link } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
 import {

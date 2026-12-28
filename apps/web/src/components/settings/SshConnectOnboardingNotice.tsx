@@ -1,10 +1,11 @@
-import { AuthRelayWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthRelayWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { msg, T, useGT, Var } from "gt-react";
 import { type ReactNode, useState } from "react";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
-import type { T3ConnectTurnOn } from "~/cloud/t3ConnectState";
+import type { T3ConnectTurnOn } from "@t3tools/client-runtime/t3-connect-state";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";

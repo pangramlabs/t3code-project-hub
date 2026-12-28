@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import type { EnvironmentThreadShell } from "./state/models.ts";
 import { isThreadWorking } from "./state/threadInbox.ts";

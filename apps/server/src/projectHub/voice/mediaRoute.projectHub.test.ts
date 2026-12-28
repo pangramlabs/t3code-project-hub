@@ -2,21 +2,17 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthSessionId,
-  EnvironmentId,
   PROJECT_HUB_VOICE_MAX_CONTROL_BYTES,
   PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES,
   PROJECT_HUB_VOICE_MEDIA_PATH,
   ProjectHubVoiceServerControlFrame,
-  ProjectId,
-  ThreadId,
   decodeProjectHubVoiceBinaryFrame,
   encodeProjectHubVoiceBinaryFrame,
   type ProjectHubVoiceHubRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -31,7 +27,10 @@ import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { FetchHttpClient, HttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import { describe, expect } from "vite-plus/test";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
@@ -1403,7 +1402,9 @@ describe("mediaRoute", () => {
     () =>
       Effect.gen(function* () {
         const eventsQueue =
-          yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+          yield* Queue.unbounded<
+            import("@t3tools/contracts/projectHub").ProjectHubVoiceCallEventBody
+          >();
         const audioQueue = yield* Queue.unbounded<VoiceSessionEngine.VoiceDownlinkAudioChunk>();
         const customEngine = VoiceSessionEngine.VoiceSessionEngine.of({
           capabilities: { nativeTurnDetection: true, nativeBargeIn: true, voices: "single" },
@@ -1510,7 +1511,9 @@ describe("mediaRoute", () => {
     () =>
       Effect.gen(function* () {
         const eventsQueue =
-          yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+          yield* Queue.unbounded<
+            import("@t3tools/contracts/projectHub").ProjectHubVoiceCallEventBody
+          >();
         const audioQueue = yield* Queue.unbounded<VoiceSessionEngine.VoiceDownlinkAudioChunk>();
         const releaseCancel = yield* Deferred.make<void>();
         const cancelStarted = yield* Deferred.make<void>();

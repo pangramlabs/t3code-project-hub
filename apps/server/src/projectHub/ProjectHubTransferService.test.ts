@@ -1,17 +1,15 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
-  EnvironmentId,
   ProjectHubSnapshot,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NetService from "@t3tools/shared/Net";
 import * as Cause from "effect/Cause";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";

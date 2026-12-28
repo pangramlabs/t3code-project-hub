@@ -2,12 +2,12 @@ import {
   formatHomeBodyPreview,
   type createProjectHubHome,
 } from "@t3tools/client-runtime/project-hub-home";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   type ProjectHubHomeQuestion,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, MessageSquareIcon } from "lucide-react";

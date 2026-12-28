@@ -1,6 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { supportsProjectHubPrStacks } from "@t3tools/client-runtime/project-hub-pr-stacks";
-import { ProjectHubHomeInput, type ProjectHubHomePage } from "@t3tools/contracts";
+import { ProjectHubHomeInput, type ProjectHubHomePage } from "@t3tools/contracts/projectHub";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react-native";
 import { forwardRef, use, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";

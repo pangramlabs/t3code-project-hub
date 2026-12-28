@@ -6,7 +6,8 @@ import * as NodeHttp from "node:http";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, type EnvironmentConnectReachability } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentConnectReachability } from "@t3tools/contracts/environmentHttp";
 import type {
   RelaySlackDeliveryEnvelope,
   RelaySlackEventProofPayload,
@@ -29,7 +30,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpRouter } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import {
@@ -107,10 +109,12 @@ const makeEndpointRuntimeLayer = (readyConnectionsRef: Ref.Ref<number | null>) =
                 hostname: "env-test.relay.b3hub.dev",
                 origin: "http://127.0.0.1:3773",
                 protocol: "quic",
+                connectedOrConfiguredAt: Effect.succeed(0),
               },
         ),
       ),
       readinessChanged: Stream.empty,
+      tunnelWanted: Stream.empty,
       recoveryRequests: Stream.empty,
       requestRecovery: () => Effect.void,
       restartConnector: () => Effect.succeed(false),

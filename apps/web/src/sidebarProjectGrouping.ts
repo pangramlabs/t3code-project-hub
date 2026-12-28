@@ -1,11 +1,7 @@
-import type {
-  EnvironmentId,
-  ProjectHubSummary,
-  ProjectId,
-  ScopedProjectRef,
-  SidebarProjectGroupingMode,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ProjectHubSummary } from "@t3tools/contracts/projectHub";
+import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
 import {
   buildProjectGroups,
   isPickableProjectMember,
@@ -15,6 +11,7 @@ import {
   selectGroupDefaultProject,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { selectProjectWithProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import { msg, mSource, type Msg } from "gt-react";
 
 import { orderItemsByPreferredIds } from "./components/Sidebar.logic";
@@ -298,6 +295,8 @@ export function buildSidebarProjectSnapshots(
 export function buildSidebarProjectPickerEntries(input: {
   groups: ReadonlyArray<SidebarProjectSnapshot>;
   preferredProjectRef: ScopedProjectRef | null;
+  /** Moves an entry off a machine that has no provider when another of its machines has one. */
+  hasReadyProvider?: (project: SidebarProjectGroupMember) => boolean | null;
 }) {
   const preferredProjectRef = input.preferredProjectRef;
   const entries = input.groups.flatMap((group): SidebarProjectPickerEntry[] => {
@@ -319,13 +318,16 @@ export function buildSidebarProjectPickerEntries(input: {
           members.filter((project) => project.environmentId === preferredProjectRef.environmentId),
         ))
       : null;
-    const targetProject =
+    const defaultProject =
       preferredProject ??
       members.find(
         (project) => project.environmentId === group.environmentId && project.id === group.id,
       ) ??
       members[0];
-    if (!targetProject) return [];
+    if (!defaultProject) return [];
+    const targetProject = input.hasReadyProvider
+      ? selectProjectWithProvider(defaultProject, members, input.hasReadyProvider)
+      : defaultProject;
 
     return [{ group, targetProject, isPreferred }];
   });

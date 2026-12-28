@@ -10,9 +10,12 @@ vi.mock("react-native-svg", () => ({
 vi.mock("expo-image", () => ({ Image: "img" }));
 import { RegistryContext } from "@effect/atom-react";
 import { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
-import { EnvironmentId, ProjectId, ThreadId, type ProjectHubHomePage } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubHomePage } from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import Animated from "react-native-reanimated";
@@ -94,6 +97,7 @@ vi.mock("../../native/NativeWorkspaceColumns", () => ({
 vi.mock("../ui/useBarInset", () => ({ useContentTopInset: () => (mocks.android ? 0 : 44) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   Platform: { OS: mocks.android ? "android" : "ios" },
   useWindowDimensions: () => ({ width: mocks.android ? 900 : 390 }),
   AppState: { addEventListener: () => ({ remove: () => {} }) },

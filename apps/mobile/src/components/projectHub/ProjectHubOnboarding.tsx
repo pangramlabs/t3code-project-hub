@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ProjectHubHandoffTombstone, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubHandoffTombstone } from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
 import { ScrollView, View } from "react-native";

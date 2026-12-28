@@ -1,4 +1,5 @@
-import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSnapshot } from "@t3tools/contracts/projectHub";
 import {
   ARTIFACT_STUDIO_CSP,
   ARTIFACT_STUDIO_CSP_VIOLATION_MESSAGE_TYPE,

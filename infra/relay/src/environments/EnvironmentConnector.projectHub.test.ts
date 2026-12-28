@@ -37,6 +37,7 @@ describe("EnvironmentConnector", () => {
       origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
       updatedAt: "2026-01-01T00:00:00.000Z",
       generation: 1,
+      connectorToken: null,
       tunnelReleasedAt: null,
     };
 

@@ -10,6 +10,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as RelayConfiguration from "../Config.ts";
 import * as ManagedEndpointAllocations from "./ManagedEndpointAllocations.ts";
+import * as ManagedEndpointConnectorTokens from "./ManagedEndpointConnectorTokens.ts";
 import * as ManagedEndpointProvider from "./ManagedEndpointProvider.ts";
 import * as ManagedTunnelLimits from "./ManagedTunnelLimits.ts";
 
@@ -30,6 +31,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   cloudMintPublicKey: "cloud-public-key",
   managedEndpointBaseDomain: "t3code.test",
   managedEndpointNamespace: "dev_julius",
+  managedEndpointConnectorTokenKey: Redacted.make("connector-token-key"),
 });
 
 interface TunnelCall {
@@ -264,6 +266,7 @@ function makeAllocations(calls: AllocationCall[] = []) {
                 origin: null,
                 updatedAt: `generation-${++generation}`,
                 generation: 0,
+                connectorToken: null,
                 tunnelReleasedAt: null,
               }
             : existing;
@@ -296,6 +299,18 @@ function makeAllocations(calls: AllocationCall[] = []) {
           ...allocation,
           ...(input.hostname === undefined ? {} : { hostname: input.hostname }),
           dnsRecordId: input.dnsRecordId,
+        }));
+        return allocations.get(allocationKey(input))?.generation ?? null;
+      }),
+    recordConnectorToken: (input) =>
+      Effect.sync(() => {
+        const current = allocations.get(allocationKey(input));
+        if (current?.generation !== input.generation || current.tunnelId !== input.tunnelId) {
+          return null;
+        }
+        mutate(allocationKey(input), (allocation) => ({
+          ...allocation,
+          connectorToken: input.connectorToken,
         }));
         return allocations.get(allocationKey(input))?.generation ?? null;
       }),
@@ -411,6 +426,12 @@ function layerProvider(
 ) {
   return ManagedEndpointProvider.layer.pipe(
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provide(
+      ManagedEndpointConnectorTokens.layer.pipe(
+        Layer.provide(RelayConfiguration.layer(settings)),
+        Layer.provide(NodeCrypto.layer),
+      ),
+    ),
     Layer.provide(RelayConfiguration.layer(settings)),
     Layer.provide(ManagedEndpointProvider.layerTunnelClient(tunnelClient)),
     Layer.provide(ManagedEndpointProvider.layerDnsClient(dnsClient)),
@@ -471,7 +492,6 @@ describe("ManagedEndpointProvider", () => {
         allocationGeneration: 3,
       });
       expect(dnsCalls).toEqual([
-        { operation: "listRecords", input: hostname },
         {
           operation: "createRecord",
           input: {
@@ -705,10 +725,7 @@ describe("ManagedEndpointProvider", () => {
         expect(migrated.endpoint.httpBaseUrl).toContain(".b3tunnels.dev/");
         expect(migrated.endpoint.wsBaseUrl).toContain(".b3tunnels.dev/ws");
         // Must not attempt updateRecord with the old zone's dnsRecordId.
-        expect(newZoneDnsCalls.map((call) => call.operation)).toEqual([
-          "listRecords",
-          "createRecord",
-        ]);
+        expect(newZoneDnsCalls.map((call) => call.operation)).toEqual(["createRecord"]);
         expect(configuration.current?.ingress[0]?.hostname).toMatch(/\.b3tunnels\.dev$/);
       });
     },
@@ -817,10 +834,7 @@ describe("ManagedEndpointProvider", () => {
         expect(recoveredReaped.endpoint.httpBaseUrl).toContain(".b3tunnels.dev/");
         expect(recoveredReaped.endpoint.wsBaseUrl).toContain(".b3tunnels.dev/ws");
         expect(tunnelCalls.filter((call) => call.operation === "create").length).toBe(2);
-        expect(newZoneDnsCalls.map((call) => call.operation)).toEqual([
-          "listRecords",
-          "createRecord",
-        ]);
+        expect(newZoneDnsCalls.map((call) => call.operation)).toEqual(["createRecord"]);
         expect(configuration.current?.ingress).toEqual([
           {
             hostname: new URL(recoveredReaped.endpoint.httpBaseUrl).hostname,

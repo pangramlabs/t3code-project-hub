@@ -1,11 +1,7 @@
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  CLIENT_GUARDED_RPC_SCOPES,
-  EnvironmentId,
-  ProjectId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { CLIENT_GUARDED_RPC_SCOPES } from "@t3tools/contracts/clientRpcPermissions";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type {
   RelayServerSharePublishRequest,
   RelayServerShareUpdateConfigRequest,

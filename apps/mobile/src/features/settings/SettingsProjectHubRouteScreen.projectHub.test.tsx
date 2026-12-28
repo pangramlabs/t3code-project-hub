@@ -1,13 +1,14 @@
 import { RegistryContext } from "@effect/atom-react";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  type ProjectHubPrStacksConfig,
-  type ProjectHubSlackCreatedLinkCode,
-  type ProjectHubSlackStatus,
-} from "@t3tools/contracts";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectHubPrStacksConfig,
+  ProjectHubSlackCreatedLinkCode,
+  ProjectHubSlackStatus,
+} from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

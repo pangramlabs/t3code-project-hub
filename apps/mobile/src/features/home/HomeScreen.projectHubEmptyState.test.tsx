@@ -4,8 +4,8 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
@@ -40,7 +40,14 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
+vi.hoisted(() => {
+  (globalThis as { __DEV__?: boolean }).__DEV__ = false;
+});
+vi.mock("expo-constants", () => ({ default: { expoConfig: {} } }));
+vi.mock("expo-crypto", () => ({
+  randomUUID: () => "uuid",
+  getRandomBytes: (size: number) => new Uint8Array(size),
+}));
 vi.mock("expo-secure-store", () => ({
   getItemAsync: vi.fn().mockResolvedValue(null),
   setItemAsync: vi.fn().mockResolvedValue(undefined),
@@ -107,6 +114,7 @@ vi.mock("../../native/v5-workspace-context", async () => {
   const { createContext } = await import("react");
   return {
     NativePrimaryColumnContext: createContext(null),
+    NativeWorkspaceTabActivityContext: createContext(true),
   };
 });
 vi.mock("../../native/scrollEdgeEffects", () => ({
@@ -144,15 +152,16 @@ vi.mock("../threads/useThreadListSearchMatches", () => ({
     environmentLabelById: new Map(),
   }),
 }));
-vi.mock("../threads/useThreadListV2", () => ({
+vi.mock("./RecentSearchList", () => ({ RecentSearchList: () => null }));
+vi.mock("../threads/useThreadList", () => ({
   useThreadListProjectFolders: () => [],
-  useThreadListV2: () => ({
+  useThreadList: () => ({
     layout: { settledCount: mockedV2Items.settledCount },
     items: mockedV2Items.items,
     contentOnlyThreadKeys: new Set(),
     olderSettledShelf: null,
   }),
-  useThreadListV2SnoozePresets: () => ({
+  useThreadListSnoozePresets: () => ({
     locale: "en",
     presetsByEnvironment: new Map(),
   }),
@@ -164,13 +173,26 @@ vi.mock("../threads/use-thread-list-now", () => ({
 vi.mock("../layout/workspace/useSearchScrollRestoration", () => ({
   useSearchScrollRestoration: () => undefined,
 }));
+vi.mock("../keyboard/ThreadJumpHintBadge", () => ({
+  ThreadJumpHintBadge: () => null,
+}));
 vi.mock("../keyboard/threadKeyboardShortcuts", () => ({
   useThreadJumpShortcuts: () => undefined,
 }));
+vi.mock("../../state/relay", async () => {
+  const EffectAtom = await import("effect/reactivity/Atom");
+  return {
+    relayEnvironmentDiscovery: {
+      stateValueAtom: EffectAtom.make({ refreshing: false, environments: [] }),
+      getSnapshot: () => ({ environments: [], status: "idle" }),
+      subscribe: () => () => undefined,
+    },
+  };
+});
 vi.mock("../../state/thread-order", () => ({ usePendingThreadOrder: () => null }));
 vi.mock("../../state/presentation", async () => {
-  const { Atom: EffectAtom } = await import("effect/reactivity");
-  const { EnvironmentId: EnvId } = await import("@t3tools/contracts");
+  const EffectAtom = await import("effect/reactivity/Atom");
+  const { EnvironmentId: EnvId } = await import("@t3tools/contracts/baseSchemas");
   const envId = EnvId.make("env-home-empty");
   return {
     threadListEnvironmentsAtom: EffectAtom.make({
@@ -188,7 +210,7 @@ vi.mock("../../state/presentation", async () => {
   };
 });
 vi.mock("../../state/thread-row-permissions-atom", async () => {
-  const { Atom: EffectAtom } = await import("effect/reactivity");
+  const EffectAtom = await import("effect/reactivity/Atom");
   return {
     threadRowPermissionsAtom: EffectAtom.make(new Map()),
   };
@@ -196,15 +218,34 @@ vi.mock("../../state/thread-row-permissions-atom", async () => {
 vi.mock("../../state/use-thread-outbox", () => ({
   useQueuedThreadKeys: () => new Set(),
 }));
-vi.mock("../threads/thread-row-layout", () => ({ useThreadRowLayout: () => ({}) }));
-vi.mock("../threads/thread-list-v2-items", () => ({
-  renderThreadListV2ProjectFolderRow: () => null,
-  ThreadListV2PendingRow: () => null,
-  ThreadListV2Row: () => null,
-  ThreadListV2SettledShelfHeader: () => null,
-  ThreadListV2ShowMoreRow: () => null,
-  ThreadListV2SnoozedShelfHeader: () => null,
-  ThreadListV2WorkingShelfHeader: () => null,
+vi.mock("../threads/thread-row-layout", () => ({
+  useThreadRowLayout: () => ({}),
+  useThreadSwipes: () => ({}),
+}));
+vi.mock("../threads/thread-list-items", () => ({
+  renderThreadListProjectFolderRow: () => null,
+  ThreadListGroupHeader: () => null,
+  ThreadListPendingRow: () => null,
+  ThreadListRow: () => null,
+  ThreadListSettledShelfHeader: () => null,
+  ThreadListShowMoreRow: () => null,
+  ThreadListSnoozedShelfHeader: () => null,
+  ThreadListWorkingShelfHeader: () => null,
+}));
+vi.mock("../threads/thread-list-shelf-anchor", () => ({
+  insertThreadListShelfSpacer: <T,>(items: ReadonlyArray<T>) => items,
+  ThreadListShelfSpacer: () => null,
+  useThreadListShelfAnchor: () => ({
+    spacerHeight: 0,
+    onAnchorLayout: () => undefined,
+    onListLayout: () => undefined,
+  }),
+}));
+vi.mock("../threads/use-thread-list-scroll-anchor", () => ({
+  useThreadListScrollAnchor: () => ({
+    onScroll: () => undefined,
+    onContentSizeChange: () => undefined,
+  }),
 }));
 vi.mock("../threads/thread-provider-instance", () => ({
   useThreadRowProviderInstanceResolver: () => () => null,
@@ -212,8 +253,8 @@ vi.mock("../threads/thread-provider-instance", () => ({
 vi.mock("../threads/use-open-thread-pull-requests", () => ({
   useOpenThreadPullRequests: () => vi.fn(),
 }));
-vi.mock("../threads/use-thread-list-v2-shelf-preferences", () => ({
-  useThreadListV2ShelfPreferences: () => ({
+vi.mock("../threads/use-thread-list-shelf-preferences", () => ({
+  useThreadListShelfPreferences: () => ({
     loaded: true,
     settledShelfExpanded: false,
     snoozedShelfExpanded: false,
@@ -326,6 +367,7 @@ it("keeps the list accessory mounted on empty thread lists and empty Android fil
         onAddConnection={noop}
         onOpenSettings={noop}
         onStartNewTask={noop}
+        onNewThreadInGroup={noop}
         onSelectThread={noop}
         onArchiveThread={noop}
         onDeleteThread={noop}

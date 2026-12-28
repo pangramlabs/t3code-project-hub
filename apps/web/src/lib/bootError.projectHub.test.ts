@@ -1,4 +1,4 @@
-import type { DesktopBridge, DesktopCliCommandState } from "@t3tools/contracts";
+import type { DesktopBridge, DesktopCliCommandState } from "@t3tools/contracts/ipc";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { BOOT_ERROR_DOWNLOAD_URL, BOOT_ERROR_ISSUE_URL, resolveTriageCommand } from "./bootError";

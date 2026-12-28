@@ -2,8 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { FetchHttpClient } from "effect/http";
-import type { WorkflowEngine } from "effect/workflow";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../environment/StateOwnership.ts";

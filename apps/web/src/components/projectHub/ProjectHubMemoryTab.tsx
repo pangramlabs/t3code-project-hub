@@ -11,17 +11,16 @@ import {
   type MemoryTreeFolderNode,
 } from "@t3tools/client-runtime/project-hub-memory-tree";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   classifyMemoryFileTier,
   PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS,
-  type EnvironmentId,
   type ProjectHubSnapshot,
-  type ProjectId,
   type ProjectMemoryFile,
   type ProjectMemoryRevision,
   type ProjectMemorySearchHit,
   type ProjectProvisionalHabit,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import {
   memoryPathKey,
   normalizeMemoryPath,

@@ -1,13 +1,12 @@
 import { expect, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
-  EnvironmentId,
-  ProjectId,
   type ProjectHubSnapshot,
   type ProjectProvisionalHabit,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";

@@ -4,15 +4,15 @@
  *
  * @module FirstTurnTracker
  */
+import type { AnalyticsTurnTerminalStatus } from "@t3tools/contracts/analytics";
 import {
-  type AnalyticsTurnTerminalStatus,
   ClientConnectionMethod,
   ClientDeviceType,
   ClientOs,
   ClientSurface,
   ClientWebDeployment,
   type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

@@ -1,11 +1,10 @@
 import {
-  EnvironmentId,
-  ProjectId,
   extractArtifactCommentAnchorSelector,
   reanchorArtifactComment,
-  type ProjectArtifactCommentThread,
   type ResolvedArtifactCommentAnchor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactCommentAnchors";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactCommentThread } from "@t3tools/contracts/projectHub";
 import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

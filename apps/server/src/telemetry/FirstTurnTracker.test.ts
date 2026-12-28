@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
-import { RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,6 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import * as FirstTurnTracker from "./FirstTurnTracker.ts";
 import * as ProviderUsageAnalytics from "./ProviderUsageAnalytics.ts";
 
@@ -26,18 +27,15 @@ const makeTestLayer = (
 ) => {
   const analyticsLayer = Layer.succeed(
     AnalyticsService.AnalyticsService,
-    AnalyticsService.AnalyticsService.of({
-      record: (event, properties) =>
-        Effect.sync(() => {
-          if (options?.isEnabled && !options.isEnabled()) {
-            return false;
-          }
-          recorded.push({ event, properties });
-          return true;
-        }),
-      flush: Effect.void,
-      recordOwners: () => Effect.void,
-    }),
+    makeTestAnalytics((event, properties) =>
+      Effect.sync(() => {
+        if (options?.isEnabled && !options.isEnabled()) {
+          return false;
+        }
+        recorded.push({ event, properties });
+        return true;
+      }),
+    ),
   );
   const baseDeps = Layer.mergeAll(
     analyticsLayer,
@@ -122,15 +120,12 @@ it.layer(NodeServices.layer)("FirstTurnTracker", (it) => {
         const run2 = RunId.make("run-later-ok");
         const analyticsLayer = Layer.succeed(
           AnalyticsService.AnalyticsService,
-          AnalyticsService.AnalyticsService.of({
-            record: (event, properties) =>
-              Effect.sync(() => {
-                recorded.push({ event, properties });
-                return true;
-              }),
-            flush: Effect.void,
-            recordOwners: () => Effect.void,
-          }),
+          makeTestAnalytics((event, properties) =>
+            Effect.sync(() => {
+              recorded.push({ event, properties });
+              return true;
+            }),
+          ),
         );
         const firstTurnLayer = FirstTurnTracker.layer.pipe(
           Layer.provide(

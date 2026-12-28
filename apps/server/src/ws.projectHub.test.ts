@@ -9,10 +9,9 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSessionId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -28,6 +27,9 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import { makeTestAnalytics } from "../testkit/AnalyticsFixtures.ts";
+import * as RefusedUpdates from "./cloud/selfUpdate.ts";
+import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
@@ -181,7 +183,10 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(McpAppRequests.McpAppRequests)({}),
   Layer.mock(McpSignIn.McpSignIn)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
-  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+    eventLogId: "test-event-log",
+    holdsCursor: () => true,
+  }),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
@@ -351,17 +356,16 @@ it.effect(
             Layer.mock(ServerEnvironment.ServerEnvironment)({}),
             Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
             Layer.mock(Workflows.Workflows)({}),
+            RefusedUpdates.layerRefusedUpdates,
+            Layer.mock(WrappedService.WrappedService)({}),
             Layer.succeed(
               AnalyticsService.AnalyticsService,
-              AnalyticsService.AnalyticsService.of({
-                record: (event, properties) =>
-                  Effect.sync(() => {
-                    recorded.push({ event, properties });
-                    return true;
-                  }),
-                flush: Effect.void,
-                recordOwners: () => Effect.void,
-              }),
+              makeTestAnalytics((event, properties) =>
+                Effect.sync(() => {
+                  recorded.push({ event, properties });
+                  return true;
+                }),
+              ),
             ),
           );
           return yield* RpcTest.makeClient(clientAnalyticsRpcs).pipe(

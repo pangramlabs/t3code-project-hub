@@ -3,7 +3,7 @@ import {
   extractArtifactCommentAnchorSelector,
   reanchorArtifactComment,
   type ResolvedArtifactCommentAnchor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactCommentAnchors";
 import {
   type AnchorTextTreeAdapter,
   isAnchorIgnoredTagName,

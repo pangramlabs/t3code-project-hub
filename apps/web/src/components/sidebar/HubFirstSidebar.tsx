@@ -1,6 +1,6 @@
 import { directThreadFilter } from "@t3tools/client-runtime/project-hub-shell";
 import { useLocation } from "@tanstack/react-router";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";

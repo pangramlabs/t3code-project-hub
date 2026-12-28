@@ -1,5 +1,5 @@
 import * as NodeEvents from "node:events";
-import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts";
+import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts/projectHub";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { createSessions, normalize } from "./session.ts";
 import { channels } from "./bridge.ts";

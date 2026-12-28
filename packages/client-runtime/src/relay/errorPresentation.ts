@@ -1,4 +1,4 @@
-import type { DpopFailureReason } from "@t3tools/contracts";
+import type { DpopFailureReason } from "@t3tools/contracts/baseSchemas";
 import {
   type RelayEnvironmentStatusResponse,
   type RelayProtectedError,

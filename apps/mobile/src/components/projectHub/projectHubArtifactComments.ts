@@ -1,9 +1,11 @@
 import {
-  type ProjectArtifactCommentAnchor,
-  type ProjectArtifactCommentThread,
   reanchorArtifactComment,
   type ResolvedArtifactCommentAnchor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactCommentAnchors";
+import type {
+  ProjectArtifactCommentAnchor,
+  ProjectArtifactCommentThread,
+} from "@t3tools/contracts/projectHub";
 import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText";
 
 function resolveMobileAnchorWithProjectedText(

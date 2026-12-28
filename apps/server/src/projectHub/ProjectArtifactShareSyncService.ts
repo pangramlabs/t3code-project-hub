@@ -1,14 +1,16 @@
 import {
   MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT,
-  isValidArtifactCommentAnchor,
-  type ProjectArtifactCommentAnchorKind,
-  type ProjectArtifactCommentThread,
   type ProjectHubArtifactShareModerateCommentInput,
   type ProjectHubArtifactShareModerateCommentResult,
   type ProjectHubArtifactShareSyncCommentsInput,
   type ProjectHubArtifactShareSyncCommentsResult,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactShares";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  isValidArtifactCommentAnchor,
+  type ProjectArtifactCommentAnchorKind,
+  type ProjectArtifactCommentThread,
+} from "@t3tools/contracts/projectHub";
 import {
   RelayShareSyncHintProofPayload,
   type RelayServerShareComment,

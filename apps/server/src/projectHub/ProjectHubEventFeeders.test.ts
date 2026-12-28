@@ -9,19 +9,17 @@ import {
   CommandId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ScheduledTaskId,
-  ScheduledTaskUpsertInput,
-  SecretRequestError,
   ThreadId,
-  type PullRequestCheck,
-  type PullRequestComment,
-  type ThreadPullRequestLink,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { PullRequestCheck, PullRequestComment } from "@t3tools/contracts/pullRequest";
+import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
+import { SecretRequestError } from "@t3tools/contracts/secretRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";

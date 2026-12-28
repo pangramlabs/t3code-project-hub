@@ -7,10 +7,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientResponse, HttpServer, type HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServer from "effect/http/HttpServer";
+import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as NetAddress from "effect/net/NetAddress";
 
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as EnvironmentKeys from "./environmentKeys.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -30,6 +33,7 @@ import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 
 const storeFailure = (tag: "AlreadyExists" | "PermissionDenied") =>
   new ServerSecretStore.SecretStorePersistError({
@@ -164,6 +168,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
             requestRecovery: () => Effect.void,
             restartConnector: () => Effect.succeed(false),
             tunnelConnected: Stream.empty,
+            tunnelWanted: Stream.empty,
             inspectConnector: Effect.succeed(harness.connector ?? null),
             readinessChanged: Stream.empty,
             withLinkStateLock: (effect) => effect,
@@ -178,15 +183,12 @@ describe("releaseManagedTunnelOnShutdown", () => {
             ? Effect.provideService(
                 eff,
                 AnalyticsService.AnalyticsService,
-                AnalyticsService.AnalyticsService.of({
-                  record: (event, properties) =>
-                    Effect.sync(() => {
-                      harness.recordedAnalytics!.push({ event, properties });
-                      return true;
-                    }),
-                  flush: Effect.void,
-                  recordOwners: () => Effect.void,
-                }),
+                makeTestAnalytics((event, properties) =>
+                  Effect.sync(() => {
+                    harness.recordedAnalytics!.push({ event, properties });
+                    return true;
+                  }),
+                ),
               )
             : eff,
         Effect.provideService(

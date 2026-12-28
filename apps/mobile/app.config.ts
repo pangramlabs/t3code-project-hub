@@ -580,6 +580,7 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
           ]
         : []),
       "./plugins/withAndroidNetworkSecurityConfig.cjs",
+      "./plugins/withAndroidOptionalHardwareFeatures.cjs",
       "./plugins/withAndroidGradleHeap.cjs",
       "./plugins/withAndroidInputBackground.cjs",
       "./plugins/withAndroidModernPopupMenu.cjs",

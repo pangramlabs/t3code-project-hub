@@ -1,16 +1,27 @@
 import {
   ActiveShareAccessMode,
   ArtifactShareGrant,
-  FeedbackBrief,
   ArtifactShareSecretWarning,
   ArtifactShareSummary,
-  EnvironmentId,
   MAX_ARTIFACT_SHARE_GRANTS,
-  ModelSelection,
+  ShareNotifyMode,
+  ShareRole,
+} from "@t3tools/contracts/artifactShares";
+import {
+  EnvironmentId,
   NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  PositiveInt,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
+  FeedbackBrief,
   ProjectArtifactCommentThread,
   ProjectArtifactContent,
   ProjectArtifactKind,
@@ -38,7 +49,6 @@ import {
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
   ProjectHubWorkerModelPreferencesPatch,
-  ProjectId,
   ProjectInboxEvent,
   ProjectMemoryFile,
   ProjectMemoryFileMeta,
@@ -49,13 +59,11 @@ import {
   ProjectOutboxOption,
   ProjectOutboxStatus,
   ProjectProvisionalHabit,
-  ShareNotifyMode,
-  ShareRole,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";

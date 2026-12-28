@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/relay";
 import { RELAY_LINK_PROOF_TYP } from "@t3tools/shared/relayJwt";
 import { describe, expect, it } from "@effect/vitest";
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -48,6 +49,7 @@ const config = RelayConfiguration.RelayConfiguration.of({
   cloudMintPublicKey: relayKeyPair.publicKey,
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
+  managedEndpointConnectorTokenKey: Redacted.make("unused"),
 });
 
 function signTestJwt(payload: object, typ: string, privateKey: string): string {
@@ -122,8 +124,11 @@ function layerTest(input?: {
     Layer.provide(
       Layer.mergeAll(
         RelayConfiguration.layer(config),
+        PlatformNodeCrypto.layerDigest,
         Layer.succeed(RelayDb.RelayTransactions, { withTransaction: (effect) => effect }),
         Layer.succeed(DpopProofs.DpopProofReplay, {
+          verify: () => Effect.die("unexpected DPoP proof verify"),
+          spend: () => Effect.die("unexpected DPoP proof spend"),
           verifyAndConsume: () => Effect.die("unexpected DPoP proof verification"),
           consume: input?.consume ?? (() => Effect.succeed(true)),
           pruneExpired: Effect.void,
@@ -131,8 +136,10 @@ function layerTest(input?: {
         Layer.succeed(EnvironmentLinks.EnvironmentLinks, {
           upsert: input?.upsert ?? (() => Effect.void),
           listDeliveryUsersForEnvironment: () => Effect.succeed([]),
+          listDeliveryPreferences: () => Effect.succeed(new Map()),
           listForUser: input?.listForUser ?? (() => Effect.succeed([])),
           getForUser: input?.getForUser ?? (() => Effect.succeed(null)),
+          getWithAllocationForUser: () => Effect.succeed(null),
           findActiveManagedForEnvironment: () => Effect.succeed([]),
           updateLiveActivityPreference: () =>
             Effect.die("unexpected Live Activity preference update"),

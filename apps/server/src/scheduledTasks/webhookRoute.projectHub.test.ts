@@ -1,4 +1,5 @@
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { describe, expect, it } from "@effect/vitest";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
@@ -15,12 +16,12 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
-  EnvironmentHttpApi,
-  EnvironmentId,
   ScheduledTaskWebhookDeliveryId,
   ScheduledTaskError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import {
   ScheduledTaskService,
   type WebhookTriggerRequest,
@@ -97,7 +98,7 @@ const handlerFor = (
           Layer.provideMerge(Etag.layerWeak),
         ),
       ),
-      Layer.provide([NodeServices.layer, PlatformNodeCrypto.layerSignature]),
+      Layer.provide([NodeServices.layer, PlatformNodeCrypto.layer, FetchHttpClient.layer]),
     ),
     { disableLogger: true },
   );

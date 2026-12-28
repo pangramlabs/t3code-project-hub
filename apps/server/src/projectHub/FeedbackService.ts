@@ -1,15 +1,18 @@
 import * as Equal from "effect/Equal";
 import * as Semaphore from "effect/Semaphore";
 import * as Clock from "effect/Clock";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
 import {
-  CommandId,
-  MessageId,
   ProjectHubRequestError,
   RECORDING_MAX_MARKDOWN_BYTES,
   type ProjectHubFeedbackInput,
-  type ChatImageAttachment,
-} from "@t3tools/contracts";
-import { feedbackImages, feedbackMarkdown, recordingMarkdown } from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import {
+  feedbackImages,
+  feedbackMarkdown,
+  recordingMarkdown,
+} from "@t3tools/contracts/feedbackBrief";
 import { readImageDimensions } from "@t3tools/shared/imageDimensions";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

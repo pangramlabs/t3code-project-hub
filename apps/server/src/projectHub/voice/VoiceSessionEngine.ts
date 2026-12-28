@@ -1,12 +1,12 @@
 import type { RealtimePlan } from "./RealtimeBudget.ts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   ProjectHubVoiceCallEventBody,
   ProjectHubVoiceCapabilities,
   ProjectHubVoiceHubRef,
   ProjectHubVoiceSpeechConfig,
-} from "@t3tools/contracts";
-import { PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES } from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES } from "@t3tools/contracts/projectHub";
 import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

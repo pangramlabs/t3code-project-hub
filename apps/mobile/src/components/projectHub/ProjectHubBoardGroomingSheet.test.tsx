@@ -1,10 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectBoardGroomingReport,
-  type ProjectHubBoardGroomApplyResult,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectBoardGroomingReport,
+  ProjectHubBoardGroomApplyResult,
+} from "@t3tools/contracts/projectHub";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";

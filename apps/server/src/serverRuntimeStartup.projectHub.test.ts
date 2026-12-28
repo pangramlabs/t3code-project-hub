@@ -1,9 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, type ServerLifecycleStreamEvent } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerLifecycleStreamEvent } from "@t3tools/contracts/server";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
-import { HttpServer } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -33,6 +34,8 @@ import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
+import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -120,6 +123,10 @@ it.effect("leaves inherited runs untouched during startup and shutdown on a copy
       }),
       Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
       Layer.mock(DeviceService.DeviceService)({ stopLocalHelpers: Effect.void }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/unused",
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
       ServerSettings.layerTest(),
       StateOwnership.layerCopiedFrom(EnvironmentId.make("original-environment")),
       Layer.mock(ServerEnvironment.ServerEnvironment)({

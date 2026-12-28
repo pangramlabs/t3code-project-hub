@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthStandardClientScopes } from "@t3tools/contracts";
+import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,6 +13,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as McpOAuth from "./McpOAuth.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
@@ -52,15 +53,12 @@ it.effect(
     const recorded: Array<{ readonly event: string; readonly properties: unknown }> = [];
     const layerAnalytics = Layer.succeed(
       AnalyticsService.AnalyticsService,
-      AnalyticsService.AnalyticsService.of({
-        record: (event, properties) =>
-          Effect.sync(() => {
-            recorded.push({ event, properties });
-            return true;
-          }),
-        flush: Effect.void,
-        recordOwners: () => Effect.void,
-      }),
+      makeTestAnalytics((event, properties) =>
+        Effect.sync(() => {
+          recorded.push({ event, properties });
+          return true;
+        }),
+      ),
     );
     const layerMcpOAuth = McpOAuth.layer.pipe(
       Layer.provide(ServerSettings.layerTest()),

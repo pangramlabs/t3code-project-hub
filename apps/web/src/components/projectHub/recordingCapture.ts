@@ -1,4 +1,4 @@
-import { RECORDING_MAX_CLICKS, RECORDING_MAX_DURATION_MS } from "@t3tools/contracts";
+import { RECORDING_MAX_CLICKS, RECORDING_MAX_DURATION_MS } from "@t3tools/contracts/projectHub";
 import worklet from "./recordingAudio.ts?worker&url";
 import {
   PcmBuffer,

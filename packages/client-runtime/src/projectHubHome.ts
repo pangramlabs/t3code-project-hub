@@ -1,17 +1,16 @@
 // oxlint-disable effecttsgo/global-timers -- One trailing invalidation per visible environment outside Effect.
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
-  type EnvironmentId,
-  EnvironmentAuthorizationError,
-  type ExecutionEnvironmentCapabilities,
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProjectHubHomeInput,
   type ProjectHubHomePage,
   type ProjectHubOutboxAnswerInput,
   ProjectHubRequestError,
-  type ProjectId,
   type ProjectOutboxMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { outboxAnswerStaleCode } from "./projectHubOutboxQuestions.ts";

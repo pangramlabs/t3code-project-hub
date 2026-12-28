@@ -1,4 +1,4 @@
-import type { ProjectHubFeedbackInput } from "@t3tools/contracts";
+import type { ProjectHubFeedbackInput } from "@t3tools/contracts/projectHub";
 
 export async function deliverReviewedFeedback(
   input: Omit<ProjectHubFeedbackInput, "action" | "attachmentId" | "sizeBytes">,

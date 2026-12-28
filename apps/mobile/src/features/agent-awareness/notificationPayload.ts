@@ -1,3 +1,5 @@
+import { parseActiveThreadPath } from "../keyboard/hardwareKeyboardCommands";
+
 const PROJECT_HUB_TABS: ReadonlySet<string> = new Set([
   "inbox",
   "threads",
@@ -132,13 +134,10 @@ function normalizeProjectHubDeepLink(value: string): string | null {
   }
 }
 
+/** Encoded like the links in alerts; navigation paths leave characters such as `:` plain. */
 export function threadDeepLinkOnScreen(pathname: string): string | null {
-  const cleanPathname = pathname.split(/[?#]/)[0] ?? "";
-  const match = /^\/threads\/([^/]+)\/([^/]+)(?:\/|$)/.exec(cleanPathname);
-  if (!match?.[1] || !match[2]) {
-    return null;
-  }
-  return `/threads/${match[1]}/${match[2]}`;
+  const thread = parseActiveThreadPath(pathname);
+  return thread && encodeThreadDeepLink(thread);
 }
 
 export function projectHubDeepLinkOnScreen(pathname: string): string | null {

@@ -8,15 +8,12 @@ import {
   RouterProvider,
   type AnyRouter,
 } from "@tanstack/react-router";
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type ProjectHubSnapshot,
-  type ProjectHubSummary,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSnapshot, ProjectHubSummary } from "@t3tools/contracts/projectHub";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

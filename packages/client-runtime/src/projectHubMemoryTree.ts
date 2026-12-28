@@ -2,7 +2,7 @@ import {
   classifyMemoryFileTier,
   type ProjectMemoryFileMeta,
   type ProjectMemoryFileTier,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { normalizeMemoryPath } from "@t3tools/shared/memoryLinks";
 
 export type MemoryTreeFileInput = Pick<ProjectMemoryFileMeta, "relPath" | "pinned"> & {

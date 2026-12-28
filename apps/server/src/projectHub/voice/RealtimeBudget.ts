@@ -1,4 +1,4 @@
-import type { ProjectHubVoiceFallbackReason } from "@t3tools/contracts";
+import type { ProjectHubVoiceFallbackReason } from "@t3tools/contracts/projectHub";
 import type * as Effect from "effect/Effect";
 
 export interface CallLimits {

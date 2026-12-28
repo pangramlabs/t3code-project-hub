@@ -1,4 +1,4 @@
-import type { ProjectBoardTaskStatus } from "@t3tools/contracts";
+import type { ProjectBoardTaskStatus } from "@t3tools/contracts/projectHub";
 
 export interface ReviewScopeTask {
   readonly id: string;

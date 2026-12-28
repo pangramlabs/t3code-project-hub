@@ -1,9 +1,5 @@
-import {
-  ProjectId,
-  ThreadId,
-  type ProjectBoardPost,
-  type ProjectBoardTask,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectBoardPost, ProjectBoardTask } from "@t3tools/contracts/projectHub";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

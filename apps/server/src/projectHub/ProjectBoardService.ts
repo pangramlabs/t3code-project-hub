@@ -1,10 +1,10 @@
+import { bucketAnalyticsReviewRound } from "@t3tools/contracts/analytics";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  bucketAnalyticsReviewRound,
   DEFAULT_PROJECT_BOARD_LEASE_MS,
   PROJECT_BOARD_GROOMING_MAX_ACTIONS,
   PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH,
   PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS,
-  type EnvironmentId,
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
   type ProjectBoardClaimResult,
@@ -18,9 +18,7 @@ import {
   type ProjectBoardTaskReview,
   type ProjectBoardTaskStatus,
   type ProjectHubBoardGroomApplyResult,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

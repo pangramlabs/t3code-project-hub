@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { AuthStandardClientScopes } from "@t3tools/contracts";
+import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,6 +18,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 
 interface RecordedEvent {
   readonly event: string;
@@ -27,15 +28,12 @@ interface RecordedEvent {
 const makeRecordingAnalytics = (recorded: Array<RecordedEvent>) =>
   Layer.succeed(
     AnalyticsService.AnalyticsService,
-    AnalyticsService.AnalyticsService.of({
-      record: (event, properties) =>
-        Effect.sync(() => {
-          recorded.push({ event, properties });
-          return true;
-        }),
-      flush: Effect.void,
-      recordOwners: () => Effect.void,
-    }),
+    makeTestAnalytics((event, properties) =>
+      Effect.sync(() => {
+        recorded.push({ event, properties });
+        return true;
+      }),
+    ),
   );
 
 it("classifies CloudLink errors into closed-enum relay link categories", () => {

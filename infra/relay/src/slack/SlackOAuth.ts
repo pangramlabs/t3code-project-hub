@@ -1,5 +1,4 @@
-import { verifyToken } from "@clerk/backend";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   MAX_RELAY_SLACK_HOME_CHANNELS,
   MAX_RELAY_SLACK_SHARED_CHANNELS,
@@ -33,6 +32,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as WebCrypto from "../WebCrypto.ts";
 import * as UserAdmission from "../auth/UserAdmission.ts";
@@ -2292,8 +2292,11 @@ const readCappedConfirmBody = (request: HttpServerRequest.HttpServerRequest) =>
 const verifyClerkBrowserSession = Effect.fn("relay.slack.oauth.verifyClerkBrowserSession")(
   function* (
     request: HttpServerRequest.HttpServerRequest,
-    config: RelayConfiguration.RelayConfiguration["Service"],
+    identityProvider: Option.Option<IdentityProvider.IdentityProvider["Service"]>,
   ) {
+    if (Option.isNone(identityProvider)) {
+      return null;
+    }
     const authHeader = request.headers.authorization?.trim();
     const bearerToken =
       authHeader !== undefined && /^bearer\s+/i.test(authHeader)
@@ -2306,13 +2309,7 @@ const verifyClerkBrowserSession = Effect.fn("relay.slack.oauth.verifyClerkBrowse
     if (!sessionToken || sessionToken.length === 0) {
       return null;
     }
-    return yield* Effect.tryPromise({
-      try: () =>
-        verifyToken(sessionToken, {
-          secretKey: Redacted.value(config.clerkSecretKey),
-        }),
-      catch: () => null,
-    }).pipe(
+    return yield* identityProvider.value.verifySessionToken(sessionToken).pipe(
       Effect.map((verified) =>
         typeof verified.sub === "string" && verified.sub.length > 0 ? verified.sub : null,
       ),
@@ -2328,6 +2325,7 @@ export const layerPublicApi = HttpApiBuilder.group(
     const slackOAuth = yield* SlackOAuth;
     const config = yield* RelayConfiguration.RelayConfiguration;
     const rateLimiter = yield* SlackRateLimiter.SlackRateLimiter;
+    const identityProvider = yield* Effect.serviceOption(IdentityProvider.IdentityProvider);
     const customSessionVerifier = yield* Effect.serviceOption(SlackOAuthSessionVerifier);
     const expectedOrigin = new URL(normalizeRelayIssuer(config.relayIssuer)).origin;
 
@@ -2417,7 +2415,7 @@ export const layerPublicApi = HttpApiBuilder.group(
               const ticket = yield* slackOAuth.inspectLaunchTicket({ launchToken });
               const authenticatedUserId = Option.isSome(customSessionVerifier)
                 ? yield* customSessionVerifier.value.verifyClerkSession(request)
-                : yield* verifyClerkBrowserSession(request, config);
+                : yield* verifyClerkBrowserSession(request, identityProvider);
               if (authenticatedUserId === ticket.ownerUserId) {
                 const redeemed = yield* slackOAuth.authorize({ launchToken });
                 return { kind: "redirect" as const, ...redeemed };

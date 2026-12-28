@@ -16,9 +16,9 @@ import {
   type SlackHubSettingsDraft,
 } from "@t3tools/client-runtime/project-hub-slack";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   deriveSlackHandleFromProjectTitle,
-  type EnvironmentId,
   type ProjectHubSlackAccessPolicyMode,
   type ProjectHubSlackCapabilities,
   type ProjectHubSlackConnectionState,
@@ -31,7 +31,7 @@ import {
   type ProjectHubSlackRoutingConflict,
   type ProjectHubSlackStatus,
   type ProjectHubSlackUpdateHubInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -1373,6 +1373,8 @@ function ProjectHubSlackEnvironmentPanel({
     if (createdLinkCode === null) return;
     const expiresAtMs = Date.parse(createdLinkCode.expiresAt);
     const delayMs = Number.isFinite(expiresAtMs) ? Math.max(0, expiresAtMs - Date.now()) : 0;
+    // Cap delay below 2^31-1 ms so browsers do not overflow setTimeout to 0ms.
+    if (delayMs > 2_147_483_647) return;
     const timer = window.setTimeout(() => {
       setCreatedLinkCode(null);
     }, delayMs);

@@ -5,20 +5,20 @@ import {
   parseDeclaredStudioJsonSources,
   resolveArtifactBrowserPreviewUrl,
 } from "@t3tools/shared/artifactStudio";
+import type { ResolvedArtifactCommentAnchor } from "@t3tools/contracts/artifactCommentAnchors";
 import type {
   ArtifactShareSummary,
-  EnvironmentId,
+  ShareCommentModerationAction,
+} from "@t3tools/contracts/artifactShares";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
   ProjectArtifactCommentThread,
   ProjectArtifactContent,
   ProjectArtifactKind,
   ProjectArtifactMeta,
   ProjectArtifactVersion,
   ProjectHubSnapshot,
-  ProjectId,
-  ResolvedArtifactCommentAnchor,
-  ShareCommentModerationAction,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,

@@ -1,3 +1,5 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   computeDndPauseUntilIso,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
@@ -12,7 +14,6 @@ import {
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MAX_PROJECT_HUB_REVIEW_ROUNDS,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
-  ModelSelection,
   ProjectHubActiveCatchUpBriefReceipt,
   ProjectHubAttentionPolicy,
   ProjectHubHandoffTombstone,
@@ -32,10 +33,8 @@ import {
   type ProjectHubSummary,
   type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
-  type ProjectId,
   type ProjectOutboxUrgentAlert,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

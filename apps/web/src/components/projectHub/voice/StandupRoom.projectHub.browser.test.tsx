@@ -2,13 +2,9 @@ import { SpeakerTile } from "./SpeakerTile";
 import type { CoordinatorCallSnapshot } from "./coordinatorCallStore";
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type ProjectHubVoiceOpenOutput,
-} from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubVoiceOpenOutput } from "@t3tools/contracts/projectHub";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../../test/render";

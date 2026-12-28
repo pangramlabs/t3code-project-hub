@@ -3,12 +3,8 @@ import {
   type ProjectHubAlertEntry,
   type ProjectHubAlertLevel,
 } from "@t3tools/client-runtime/project-hub-alerts";
-import type {
-  EnvironmentId,
-  ProjectHubSummary,
-  ProjectId,
-  ProjectOutboxUrgentAlert,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSummary, ProjectOutboxUrgentAlert } from "@t3tools/contracts/projectHub";
 
 const TAG_HASH_OFFSET_BASIS = 0xcbf29ce484222325n;
 const TAG_HASH_PRIME = 0x100000001b3n;

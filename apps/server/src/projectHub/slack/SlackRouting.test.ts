@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { deriveSlackHandleFromProjectTitle, ProjectId } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { deriveSlackHandleFromProjectTitle } from "@t3tools/contracts/projectHub";
 import * as Yaml from "yaml";
 
 import {

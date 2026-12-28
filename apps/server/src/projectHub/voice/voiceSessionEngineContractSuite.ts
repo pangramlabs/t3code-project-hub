@@ -1,12 +1,10 @@
 import { it } from "@effect/vitest";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
-  ProjectId,
-  ThreadId,
   type ProjectHubVoiceCallEventBody,
   type ProjectHubVoiceHubRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

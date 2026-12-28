@@ -56,7 +56,7 @@ export function MarkdownDetails({
           <button
             type="button"
             aria-expanded="false"
-            className="flex w-full cursor-pointer items-center gap-2 py-2 text-start text-sm font-medium text-foreground [&:dir(rtl)_svg]:rotate-180"
+            className="flex w-full cursor-pointer items-center gap-2 py-2 text-start text-sm font-medium text-foreground"
             data-slot="collapsible-trigger"
             data-markdown-details-summary=""
             // Synchronously, so the pointer's next events reach Base UI's trigger.
@@ -72,7 +72,7 @@ export function MarkdownDetails({
             }}
           >
             <ChevronRightIcon
-              className="size-4 shrink-0 text-muted-foreground transition-transform"
+              className="size-4 shrink-0 text-muted-foreground transition-transform [&:dir(rtl)]:rotate-180"
               aria-hidden
             />
             <span>{summary}</span>
@@ -94,13 +94,13 @@ export function MarkdownDetails({
         data-markdown-details-open={expanded ? "true" : "false"}
       >
         <CollapsibleTrigger
-          className="flex w-full items-center gap-2 py-2 text-start text-sm font-medium text-foreground [&:dir(rtl):not([data-panel-open])_svg]:rotate-180 data-panel-open:[&_svg]:rotate-90"
+          className="group/details-summary flex w-full items-center gap-2 py-2 text-start text-sm font-medium text-foreground"
           data-markdown-details-summary=""
           // The swap replaced a focused placeholder button.
           ref={armed === "focus" ? focusOnMount : undefined}
         >
           <ChevronRightIcon
-            className="size-4 shrink-0 text-muted-foreground transition-transform"
+            className="size-4 shrink-0 text-muted-foreground transition-transform [&:dir(rtl)]:group-not-data-panel-open/details-summary:rotate-180 group-data-panel-open/details-summary:rotate-90"
             aria-hidden
           />
           <span>{summary}</span>

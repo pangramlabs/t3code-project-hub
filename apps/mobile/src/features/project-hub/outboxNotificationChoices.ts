@@ -1,8 +1,8 @@
 import { hasRelayRoute } from "@t3tools/client-runtime/connection";
 import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId } from "@t3tools/contracts";
-import type { ProjectOutboxMessage } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectOutboxMessage } from "@t3tools/contracts/projectHub";
 import {
   clipRelayHeadline,
   coordinatorRelayThreadTitle,

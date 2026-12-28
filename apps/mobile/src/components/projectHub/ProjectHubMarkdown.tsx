@@ -1,6 +1,6 @@
 import { CommonActions, NavigationContext } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useContext } from "react";
 
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";

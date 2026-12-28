@@ -68,6 +68,7 @@ export function makeTestRelayConfig(overrides?: {
     cloudMintPublicKey: keys.publicKeyPem,
     managedEndpointBaseDomain: TEST_TUNNEL_BASE_DOMAIN,
     managedEndpointNamespace: "test",
+    managedEndpointConnectorTokenKey: Redacted.make("unused"),
     ...(overrides && "slack" in overrides
       ? overrides.slack !== undefined
         ? { slack: overrides.slack }

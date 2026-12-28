@@ -21,19 +21,17 @@ import {
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   boardTaskDisplayStatus,
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
-  type EnvironmentId,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
-  type ProjectId,
   type ProjectOutboxMessage,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";

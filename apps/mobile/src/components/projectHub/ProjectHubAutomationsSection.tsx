@@ -26,12 +26,8 @@ import {
   type AutomationSavePlan,
   type AutomationTimeFormat,
 } from "@t3tools/client-runtime/project-hub-automation-schedule";
-import {
-  type EnvironmentId,
-  type ProjectHubSnapshot,
-  type ProjectHubTimer,
-  type ProjectId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSnapshot, ProjectHubTimer } from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";

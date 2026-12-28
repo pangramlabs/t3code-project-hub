@@ -9,11 +9,11 @@ import {
   AnalyticsMcpToolErrorCode,
   AnalyticsRelayLinkErrorCategory,
   ClientAnalyticsEventInput,
-  ProjectOutboxAnswerChannel,
   bucketAnalyticsCount,
   bucketAnalyticsReviewRound,
   bucketAnalyticsZeroCount,
-} from "./index.ts";
+} from "./analytics.ts";
+import { ProjectOutboxAnswerChannel } from "./projectHub.ts";
 
 const decodeClientEvent = Schema.decodeUnknownSync(ClientAnalyticsEventInput);
 const isAnalyticsEnvironmentKind = Schema.is(AnalyticsEnvironmentKind);

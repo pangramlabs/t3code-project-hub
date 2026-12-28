@@ -6,14 +6,13 @@ import {
   selectAllBoardGroomingSuggestions,
   toggleBoardGroomingSelection,
 } from "@t3tools/client-runtime/project-hub-board-grooming";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   ProjectBoardGroomingCategory,
   ProjectBoardGroomingReport,
   ProjectBoardGroomingSuggestion,
   ProjectBoardTaskStatus,
-  ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { msg, type Msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { ArrowRightIcon, CheckCircle2Icon, ListChecksIcon, RefreshCwIcon } from "lucide-react";
 import { useRef, useState } from "react";

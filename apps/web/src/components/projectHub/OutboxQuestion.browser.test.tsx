@@ -1,10 +1,9 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProjectHubRequestError,
-  ProjectId,
   type ProjectOutboxMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

@@ -1,11 +1,11 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   type ProjectHubVoiceConfirmAction,
   type ProjectHubVoiceHubRef,
-  type ProjectId,
   type ProjectOutboxMessage,
   type ProjectOutboxOption,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

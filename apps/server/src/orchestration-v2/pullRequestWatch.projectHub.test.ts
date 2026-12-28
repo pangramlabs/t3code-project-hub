@@ -1,4 +1,5 @@
-import type { PullRequestCheck, ThreadPullRequestWatch } from "@t3tools/contracts";
+import type { PullRequestCheck } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "@effect/vitest";
 
 import { evaluatePullRequestWatch, isNonBlockingGraphiteUpstackCheck } from "./pullRequestWatch.ts";
@@ -13,7 +14,6 @@ const makeWatch = (overrides: Partial<ThreadPullRequestWatch> = {}): ThreadPullR
   passedChecks: [],
   owedChecks: [],
   awaitingApproval: [],
-  approvalAnnounced: false,
   remarksThrough: "2026-12-24T11:50:00.000Z",
   remarkIds: [],
   conflicting: false,

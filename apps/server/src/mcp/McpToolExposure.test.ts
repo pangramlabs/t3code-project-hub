@@ -9,7 +9,8 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import { AssetSigner } from "../assets/AssetSigner.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
@@ -58,6 +59,7 @@ import { TaskFolders } from "../workspace/TaskFolders.ts";
 import { WorkspaceFolders } from "../workspace/WorkspaceFolders.ts";
 import { McpSignIn } from "../mcpApps/McpSignIn.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import * as LaunchNotices from "./LaunchNotices.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import { PreviewAutomationBroker } from "./PreviewAutomationBroker.ts";
@@ -107,6 +109,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(FeedbackStore)({}),
   NodeSqliteClient.layer({ filename: ":memory:" }),
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-tool-exposure-" }),
+  Layer.mock(LaunchNotices.LaunchNotices)({ watch: () => Effect.void }),
   Layer.mock(ServerEnvironment)({}),
   Layer.mock(ServerSecretStore)({}),
   Layer.mock(ServerSettingsService)({}),
@@ -172,7 +175,7 @@ it.effect(
       );
 
       for (const mode of ["deferred", "deferred-proxy"] as const) {
-        const incidentResults = yield* exposure.search(
+        const { tools: incidentResults } = yield* exposure.search(
           `session-${mode}`,
           "task issue linear delegate thread",
           { mode },
@@ -186,7 +189,7 @@ it.effect(
           ).toBeLessThanOrEqual(8_000);
         }
 
-        const taskResults = yield* exposure.search(`session-${mode}`, "task", { mode });
+        const { tools: taskResults } = yield* exposure.search(`session-${mode}`, "task", { mode });
         const taskBoard = taskResults.find((tool) => tool.name === "project_board");
         expect(taskBoard).toBeDefined();
         if (mode === "deferred-proxy") {
@@ -195,9 +198,13 @@ it.effect(
           ).toBeLessThanOrEqual(8_000);
         }
 
-        const scheduledTaskResults = yield* exposure.search(`session-${mode}`, "scheduled task", {
-          mode,
-        });
+        const { tools: scheduledTaskResults } = yield* exposure.search(
+          `session-${mode}`,
+          "scheduled task",
+          {
+            mode,
+          },
+        );
         expect(scheduledTaskResults[0]?.name).not.toBe("project_board");
         const scheduleTask = scheduledTaskResults.find((tool) => tool.name === "schedule_task");
         expect(scheduleTask).toBeDefined();
@@ -205,25 +212,33 @@ it.effect(
           expect(scheduleTask?.inputSchema).toBeDefined();
         }
 
-        const linearIssueResults = yield* exposure.search(`session-${mode}`, "linear issue", {
-          mode,
-        });
+        const { tools: linearIssueResults } = yield* exposure.search(
+          `session-${mode}`,
+          "linear issue",
+          {
+            mode,
+          },
+        );
         expect(linearIssueResults[0]?.name).not.toBe("project_board");
 
-        const tasksResults = yield* exposure.search(`session-${mode}`, "tasks", { mode });
+        const { tools: tasksResults } = yield* exposure.search(`session-${mode}`, "tasks", {
+          mode,
+        });
         const tasksBoard = tasksResults.find((tool) => tool.name === "project_board");
         expect(tasksBoard).toBeDefined();
         if (mode === "deferred-proxy") {
           expect(tasksBoard?.inputSchema).toBeDefined();
         }
 
-        const boardResults = yield* exposure.search(`session-${mode}`, "board", { mode });
+        const { tools: boardResults } = yield* exposure.search(`session-${mode}`, "board", {
+          mode,
+        });
         expect(boardResults[0]?.name).toBe("project_board");
         if (mode === "deferred-proxy") {
           expect(boardResults[0]?.inputSchema).toBeDefined();
         }
 
-        const hubResults = yield* exposure.search(`session-${mode}`, "hub", { mode });
+        const { tools: hubResults } = yield* exposure.search(`session-${mode}`, "hub", { mode });
         expect(hubResults[0]?.name).toBe("project_hub");
         expect(hubResults.map((tool) => tool.name)).toEqual(
           expect.arrayContaining([
@@ -240,28 +255,40 @@ it.effect(
           ).toBeLessThanOrEqual(8_000);
         }
 
-        const memoryResults = yield* exposure.search(`session-${mode}`, "memory", { mode });
+        const { tools: memoryResults } = yield* exposure.search(`session-${mode}`, "memory", {
+          mode,
+        });
         expect(memoryResults[0]?.name).toBe("project_memory");
         if (mode === "deferred-proxy") {
           expect(memoryResults[0]?.inputSchema).toBeDefined();
         }
 
-        const artifactResults = yield* exposure.search(`session-${mode}`, "artifact", { mode });
+        const { tools: artifactResults } = yield* exposure.search(`session-${mode}`, "artifact", {
+          mode,
+        });
         expect(artifactResults[0]?.name).toBe("project_artifact");
         if (mode === "deferred-proxy") {
           expect(artifactResults[0]?.inputSchema).toBeDefined();
         }
 
-        const artifactsResults = yield* exposure.search(`session-${mode}`, "artifacts", { mode });
+        const { tools: artifactsResults } = yield* exposure.search(`session-${mode}`, "artifacts", {
+          mode,
+        });
         expect(artifactsResults[0]?.name).toBe("project_artifact");
 
-        const timerResults = yield* exposure.search(`session-${mode}`, "timer", { mode });
+        const { tools: timerResults } = yield* exposure.search(`session-${mode}`, "timer", {
+          mode,
+        });
         expect(timerResults[0]?.name).toBe("project_hub");
 
         // Regression check: non-Hub search ranking must keep create_threads discoverable.
-        const threadWorktreeResults = yield* exposure.search(`session-${mode}`, "thread worktree", {
-          mode,
-        });
+        const { tools: threadWorktreeResults } = yield* exposure.search(
+          `session-${mode}`,
+          "thread worktree",
+          {
+            mode,
+          },
+        );
         expect(threadWorktreeResults.map((tool) => tool.name)).toContain("create_threads");
         if (mode === "deferred-proxy") {
           expect(
@@ -298,7 +325,7 @@ it.effect("never surfaces Project Hub tools when Project Hub is disabled in the 
       "project_hub",
     ]) {
       for (const mode of ["deferred", "deferred-proxy"] as const) {
-        const results = yield* exposure.search(`disabled-${mode}`, query, { mode });
+        const { tools: results } = yield* exposure.search(`disabled-${mode}`, query, { mode });
         for (const tool of results) {
           expect(hubToolNames.has(tool.name), `unexpected ${tool.name} for "${query}"`).toBe(false);
         }
@@ -306,9 +333,13 @@ it.effect("never surfaces Project Hub tools when Project Hub is disabled in the 
     }
 
     for (const mode of ["deferred", "deferred-proxy"] as const) {
-      const threadWorktreeResults = yield* exposure.search(`disabled-${mode}`, "thread worktree", {
-        mode,
-      });
+      const { tools: threadWorktreeResults } = yield* exposure.search(
+        `disabled-${mode}`,
+        "thread worktree",
+        {
+          mode,
+        },
+      );
       expect(threadWorktreeResults.map((tool) => tool.name)).toContain("create_threads");
     }
   }).pipe(Effect.provide(layerShippedTools)),
@@ -322,7 +353,7 @@ it.effect("surfaces only project_hub when session is bootstrap-only", () =>
       () => Effect.void,
     );
 
-    const hubResults = yield* exposure.search("bootstrap-session", "hub bootstrap", {
+    const { tools: hubResults } = yield* exposure.search("bootstrap-session", "hub bootstrap", {
       mode: "deferred-proxy",
     });
     expect(hubResults[0]?.name).toBe("project_hub");

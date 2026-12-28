@@ -1,3 +1,4 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isRecurringProjectHubTimer,
   PROJECT_HUB_NIGHTLY_DREAM_TIME,
@@ -5,9 +6,7 @@ import {
   type ProjectHubTimer,
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -15,18 +15,16 @@ import {
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   boardTaskDisplayStatus,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
-  type EnvironmentId,
   type ProjectBoardGroomingReport,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
   type ProjectHubSnapshot,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import {
   useContext,

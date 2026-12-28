@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { supportsProjectHubPrStacksConfig } from "@t3tools/client-runtime/project-hub-pr-stacks";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
-  resolveEnvironmentMachineKind,
-  type EnvironmentId,
   type ProjectHubPrStacksConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";

@@ -1,9 +1,6 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectHubSummary,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSummary } from "@t3tools/contracts/projectHub";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {

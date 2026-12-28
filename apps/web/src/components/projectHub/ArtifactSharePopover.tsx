@@ -7,11 +7,10 @@ import {
   type ArtifactShareGrant,
   type ArtifactShareSecretWarning,
   type ArtifactShareSummary,
-  type EnvironmentId,
-  type ProjectArtifactMeta,
-  type ProjectId,
   type ShareRole,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactShares";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactMeta } from "@t3tools/contracts/projectHub";
 import { msg, T, useGT, Var } from "gt-react";
 import {
   AlertTriangleIcon,

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { supportsProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
-import type { ProjectHubHomeQuestion } from "@t3tools/contracts";
+import type { ProjectHubHomeQuestion } from "@t3tools/contracts/projectHub";
 import { Link, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ChevronRightIcon, PlusIcon } from "lucide-react";

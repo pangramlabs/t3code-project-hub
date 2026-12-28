@@ -1,6 +1,7 @@
-import { HStack, Image, Spacer, Text, VStack } from "@expo/ui/swift-ui";
+import { HStack, Image, Link, Spacer, Text, VStack } from "@expo/ui/swift-ui";
 import Constants from "expo-constants";
 import {
+  buttonStyle,
   containerBackground,
   font,
   foregroundStyle,
@@ -104,11 +105,11 @@ export function AgentActivityWidget(
     : `Open ${brandName} to load agent activity`;
 
   // Widget taps target the containing app's configured URL scheme so personal coexistence builds open themselves.
-  const linkRow = rows[0];
-  const deepLink =
-    linkRow && linkRow.deepLink.startsWith("/") && !linkRow.deepLink.startsWith("//")
-      ? `${urlScheme}://${linkRow.deepLink.slice(1)}`
+  const rowDeepLink = (row: AgentActivityRowProps | undefined): string | null =>
+    row && row.deepLink.startsWith("/") && !row.deepLink.startsWith("//")
+      ? `${urlScheme}://${row.deepLink.slice(1)}`
       : null;
+  const deepLink = rowDeepLink(rows[0]);
 
   const background = accessory ? "clear" : isLightScheme ? "#ffffff" : "#1c1c1e";
   const rootModifiers = [
@@ -295,6 +296,18 @@ export function AgentActivityWidget(
     );
   };
 
+  // Only the medium family supports a link per row; the others open widgetURL.
+  const renderLinkedRow = (row: AgentActivityRowProps, key: string) => {
+    const destination = small || accessory ? null : rowDeepLink(row);
+    return destination ? (
+      <Link key={key} destination={destination} modifiers={[buttonStyle("plain")]}>
+        {renderRow(row, key)}
+      </Link>
+    ) : (
+      renderRow(row, key)
+    );
+  };
+
   return (
     <VStack alignment="leading" spacing={accessory ? 2 : 8} modifiers={rootModifiers}>
       <HStack spacing={6} alignment="center">
@@ -312,7 +325,7 @@ export function AgentActivityWidget(
       </HStack>
       {shown.length > 0 ? (
         <VStack alignment="leading" spacing={accessory ? 1 : small ? 6 : 5}>
-          {shown.map((row, index) => renderRow(row, `${row.threadId}:${index}`))}
+          {shown.map((row, index) => renderLinkedRow(row, `${row.threadId}:${index}`))}
         </VStack>
       ) : (
         <Text modifiers={[font({ size: 12 }), foregroundStyle(secondaryForeground), lineLimit(2)]}>

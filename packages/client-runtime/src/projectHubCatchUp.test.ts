@@ -1,4 +1,4 @@
-import type { ProjectHubCatchUpBrief } from "@t3tools/contracts";
+import type { ProjectHubCatchUpBrief } from "@t3tools/contracts/projectHub";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {

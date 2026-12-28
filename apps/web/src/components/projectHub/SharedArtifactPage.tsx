@@ -1,11 +1,11 @@
 import { useAuth, useClerk } from "@clerk/react";
-import {
-  type ProjectArtifactCommentThread,
-  ProjectId,
-  type ResolvedArtifactCommentAnchor,
-  type ShareCommentModerationAction,
-  type ShareReportReason,
-} from "@t3tools/contracts";
+import type { ResolvedArtifactCommentAnchor } from "@t3tools/contracts/artifactCommentAnchors";
+import type {
+  ShareCommentModerationAction,
+  ShareReportReason,
+} from "@t3tools/contracts/artifactShares";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactCommentThread } from "@t3tools/contracts/projectHub";
 import type {
   RelayPublicShareComment,
   RelayPublicShareCommentsListResponse,

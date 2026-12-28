@@ -7,16 +7,17 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentAuthorizationError,
+  authScopeRequiredResponse,
+} from "@t3tools/contracts/auth";
+import type { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
   PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
   PROJECT_HUB_VOICE_GRANT_TTL_MS,
   PROJECT_HUB_VOICE_HEARTBEAT_MAX_MISSES,
   PROJECT_HUB_VOICE_MAX_ROSTER_HUBS,
   PROJECT_HUB_VOICE_SUSPENDED_EXPIRY_MS,
-  authScopeRequiredResponse,
   isProjectHubMaintainerReviewOutboxMessageId,
-  type AuthSessionId,
-  type EnvironmentId,
   type ProjectHubVoiceConfirmInput,
   type ProjectHubVoiceConfirmOutput,
   type ProjectHubVoiceHubRef,
@@ -25,8 +26,7 @@ import {
   type ProjectHubVoiceProposalClearReason,
   type ProjectHubVoiceSpeechConfig,
   type ProjectHubVoiceSuspendReason,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -903,7 +903,13 @@ const make = Effect.fn("ProjectHubVoiceCallService.make")(function* (
       .resolveLiveSession(record.sessionId)
       .pipe(Effect.orElseSucceed(() => undefined));
     if (!live || live.subject !== record.subject) return;
-    return live;
+    return {
+      sessionId: live.sessionId,
+      subject: live.subject,
+      method: live.method,
+      scopes: live.scopes,
+      ...(live.proofKeyThumbprint !== null ? { proofKeyThumbprint: live.proofKeyThumbprint } : {}),
+    } satisfies VoiceCallActorSession;
   });
 
   const redeemGrant: ProjectHubVoiceCallService["Service"]["redeemGrant"] = Effect.fn(

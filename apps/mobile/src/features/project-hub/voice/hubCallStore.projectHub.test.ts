@@ -1,16 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   decodeProjectHubVoiceBinaryFrame,
   encodeProjectHubVoiceBinaryFrame,
-  EnvironmentId,
-  ProjectId,
-  RunId,
-  ThreadId,
   type ProjectHubVoiceActionProposal,
   type ProjectHubVoiceConfirmOutput,
   type ProjectHubVoiceOpenOutput,
   type ProjectHubVoiceSpeechConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 import type {
   HubVoiceNativeEvents,

@@ -4,7 +4,7 @@ import type {
   ProjectBoardPostKind,
   ProjectBoardTaskDisplayStatus,
   ProjectOutboxLevel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { msg, type Msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";

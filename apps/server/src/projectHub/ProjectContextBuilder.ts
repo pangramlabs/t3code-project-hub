@@ -1,13 +1,11 @@
-import {
-  type ModelSelection,
-  type ProjectBoardPeer,
-  type ProjectBoardPost,
-  type ProjectBoardTask,
-  type ProjectHubReviewPolicy,
-  type ProjectId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  ProjectBoardPeer,
+  ProjectBoardPost,
+  ProjectBoardTask,
+  ProjectHubReviewPolicy,
+} from "@t3tools/contracts/projectHub";
 import { fileBasename } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

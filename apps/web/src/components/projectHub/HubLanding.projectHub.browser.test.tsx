@@ -1,12 +1,15 @@
 import type { ProjectHubShell } from "@t3tools/client-runtime/project-hub-shell";
-import { EnvironmentId, ProjectId, type ProjectHubSummary } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSummary } from "@t3tools/contracts/projectHub";
 import { StrictMode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { RegistryContext } from "@effect/atom-react";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { Option } from "effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Option from "effect/Option";
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations, environmentSummaries } from "../../state/presentation";
 import { environmentProjects } from "../../state/projects";

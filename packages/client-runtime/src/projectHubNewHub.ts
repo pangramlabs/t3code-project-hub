@@ -1,10 +1,6 @@
-import {
-  PROJECT_TRACKED_FOLDERS_MAX,
-  type EnvironmentId,
-  type ProjectHubSummary,
-  type ProjectId,
-  type ProjectTrackedFolder,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { PROJECT_TRACKED_FOLDERS_MAX, type ProjectTrackedFolder } from "@t3tools/contracts/project";
+import type { ProjectHubSummary } from "@t3tools/contracts/projectHub";
 
 import { isAbsolutePath } from "@t3tools/shared/path";
 import {

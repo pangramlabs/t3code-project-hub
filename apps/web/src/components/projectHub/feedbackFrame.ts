@@ -1,4 +1,4 @@
-import type { FeedbackBrief } from "@t3tools/contracts";
+import type { FeedbackBrief } from "@t3tools/contracts/projectHub";
 export type Mark = FeedbackBrief["marks"][number];
 
 export async function prepareFrame({

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, WS_METHODS, type ClientAnalyticsEventInput } from "@t3tools/contracts";
+import type { ClientAnalyticsEventInput } from "@t3tools/contracts/analytics";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { beforeEach } from "vite-plus/test";

@@ -1,18 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  NodeId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { EnvironmentId, NodeId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -32,6 +27,8 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { ServerConfig } from "../config.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -226,6 +223,10 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
 
           const deps = Layer.mergeAll(
             hubLayer,
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-review-cap-test-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+            NodeSqliteClient.layer({ filename: ":memory:" }),
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
             Layer.mock(GitVcsDriver.GitVcsDriver)({}),
             Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -386,6 +387,10 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
             Layer.provideMerge(NodeServices.layer),
             Layer.provideMerge(NodeCrypto.layer),
           ),
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-review-cap-plain-test-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+          NodeSqliteClient.layer({ filename: ":memory:" }),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(GitVcsDriver.GitVcsDriver)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -467,6 +472,10 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
               Layer.provideMerge(NodeServices.layer),
               Layer.provideMerge(NodeCrypto.layer),
             ),
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-review-cap-remote-test-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+            NodeSqliteClient.layer({ filename: ":memory:" }),
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
             Layer.mock(GitVcsDriver.GitVcsDriver)({}),
             Layer.mock(ThreadManagementService.ThreadManagementService)({

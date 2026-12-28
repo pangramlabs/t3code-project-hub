@@ -1,4 +1,5 @@
-import { EnvironmentId, ProjectId, PROJECT_TRACKED_FOLDERS_MAX } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { PROJECT_TRACKED_FOLDERS_MAX } from "@t3tools/contracts/project";
 import { expect, it } from "vite-plus/test";
 
 import { boardTaskLinks } from "./projectHubBoardSearch.ts";

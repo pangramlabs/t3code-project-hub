@@ -1,15 +1,17 @@
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationReadScope,
   AuthSessionId,
   PositiveInt,
   ProjectId,
   TrimmedNonEmptyString,
-  artifactLiveDataMode,
-  type ProjectArtifactContent,
-  type ProjectHubArtifactBrowserPreviewUrlInput,
-  type ProjectHubArtifactBrowserPreviewUrlResult,
-  type ProjectHubConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectArtifactContent,
+  ProjectHubArtifactBrowserPreviewUrlInput,
+  ProjectHubArtifactBrowserPreviewUrlResult,
+  ProjectHubConfig,
+} from "@t3tools/contracts/projectHub";
+import { artifactLiveDataMode } from "@t3tools/contracts/settings";
 import {
   ARTIFACT_STUDIO_CSP,
   MAX_STUDIO_JSON_ARTIFACT_BYTES,
@@ -37,7 +39,8 @@ import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import { REUSABLE_DEV_SESSION_PREFIX, resolveReusableDevAuth } from "../auth/ReusableDevAuth.ts";

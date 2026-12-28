@@ -69,6 +69,8 @@ describe("optional activity reads", () => {
         reactionsByNoteId: new Map(),
         editedAtByNoteId: new Map(),
         botLogins: new Set<string>(),
+        approvers: new Map(),
+        approvalHeadSha: null,
       }),
   };
   const context = {

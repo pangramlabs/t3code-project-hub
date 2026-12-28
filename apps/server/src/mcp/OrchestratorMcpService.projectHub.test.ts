@@ -4,13 +4,15 @@ import {
   EnvironmentId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -23,7 +25,10 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerSettings from "../serverSettings.ts";
+import { ServerConfig } from "../config.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -149,6 +154,10 @@ it.effect(
               Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
           } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
           ServerSettings.layerTest(),
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-orch-mcp-hub-test-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+          NodeSqliteClient.layer({ filename: ":memory:" }),
           ProviderRegistry.layerEmpty,
           Layer.succeed(
             ProjectService.ProjectService,

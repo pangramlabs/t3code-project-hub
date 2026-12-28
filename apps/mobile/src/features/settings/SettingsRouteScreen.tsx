@@ -20,7 +20,6 @@ import { use, type ComponentProps } from "react";
 import { Platform, View } from "react-native";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { deriveProjectGroupLabel } from "@t3tools/client-runtime/state/project-grouping";
-import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
@@ -132,6 +131,7 @@ function ConfiguredSettingsRouteScreen() {
         labels: {
           account: gt`T3 Account`,
           environments: gt`Environments`,
+          access: gt`Sharing & access`,
           notifications: gt`Notifications`,
         },
         account: {
@@ -154,6 +154,7 @@ function LocalSettingsRouteScreen() {
         environmentCount: Object.keys(savedConnectionsById).length,
         labels: {
           environments: gt`Environments`,
+          access: gt`Sharing & access`,
           notifications: gt`Notifications`,
         },
       })}
@@ -265,10 +266,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
         page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
         serverPage("SettingsProjectHub", "point.3.connected.trianglepath.dotted", gt`Project Hub`),
-        // As on web, only once an environment has MCP servers or the Labs gateway on.
-        ...(selectedTargets.some((target) => hasToolsSettings(target.serverConfig.settings))
-          ? [serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`)]
-          : []),
+        serverPage("SettingsTools", "wrench.and.screwdriver", gt`Tools`),
       ],
     },
     {

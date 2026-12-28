@@ -21,6 +21,8 @@ import {
   type AutomationSavePlan,
 } from "@t3tools/client-runtime/project-hub-automation-schedule";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   buildQuietHoursPatch,
   computeNextAttentionTransitionMs,
@@ -33,8 +35,6 @@ import {
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   PROJECT_HUB_NIGHTLY_DREAM_TIME,
   projectHubTimerStatus,
-  type EnvironmentId,
-  type ModelSelection,
   type ProjectDreamErrorCategory,
   type ProjectDreamErrorDiagnostic,
   type ProjectDreamRun,
@@ -47,10 +47,9 @@ import {
   type ProjectHubDreamConfigPatch,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
-  type ProjectId,
   type ProjectInboxEventStatus,
   type ProjectMemoryRevision,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, type Msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
@@ -2973,7 +2972,7 @@ export function ProjectHubAutomationTab({
                             isComposerOwned={false}
                             disabled={!canUpdateConfig || config === null}
                             triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                            triggerAriaLabel={gt`Dream consolidation model`}
+                            settingLabel={gt`Dream consolidation model`}
                             {...(dreamModelSelection === null
                               ? {
                                   triggerLabel:

@@ -1,15 +1,14 @@
 // oxlint-disable effecttsgo/global-timers -- Bounded trailing refreshes for visible environments outside Effect.
-import {
-  type EnvironmentId,
-  EnvironmentAuthorizationError,
-  type ExecutionEnvironmentCapabilities,
-  type ProjectHubPrStack,
-  type ProjectHubPrStacksInput,
-  type ProjectHubPrStacksRecategorizeInput,
-  type ProjectHubPrStacksResponse,
-  type ProjectHubPrStacksScope,
-  type ProjectId,
-} from "@t3tools/contracts";
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type {
+  ProjectHubPrStack,
+  ProjectHubPrStacksInput,
+  ProjectHubPrStacksRecategorizeInput,
+  ProjectHubPrStacksResponse,
+  ProjectHubPrStacksScope,
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import type { AtomCommandResult } from "./state/runtime.ts";

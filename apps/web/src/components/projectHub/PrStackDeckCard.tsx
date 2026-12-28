@@ -1,4 +1,4 @@
-import type { ProjectHubPrStack } from "@t3tools/contracts";
+import type { ProjectHubPrStack } from "@t3tools/contracts/projectHub";
 import { Plural, T, Var, useGT, useMessages } from "gt-react";
 import { CircleDotIcon, LayersIcon, XIcon } from "lucide-react";
 

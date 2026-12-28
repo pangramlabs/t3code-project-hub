@@ -5,7 +5,7 @@ import {
   type ProjectBoardGroomingSuggestion,
   type ProjectBoardTask,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 const PROJECT_BOARD_GROOMING_CATEGORY_ORDER: ReadonlyArray<ProjectBoardGroomingCategory> = [
   "close_stale_parent",

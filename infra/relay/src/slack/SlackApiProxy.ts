@@ -1,4 +1,4 @@
-import { TrimmedNonEmptyString } from "@t3tools/contracts";
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   RELAY_SLACK_ALLOWED_API_METHODS,
   RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES,

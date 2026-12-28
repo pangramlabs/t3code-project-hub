@@ -1,11 +1,11 @@
 import { formatHomeBodyPreview } from "@t3tools/client-runtime/project-hub-home";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   type ProjectHubHomeQuestion,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { useGT, useMessages } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, View } from "react-native";

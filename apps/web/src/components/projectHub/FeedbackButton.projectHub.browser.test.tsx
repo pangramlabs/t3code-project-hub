@@ -4,17 +4,14 @@ import {
   VOICE_AUDIO_GRANT_STORAGE_KEY,
   VoiceTranscriptionError,
 } from "@t3tools/client-runtime/voice-input";
-import {
-  CloudSpeechError,
-  EnvironmentId,
-  EnvironmentRequestInvalidError,
-  type ModelSelection,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type ProjectHubFeedbackInput,
-} from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentRequestInvalidError } from "@t3tools/contracts/environmentHttp";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProjectHubFeedbackInput } from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { CloudSpeechError } from "@t3tools/contracts/speech";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";

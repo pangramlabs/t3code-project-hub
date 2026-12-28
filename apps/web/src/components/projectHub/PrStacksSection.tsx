@@ -6,7 +6,8 @@ import {
   supportsProjectHubPrStacksConfig,
   type ScopedPrStack,
 } from "@t3tools/client-runtime/project-hub-pr-stacks";
-import type { EnvironmentId, ScopedProjectRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { Plural, T, Var, useGT } from "gt-react";
 import { RefreshCwIcon, SettingsIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";

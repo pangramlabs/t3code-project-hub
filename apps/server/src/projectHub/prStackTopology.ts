@@ -1,18 +1,18 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- pure synchronous SHA-256 fingerprint helper outside Effect.
 import * as NodeCrypto from "node:crypto";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   PROJECT_HUB_PR_STACKS_MAX_INSTRUCTIONS_CHARS,
-  type ModelSelection,
   type ProjectHubPrStack,
   type ProjectHubPrStackCiStatus,
   type ProjectHubPrStackGroup,
   type ProjectHubPrStackItem,
   type ProjectHubPrStackReviewState,
   type ProjectHubPrStacksScope,
-  type ProjectId,
-  type PullRequestListEntry,
-  type SourceControlProviderKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
+import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 
 interface DedupedPr {
   readonly entry: PullRequestListEntry;

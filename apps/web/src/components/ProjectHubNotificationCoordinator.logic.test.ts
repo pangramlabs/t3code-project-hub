@@ -1,9 +1,5 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  type ProjectHubSummary,
-  type ProjectOutboxUrgentAlert,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSummary, ProjectOutboxUrgentAlert } from "@t3tools/contracts/projectHub";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

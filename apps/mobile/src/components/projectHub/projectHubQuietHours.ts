@@ -2,7 +2,7 @@ import {
   buildQuietHoursPatch,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubQuietHours,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 export function formatQuietHour(hour: number): string {
   return `${String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, "0")}:00`;

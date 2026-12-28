@@ -16,7 +16,6 @@ import * as Devices from "../agentActivity/Devices.ts";
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
-import { createClerkClient, verifyToken } from "@clerk/backend";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -37,7 +36,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   RelayEnvironmentAuth,
   RelayEnvironmentPrincipal,
@@ -45,8 +44,6 @@ import {
   RelayEnvironmentLinkUnavailableError,
   RelayEnvironmentLinkRequest,
 } from "@t3tools/contracts/relay";
-import { relayProtectedErrorText } from "@t3tools/client-runtime/relay";
-import { markedTextEnglish } from "@t3tools/client-runtime/errors";
 import { RELAY_MANAGED_TUNNEL_RECOVERY_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
 
 import { RELAY_HTTP_ROUTER_CONFIG, recoverEnvironmentTunnelRecord } from "./Api.ts";
@@ -67,17 +64,34 @@ import * as AgentActivityPublisher from "../agentActivity/AgentActivityPublisher
 import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublishSignatures.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
-const relayProtectedErrorMessage = (error: Parameters<typeof relayProtectedErrorText>[0]) =>
-  markedTextEnglish(relayProtectedErrorText(error));
 const allowAllPublishRateLimiter = Layer.succeed(
   AgentActivityPublisher.AgentActivityPublishRateLimiter,
   { allow: () => Effect.succeed(true) },
 );
 
-vi.mock("@clerk/backend", () => ({
-  createClerkClient: vi.fn(),
-  verifyToken: vi.fn(),
-}));
+const mockVerifySessionToken =
+  vi.fn<
+    (
+      token: string,
+    ) => Effect.Effect<
+      { readonly sub?: string; readonly aud?: unknown },
+      IdentityProvider.IdentityProviderError
+    >
+  >();
+const mockVerifyOAuthToken =
+  vi.fn<
+    (
+      token: string,
+    ) => Effect.Effect<{ readonly sub: string }, IdentityProvider.IdentityProviderError>
+  >();
+const mockIdentityProviderLayer = Layer.succeed(IdentityProvider.IdentityProvider, {
+  verifySessionToken: (token) => mockVerifySessionToken(token),
+  verifyOAuthToken: (token) => mockVerifyOAuthToken(token),
+  getUserEmails: () => Effect.succeed({ primaryEmail: null, verifiedEmails: [] }),
+});
+const mockConnectProofRateLimiter = Layer.succeed(EnvironmentConnector.ConnectProofRateLimiter, {
+  allow: () => Effect.succeed(true),
+});
 
 const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   relayIssuer: "https://relay.example.test",
@@ -96,6 +110,7 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   cloudMintPublicKey: "cloud-mint-public-key",
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
+  managedEndpointConnectorTokenKey: Redacted.make("unused"),
 };
 
 const unrestrictedUserAdmission = Layer.succeed(UserAdmission.UserAdmission, {
@@ -258,9 +273,8 @@ describe("managed endpoint provisioning errors", () => {
         traceId,
       });
       const error = yield* decodeLinkUnavailableError(body);
-      expect(relayProtectedErrorMessage(error)).toBe(
-        "Relay cannot provision the managed endpoint (managed_endpoint_provisioning_failed). Failed stage: ensure-tunnel.",
-      );
+      expect(error.reason).toBe("managed_endpoint_provisioning_failed");
+      expect(error.provisioningStage).toBe("ensure-tunnel");
     }).pipe(Effect.scoped);
   });
 });
@@ -386,11 +400,13 @@ const runMiddleware = <A, E, R>(effect: Effect.Effect<A, E, R>, authorization: s
 
 describe("relay user allowlist", () => {
   const clerkSession = (sub: string) =>
-    vi.mocked(verifyToken).mockResolvedValue({ sub, aud: relaySettings.clerkJwtAudience } as never);
+    mockVerifySessionToken.mockReturnValue(
+      Effect.succeed({ sub, aud: relaySettings.clerkJwtAudience }),
+    );
   const resetClerk = Effect.ensuring(
     Effect.sync(() => {
-      vi.mocked(verifyToken).mockReset();
-      vi.mocked(createClerkClient).mockReset();
+      mockVerifySessionToken.mockReset();
+      mockVerifyOAuthToken.mockReset();
     }),
   );
 
@@ -415,7 +431,7 @@ describe("relay user allowlist", () => {
       (effect) => runMiddleware(effect, "Bearer session-token"),
       Effect.provide(
         RelayHttpApi.layerClientAuth.pipe(
-          Layer.provide(IdentityProvider.layerClerk),
+          Layer.provide(mockIdentityProviderLayer),
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
@@ -449,13 +465,15 @@ describe("relay user allowlist", () => {
 
   it.effect("refuses an unlisted headless CLI OAuth user", () =>
     Effect.gen(function* () {
-      vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
-      vi.mocked(createClerkClient).mockReturnValue({
-        authenticateRequest: vi.fn().mockResolvedValue({
-          isAuthenticated: true,
-          toAuth: () => ({ userId: "user_stranger" }),
-        }),
-      } as never);
+      mockVerifySessionToken.mockReturnValue(
+        Effect.fail(
+          new IdentityProvider.IdentityProviderError({
+            operation: "verify_session_token",
+            cause: new Error("not a session JWT"),
+          }),
+        ),
+      );
+      mockVerifyOAuthToken.mockReturnValue(Effect.succeed({ sub: "user_stranger" }));
       const { reached, result } = yield* clientBearer(allowlistSettings("user_allowed"));
       expect(reached).toBe(false);
       expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
@@ -617,7 +635,7 @@ describe("relay user allowlist", () => {
     let proofsConsumed = 0;
     const settings = allowlistSettings("user_allowed");
     const handlers = RelayHttpApi.layerTokenApi.pipe(
-      Layer.provide(IdentityProvider.layerClerk),
+      Layer.provide(mockIdentityProviderLayer),
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
@@ -676,9 +694,8 @@ describe("relay user allowlist", () => {
       const body = yield* Effect.promise(() => denied.json());
       expect(body).toMatchObject({ _tag: "RelayUserNotAllowedError", code: "user_not_allowed" });
       expect(proofsConsumed).toBe(0);
-      expect(relayProtectedErrorMessage(yield* decodeUserNotAllowedError(body))).toBe(
-        "This T3 Connect relay restricts access to approved accounts. Sign in with an approved account, connect directly over your local network or Tailscale, or contact the relay's operator.",
-      );
+      const decodedNotAllowed = yield* decodeUserNotAllowedError(body);
+      expect(decodedNotAllowed.code).toBe("user_not_allowed");
 
       clerkSession("user_allowed");
       const allowed = yield* exchange(app);
@@ -721,7 +738,12 @@ describe("relay user allowlist routes", () => {
     _tag: "RelayAdmissionUnavailableError",
     code: "admission_unavailable",
   };
-  const resetClerk = Effect.ensuring(Effect.sync(() => vi.mocked(verifyToken).mockReset()));
+  const resetClerk = Effect.ensuring(
+    Effect.sync(() => {
+      mockVerifySessionToken.mockReset();
+      mockVerifyOAuthToken.mockReset();
+    }),
+  );
 
   it.effect("refuses device registration with a live relay token before the proof or write", () => {
     let proofsConsumed = 0;
@@ -853,7 +875,7 @@ describe("relay user allowlist routes", () => {
       ),
       Layer.provideMerge(
         RelayHttpApi.layerClientAuth.pipe(
-          Layer.provide(IdentityProvider.layerClerk),
+          Layer.provide(mockIdentityProviderLayer),
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
@@ -866,7 +888,9 @@ describe("relay user allowlist routes", () => {
     );
   };
   const clerkUser = (sub: string) =>
-    vi.mocked(verifyToken).mockResolvedValue({ sub, aud: relaySettings.clerkJwtAudience } as never);
+    mockVerifySessionToken.mockReturnValue(
+      Effect.succeed({ sub, aud: relaySettings.clerkJwtAudience }),
+    );
   const bearer = { authorization: "Bearer session-token" };
 
   it.effect("refuses environment linking for an unlisted user before the linker runs", () =>
@@ -1020,7 +1044,7 @@ describe("relay user allowlist routes", () => {
             endIdleLiveActivities: Effect.void,
           }),
           Layer.succeed(EnvironmentPublishSignatures.EnvironmentPublishSignatures, {
-            verify: () => Effect.void,
+            verify: () => Effect.succeed({ jti: "jti-1" }),
           }),
           Layer.mock(HeldHooks.HeldHooks, {}),
           allowAllPublishRateLimiter,
@@ -1514,8 +1538,10 @@ function layerRelayUnlinkTest(input?: {
       EnvironmentLinks.EnvironmentLinks.of({
         upsert: () => Effect.die("unused upsert"),
         listDeliveryUsersForEnvironment: () => Effect.die("unused listDeliveryUsersForEnvironment"),
+        listDeliveryPreferences: () => Effect.die("unused listDeliveryPreferences"),
         listForUser: () => Effect.die("unused listForUser"),
         getForUser: input?.getForUser ?? (() => Effect.succeed(null)),
+        getWithAllocationForUser: () => Effect.die("unused getWithAllocationForUser"),
         findActiveManagedForEnvironment: () => Effect.die("unused findActiveManagedForEnvironment"),
         updateLiveActivityPreference: () =>
           Effect.die("unexpected Live Activity preference update"),
@@ -1591,6 +1617,7 @@ describe("relay managed tunnel recovery", () => {
             environmentId: "environment-1",
             environmentPublicKey: "public-key",
             origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            dnsMissing: false,
           }),
         ).toEqual({
           endpoint: migratedEndpoint,
@@ -1673,6 +1700,7 @@ describe("relay routing fallback", () => {
           verify: (input) =>
             Effect.sync(() => {
               verified.push(input);
+              return { jti: "jti-1" };
             }),
         },
       );
@@ -1745,6 +1773,7 @@ describe("relay routing fallback", () => {
           environmentPublicKey,
           threadId,
           state: null,
+          proofJti: "jti-1",
         })),
       );
       expect(verified.map((input) => input.threadId)).toEqual(threadIds);
@@ -1848,7 +1877,7 @@ describe("environment link cap and relay rate limits", () => {
         allowShareCommentShare: () => Effect.succeed(false),
       });
       const tokenHandlers = RelayHttpApi.layerTokenApi.pipe(
-        Layer.provide(IdentityProvider.layerClerk),
+        Layer.provide(mockIdentityProviderLayer),
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
@@ -1900,6 +1929,7 @@ describe("environment link cap and relay rate limits", () => {
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(EnvironmentConnector.EnvironmentConnector, {}),
+            mockConnectProofRateLimiter,
             Layer.mock(DpopProofs.DpopProofReplay, {}),
             denyAll,
           ),

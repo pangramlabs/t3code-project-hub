@@ -6,26 +6,31 @@ import {
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+} from "@t3tools/contracts/auth";
+import {
   AuthSessionId,
   EnvironmentId,
   IsoDateTime,
   MessageId,
   NonNegativeInt,
-  PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER,
-  PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
-  PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
   ProjectId,
   RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER,
+  PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+  PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceServerControlFrame,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -93,7 +98,7 @@ function makeHarness(options?: {
   readonly streamDomainEventsFrom?: ThreadManagementService.ThreadManagementService["Service"]["streamDomainEventsFrom"];
   readonly waitForThread?: ThreadManagementService.ThreadManagementService["Service"]["waitForThread"];
   readonly getThreadProjection?: ThreadManagementService.ThreadManagementService["Service"]["getThreadProjection"];
-  readonly sessionChanges?: Queue.Queue<SessionStore.SessionCredentialChange>;
+  readonly sessionChanges?: PubSub.PubSub<SessionStore.SessionCredentialChange>;
   readonly proofKeysBySession?: ReadonlyMap<AuthSessionId, string | undefined>;
   readonly runFollower?: ScopedActionGate.VoiceConfirmedRunFollower;
 }) {
@@ -129,10 +134,11 @@ function makeHarness(options?: {
       const sessionStoreLayer = Layer.succeed(SessionStore.SessionStore, {
         cookieName: "t3_session",
         legacyCookieName: undefined,
-        streamChanges:
-          options?.sessionChanges !== undefined
-            ? Stream.fromQueue(options.sessionChanges)
-            : Stream.empty,
+        get streamChanges() {
+          return options?.sessionChanges !== undefined
+            ? Stream.fromPubSub(options.sessionChanges)
+            : Stream.empty;
+        },
         proofKeyThumbprintOf: (sessionId: AuthSessionId) =>
           Effect.succeed(
             options?.proofKeysBySession !== undefined
@@ -581,7 +587,7 @@ describe("ScopedActionGate", () => {
     "rejects guest credentials, missing/revoked scopes, mismatched deviceId, and tampered payloads",
     () =>
       Effect.gen(function* () {
-        const sessionChanges = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
+        const sessionChanges = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
         const harness = makeHarness({ sessionChanges });
         yield* Effect.gen(function* () {
           yield* seedHub;
@@ -673,7 +679,9 @@ describe("ScopedActionGate", () => {
           }
 
           // 5. Session revocation clears call & pending proposals immediately.
-          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: SESSION_1 });
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(sessionChanges, { type: "clientRemoved", sessionId: SESSION_1 });
+          yield* Effect.yieldNow;
           yield* Effect.yieldNow;
           const afterRevoke = yield* calls.confirm(VALID_SESSION, baseReq).pipe(Effect.result);
           expect(afterRevoke._tag).toBe("Failure");
@@ -932,7 +940,9 @@ describe("ScopedActionGate", () => {
 
           // Fake engine emitting two spoken utterances: a directive then "Yes, confirm".
           const engineEvents =
-            yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+            yield* Queue.unbounded<
+              import("@t3tools/contracts/projectHub").ProjectHubVoiceCallEventBody
+            >();
           const spokenTexts: Array<string> = [];
 
           const fakeEngine: VoiceSessionEngine.VoiceSessionEngine["Service"] = {
@@ -1528,7 +1538,9 @@ describe("ScopedActionGate", () => {
           const outbound = yield* Queue.unbounded<string | Uint8Array>();
           const socketScope = yield* Scope.make();
           const engineEvents =
-            yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+            yield* Queue.unbounded<
+              import("@t3tools/contracts/projectHub").ProjectHubVoiceCallEventBody
+            >();
 
           const fakeEngine: VoiceSessionEngine.VoiceSessionEngine["Service"] = {
             capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "single" },
@@ -1829,7 +1841,9 @@ describe("ScopedActionGate", () => {
                   },
                 },
               },
-            ] as unknown as Array<import("@t3tools/contracts").OrchestrationV2StoredEvent>);
+            ] as unknown as Array<
+              import("@t3tools/contracts/orchestrationV2").OrchestrationV2StoredEvent
+            >);
           },
         });
 
@@ -1879,7 +1893,7 @@ describe("ScopedActionGate", () => {
                   text: "Fallback projection reply.",
                 },
               ],
-            } as unknown as import("@t3tools/contracts").OrchestrationV2ThreadProjection),
+            } as unknown as import("@t3tools/contracts/orchestrationV2").OrchestrationV2ThreadProjection),
         });
 
         yield* Effect.gen(function* () {
@@ -2198,7 +2212,9 @@ describe("ScopedActionGate", () => {
           const outbound = yield* Queue.unbounded<string | Uint8Array>();
           const socketScope = yield* Scope.make();
           const engineEvents =
-            yield* Queue.unbounded<import("@t3tools/contracts").ProjectHubVoiceCallEventBody>();
+            yield* Queue.unbounded<
+              import("@t3tools/contracts/projectHub").ProjectHubVoiceCallEventBody
+            >();
 
           const fakeEngine: VoiceSessionEngine.VoiceSessionEngine["Service"] = {
             capabilities: { nativeTurnDetection: false, nativeBargeIn: false, voices: "single" },
@@ -2920,7 +2936,7 @@ describe("ScopedActionGate", () => {
     "preserves proposals on an untouched same-key DPoP session when another sessionId is removed, and clears them on device-wide revocation",
     () =>
       Effect.gen(function* () {
-        const sessionChanges = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
+        const sessionChanges = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
         const session2 = AuthSessionId.make("session-2");
         const otherSession = AuthSessionId.make("session-other");
         const harness = makeHarness({
@@ -3005,7 +3021,9 @@ describe("ScopedActionGate", () => {
           expect(yield* gate.getPendingProposal("call-dpop-other", 1)).not.toBeNull();
 
           // Removing SESSION_1 clears ONLY proposals on SESSION_1; the live call and proposal on same-key SESSION_2 survive.
-          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: SESSION_1 });
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(sessionChanges, { type: "clientRemoved", sessionId: SESSION_1 });
+          yield* Effect.yieldNow;
           yield* Effect.yieldNow;
           yield* Effect.yieldNow;
 
@@ -3015,7 +3033,7 @@ describe("ScopedActionGate", () => {
           expect(yield* gate.getPendingProposal("call-dpop-other", 1)).not.toBeNull();
 
           // Device-wide revocation (revokeByProofKey emits clientRemoved for every affected sessionId, including SESSION_2) clears SESSION_2 too.
-          yield* Queue.offer(sessionChanges, { type: "clientRemoved", sessionId: session2 });
+          yield* PubSub.publish(sessionChanges, { type: "clientRemoved", sessionId: session2 });
           expect(yield* Deferred.await(leaseB.revocation)).toBe("access_revoked");
           yield* Effect.yieldNow;
           yield* Effect.yieldNow;

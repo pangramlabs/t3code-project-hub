@@ -1,19 +1,17 @@
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource } from "gt-i18n";
 import { it } from "@effect/vitest";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ProjectHubVoiceFallbackReason,
-  EnvironmentId,
   PROJECT_HUB_VOICE_MAX_DOWNLINK_AUDIO_BYTES,
   PROJECT_HUB_VOICE_MAX_UPLINK_AUDIO_BYTES,
-  ProjectId,
-  ThreadId,
   type ProjectHubVoiceCapabilities,
   type ProjectHubVoiceHubRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { describe, expect, vi } from "vite-plus/test";
 
 import { PrimaryConnectionTarget, type PreparedConnection } from "./connection/model.ts";

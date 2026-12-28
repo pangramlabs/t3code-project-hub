@@ -1,4 +1,5 @@
-import { ProjectId, type ProjectArtifactCommentThread } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactCommentThread } from "@t3tools/contracts/projectHub";
 import { expect, it } from "vite-plus/test";
 import { partitionAndSortMobileArtifactComments } from "./projectHubArtifactComments";
 

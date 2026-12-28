@@ -1,9 +1,5 @@
-import type {
-  EnvironmentId,
-  ProjectHubSummary,
-  ProjectId,
-  ProjectOutboxUrgentAlert,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubSummary, ProjectOutboxUrgentAlert } from "@t3tools/contracts/projectHub";
 
 export type ProjectHubAlertLevel = "attention" | "urgent";
 

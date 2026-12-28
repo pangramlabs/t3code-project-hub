@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- Hook deadlines outlive the start IPC request and end on native or Electron callbacks.
-import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts";
+import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts/projectHub";
 import { channels, type RecordingClick, type StartResult } from "./bridge.ts";
 
 type Display = Pick<Electron.Display, "bounds" | "scaleFactor" | "nativeOrigin" | "rotation">;

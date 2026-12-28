@@ -1,15 +1,15 @@
 import { msg, type M } from "gt-i18n";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
   type ProjectHubVoiceFallbackReason,
   PROJECT_HUB_VOICE_MEDIA_PATH,
   decodeProjectHubVoiceBinaryFrame,
   encodeProjectHubVoiceBinaryFrame,
-  type ExecutionEnvironmentCapabilities,
   type ProjectHubVoiceCallEvent,
   type ProjectHubVoiceCapabilities,
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceSuspendReason,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import type { AtomCommandResult } from "./state/runtime.ts";
 import * as Effect from "effect/Effect";

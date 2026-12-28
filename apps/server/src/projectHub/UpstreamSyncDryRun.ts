@@ -6,7 +6,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 const SAFE_GIT_REF_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 

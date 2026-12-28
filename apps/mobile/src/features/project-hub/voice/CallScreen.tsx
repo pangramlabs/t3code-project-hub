@@ -17,18 +17,13 @@ import {
   isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  CLOUD_SPEECH_LABELS,
-  EnvironmentId,
-  ProjectId,
-  READ_ALOUD_LABELS,
-  ThreadId,
-  type ProjectHubVoiceSpeechConfig,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubVoiceSpeechConfig } from "@t3tools/contracts/projectHub";
+import { READ_ALOUD_LABELS } from "@t3tools/contracts/readAloud";
+import { CLOUD_SPEECH_LABELS } from "@t3tools/contracts/speech";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Linking, Pressable, ScrollView, View } from "react-native";

@@ -1,8 +1,5 @@
-import type {
-  ProjectHubHomePage,
-  ProjectHubHomeQuestion,
-  ScopedProjectRef,
-} from "@t3tools/contracts";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ProjectHubHomePage, ProjectHubHomeQuestion } from "@t3tools/contracts/projectHub";
 import { T } from "gt-react";
 import { Button } from "../ui/button";
 import { HubHomeQuestion, type HubHome } from "./HubHomeQuestion";

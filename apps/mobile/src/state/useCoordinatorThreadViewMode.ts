@@ -3,7 +3,7 @@ import {
   DEFAULT_COORDINATOR_THREAD_VIEW_MODE,
   type CoordinatorThreadViewMode,
 } from "@t3tools/client-runtime/project-hub-coordinator-thread";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { mobilePreferencesAtom, saveMobilePreferences } from "./preferences";
 import { useAtomCommand } from "./use-atom-command";

@@ -4,7 +4,7 @@ import {
   type ProjectHubTimer,
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { mSource, msg, part, plural, type M, type Msg } from "gt-i18n";
 
 export type AutomationScheduleMode = "fixed_time" | "interval" | "once";

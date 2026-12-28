@@ -1,10 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  ProjectArtifactContent,
-  ProjectArtifactMeta,
-  ProjectId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactContent, ProjectArtifactMeta } from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, CheckIcon, DatabaseIcon, LayoutTemplateIcon } from "lucide-react";
 import { useState } from "react";

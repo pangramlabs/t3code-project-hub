@@ -2,13 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { idleThreadProjection } from "./McpToolAccess.testkit.ts";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type OrchestrationV2ThreadShell,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -27,10 +22,18 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { ServerConfig } from "../config.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+  Layer.provide(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-delivery-test-" }).pipe(
+      Layer.provide(NodeServices.layer),
+    ),
+  ),
+  Layer.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
 );
 
 describe("OrchestratorMcpService thread lookup", () => {
@@ -121,6 +124,7 @@ describe("OrchestratorMcpService thread lookup", () => {
                 return Effect.succeed({
                   run: { id: RunId.make("run:peer-ok"), status: "queued" },
                   delivery: "queued",
+                  dispatch: { sequence: 1, storedEvents: [] },
                 } as never);
               },
             }),
@@ -221,6 +225,7 @@ describe("OrchestratorMcpService thread lookup", () => {
                 Effect.succeed({
                   run: { id: RunId.make("run:non-linked"), status: "queued" },
                   delivery: "queued",
+                  dispatch: { sequence: 1, storedEvents: [] },
                 } as never),
             }),
           ),
@@ -266,6 +271,7 @@ describe("OrchestratorMcpService thread lookup", () => {
                       status: "queued",
                     },
                     delivery: "queued",
+                    dispatch: { sequence: 1, storedEvents: [] },
                   } as never);
                 },
               }),

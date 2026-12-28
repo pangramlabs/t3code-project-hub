@@ -1,8 +1,8 @@
+import type { ArtifactCommentAnchorSelector } from "@t3tools/contracts/artifactCommentAnchors";
 import {
   isValidArtifactCommentAnchor,
   type ProjectArtifactCommentThread,
-  type ArtifactCommentAnchorSelector,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { ARTIFACT_FRAME_COMMENTS_MESSAGE_TYPE } from "@t3tools/shared/artifactFrame";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 

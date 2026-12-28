@@ -6,6 +6,9 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { newHubTrackedFolders } from "@t3tools/client-runtime/project-hub-new-hub";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   computeNextAttentionTransitionMs,
   DEFAULT_PROJECT_HUB_PR_STACK_CLI,
@@ -13,8 +16,6 @@ import {
   evaluateAttentionSuppression,
   isValidIanaTimezone,
   MAX_PROJECT_HUB_REVIEW_ROUNDS,
-  type EnvironmentId,
-  type ModelSelection,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
@@ -22,11 +23,7 @@ import {
   type ProjectHubReviewPolicyPatch,
   type ProjectHubSnapshot,
   type ProjectHubWorkerModelPreferences,
-  type ProjectId,
-  type ProviderOptionDescriptor,
-  type ProviderOptionSelection,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";

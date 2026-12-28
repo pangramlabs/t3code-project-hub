@@ -6,7 +6,7 @@ import {
   type ProjectBoardTask,
   type ProjectBoardTaskDisplayStatus,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 export type ProjectBoardTaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 

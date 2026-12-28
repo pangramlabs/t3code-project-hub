@@ -1,5 +1,5 @@
 import { reserveCall, releaseCall } from "../recordingOwner";
-import type { ProjectHubVoiceSuspendReason } from "@t3tools/contracts";
+import type { ProjectHubVoiceSuspendReason } from "@t3tools/contracts/projectHub";
 import * as Schema from "effect/Schema";
 
 import { chooseRecordingMicrophone } from "../browserMicrophones";

@@ -16,14 +16,10 @@ import {
   getEnvironmentSpeechStatus,
   getSpeechSynthesisModels,
 } from "@t3tools/client-runtime/voice-input";
-import {
-  CLOUD_SPEECH_LABELS,
-  READ_ALOUD_LABELS,
-  type EnvironmentId,
-  type ProjectHubVoiceSpeechConfig,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubVoiceSpeechConfig } from "@t3tools/contracts/projectHub";
+import { READ_ALOUD_LABELS } from "@t3tools/contracts/readAloud";
+import { CLOUD_SPEECH_LABELS } from "@t3tools/contracts/speech";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages, Var } from "gt-react";

@@ -3,18 +3,19 @@ import {
   createProjectHubPrStacks,
   type ProjectHubPrStacksBindings,
 } from "@t3tools/client-runtime/project-hub-pr-stacks";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  SourceControlProviderKind,
   type ProjectHubPrStack,
   type ProjectHubPrStacksConfig,
   type ProjectHubPrStacksConfigUpdateInput,
   type ProjectHubPrStacksResponse,
-} from "@t3tools/contracts";
-import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

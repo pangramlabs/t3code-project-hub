@@ -1,18 +1,19 @@
 import {
   type EnvironmentId,
   MessageId,
-  type OrchestrationV2ThreadShell,
-  OrchestratorMcpThreadReadResult,
-  type PeerLink,
-  type ProjectBoardPeer,
-  type ProjectBoardPeerStatus,
-  type ProjectBoardTask,
-  type ProjectHubConfig,
   type ProjectId,
-  type ProviderInteractionMode,
-  type RuntimeMode,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
+import type {
+  ProjectBoardPeer,
+  ProjectBoardPeerStatus,
+  ProjectBoardTask,
+  ProjectHubConfig,
+} from "@t3tools/contracts/projectHub";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

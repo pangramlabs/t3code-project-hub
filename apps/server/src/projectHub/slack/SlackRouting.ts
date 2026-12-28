@@ -1,4 +1,5 @@
-import { deriveSlackHandleFromProjectTitle, type ProjectId } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { deriveSlackHandleFromProjectTitle } from "@t3tools/contracts/projectHub";
 
 import { scrubInlineSecrets, truncateWithMarker } from "../projectHubUtils.ts";
 

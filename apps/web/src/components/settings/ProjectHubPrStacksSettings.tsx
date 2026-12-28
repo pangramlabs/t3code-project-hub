@@ -3,14 +3,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { supportsProjectHubPrStacksConfig } from "@t3tools/client-runtime/project-hub-pr-stacks";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
   PROJECT_HUB_PR_STACKS_MAX_INSTRUCTIONS_CHARS,
-  type EnvironmentId,
   type ProjectHubPrStacksConfig,
   type ProjectHubPrStacksConfigUpdateInput,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { AlertTriangleIcon } from "lucide-react";
@@ -281,7 +281,7 @@ function ProjectHubPrStacksEnvironmentSection({
                 modelOptionsByInstance={modelOptionsByInstance}
                 disabled={saving || !loaded}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                triggerAriaLabel={gt`Categorizer model`}
+                settingLabel={gt`Categorizer model`}
                 {...(config.modelSelection === null
                   ? { triggerLabel: gt`Follow Text Generation model` }
                   : {})}

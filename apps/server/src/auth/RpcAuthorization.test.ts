@@ -5,30 +5,28 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProjectId,
-  IssueTrackerKind,
-  SecretProviderId,
-  ThreadId,
-  TurnItemId,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
-  CommandId,
   mcpClientScopes,
+} from "@t3tools/contracts/auth";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  TurnItemId,
+  CommandId,
   MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER,
-  PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   RunId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -548,6 +546,20 @@ describe("settings mutation authorization", () => {
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: {
+              setProjectMcpServer: {
+                projectId: ProjectId.make("project"),
+                name: "docs",
+                server: {
+                  enabled: true,
+                  transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+                },
+              },
+            },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
             patch: { secretProviders: { [SecretProviderId.make("personal")]: null } },
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
@@ -1003,101 +1015,4 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
-);
-
-it.effect(
-  "maintainer-review Outbox answers require environment:maintain and access:write, not just orchestration:operate",
-  () =>
-    Effect.gen(function* () {
-      const group = WsRpcGroup.omit(
-        ...[...WsRpcGroup.requests.keys()].filter(
-          (
-            tag,
-          ): tag is Exclude<
-            keyof typeof RPC_REQUIRED_SCOPES,
-            typeof WS_METHODS.projectHubOutboxAnswer
-          > => tag !== WS_METHODS.projectHubOutboxAnswer,
-        ),
-      );
-      const projectId = ProjectId.make("project-1");
-      const handled: Array<string> = [];
-      const handler = group.toLayerHandler(WS_METHODS.projectHubOutboxAnswer, (input) =>
-        Effect.sync(() => {
-          handled.push(input.messageId);
-          return {
-            id: input.messageId,
-            projectId: input.projectId,
-            level: "urgent" as const,
-            title: "Review",
-            body: "Review body",
-            dedupeKey: null,
-            sourceRunId: null,
-            relatedTaskId: null,
-            relatedArtifactId: null,
-            status: "read" as const,
-            createdAt: "2026-12-02T00:00:00.000Z",
-            deliveredAt: "2026-12-02T00:00:00.000Z",
-            readAt: "2026-12-02T00:00:00.000Z",
-          };
-        }),
-      );
-      const maintainerCardId = `system:${PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER}:${projectId}:devops-loop:abc123:urgent:maintainer-review:verify`;
-      const regularCardId = "ordinary-outbox-msg-1";
-
-      // Scoped operator can answer ordinary questions, but is rejected on maintainer-review cards.
-      const operator = yield* RpcTest.makeClient(group).pipe(
-        Effect.provide(
-          Layer.merge(handler, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
-        ),
-      );
-      yield* operator[WS_METHODS.projectHubOutboxAnswer]({
-        projectId,
-        messageId: regularCardId,
-        optionId: "yes",
-      });
-      expect(
-        yield* operator[WS_METHODS.projectHubOutboxAnswer]({
-          projectId,
-          messageId: maintainerCardId,
-          optionId: PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
-        }).pipe(Effect.flip),
-      ).toMatchObject({ requiredPermission: AuthEnvironmentMaintainScope });
-
-      // Missing access:write is also rejected.
-      const partialMaintainer = yield* RpcTest.makeClient(group).pipe(
-        Effect.provide(
-          Layer.merge(
-            handler,
-            RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthEnvironmentMaintainScope]),
-          ),
-        ),
-      );
-      expect(
-        yield* partialMaintainer[WS_METHODS.projectHubOutboxAnswer]({
-          projectId,
-          messageId: maintainerCardId,
-          optionId: PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
-        }).pipe(Effect.flip),
-      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
-
-      // Owner/maintainer holding orchestration:operate + environment:maintain + access:write succeeds.
-      const maintainer = yield* RpcTest.makeClient(group).pipe(
-        Effect.provide(
-          Layer.merge(
-            handler,
-            RpcAuthorization.layer([
-              AuthOrchestrationOperateScope,
-              AuthEnvironmentMaintainScope,
-              AuthAccessWriteScope,
-            ]),
-          ),
-        ),
-      );
-      yield* maintainer[WS_METHODS.projectHubOutboxAnswer]({
-        projectId,
-        messageId: maintainerCardId,
-        optionId: PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
-      });
-      expect(handled).toEqual([regularCardId, maintainerCardId]);
-    }).pipe(Effect.scoped),
 );

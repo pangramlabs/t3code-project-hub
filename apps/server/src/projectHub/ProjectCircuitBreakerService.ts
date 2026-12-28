@@ -1,11 +1,11 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   type ProjectHubCircuitBreakerState,
   type ProjectHubResetCircuitBreakerResult,
-  type ProjectId,
   type ProjectInboxEvent,
   type ProjectInboxEventKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

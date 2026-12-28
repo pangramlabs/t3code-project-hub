@@ -1,13 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { supportsProjectHubPrStacksConfig } from "@t3tools/client-runtime/project-hub-pr-stacks";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_PROJECT_HUB_PR_STACKS_CONFIG,
   PROJECT_HUB_PR_STACKS_MAX_INSTRUCTIONS_CHARS,
-  type EnvironmentId,
-  type ModelSelection,
   type ProjectHubPrStacksConfig,
   type ProjectHubPrStacksConfigUpdateInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";

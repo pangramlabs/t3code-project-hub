@@ -1,20 +1,18 @@
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { OrchestrationV2ServerCommand as OrchestrationCommand } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationV2ServerCommand as OrchestrationCommand,
   PullRequestOperationError,
   PullRequestUnavailableError,
-  type OrchestrationProjectShell,
   type PullRequestActivity,
   type PullRequestDetail,
   type PullRequestRef,
-  type PullRequestReviewGuideResult,
-  type ThreadPullRequestLink,
-  SourceControlProviderKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import type { PullRequestReviewGuideResult } from "@t3tools/contracts/pullRequestReviewGuide";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -26,7 +24,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { Tool } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
 
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -46,6 +44,7 @@ import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchS
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import { ServerConfig } from "../../../config.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -196,6 +195,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       pollsChecks: () => false,
       linkStack: () => Effect.succeed(null),
       addressedProject: () => Effect.succeed(project ?? undefined),
+      withSharedProjectReads: (effect) => effect,
       ...options.pullRequests,
     }),
     Layer.mock(GitManager.GitManager)({
@@ -280,6 +280,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
             run: (input) => Effect.sync(() => options.graphiteRunner!(input)),
           }),
         ]),
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-pr-handlers-test-" }).pipe(
+      Layer.provide(NodeServices.layer),
+    ),
   );
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(

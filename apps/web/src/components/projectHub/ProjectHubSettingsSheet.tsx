@@ -5,6 +5,9 @@ import {
 } from "@t3tools/client-runtime/project-hub-call";
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   buildQuietHoursPatch,
   computeNextAttentionTransitionMs,
@@ -13,8 +16,6 @@ import {
   evaluateAttentionSuppression,
   isValidIanaTimezone,
   MAX_PROJECT_HUB_REVIEW_ROUNDS,
-  type EnvironmentId,
-  type ModelSelection,
   type ProjectBoardTaskDisplayStatus,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
@@ -23,9 +24,7 @@ import {
   type ProjectHubQuietHours,
   type ProjectHubSnapshot,
   type ProjectHubWorkerModelPreferences,
-  type ProjectId,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import {
   createModelSelection,
   modelSelectionsEqual,
@@ -1187,7 +1186,7 @@ export function ProjectHubSettingsSheet({
                           isComposerOwned={false}
                           disabled={coordinatorControlsDisabled}
                           triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                          triggerAriaLabel={gt`Coordinator model`}
+                          settingLabel={gt`Coordinator model`}
                           {...(coordinatorModelSelection === null
                             ? {
                                 triggerLabel: gt({
@@ -1334,7 +1333,7 @@ export function ProjectHubSettingsSheet({
                                 isComposerOwned={false}
                                 disabled={controlsDisabled}
                                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                                triggerAriaLabel={resolveMessage(roleItem.pickerAriaLabel)}
+                                settingLabel={resolveMessage(roleItem.pickerAriaLabel)}
                                 {...(selection === null
                                   ? {
                                       triggerLabel: gt({

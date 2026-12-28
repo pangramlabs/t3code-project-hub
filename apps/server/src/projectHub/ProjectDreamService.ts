@@ -1,9 +1,15 @@
+import { bucketAnalyticsZeroCount } from "@t3tools/contracts/analytics";
 import {
-  bucketAnalyticsZeroCount,
   CommandId,
+  type ProjectId,
+  type RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isLiveSubagentShell } from "@t3tools/contracts/orchestrationV2";
+import {
   formatProvisionalHabitModelKey,
-  isLiveSubagentShell,
-  ModelSelection,
   PROJECT_HUB_INSTRUCTIONS_SOFT_HYGIENE_CHARS,
   type ProjectBoardTask,
   type ProjectDreamCodeDriftFinding,
@@ -15,12 +21,8 @@ import {
   ProjectDreamRunRevision,
   ProjectDreamRunStatus,
   ProjectDreamTrigger,
-  type ProjectId,
   type ProjectMemoryFile,
-  type RunId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

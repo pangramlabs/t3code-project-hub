@@ -1,13 +1,12 @@
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   ProjectHubRequestError,
-  ProjectId,
   type ProjectHubSnapshot,
   type ProjectMemoryFile,
   type ProjectProvisionalHabit,
-} from "@t3tools/contracts";
-import { Cause } from "effect";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/projectHub";
+import * as Cause from "effect/Cause";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

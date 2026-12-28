@@ -1,10 +1,10 @@
 import {
   type ArtifactCommentAnchorSelector,
-  type EnvironmentId,
-  type ProjectArtifactCommentThread,
   reanchorArtifactComment,
   type ResolvedArtifactCommentAnchor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactCommentAnchors";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactCommentThread } from "@t3tools/contracts/projectHub";
 import { T, useGT } from "gt-react";
 import { MessageSquarePlusIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";

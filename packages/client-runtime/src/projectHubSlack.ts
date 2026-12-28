@@ -9,7 +9,7 @@ import type {
   ProjectHubSlackMirrorOutboxMode,
   ProjectHubSlackRoutingConflict,
   ProjectHubSlackUpdateHubInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 export const SLACK_ACCESS_POLICY_MODES: readonly ProjectHubSlackAccessPolicyMode[] = [
   "owner_only",

@@ -5,15 +5,14 @@ import {
 } from "@t3tools/client-runtime/rpc";
 import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
 import {
-  CloudSpeechError,
   EnvironmentAuthInvalidError,
   EnvironmentInternalError,
   EnvironmentOperationForbiddenError,
   EnvironmentRequestInvalidError,
   EnvironmentResourceNotFoundError,
-  RECORDING_MAX_DURATION_MS,
-  type RecordingBrief,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import { RECORDING_MAX_DURATION_MS, type RecordingBrief } from "@t3tools/contracts/projectHub";
+import { CloudSpeechError } from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";

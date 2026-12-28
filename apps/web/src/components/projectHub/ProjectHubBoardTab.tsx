@@ -22,18 +22,17 @@ import {
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   boardTaskDisplayStatus,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
-  type EnvironmentId,
   type ProjectBoardGroomingReport,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
   type ProjectBoardTaskDisplayStatus,
   type ProjectHubSnapshot,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import { Link } from "@tanstack/react-router";
 import { msg, type Msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {

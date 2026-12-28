@@ -1,5 +1,5 @@
 diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
-index 6eb3817789f89c684d4b5e1830b21a9cc4b2ba03..315bcd3d281a61620901e31660ca7c016fa49841 100644
+index 6eb3817..a7c73d1 100644
 --- a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
 +++ b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
 @@ -66,6 +66,7 @@ class KeyboardAnimationCallback(
@@ -10,6 +10,24 @@ index 6eb3817789f89c684d4b5e1830b21a9cc4b2ba03..315bcd3d281a61620901e31660ca7c01
    private var isKeyboardVisible = false
    private var isTransitioning = false
    private var duration = 0
+@@ -96,7 +97,7 @@ class KeyboardAnimationCallback(
+               eventPropagationView.id,
+               KeyboardTransitionEvent.Start,
+               this.persistentKeyboardHeight,
+-              1.0,
++              restingProgress(this.persistentKeyboardHeight),
+               0,
+               viewTagFocused,
+             ),
+@@ -108,7 +109,7 @@ class KeyboardAnimationCallback(
+               eventPropagationView.id,
+               KeyboardTransitionEvent.End,
+               this.persistentKeyboardHeight,
+-              1.0,
++              restingProgress(this.persistentKeyboardHeight),
+               0,
+               viewTagFocused,
+             ),
 @@ -176,7 +177,10 @@ class KeyboardAnimationCallback(
      // always verify insets, because sometimes default lifecycle methods may not be invoked
      // (when we press "Share" on Android 16, when Modal closes keyboard, when permission Alert presented etc.)
@@ -22,6 +40,53 @@ index 6eb3817789f89c684d4b5e1830b21a9cc4b2ba03..315bcd3d281a61620901e31660ca7c01
        Logger.w(
          TAG,
          "detected desynchronized state - force updating it: $newHeight",
+@@ -239,7 +243,7 @@ class KeyboardAnimationCallback(
+     pendingStartEvent =
+       PendingKeyboardStartEvent(
+         keyboardHeight,
+-        if (!isKeyboardVisible) 0.0 else 1.0,
++        restingProgress(keyboardHeight),
+         duration,
+         viewTagFocused,
+       )
+@@ -353,7 +357,7 @@ class KeyboardAnimationCallback(
+             eventPropagationView.id,
+             KeyboardTransitionEvent.End,
+             keyboardHeight,
+-            if (!isKeyboardVisible) 0.0 else 1.0,
++            restingProgress(keyboardHeight),
+             duration,
+             viewTagFocused,
+           ),
+@@ -404,7 +408,7 @@ class KeyboardAnimationCallback(
+           eventPropagationView.id,
+           eventName,
+           keyboardHeight,
+-          if (!isKeyboardVisible) 0.0 else 1.0,
++          restingProgress(keyboardHeight),
+           duration,
+           viewTagFocused,
+         ),
+@@ -439,7 +443,7 @@ class KeyboardAnimationCallback(
+           eventPropagationView.id,
+           eventName,
+           keyboardHeight,
+-          1.0,
++          restingProgress(keyboardHeight),
+           0,
+           viewTagFocused,
+         ),
+@@ -451,6 +455,10 @@ class KeyboardAnimationCallback(
+     this.persistentKeyboardHeight = keyboardHeight
+   }
+ 
++  // A floating IME, or one hidden behind a hardware keyboard, is visible with a zero bottom inset.
++  // It covers nothing, so views must not apply the offset they use above an open keyboard.
++  private fun restingProgress(height: Double): Double = if (isKeyboardVisible && height > 0.0) 1.0 else 0.0
++
+   private fun isKeyboardVisible(): Boolean {
+     val insets = ViewCompat.getRootWindowInsets(view)
+ 
 diff --git a/ios/observers/movement/observer/KeyboardMovementObserver+Lifecycle.swift b/ios/observers/movement/observer/KeyboardMovementObserver+Lifecycle.swift
 index cdbd63359be9c04fbb0cb30b3cbd1e399bb72d9a..41a72bcc5ebde85237e6aa6bd8240712fdebc0cd 100644
 --- a/ios/observers/movement/observer/KeyboardMovementObserver+Lifecycle.swift
@@ -348,20 +413,6 @@ index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..4fdc517bdf5fa255aa248c7dde2daa01
    return {
      padding,
      currentHeight,
-diff --git a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
-index b23f1f527a2f127f3c78f542fb599eed0d235da4..41a4d8509337c9476f0b42494c61ee19c560e743 100644
---- a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
-+++ b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
-@@ -76,7 +76,8 @@ function useChatKeyboard(scrollViewRef, options) {
-         closing.value = true;
-       }
-       const effective = (0, _helpers.getEffectiveHeight)(e.height, targetKeyboardHeight.value, offset);
--      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted);
-+      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value));
-+      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
-
-       // Scale minimum padding absorption by how much of it is visible.
-       // Fully visible → full absorption; fully off-screen → no absorption.
 diff --git a/lib/commonjs/components/KeyboardChatScrollView/useExtraContentPadding/index.js b/lib/commonjs/components/KeyboardChatScrollView/useExtraContentPadding/index.js
 index 1c2912e70a1a0c4a75ae8ec4cfbc4d7fa7bc6b83..f6289be8784ac1b859d8af302328aa602dd4d9f3 100644
 --- a/lib/commonjs/components/KeyboardChatScrollView/useExtraContentPadding/index.js
@@ -709,20 +760,6 @@ index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..6e492c8935de9578e4182994487692ea
    return {
      padding,
      currentHeight,
-diff --git a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
-index 8ccd1236acf2b5abce4eb552a8f0967697b4f883..5be7b8264b43b4e1d830b9a0e49628225c133c13 100644
---- a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
-+++ b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
-@@ -69,7 +69,8 @@ function useChatKeyboard(scrollViewRef, options) {
-         closing.value = true;
-       }
-       const effective = getEffectiveHeight(e.height, targetKeyboardHeight.value, offset);
--      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted);
-+      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value));
-+      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
-
-       // Scale minimum padding absorption by how much of it is visible.
-       // Fully visible → full absorption; fully off-screen → no absorption.
 diff --git a/lib/module/components/KeyboardChatScrollView/useExtraContentPadding/index.js b/lib/module/components/KeyboardChatScrollView/useExtraContentPadding/index.js
 index 458bced308670ec6bb30f8f5ef037ab841f4372b..4c97873e5442f3226212dccec219ce044ce8bbac 100644
 --- a/lib/module/components/KeyboardChatScrollView/useExtraContentPadding/index.js
@@ -1242,27 +1279,6 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..d39840f77f82c5e27d18b93428a5a824
    );
 
    return {
-diff --git a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
-index 314eb35d6f3223150d501dc58906ed7fc3db1a5d..8ce95f1fe51d6e1f4322517274978188fc795430 100644
---- a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
-+++ b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
-@@ -108,11 +108,16 @@ function useChatKeyboard(
-           offset,
-         );
-
-+        const currentEndInset = Math.min(
-+          layout.value.height,
-+          Math.max(blankSpace.value, padding.value + extraContentPadding.value),
-+        );
-         const atEnd = isScrollAtEnd(
-           scroll.value,
-           layout.value.height,
-           size.value.height,
-           inverted,
-+          currentEndInset,
-         );
-
-         // Scale minimum padding absorption by how much of it is visible.
 diff --git a/src/components/KeyboardChatScrollView/useChatKeyboard/types.ts b/src/components/KeyboardChatScrollView/useChatKeyboard/types.ts
 index f89b7c81f4ac0e85e98b790c75309b7203be1fb2..02e0e196f2f6c3222317429716e50da487ac45e3 100644
 --- a/src/components/KeyboardChatScrollView/useChatKeyboard/types.ts
@@ -1459,3 +1475,52 @@ index f74941914c9ecebbd0a6c2ba55c5436378de79d4..b7223cff162d18be11f8de248a7bb8f3
  const dismiss = async (options?: Partial<DismissOptions>): Promise<void> => {
    const keepFocus = options?.keepFocus ?? false;
    const animated = options?.animated ?? true;
+diff --git a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
+index b23f1f527a2f127f3c78f542fb599eed0d235da4..41a4d8509337c9476f0b42494c61ee19c560e743 100644
+--- a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
++++ b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
+@@ -76,7 +76,8 @@ function useChatKeyboard(scrollViewRef, options) {
+         closing.value = true;
+       }
+       const effective = (0, _helpers.getEffectiveHeight)(e.height, targetKeyboardHeight.value, offset);
+-      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted);
++      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value));
++      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
+
+       // Scale minimum padding absorption by how much of it is visible.
+       // Fully visible → full absorption; fully off-screen → no absorption.
+diff --git a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
+index 8ccd1236acf2b5abce4eb552a8f0967697b4f883..5be7b8264b43b4e1d830b9a0e49628225c133c13 100644
+--- a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
++++ b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
+@@ -69,7 +69,8 @@ function useChatKeyboard(scrollViewRef, options) {
+         closing.value = true;
+       }
+       const effective = getEffectiveHeight(e.height, targetKeyboardHeight.value, offset);
+-      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted);
++      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value));
++      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
+
+       // Scale minimum padding absorption by how much of it is visible.
+       // Fully visible → full absorption; fully off-screen → no absorption.
+diff --git a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
+index 314eb35d6f3223150d501dc58906ed7fc3db1a5d..8ce95f1fe51d6e1f4322517274978188fc795430 100644
+--- a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
++++ b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
+@@ -108,11 +108,16 @@ function useChatKeyboard(
+           offset,
+         );
+
++        const currentEndInset = Math.min(
++          layout.value.height,
++          Math.max(blankSpace.value, padding.value + extraContentPadding.value),
++        );
+         const atEnd = isScrollAtEnd(
+           scroll.value,
+           layout.value.height,
+           size.value.height,
+           inverted,
++          currentEndInset,
+         );
+
+         // Scale minimum padding absorption by how much of it is visible.

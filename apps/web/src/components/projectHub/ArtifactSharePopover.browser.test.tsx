@@ -1,9 +1,6 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  type ArtifactShareSummary,
-  type ProjectArtifactMeta,
-} from "@t3tools/contracts";
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectArtifactMeta } from "@t3tools/contracts/projectHub";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

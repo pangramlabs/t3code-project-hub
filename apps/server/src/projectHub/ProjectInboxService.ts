@@ -1,17 +1,18 @@
-import {
-  type EnvironmentId,
-  type MessageId,
-  type ProjectId,
-  type ProjectInboxEvent,
-  type ProjectInboxEventKind,
-  type ProjectInboxEventSourceType,
-  type ProjectInboxEventStatus,
-  type ProjectInboxStatusCounts,
-  type ProviderInteractionMode,
-  type RunId,
-  type RuntimeMode,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectInboxEvent,
+  ProjectInboxEventKind,
+  ProjectInboxEventSourceType,
+  ProjectInboxEventStatus,
+  ProjectInboxStatusCounts,
+} from "@t3tools/contracts/projectHub";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

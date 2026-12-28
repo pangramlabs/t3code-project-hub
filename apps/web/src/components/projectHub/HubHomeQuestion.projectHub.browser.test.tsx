@@ -1,13 +1,12 @@
 import { createProjectHubHome } from "@t3tools/client-runtime/project-hub-home";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   ProjectHubRequestError,
-  ProjectId,
   type ProjectHubHomeQuestion,
   type ProjectOutboxMessage,
-} from "@t3tools/contracts";
-import { Cause } from "effect";
-import { AsyncResult } from "effect/reactivity";
+} from "@t3tools/contracts/projectHub";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";

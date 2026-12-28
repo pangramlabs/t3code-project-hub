@@ -24,6 +24,7 @@ const baseSettings: RelayConfiguration.RelayConfiguration["Service"] = {
   cloudMintPublicKey: "mint-public",
   managedEndpointBaseDomain: undefined,
   managedEndpointNamespace: undefined,
+  managedEndpointConnectorTokenKey: Redacted.make("unused"),
 };
 
 interface ClerkUserFixture {

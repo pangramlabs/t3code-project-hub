@@ -9,7 +9,7 @@ import {
   type ProjectOutboxCounts,
   type ProjectOutboxMessage,
   type ProjectOutboxOption,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 
 export interface OutboxQuestionChoice extends ProjectOutboxOption {

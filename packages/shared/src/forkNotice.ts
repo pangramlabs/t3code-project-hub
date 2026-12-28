@@ -1,6 +1,7 @@
 // B3 Project Hub (fork) copy. The brand overlay leaves `**/forkNotice.*` alone, so these keep
 // naming the upstream project and company even in a rebranded build.
-import type { ExecutionEnvironmentDescriptor, ServerAuthDescriptor } from "@t3tools/contracts";
+import type { ServerAuthDescriptor } from "@t3tools/contracts/auth";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 

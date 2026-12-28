@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
@@ -106,8 +106,7 @@ function makeAgentActivityRows(
   overrides: Partial<AgentActivityRows.AgentActivityRows["Service"]> = {},
 ): AgentActivityRows.AgentActivityRows["Service"] {
   return {
-    upsert: () => Effect.void,
-    remove: () => Effect.void,
+    write: () => Effect.succeed(true),
     prune: Effect.void,
     listForUser: () => Effect.succeed([state]),
     getForUserThread: () => Effect.succeed(state),
@@ -131,7 +130,9 @@ function makeEnvironmentLinks(
         },
       ]),
     listForUser: () => Effect.succeed([]),
+    listDeliveryPreferences: () => Effect.succeed(new Map()),
     getForUser: () => Effect.succeed(null),
+    getWithAllocationForUser: () => Effect.succeed(null),
     findActiveManagedForEnvironment: () => Effect.succeed([]),
     updateLiveActivityPreference: () => Effect.die("unexpected Live Activity preference update"),
     updateManagedEndpoint: () => Effect.succeed(false),
@@ -194,6 +195,7 @@ describe("AgentActivityPublisher", () => {
           environmentPublicKey: "key",
           threadId: state.threadId,
           state,
+          proofJti: "jti-admission",
         })
         .pipe(Effect.result);
     }).pipe(
@@ -209,7 +211,11 @@ describe("AgentActivityPublisher", () => {
               Layer.succeed(
                 AgentActivityRows.AgentActivityRows,
                 makeAgentActivityRows({
-                  upsert: () => Effect.sync(() => void upserts.push("upsert")),
+                  write: () =>
+                    Effect.sync(() => {
+                      upserts.push("upsert");
+                      return true;
+                    }),
                 }),
               ),
               Layer.succeed(
@@ -492,6 +498,7 @@ describe("AgentActivityPublisher", () => {
         environmentPublicKey: "key",
         threadId: state.threadId,
         state,
+        proofJti: "jti-replay-1",
       });
       yield* publisher.replayForLiveActivityRegistration({
         userId: android.user_id,
@@ -563,6 +570,7 @@ describe("AgentActivityPublisher", () => {
         environmentPublicKey: "key",
         threadId: state.threadId,
         state,
+        proofJti: "jti-aggregate-1",
       });
       expect(listed).toBe(listCalls);
       expect(hasAggregate).toEqual([listCalls > 0]);
@@ -650,12 +658,14 @@ describe("makeAggregateState", () => {
           environmentPublicKey: "env-public-key",
           threadId: waiting.threadId,
           state: waiting,
+          proofJti: "jti-waiting-1",
         });
         yield* publisher.publish({
           environmentId: waiting.environmentId,
           environmentPublicKey: "env-public-key",
           threadId: waiting.threadId,
           state: updatedWaiting,
+          proofJti: "jti-waiting-2",
         });
         expect(receivedStates).toEqual([waiting, null]);
         expect(receivedChildren).toEqual([undefined, updatedWaiting.children]);
@@ -667,9 +677,10 @@ describe("makeAggregateState", () => {
                 Layer.succeed(
                   AgentActivityRows.AgentActivityRows,
                   makeAgentActivityRows({
-                    upsert: ({ state: next }) =>
+                    write: ({ state: next }) =>
                       Effect.sync(() => {
-                        storedRow = next;
+                        if (next !== null) storedRow = next;
+                        return true;
                       }),
                     getForUserThread: () => Effect.sync(() => storedRow),
                     listForUser: () => Effect.sync(() => [storedRow]),
@@ -741,12 +752,16 @@ describe("makeAggregateState", () => {
         Layer.succeed(
           AgentActivityRows.AgentActivityRows,
           makeAgentActivityRows({
-            upsert: ({ state: next }) =>
+            write: ({ state: next }) =>
               Effect.sync(() => {
                 storedRow = next;
-                if (next.phase !== "waiting_for_approval" && next.phase !== "waiting_for_input") {
+                if (
+                  next === null ||
+                  (next.phase !== "waiting_for_approval" && next.phase !== "waiting_for_input")
+                ) {
                   storedQueuedAlerts = {};
                 }
+                return true;
               }),
             getForUserThread: () => Effect.sync(() => storedRow),
             listForUser: () => Effect.sync(() => (storedRow ? [storedRow] : [])),
@@ -822,6 +837,7 @@ describe("makeAggregateState", () => {
           cloudMintPublicKey: "cloud-public-key",
           managedEndpointBaseDomain: undefined,
           managedEndpointNamespace: undefined,
+          managedEndpointConnectorTokenKey: Redacted.make("unused"),
         }),
       );
       const deliveriesLayer = ApnsDeliveries.layer.pipe(
@@ -843,6 +859,7 @@ describe("makeAggregateState", () => {
             environmentPublicKey: "env-public-key",
             threadId: waiting.threadId,
             state: waiting,
+            proofJti: "jti-retry-1",
           })
           .pipe(Effect.result);
         expect(firstAttempt._tag).toBe("Failure");
@@ -855,6 +872,7 @@ describe("makeAggregateState", () => {
           environmentPublicKey: "env-public-key",
           threadId: waiting.threadId,
           state: waiting,
+          proofJti: "jti-retry-2",
         });
         expect(retryAttempt.deliveries).toMatchObject([
           { deviceId: "device-1", kind: "push_notification", ok: true, queued: true },
@@ -870,6 +888,7 @@ describe("makeAggregateState", () => {
             ...waiting,
             children: { activeCount: 1, titles: ["Worker 1"], waitingCount: 0 },
           },
+          proofJti: "jti-retry-3",
         });
         expect(childRefresh.deliveries).toEqual([]);
         expect(queuedJobs).toHaveLength(1);
@@ -894,6 +913,7 @@ describe("makeAggregateState", () => {
       let storedQueuedAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert> = {};
       const sentNotifications: Array<RelayAgentActivityState> = [];
 
+      let publishSeq = 0;
       const publishState = (next: RelayAgentActivityState) =>
         Effect.flatMap(AgentActivityPublisher.AgentActivityPublisher, (publisher) =>
           publisher.publish({
@@ -901,6 +921,7 @@ describe("makeAggregateState", () => {
             environmentPublicKey: "env-public-key",
             threadId: next.threadId,
             state: next,
+            proofJti: `jti-worker-wait-${++publishSeq}`,
           }),
         );
 
@@ -1009,15 +1030,17 @@ describe("makeAggregateState", () => {
                 Layer.succeed(
                   AgentActivityRows.AgentActivityRows,
                   makeAgentActivityRows({
-                    upsert: ({ state: next }) =>
+                    write: ({ state: next }) =>
                       Effect.sync(() => {
                         storedRow = next;
                         if (
-                          next.phase !== "waiting_for_approval" &&
-                          next.phase !== "waiting_for_input"
+                          next === null ||
+                          (next.phase !== "waiting_for_approval" &&
+                            next.phase !== "waiting_for_input")
                         ) {
                           storedQueuedAlerts = {};
                         }
+                        return true;
                       }),
                     getForUserThread: () => Effect.sync(() => storedRow),
                     listForUser: () => Effect.sync(() => (storedRow ? [storedRow] : [])),

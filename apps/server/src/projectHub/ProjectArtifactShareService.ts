@@ -10,7 +10,6 @@ import {
   type ActiveShareAccessMode,
   type ArtifactShareSecretWarning,
   type ArtifactShareSummary,
-  type EnvironmentId,
   type ProjectHubArtifactShareGetInput,
   type ProjectHubArtifactShareGetResult,
   type ProjectHubArtifactShareListInput,
@@ -23,11 +22,12 @@ import {
   type ProjectHubArtifactShareRotateResult,
   type ProjectHubArtifactShareUpdateInput,
   type ProjectHubArtifactShareUpdateResult,
-  type ProjectHubConfig,
   type ShareNotifyMode,
   type ShareRole,
   type ShareableArtifactKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactShares";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectHubConfig } from "@t3tools/contracts/projectHub";
 import type {
   RelayOkResponse,
   RelayServerShareComment,

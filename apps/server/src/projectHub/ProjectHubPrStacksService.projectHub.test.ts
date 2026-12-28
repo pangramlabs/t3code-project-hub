@@ -1,22 +1,20 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  clientRpcRequiredScopes,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
   PullRequestOperationError,
   PullRequestUnavailableError,
-  SourceControlProviderKind,
-  TextGenerationError,
-  WS_METHODS,
-  type OrchestrationProjectShell,
   type PullRequestListEntry,
   type PullRequestListInput,
   type PullRequestListResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

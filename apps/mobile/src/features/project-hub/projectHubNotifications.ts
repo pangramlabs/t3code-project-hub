@@ -1,5 +1,6 @@
 import * as Notifications from "expo-notifications";
-import { AsyncResult, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { Platform } from "react-native";
 
 import { appAtomRegistry } from "../../state/atom-registry";

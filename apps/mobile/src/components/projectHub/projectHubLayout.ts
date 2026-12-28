@@ -9,14 +9,12 @@ import {
   type ProjectBoardComposerDraftMap,
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
-import {
-  type EnvironmentId,
-  type ProjectBoardPost,
-  type ProjectBoardPostKind,
-  type ProjectBoardTaskDisplayStatus,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectBoardPost,
+  ProjectBoardPostKind,
+  ProjectBoardTaskDisplayStatus,
+} from "@t3tools/contracts/projectHub";
 import { parseArtifactLinkHref } from "@t3tools/shared/artifactLinks";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 

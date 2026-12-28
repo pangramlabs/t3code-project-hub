@@ -1,4 +1,7 @@
-import { extractArtifactCommentAnchorSelector, reanchorArtifactComment } from "@t3tools/contracts";
+import {
+  extractArtifactCommentAnchorSelector,
+  reanchorArtifactComment,
+} from "@t3tools/contracts/artifactCommentAnchors";
 import {
   projectHastToAnchorText,
   projectMarkdownToAnchorText,

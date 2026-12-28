@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { withMessageSenderNote, ThreadId, EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 
 import { parseTaskPromptRole, taskPrompt } from "./delegatedTaskModes.ts";
 

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ProjectHubCallActionState } from "@t3tools/client-runtime/project-hub-call-actions";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, RotateCcwIcon, XIcon } from "lucide-react";
 

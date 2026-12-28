@@ -1,13 +1,7 @@
 import { expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2ThreadProjection,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -122,9 +116,10 @@ it.effect(
           // Wait until sendToThread has started its initial read (seeing unsettled).
           yield* Deferred.await(initialRecordsRead);
 
-          // Start settleThread so it acquires the per-thread lock and pauses inside orchestrator.dispatch.
+          // Start closeThread so it acquires the per-thread lock and pauses inside orchestrator.dispatch.
           const settleFiber = yield* threads
-            .settleThread({
+            .closeThread({
+              action: "settle",
               threadId: threadIdA,
               commandId: CommandId.make("command:settle-race:settle-a"),
               byOwnAgent: false,
@@ -237,9 +232,10 @@ it.effect(
           // Wait until sendToThread holds the per-thread lock inside getThreadShell.
           yield* Deferred.await(shellCheckEntered);
 
-          // Start settleThread concurrently; it must block behind sendToThread's lock instead of interleaving.
+          // Start closeThread concurrently; it must block behind sendToThread's lock instead of interleaving.
           const settleFiber = yield* threads
-            .settleThread({
+            .closeThread({
+              action: "settle",
               threadId: threadIdB,
               commandId: CommandId.make("command:settle-race:settle-b"),
               byOwnAgent: false,

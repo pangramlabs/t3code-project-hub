@@ -1,14 +1,12 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type ArtifactShareSummary,
-  type ProjectArtifactCommentThread,
-  type ProjectArtifactContent,
-  type ProjectArtifactMeta,
-  type ProjectArtifactVersion,
-  type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProjectArtifactCommentThread,
+  ProjectArtifactContent,
+  ProjectArtifactMeta,
+  ProjectArtifactVersion,
+  ProjectHubSnapshot,
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -601,7 +599,7 @@ vi.mock(import("../../localApi"), async (original) => {
 });
 
 vi.mock(import("../../state/session"), async (original) => {
-  const { AuthStandardClientScopes } = await import("@t3tools/contracts");
+  const { AuthStandardClientScopes } = await import("@t3tools/contracts/auth");
   const granted = new Set<string>(AuthStandardClientScopes);
   const hasScope = (environmentId: unknown, scope: string) =>
     environmentId !== null && granted.has(scope);

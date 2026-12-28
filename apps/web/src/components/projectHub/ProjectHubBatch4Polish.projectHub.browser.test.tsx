@@ -1,19 +1,17 @@
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type ArtifactShareSummary,
   type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectArtifactMeta,
   type ProjectHubSlackStatus,
   type ProjectHubSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -99,7 +97,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
 }));
 
 vi.mock(import("../../state/session"), async (original) => {
-  const { AuthStandardClientScopes } = await import("@t3tools/contracts");
+  const { AuthStandardClientScopes } = await import("@t3tools/contracts/auth");
   const granted = new Set<string>(AuthStandardClientScopes);
   const hasScope = (environmentId: unknown, scope: string) =>
     environmentId !== null && granted.has(scope);
@@ -269,67 +267,78 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   };
 });
 
-vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: ((command: { readonly label?: string }) => {
-    const label = command?.label ?? "";
-    return async (payload: { readonly input: Record<string, unknown> }) => {
-      const input = payload.input;
-      if (label.endsWith("artifact-pin")) {
-        mockState.pinArtifact(input);
-        const base =
-          input.artifactId === "art-doc-2" ? makeMarkdownArtifact() : makeStudioArtifact();
-        return {
-          _tag: "Success",
-          value: {
-            ...base,
-            pinned: Boolean(input.pinned),
-            updatedAt: "2026-12-09T11:55:00.000Z",
-          },
+vi.mock(import("../../state/use-atom-command"), () => {
+  const commandFns = new Map<
+    string,
+    (payload: { readonly input: Record<string, unknown> }) => Promise<unknown>
+  >();
+  return {
+    useAtomCommand: ((command: { readonly label?: string }) => {
+      const label = command?.label ?? "";
+      let fn = commandFns.get(label);
+      if (!fn) {
+        fn = async (payload: { readonly input: Record<string, unknown> }) => {
+          const input = payload.input;
+          if (label.endsWith("artifact-pin")) {
+            mockState.pinArtifact(input);
+            const base =
+              input.artifactId === "art-doc-2" ? makeMarkdownArtifact() : makeStudioArtifact();
+            return {
+              _tag: "Success",
+              value: {
+                ...base,
+                pinned: Boolean(input.pinned),
+                updatedAt: "2026-12-09T11:55:00.000Z",
+              },
+            };
+          }
+          if (label.endsWith("artifact-archive")) {
+            mockState.archiveArtifact(input);
+            const base =
+              input.artifactId === "art-doc-2" ? makeMarkdownArtifact() : makeStudioArtifact();
+            return {
+              _tag: "Success",
+              value: {
+                ...base,
+                archivedAt: input.archived ? "2026-12-09T11:55:00.000Z" : null,
+                updatedAt: "2026-12-09T11:55:00.000Z",
+              },
+            };
+          }
+          if (label.endsWith("slack-get-status")) {
+            return { _tag: "Success", value: mockState.slackStatus };
+          }
+          if (label.endsWith("slack-update-users")) {
+            mockState.slackUpdateUsers(input);
+            const current = mockState.slackStatus!;
+            const action = input.action as "add" | "remove" | undefined;
+            const userId = String(input.userId ?? "");
+            const displayName = typeof input.displayName === "string" ? input.displayName : "";
+            const nextUsers =
+              action === "remove"
+                ? current.users.filter((u) => u.userId !== userId)
+                : action === "add"
+                  ? [
+                      ...current.users,
+                      {
+                        userId,
+                        displayName,
+                        addedBy: "manual",
+                        addedAt: NOW,
+                      },
+                    ]
+                  : current.users;
+            mockState.slackStatus = { ...current, users: nextUsers };
+            return { _tag: "Success", value: mockState.slackStatus };
+          }
+          return { _tag: "Success", value: {} };
         };
+        commandFns.set(label, fn);
       }
-      if (label.endsWith("artifact-archive")) {
-        mockState.archiveArtifact(input);
-        const base =
-          input.artifactId === "art-doc-2" ? makeMarkdownArtifact() : makeStudioArtifact();
-        return {
-          _tag: "Success",
-          value: {
-            ...base,
-            archivedAt: input.archived ? "2026-12-09T11:55:00.000Z" : null,
-            updatedAt: "2026-12-09T11:55:00.000Z",
-          },
-        };
-      }
-      if (label.endsWith("slack-get-status")) {
-        return { _tag: "Success", value: mockState.slackStatus };
-      }
-      if (label.endsWith("slack-update-users")) {
-        mockState.slackUpdateUsers(input);
-        const current = mockState.slackStatus!;
-        const action = input.action as "add" | "remove" | undefined;
-        const userId = String(input.userId ?? "");
-        const displayName = typeof input.displayName === "string" ? input.displayName : "";
-        const nextUsers =
-          action === "remove"
-            ? current.users.filter((u) => u.userId !== userId)
-            : action === "add"
-              ? [
-                  ...current.users,
-                  {
-                    userId,
-                    displayName,
-                    addedBy: "manual",
-                    addedAt: NOW,
-                  },
-                ]
-              : current.users;
-        mockState.slackStatus = { ...current, users: nextUsers };
-        return { _tag: "Success", value: mockState.slackStatus };
-      }
-      return { _tag: "Success", value: {} };
-    };
-  }) as never,
-}));
+      return fn;
+    }) as never,
+  };
+});
 
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";

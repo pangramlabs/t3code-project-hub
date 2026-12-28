@@ -49,6 +49,7 @@ function allocation(input: {
     origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
     updatedAt: "2026-08-25T11:00:00.000Z",
     generation: 1,
+    connectorToken: null,
     tunnelReleasedAt: null,
     recoveryEnabled: input.recoveryEnabled,
   };
@@ -173,6 +174,7 @@ function harness(input?: {
     reserve: () => Effect.die("unused"),
     recordTunnel: () => Effect.die("unused"),
     recordDns: () => Effect.die("unused"),
+    recordConnectorToken: () => Effect.die("unused"),
     markReady: () => Effect.die("unused"),
     enableRecovery: () => Effect.die("unused"),
     listByTunnelNames: (tunnelNames) =>
@@ -200,6 +202,7 @@ function harness(input?: {
     cloudMintPublicKey: "cloud-public-key",
     managedEndpointBaseDomain: "example.test",
     managedEndpointNamespace: input?.namespace ?? "prod",
+    managedEndpointConnectorTokenKey: Redacted.make("unused"),
     managedEndpointCleanupMode: input?.cleanupMode ?? "enabled",
     legacyManagedEndpointCleanupMode: input?.legacyCleanupMode ?? "off",
     ...(input?.legacyTunnelGraceMinutes === undefined
@@ -237,7 +240,7 @@ describe("ManagedEndpointReaper", () => {
         id: "old-zone-tunnel",
         suffix: "1111222233334444",
         status: "down",
-        timestamp: "2026-08-25T11:00:00.000Z",
+        timestamp: "2026-08-25T09:00:00.000Z",
       });
       const state = harness({
         tunnels: [expiredOldZoneTunnel],

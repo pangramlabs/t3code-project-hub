@@ -8,9 +8,7 @@ import {
   MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER,
   MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES,
   MAX_ARTIFACT_SHARES_PER_USER,
-  PositiveInt,
   isShareableImageMimeType,
-  isValidArtifactCommentAnchor,
   normalizeShareGrant,
   type ActiveShareAccessMode,
   type ArtifactShareGrant,
@@ -20,7 +18,9 @@ import {
   type ShareReportReason,
   type ShareRole,
   type ShareableArtifactKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/artifactShares";
+import { PositiveInt } from "@t3tools/contracts/baseSchemas";
+import { isValidArtifactCommentAnchor } from "@t3tools/contracts/projectHub";
 import type {
   RelayPublicShareComment,
   RelayPublicShareCommentCreateRequest,

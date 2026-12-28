@@ -1,5 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
-import type { ProjectBoardGroomingSuggestion, ProjectBoardTask } from "@t3tools/contracts";
+import type {
+  ProjectBoardGroomingSuggestion,
+  ProjectBoardTask,
+} from "@t3tools/contracts/projectHub";
 
 import {
   buildSelectedBoardGroomingActions,

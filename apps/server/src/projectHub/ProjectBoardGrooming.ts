@@ -1,3 +1,4 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   PROJECT_BOARD_GROOMING_MAX_ID_LENGTH,
   PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH,
@@ -9,8 +10,7 @@ import {
   type ProjectBoardGroomingSummary,
   type ProjectBoardTask,
   type ProjectBoardTaskStatus,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 
 import { isoFromEpochMs, parseIsoEpochMs } from "./projectHubUtils.ts";
 

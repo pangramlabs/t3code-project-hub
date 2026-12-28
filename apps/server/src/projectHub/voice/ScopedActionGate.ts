@@ -4,18 +4,24 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthRelayConfigureScope,
-  CommandId,
   EnvironmentAuthorizationError,
+  authScopeRequiredResponse,
+} from "@t3tools/contracts/auth";
+import {
+  CommandId,
   MessageId,
+  type AuthSessionId,
+  type ProjectId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2CreationSource } from "@t3tools/contracts/orchestrationV2";
+import {
   PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
   PROJECT_HUB_VOICE_MAX_PROPOSAL_SUMMARY_CHARS,
   PROJECT_HUB_VOICE_PROPOSAL_TTL_MS,
-  authScopeRequiredResponse,
   isProjectHubMaintainerReviewOutboxMessage,
   isProjectHubMaintainerReviewOutboxMessageId,
-  type AuthSessionId,
-  type OrchestrationV2CreationSource,
   type ProjectHubVoiceActionProposal,
   type ProjectHubVoiceConfirmAction,
   type ProjectHubVoiceConfirmInput,
@@ -23,11 +29,9 @@ import {
   type ProjectHubVoiceHubRef,
   type ProjectHubVoiceProposalClearReason,
   type ProjectHubVoiceVisibilityState,
-  type ProjectId,
   type ProjectOutboxAnswerActor,
   type ProjectOutboxMessage,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { Element, Root } from "hast";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";

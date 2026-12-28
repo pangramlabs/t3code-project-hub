@@ -3,12 +3,18 @@ import * as NodeFS from "node:fs";
 
 import {
   CommandId,
-  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
-  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   IsoDateTime,
-  ModelSelection,
   NonNegativeInt,
   PositiveInt,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   ProjectArtifactKind,
   type ProjectArtifactCommentAnchor,
   ProjectArtifactCommentAnchorStruct,
@@ -29,7 +35,6 @@ import {
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
   ProjectHubWorkerModelPreferences,
-  ProjectId,
   ProjectInboxEventKind,
   ProjectInboxEventSourceType,
   ProjectInboxEventStatus,
@@ -37,10 +42,7 @@ import {
   ProjectOutboxLevel,
   ProjectOutboxOption,
   ProjectOutboxStatus,
-  RunId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectHub";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as Cause from "effect/Cause";
@@ -2542,7 +2544,7 @@ const make = Effect.gen(function* () {
     if (Option.isSome(providerRegistryOpt)) {
       const providers = yield* providerRegistryOpt.value.getProviders.pipe(
         Effect.orElseSucceed(
-          () => [] as ReadonlyArray<import("@t3tools/contracts").ServerProvider>,
+          () => [] as ReadonlyArray<import("@t3tools/contracts/server").ServerProvider>,
         ),
       );
       const available = providers.find(
