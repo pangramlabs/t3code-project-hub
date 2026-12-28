@@ -1953,6 +1953,7 @@ const NO_CODEX_MCP_SERVER_NAMES: CodexMcpServerNames = {
 };
 
 function toCodexMcpServerNames(config: CodexThreadMcpConfig): CodexMcpServerNames {
+  if (config === EMPTY_CODEX_THREAD_MCP_CONFIG) return NO_CODEX_MCP_SERVER_NAMES;
   return {
     defaultCompactLimit: config.defaultCompactLimit,
     stdio: config.stdioMcpServers,

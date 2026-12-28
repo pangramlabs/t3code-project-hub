@@ -100,6 +100,10 @@
       "text": "LINK_CLIENT_NAME_PREFIX = \"T3 Code · \""
     },
     {
+      "file": "packages/client-runtime/src/accessMatrix.ts",
+      "text": "LINKED_MACHINE_PREFIX = \"T3 Code · \""
+    },
+    {
       "file": "apps/server/src/provider/CodexProvider.ts",
       "text": "CODEX_CLIENT_NAME = \"T3 Code\""
     },
@@ -187,6 +191,10 @@
     {
       "file": "apps/server/src/peer/PeerLinks.ts",
       "text": "LINK_CLIENT_NAME_PREFIX = \"T3 Code · \""
+    },
+    {
+      "file": "packages/client-runtime/src/accessMatrix.ts",
+      "text": "LINKED_MACHINE_PREFIX = \"T3 Code · \""
     },
     {
       "file": "apps/server/src/peer/PeerLinks.ts",

@@ -569,6 +569,7 @@ function CoordinatorAutomatedMessageRow({
       data-user-message-attribution={attribution}
       data-coordinator-prompt-kind={parsed.kind}
     >
+      <UserMessageDeliveryMarker row={row} />
       <div
         className={cn(
           "min-w-0 max-w-[80%] rounded-2xl bg-message text-message-foreground",

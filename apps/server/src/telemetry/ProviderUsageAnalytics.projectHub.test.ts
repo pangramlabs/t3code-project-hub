@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 import {
@@ -247,13 +248,15 @@ describe("provider usage reporting", () => {
       const layerTest = layer.pipe(
         Layer.provide(
           Layer.mergeAll(
-            Layer.mock(AnalyticsService.AnalyticsService)({
-              record: (event, properties) =>
+            Layer.succeed(
+              AnalyticsService.AnalyticsService,
+              makeTestAnalytics((event, properties) =>
                 Effect.sync(() => {
                   recorded.push([event, properties as Record<string, unknown>]);
                   return true;
                 }),
-            }),
+              ),
+            ),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed(providers),
             }),

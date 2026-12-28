@@ -77,6 +77,10 @@ vi.mock("../threads/useThreadWorkspace", () => ({
   useCanMoveThreadWorkspace: () => false,
 }));
 
+vi.mock("../../state/new-thread-project", () => ({
+  readNewThreadProject: <T,>(project: T) => project,
+}));
+
 vi.mock("../../lib/uuid", () => ({
   uuidv4: () => "test-uuid",
 }));

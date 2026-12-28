@@ -503,4 +503,55 @@ describe("CodexAdapter Project Hub dream and scoped MCP security", () => {
         assert.deepEqual(dreamTurnParams.sandboxPolicy, { type: "readOnly" });
       }),
   );
+
+  it.effect(
+    "keeps stdio MCP servers eager when config/read fails so Codex never receives both command and URL",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "config-read-failure-eager-mcp";
+        const threadId = ThreadId.make(`thread-${scenario}`);
+        let relayInvoked = false;
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make(`env-${scenario}`),
+          threadId,
+          providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+          relayCommands: (session) =>
+            Effect.sync(() => {
+              relayInvoked = true;
+              return session;
+            }),
+          tools: {
+            servers: [
+              {
+                name: "shared-stdio",
+                transport: {
+                  type: "stdio",
+                  command: "node",
+                  args: ["server.js"],
+                  env: [],
+                },
+              },
+            ],
+            disabledSkills: [],
+            disabledAgentMcpServers: [],
+            fingerprint: "config-read-failure",
+          },
+        });
+        yield* openCodexHarness({
+          scenario,
+          client: {
+            onRequest: (method, _params, _controller, defaultHandle) =>
+              method === "config/read"
+                ? Effect.fail(codexRpcError("config/read", -32001, "Server overloaded"))
+                : defaultHandle(),
+          },
+        });
+        assert.isFalse(relayInvoked);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
