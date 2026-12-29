@@ -1313,7 +1313,7 @@ function HubSlackConfigRow({
                 </span>
               ) : null}
             </CollapsibleTrigger>
-            <CollapsiblePanel>
+            <CollapsiblePanel animate={false}>
               <div className="flex flex-col gap-3 pt-3">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {/* Home channel */}
