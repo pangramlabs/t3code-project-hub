@@ -13,10 +13,14 @@ import {
 import type { PullRequestReviewGuideResult } from "@t3tools/contracts/pullRequestReviewGuide";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -138,6 +142,7 @@ interface HarnessOptions {
   } | null;
   readonly hubConfigError?: ProjectHubStorageError;
   readonly graphiteRunner?: (input: GraphiteCliCommandInput) => GraphiteCliCommandResult;
+  readonly workspaceFolders?: ReadonlyArray<WorkspaceFolders.ThreadFolder>;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -233,11 +238,13 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     Layer.mock(WorkspaceFolders.WorkspaceFolders)({
       forThread: () =>
         Effect.succeed({
-          folders: (project?.trackedFolders ?? []).map((folder) => ({
-            name: folder.name,
-            path: folder.path,
-            isGitRepository: true,
-          })),
+          folders:
+            options.workspaceFolders ??
+            (project?.trackedFolders ?? []).map((folder) => ({
+              name: folder.name,
+              path: folder.path,
+              isGitRepository: true,
+            })),
           extraRoots: [],
         }),
     }),
@@ -1418,5 +1425,384 @@ describe("pull_request_create with Hub prStackCli preference", () => {
       expect(result.graphiteUrl).toBeUndefined();
       expect(result.created).toBe(true);
     }),
+  );
+});
+
+describe("T328 PR tool error diagnostics & multi-repo resolution", () => {
+  const branchThread = {
+    ...makeThread([]),
+    worktreePath: "/workspace/worktree",
+    branchPullRequest: {
+      projectId: PROJECT_ID,
+      repository: "t3tools/t3code",
+      number: 42,
+      url: "https://github.com/t3tools/t3code/pull/42",
+    },
+  };
+
+  it.effect(
+    "surfaces server-authored PullRequestOperationError details and structured forge rejection/rate-limit reasons while scrubbing HTML and credentials",
+    () =>
+      Effect.gen(function* () {
+        let nextError: PullRequestOperationError = new PullRequestOperationError({
+          operation: "checkLogs",
+          detail: "No check is named lint. Checks: CI, Test.",
+        });
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            checkLogs: () => Effect.fail(nextError),
+            runAction: () => Effect.fail(nextError),
+            detail: () => Effect.fail(nextError),
+            mergeLandsStack: () => Effect.succeed(false),
+          },
+        });
+
+        // Server-authored checkLogs diagnostic names the available checks instead of a generic error.
+        const missingCheck = yield* harness.call("ci_logs", { check: "lint" }).pipe(Effect.flip);
+        expect(missingCheck._tag).toBe("PullRequestForgeError");
+        expect(missingCheck.message).toContain("No check is named lint. Checks: CI, Test.");
+
+        // Provider merge rejection surfaces the safe forge message.
+        nextError = new PullRequestOperationError({
+          operation: "runAction",
+          detail: "GitHub returned an error: Base branch policy prohibits the merge",
+          cause: new PullRequestProviderError({
+            provider: SourceControlProviderKind.make("github"),
+            operation: "runAction",
+            reason: "failed",
+            detail: "GitHub returned an error: Base branch policy prohibits the merge",
+          }),
+        });
+        const mergeBlocked = yield* harness
+          .call("pull_request_merge", { expectedHeadSha: "abc123" })
+          .pipe(Effect.flip);
+        expect(mergeBlocked.message).toContain("Base branch policy prohibits the merge");
+
+        // Rate-limited reads report rate-limit status and retry timing.
+        const retryAt = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-29T16:00:00.000Z"));
+        nextError = new PullRequestOperationError({
+          operation: "detail",
+          detail: "GitHub API rate limit exceeded.",
+          cause: new PullRequestProviderError({
+            provider: SourceControlProviderKind.make("github"),
+            operation: "detail",
+            reason: "rate-limited",
+            detail: "GitHub API rate limit exceeded.",
+            retryAt,
+          }),
+        });
+        const rateLimited = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(rateLimited.message).toContain("rate-limited");
+        expect(rateLimited.message).toContain("2026-12-29T16:00:00.000Z");
+
+        // Transient 5xx errors include status and retry advice.
+        nextError = new PullRequestOperationError({
+          operation: "detail",
+          detail: "GitHub returned HTTP 502.",
+          cause: new PullRequestProviderError({
+            provider: SourceControlProviderKind.make("github"),
+            operation: "detail",
+            reason: "failed",
+            detail: "GitHub returned HTTP 502.",
+          }),
+        });
+        const transient = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(transient.message).toContain("HTTP 502");
+        expect(transient.message).toContain("Retry shortly.");
+
+        // Raw HTML error pages are scrubbed and never echoed.
+        nextError = new PullRequestOperationError({
+          operation: "detail",
+          detail: "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
+          cause: new Error("upstream html"),
+        });
+        const htmlError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(htmlError.message).not.toContain("<!DOCTYPE html>");
+        expect(htmlError.message).toContain('Pull request operation "detail" failed on the forge.');
+      }),
+  );
+
+  it.effect(
+    "selects the repository in multi-repo workspaces via explicit repository parameter (folder name or owner/repo) and supports task-folder worktrees",
+    () =>
+      Effect.gen(function* () {
+        const openedCwds: Array<string> = [];
+        const apiIdentity = {
+          canonicalKey: "github.com/acme/api",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "git@github.com:acme/api.git",
+          },
+          provider: SourceControlProviderKind.make("github"),
+          displayName: "acme/api",
+          owner: "acme",
+          name: "api",
+        };
+        const multiRepoProject: OrchestrationProjectShell = {
+          ...makeProject(null),
+          workspaceRoot: "/workspace/multi",
+          trackedFolders: [
+            { name: "site", path: "/workspace/multi/site", discovered: true },
+            { name: "api", path: "/workspace/multi/api", discovered: true },
+          ],
+        };
+        const harness = yield* makeHarness({
+          project: multiRepoProject,
+          workspaceFolders: [
+            {
+              name: "site",
+              path: "/workspace/task-wt/site",
+              repositoryPath: "/workspace/multi/site",
+              isGitRepository: true,
+            },
+            {
+              name: "api",
+              path: "/workspace/task-wt/api",
+              repositoryPath: "/workspace/multi/api",
+              isGitRepository: true,
+            },
+          ],
+          pullRequests: {
+            addressedProject: (_projectId, opts) =>
+              Effect.succeed(
+                opts?.repository?.toLowerCase() === "acme/api"
+                  ? {
+                      ...multiRepoProject,
+                      workspaceRoot: "/workspace/multi/api",
+                      repositoryIdentity: apiIdentity,
+                    }
+                  : multiRepoProject,
+              ),
+          },
+          git: {
+            createPullRequest: (input) =>
+              Effect.sync(() => openedCwds.push(input.cwd)).pipe(
+                Effect.as({
+                  status: "created" as const,
+                  url: "https://github.com/acme/api/pull/77",
+                  number: 77,
+                  baseBranch: "main",
+                  headBranch: "feat/api",
+                  title: input.title,
+                }),
+              ),
+          },
+        });
+
+        // Selecting by folder name opens from the task-folder worktree path.
+        yield* harness.call("pull_request_create", {
+          repository: "site",
+          title: "Site PR",
+        });
+        // Selecting by owner/repo slug resolves through addressedProject to the task-folder worktree path.
+        yield* harness.call("pull_request_create", {
+          repository: "acme/api",
+          title: "API PR",
+        });
+        expect(openedCwds).toEqual(["/workspace/task-wt/site", "/workspace/task-wt/api"]);
+
+        // Unknown repository name fails clearly listing available folders.
+        const unknown = yield* harness
+          .call("pull_request_create", { repository: "mobile", title: "Bad PR" })
+          .pipe(Effect.flip);
+        expect(unknown._tag).toBe("PullRequestForgeError");
+        expect(unknown.message).toContain("site, api");
+      }),
+  );
+
+  it.effect(
+    "infers the target repository in a multi-repo workspace when head exists uniquely in one tracked repo",
+    () =>
+      Effect.gen(function* () {
+        const openedCwds: Array<string> = [];
+        const multiRepoProject: OrchestrationProjectShell = {
+          ...makeProject(null),
+          workspaceRoot: "/workspace/multi",
+          trackedFolders: [
+            { name: "site", path: "/workspace/multi/site", discovered: true },
+            { name: "api", path: "/workspace/multi/api", discovered: true },
+          ],
+        };
+        const harness = yield* makeHarness({
+          project: multiRepoProject,
+          graphiteRunner: (cmd) => {
+            if (
+              cmd.command === "git" &&
+              cmd.args[0] === "for-each-ref" &&
+              cmd.cwd === "/workspace/multi/api" &&
+              cmd.args.at(-1) === "refs/heads/feat/unique-api-branch"
+            ) {
+              return { stdout: "refs/heads/feat/unique-api-branch\n", stderr: "", exitCode: 0 };
+            }
+            return { stdout: "", stderr: "", exitCode: 0 };
+          },
+          git: {
+            createPullRequest: (input) =>
+              Effect.sync(() => openedCwds.push(input.cwd)).pipe(
+                Effect.as({
+                  status: "created" as const,
+                  url: "https://github.com/acme/api/pull/88",
+                  number: 88,
+                  baseBranch: "main",
+                  headBranch: input.headBranch ?? "feat/unique-api-branch",
+                  title: input.title,
+                }),
+              ),
+          },
+        });
+
+        yield* harness.call("pull_request_create", {
+          head: "feat/unique-api-branch",
+          title: "Inferred API PR",
+        });
+        expect(openedCwds).toEqual(["/workspace/multi/api"]);
+
+        // When head is omitted, error names the repos and tells the caller to pass repository.
+        const ambiguous = yield* harness
+          .call("pull_request_create", { title: "Ambiguous PR" })
+          .pipe(Effect.flip);
+        expect(ambiguous.message).toContain("(site, api)");
+        expect(ambiguous.message).toContain("`repository`");
+      }),
+  );
+
+  it.effect(
+    "guides multi-repo callers to pass repository when number is passed alone, and resolves explicit repository via addressedProject",
+    () =>
+      Effect.gen(function* () {
+        const apiIdentity = {
+          canonicalKey: "github.com/acme/api",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "git@github.com:acme/api.git",
+          },
+          provider: SourceControlProviderKind.make("github"),
+          displayName: "acme/api",
+          owner: "acme",
+          name: "api",
+        };
+        const multiRepoProject: OrchestrationProjectShell = {
+          ...makeProject(null),
+          workspaceRoot: "/workspace/multi",
+          trackedFolders: [
+            { name: "site", path: "/workspace/multi/site", discovered: true },
+            { name: "api", path: "/workspace/multi/api", discovered: true },
+          ],
+        };
+        const asked: Array<PullRequestRef> = [];
+        const harness = yield* makeHarness({
+          project: multiRepoProject,
+          pullRequests: {
+            addressedProject: (_projectId, opts) =>
+              Effect.succeed(
+                opts?.repository?.toLowerCase() === "acme/api"
+                  ? {
+                      ...multiRepoProject,
+                      workspaceRoot: "/workspace/multi/api",
+                      repositoryIdentity: apiIdentity,
+                    }
+                  : multiRepoProject,
+              ),
+            checkLogs: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as([])),
+          },
+        });
+
+        const bareNumber = yield* harness.call("ci_logs", { number: 12 }).pipe(Effect.flip);
+        expect(bareNumber.message).toContain("multiple repositories");
+        expect(bareNumber.message).toContain("`repository`");
+
+        const withRepo = yield* harness.call("ci_logs", { repository: "acme/api", number: 12 });
+        expect(withRepo).toMatchObject({
+          host: "github.com",
+          repository: "acme/api",
+          number: 12,
+        });
+        expect(asked).toMatchObject([{ host: "github.com", repository: "acme/api", number: 12 }]);
+      }),
+  );
+
+  it.effect(
+    "infers the unique target repo from a real git head branch across sibling repos (including origin push-disabled + fork remote layout)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-multi-git-" });
+        const repoA = path.join(root, "repo-a");
+        const repoB = path.join(root, "repo-b");
+        yield* fs.makeDirectory(repoA, { recursive: true });
+        yield* fs.makeDirectory(repoB, { recursive: true });
+
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const gitExec = (cwd: string, args: ReadonlyArray<string>) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const handle = yield* spawner.spawn(
+                ChildProcess.make("git", [...args], {
+                  cwd,
+                  env: {
+                    ...process.env,
+                    GIT_AUTHOR_NAME: "Test",
+                    GIT_AUTHOR_EMAIL: "test@example.com",
+                    GIT_COMMITTER_NAME: "Test",
+                    GIT_COMMITTER_EMAIL: "test@example.com",
+                  },
+                }),
+              );
+              const exitCode = yield* handle.exitCode;
+              expect(Number(exitCode)).toBe(0);
+            }),
+          );
+
+        for (const repoDir of [repoA, repoB]) {
+          yield* gitExec(repoDir, ["init", "-b", "main"]);
+          yield* gitExec(repoDir, ["commit", "--allow-empty", "-m", "init"]);
+          yield* gitExec(repoDir, [
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/upstream/repo.git",
+          ]);
+          yield* gitExec(repoDir, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+          yield* gitExec(repoDir, ["remote", "add", "fork", "https://github.com/acme/repo.git"]);
+        }
+        yield* gitExec(repoB, ["checkout", "-b", "feat/only-in-b"]);
+
+        const openedCwds: Array<string> = [];
+        const multiRepoProject: OrchestrationProjectShell = {
+          ...makeProject(null),
+          workspaceRoot: root,
+          trackedFolders: [
+            { name: "repo-a", path: repoA, discovered: true },
+            { name: "repo-b", path: repoB, discovered: true },
+          ],
+        };
+        const harness = yield* makeHarness({
+          project: multiRepoProject,
+          git: {
+            createPullRequest: (input) =>
+              Effect.sync(() => openedCwds.push(input.cwd)).pipe(
+                Effect.as({
+                  status: "created" as const,
+                  url: "https://github.com/acme/repo/pull/101",
+                  number: 101,
+                  baseBranch: "main",
+                  headBranch: input.headBranch ?? "feat/only-in-b",
+                  title: input.title,
+                }),
+              ),
+          },
+        });
+
+        const result = yield* harness.call("pull_request_create", {
+          head: "feat/only-in-b",
+          title: "Real git branch inference",
+        });
+        expect(result.number).toBe(101);
+        expect(openedCwds).toEqual([repoB]);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -883,6 +883,11 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     "Push this thread's branch, or `head`, then open and link its PR or return its open PR. First check `head` out in a worktree.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    repository: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: "Folder or owner/repo in multi-repo projects.",
+      }),
+    ),
     head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
     body: Schema.optional(Schema.String),

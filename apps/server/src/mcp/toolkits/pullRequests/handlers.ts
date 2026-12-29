@@ -31,6 +31,8 @@ import type {
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as FileSystem from "effect/FileSystem";
@@ -496,6 +498,38 @@ const localFailureReason = (error: unknown): PullRequestLocalFailure | undefined
   return git === undefined ? undefined : "git-failed";
 };
 
+const CREDENTIAL_PATTERN =
+  /\b(?:authorization\s*:|bearer\s+\S+|basic\s+\S+|x-access-token\s*:|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|cafe_[A-Za-z0-9_-]+|(?:access[_-]?token|auth[_-]?token|api[_-]?key|token)\s*(?:[=:]\s*\S+|\s+(?=[A-Za-z0-9_./+-]*[0-9_])[A-Za-z0-9_./+-]{8,})|https?:\/\/[^/\s:@]+:[^/\s@]+@)/i;
+
+const sanitizeOperationDetail = (detail: string): string | undefined => {
+  const trimmed = detail.trim();
+  if (trimmed.length === 0) return undefined;
+  if (/<(?:!doctype|html)\b/i.test(trimmed) || CREDENTIAL_PATTERN.test(trimmed)) {
+    return undefined;
+  }
+  const singleLine = trimmed.replace(/\s+/g, " ");
+  return singleLine.length > 300 ? `${singleLine.slice(0, 300)}…` : singleLine;
+};
+
+const findProviderErrorCause = (
+  error: unknown,
+  depth = 0,
+): PullRequestProviderError | undefined => {
+  if (isPullRequestProviderError(error)) return error;
+  return depth < 3 && typeof error === "object" && error !== null && "cause" in error
+    ? findProviderErrorCause(error.cause, depth + 1)
+    : undefined;
+};
+
+const formatRetryAfter = (retryAt: number | undefined): string => {
+  if (retryAt === undefined || !Number.isFinite(retryAt)) return "briefly";
+  const dateTime = DateTime.make(retryAt);
+  return Option.isSome(dateTime) ? `until ${DateTime.formatIso(dateTime.value)}` : "briefly";
+};
+
+const isTransientForgeDetail = (detail: string): boolean =>
+  /\b(?:HTTP\s+5\d\d|timed?\s*out|could not reach|ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/i.test(detail);
+
 /** The thread and project lookups fail with a forge error of their own, told apart here. */
 const projectUnreadable = <E>(error: E) =>
   isForgeError(error)
@@ -657,16 +691,19 @@ const make = Effect.gen(function* () {
       | typeof PullRequestLinkFailedError
       | typeof PullRequestUnlinkFailedError
       | typeof PullRequestForgeError,
+    repository?: string,
   ) =>
     pullRequests
-      .addressedProject(thread.projectId)
+      .addressedProject(thread.projectId, repository === undefined ? undefined : { repository })
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
 
   // A multi-repository project's folder is usually not a repository itself, so the PR opens from
-  // the one repository the thread works in there.
+  // the repository named by `repository`, inferred uniquely from `head`, or the sole repository.
   const pullRequestCwd = Effect.fn("PullRequestsToolkit.pullRequestCwd")(function* (
     thread: OrchestrationV2ThreadShell,
     project: OrchestrationProjectShell,
+    requestedRepository?: string,
+    requestedHead?: string,
   ) {
     const own = thread.worktreePath ?? project.workspaceRoot;
     if (project.repositoryIdentity != null) return own;
@@ -688,12 +725,76 @@ const make = Effect.gen(function* () {
         ),
       );
     const repositories = folders.filter((folder) => folder.isGitRepository);
-    if (repositories.length <= 1) return repositories[0]?.path ?? own;
+    if (repositories.length === 0) return own;
+    if (requestedRepository !== undefined) {
+      const needle = requestedRepository.trim().toLowerCase();
+      let matches = repositories.filter(
+        (folder) =>
+          folder.name.toLowerCase() === needle ||
+          path.basename(folder.path).toLowerCase() === needle ||
+          (folder.repositoryPath !== undefined &&
+            path.basename(folder.repositoryPath).toLowerCase() === needle),
+      );
+      if (matches.length === 0 && needle.includes("/")) {
+        const resolved = yield* pullRequests
+          .addressedProject(project.id, { repository: requestedRepository })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (resolved?.repositoryIdentity != null) {
+          const resolvedRoot = path.resolve(resolved.workspaceRoot);
+          matches = repositories.filter(
+            (folder) => path.resolve(folder.repositoryPath ?? folder.path) === resolvedRoot,
+          );
+        }
+      }
+      if (matches.length === 1) return matches[0]!.path;
+      if (matches.length > 1) {
+        return yield* new PullRequestForgeError({
+          local: "several-repositories",
+          detail: `Repository "${requestedRepository}" matched multiple folders (${matches
+            .map((folder) => folder.name)
+            .join(", ")}). Pass an exact folder name or \`owner/repo\`.`,
+        });
+      }
+      return yield* new PullRequestForgeError({
+        local: "several-repositories",
+        detail: `No repository matching "${requestedRepository}" was found in this project. Available repositories: ${repositories
+          .map((folder) => folder.name)
+          .join(", ")}.`,
+      });
+    }
+    if (repositories.length === 1) return repositories[0]!.path;
+    if (
+      requestedHead !== undefined &&
+      !requestedHead.startsWith("-") &&
+      !/[\x00-\x20\x7f]/.test(requestedHead)
+    ) {
+      const expectedRef = `refs/heads/${requestedHead}`;
+      const withHead = yield* Effect.forEach(
+        repositories,
+        (folder) =>
+          graphiteCliRunner
+            .run({
+              command: "git",
+              args: ["for-each-ref", "--format=%(refname)", "--", expectedRef],
+              cwd: folder.path,
+              timeout: Duration.seconds(5),
+            })
+            .pipe(
+              Effect.map((result) =>
+                result.exitCode === 0 && result.stdout.trim() === expectedRef ? folder : null,
+              ),
+            ),
+        { concurrency: 4 },
+      ).pipe(Effect.map((items) => items.filter((item) => item !== null)));
+      if (withHead.length === 1) return withHead[0]!.path;
+    }
     return yield* new PullRequestForgeError({
       local: "several-repositories",
       detail: `This project's folder is not a repository and holds several (${repositories
         .map((folder) => folder.name)
-        .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
+        .join(
+          ", ",
+        )}), so pull_request_create cannot tell which one to open a PR from. Pass \`repository\` (folder name or \`owner/repo\`).`,
     });
   });
 
@@ -875,18 +976,53 @@ const make = Effect.gen(function* () {
     }
     if ("_tag" in error && error._tag === "PullRequestOperationError") {
       const reason = "reason" in error && typeof error.reason === "string" ? error.reason : null;
-      if (reason === "not-found") {
-        return "Pull request or repository was not found on the forge.";
-      }
+      const providerCause = findProviderErrorCause(error);
+      const providerReason = forgeFailureReason(error).reason;
       const operation =
         "operation" in error &&
         typeof error.operation === "string" &&
         error.operation.trim().length > 0
           ? error.operation.trim()
           : undefined;
-      return operation === undefined
-        ? "Pull request operation failed on the forge. Check repository permissions and PR state, then retry."
-        : `Pull request operation "${operation}" failed on the forge. Check repository permissions and PR state, then retry.`;
+      const opLabel =
+        operation === undefined
+          ? "Pull request operation"
+          : `Pull request operation "${operation}"`;
+      if (reason === "not-found" || providerReason === "not-found") {
+        const hint =
+          providerCause?.accessHint !== undefined
+            ? sanitizeOperationDetail(providerCause.accessHint)
+            : undefined;
+        return hint === undefined
+          ? "Pull request or repository was not found on the forge."
+          : `Pull request or repository was not found on the forge. ${hint}`;
+      }
+      if (providerReason === "rate-limited") {
+        return `${opLabel} was rate-limited by the forge. Wait ${formatRetryAfter(providerCause?.retryAt)} before retrying.`;
+      }
+      if (providerReason === "unauthenticated") {
+        return `${opLabel} failed authentication on the forge. Re-authenticate the provider CLI or check Settings → Source control & issues.`;
+      }
+      if (providerReason === "unreachable") {
+        return `${opLabel} could not reach the forge (transient network error). Retry shortly.`;
+      }
+      const rawDetail =
+        "detail" in error && typeof error.detail === "string" ? error.detail : undefined;
+      const safeDetail = rawDetail === undefined ? undefined : sanitizeOperationDetail(rawDetail);
+      const hasCause = "cause" in error && error.cause !== undefined;
+      if (providerReason === "forbidden") {
+        return safeDetail === undefined
+          ? `${opLabel} was forbidden by the forge. Check repository permissions and branch protection rules.`
+          : `${opLabel} was forbidden by the forge: ${safeDetail}`;
+      }
+      if (!hasCause && safeDetail !== undefined) {
+        return `${opLabel} failed: ${safeDetail}`;
+      }
+      if (safeDetail !== undefined) {
+        const retryNote = isTransientForgeDetail(safeDetail) ? " Retry shortly." : "";
+        return `${opLabel} failed on the forge: ${safeDetail}${retryNote}`;
+      }
+      return `${opLabel} failed on the forge. Check repository permissions and PR state, then retry.`;
     }
     return "message" in error &&
       typeof error.message === "string" &&
@@ -1027,7 +1163,7 @@ const make = Effect.gen(function* () {
       });
     }
     const thread = yield* requireThread(PullRequestForgeError, undefined, false);
-    const project = yield* projectOf(thread, PullRequestForgeError);
+    const project = yield* projectOf(thread, PullRequestForgeError, input.repository);
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
@@ -1089,7 +1225,10 @@ const make = Effect.gen(function* () {
                   new PullRequestForgeError({
                     detail:
                       resolvedProjectHost.host === null
-                        ? "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the workspace."
+                        ? (project.trackedFolders?.length ?? 0) > 0 &&
+                          input.repository === undefined
+                          ? "This project holds multiple repositories and has no default repository remote. Pass `repository` (as `owner/repo`) along with `number`."
+                          : "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the workspace."
                         : resolvedProjectHost.kind === null ||
                             resolvedProjectHost.kind === "unknown"
                           ? "This thread's project is on a host without a supported pull request provider."
@@ -1416,7 +1555,7 @@ const make = Effect.gen(function* () {
           thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {};
-        const project = yield* projectOf(thread, PullRequestLinkFailedError);
+        const project = yield* projectOf(thread, PullRequestLinkFailedError, input.repository);
         const target = yield* resolveTarget(input, project);
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
@@ -1498,7 +1637,7 @@ const make = Effect.gen(function* () {
     unlink_pull_request: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
-        const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
+        const project = yield* projectOf(thread, PullRequestUnlinkFailedError, input.repository);
         const target = yield* resolveTarget(input, project);
         if (
           !threadPullRequestsOf(thread).some(
@@ -1798,7 +1937,7 @@ const make = Effect.gen(function* () {
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = yield* pullRequestCwd(thread, project);
+        const cwd = yield* pullRequestCwd(thread, project, input.repository, input.head);
         // The repository's push hooks are its owner's code. Below Full access the agent's own
         // commands wait for a person, so these do too: by the rule a worktree's commands follow.
         const fullAccess =
@@ -2041,6 +2180,7 @@ const make = Effect.gen(function* () {
                 : `Updated ${completed.join(", ")}, but updating ${step} failed: ${detail}`;
             return new PullRequestForgeError({
               detail: note === undefined ? summary : `${summary} ${note}`,
+              ...forgeFailureReason(error),
               cause: error,
             });
           };

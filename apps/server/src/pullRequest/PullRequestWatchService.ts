@@ -139,10 +139,36 @@ const make = Effect.gen(function* () {
     );
     const thread = yield* requireThread(input.threadId);
     const project = yield* pullRequests
-      .addressedProject(thread.projectId)
+      .addressedProject(
+        thread.projectId,
+        input.target.repository === undefined ? undefined : { repository: input.target.repository },
+      )
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
+    const visibleLinks = threadPullRequestsOf(thread).filter(
+      (link) => link.source !== "stack-dismissed",
+    );
+    const matchedLink =
+      input.target.url === undefined &&
+      input.target.host === undefined &&
+      input.target.number !== undefined &&
+      project?.repositoryIdentity == null
+        ? (() => {
+            const targetRepository = input.target.repository?.trim().toLowerCase();
+            const matches = visibleLinks.filter(
+              (link) =>
+                link.number === input.target.number &&
+                (targetRepository === undefined ||
+                  link.repository.toLowerCase() === targetRepository),
+            );
+            return matches.length === 1 ? matches[0] : undefined;
+          })()
+        : undefined;
+    const resolvedInput =
+      matchedLink !== undefined
+        ? { url: matchedLink.url, repository: matchedLink.repository, number: matchedLink.number }
+        : input.target;
     const target = namesPullRequest(input.target)
-      ? yield* resolveTarget(input.target, project)
+      ? yield* resolveTarget(resolvedInput, project)
       : yield* resolveBranchTarget(thread, project, (ref) =>
           pullRequests.summary(ref).pipe(
             Effect.catchTags({
@@ -151,9 +177,6 @@ const make = Effect.gen(function* () {
             }),
           ),
         );
-    const visibleLinks = threadPullRequestsOf(thread).filter(
-      (link) => link.source !== "stack-dismissed",
-    );
     // A link made before a repository rename keeps the old name, while its URL names the new one.
     const before =
       visibleLinks.find((link) => threadPullRequestKeysEqual(link, target)) ??

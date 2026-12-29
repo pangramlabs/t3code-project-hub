@@ -311,6 +311,7 @@ export class PullRequestService extends Context.Service<
     /** The project as `servesProject` sees it: identity resolved, its forge refined. */
     readonly addressedProject: (
       projectId: ProjectId,
+      options?: { readonly repository?: string | undefined },
     ) => Effect.Effect<OrchestrationProjectShell | undefined, PullRequestError>;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
@@ -1569,17 +1570,55 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => true),
     );
 
-  const addressedProject: PullRequestService["Service"]["addressedProject"] = (projectId) =>
+  const addressedProject: PullRequestService["Service"]["addressedProject"] = (
+    projectId,
+    options,
+  ) =>
     listWorkspaceProjects({ projectId }).pipe(
       Effect.map(({ projects, supported }) => {
         const root = projects.find((project) => project.id === projectId);
         // One of several tracked repositories is no default for a pull request named by number.
         const own = supported.find((candidate) => candidate.project === root);
-        if (own === undefined) return root;
-        const identity = own.project.repositoryIdentity;
-        return identity == null || identity.provider === own.kind
-          ? own.project
-          : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
+        const refine = (candidate: SupportedProject) => {
+          const identity = candidate.project.repositoryIdentity;
+          return identity == null || identity.provider === candidate.kind
+            ? candidate.project
+            : {
+                ...candidate.project,
+                repositoryIdentity: { ...identity, provider: candidate.kind },
+              };
+        };
+        const requestedRepository = options?.repository?.trim().toLowerCase();
+        if (requestedRepository !== undefined && requestedRepository.length > 0) {
+          const exact = supported.filter(
+            (candidate) => candidate.repository.toLowerCase() === requestedRepository,
+          );
+          if (
+            exact.length === 1 ||
+            (exact.length > 1 &&
+              exact.every(
+                (candidate) =>
+                  candidate.host === exact[0]!.host && candidate.kind === exact[0]!.kind,
+              ))
+          ) {
+            return refine(exact[0]!);
+          }
+        }
+        if (own !== undefined) return refine(own);
+        // When an explicit repository is requested in a multi-repo workspace whose tracked repos
+        // all share one host and provider, supply that host so explicit owner/repo refs resolve.
+        if (
+          requestedRepository !== undefined &&
+          requestedRepository.length > 0 &&
+          supported.length > 0 &&
+          supported.every(
+            (candidate) =>
+              candidate.host === supported[0]!.host && candidate.kind === supported[0]!.kind,
+          )
+        ) {
+          return refine(supported[0]!);
+        }
+        return root;
       }),
     );
 

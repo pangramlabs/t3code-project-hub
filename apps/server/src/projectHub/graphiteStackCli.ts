@@ -207,6 +207,11 @@ const isSpawnMissing = (result: GraphiteCliCommandResult): boolean =>
   result.spawnErrorCode === "ENOENT" ||
   (result.spawnError !== undefined && /ENOENT|not found|No such file/i.test(result.spawnError));
 
+const isBrokenGraphiteInstall = (output: string): boolean =>
+  /(?:spawn\b[^\n]*\bgt(?:\.exe)?\b[^\n]*\bENOENT\b|Failed to find binary for platform:)/i.test(
+    output,
+  );
+
 const combineOutput = (result: GraphiteCliCommandResult): string =>
   [result.stdout.trim(), result.stderr.trim()].filter((part) => part.length > 0).join("\n");
 
@@ -407,6 +412,12 @@ const ensureBranchTracked = Effect.fn("graphiteStackCli.ensureBranchTracked")(fu
     let tracked = yield* trackBranch(branch, requestedBase);
     if (tracked.exitCode === 0) return;
     const firstOutput = combineOutput(tracked);
+    if (isSpawnMissing(tracked) || isBrokenGraphiteInstall(firstOutput)) {
+      return yield* new GraphiteCliError({
+        reason: "cli-missing",
+        detail: CLI_MISSING_DETAIL,
+      });
+    }
     if (isGraphiteAuthError(firstOutput)) {
       return yield* new GraphiteCliError({
         reason: "cli-unauthenticated",
@@ -439,6 +450,12 @@ const ensureBranchTracked = Effect.fn("graphiteStackCli.ensureBranchTracked")(fu
   const tracked = yield* trackBranch(branch, trunk);
   if (tracked.exitCode === 0) return;
   const output = combineOutput(tracked);
+  if (isSpawnMissing(tracked) || isBrokenGraphiteInstall(output)) {
+    return yield* new GraphiteCliError({
+      reason: "cli-missing",
+      detail: CLI_MISSING_DETAIL,
+    });
+  }
   if (isGraphiteAuthError(output)) {
     return yield* new GraphiteCliError({
       reason: "cli-unauthenticated",
@@ -510,7 +527,7 @@ const submitWithGraphiteVerified = Effect.fn("graphiteStackCli.submitVerified")(
   });
   const combined = combineOutput(submitted);
   if (submitted.exitCode !== 0) {
-    if (isSpawnMissing(submitted)) {
+    if (isSpawnMissing(submitted) || isBrokenGraphiteInstall(combined)) {
       return yield* new GraphiteCliError({
         reason: "cli-missing",
         detail: CLI_MISSING_DETAIL,

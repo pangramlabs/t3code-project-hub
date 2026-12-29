@@ -396,6 +396,28 @@ describe("graphiteStackCli", () => {
         }).pipe(Effect.provide(unauthRunner.layer), Effect.flip);
         expect(unauthErr.reason).toBe("cli-unauthenticated");
         expect(unauthErr.message).toContain("gt auth");
+
+        // Broken @withgraphite/graphite-cli wrapper ENOENT classifies as cli-missing, not a raw stack trace.
+        const brokenInstallRunner = makeRecordedRunner((cmd) => {
+          if (cmd.command === "gt" && cmd.args[0] === "--version") return ok("1.8.7\n");
+          if (cmd.command === "git" && cmd.args[1] === "--git-common-dir") {
+            return ok(`${authRelCommon}\n`);
+          }
+          if (cmd.command === "gt" && cmd.args[0] === "branch") return ok("Parent: main\n");
+          if (cmd.command === "gt" && cmd.args[0] === "submit") {
+            return fail(
+              "UNCAUGHT EXCEPTION: spawn /opt/node/lib/node_modules/@withgraphite/graphite-cli/node_modules/@withgraphite/graphite-cli-linux-x64/bin/gt ENOENT",
+            );
+          }
+          return fail("unexpected");
+        });
+        const brokenErr = yield* submitWithGraphite({
+          cwd: authWt,
+          headBranch: "feat/x",
+        }).pipe(Effect.provide(brokenInstallRunner.layer), Effect.flip);
+        expect(brokenErr.reason).toBe("cli-missing");
+        expect(brokenErr.message).toContain("Graphite CLI (`gt`)");
+        expect(brokenErr.message).not.toContain("UNCAUGHT EXCEPTION");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
