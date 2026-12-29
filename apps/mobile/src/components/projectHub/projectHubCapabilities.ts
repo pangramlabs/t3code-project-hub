@@ -6,6 +6,7 @@ export interface ProjectHubCapabilityConfigLike {
   readonly environment?: {
     readonly capabilities?: {
       readonly projectHub?: boolean;
+      readonly projectHubCanvas?: boolean;
     };
   };
 }
@@ -14,6 +15,12 @@ export function isProjectHubSupportedByConfig(
   config: ProjectHubCapabilityConfigLike | null | undefined,
 ): boolean {
   return config?.environment?.capabilities?.projectHub === true;
+}
+
+export function isProjectHubCanvasSupportedByConfig(
+  config: ProjectHubCapabilityConfigLike | null | undefined,
+): boolean {
+  return config?.environment?.capabilities?.projectHubCanvas === true;
 }
 
 export function filterProjectHubSupportedEnvironmentIds(

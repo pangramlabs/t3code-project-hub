@@ -2804,6 +2804,26 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:artifact-share-moderate-comment",
       tag: WS_METHODS.projectHubArtifactShareModerateComment,
     }),
+    projectHubCanvasPatch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:canvas-patch",
+      tag: WS_METHODS.projectHubCanvasPatch,
+    }),
+    projectHubCanvasLayout: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:canvas-layout",
+      tag: WS_METHODS.projectHubCanvasLayout,
+    }),
+    projectHubCanvasDiff: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:canvas-diff",
+      tag: WS_METHODS.projectHubCanvasDiff,
+    }),
+    projectHubCanvasSubmitProposals: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:canvas-submit-proposals",
+      tag: WS_METHODS.projectHubCanvasSubmitProposals,
+    }),
+    projectHubCanvasResolveProposal: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:canvas-resolve-proposal",
+      tag: WS_METHODS.projectHubCanvasResolveProposal,
+    }),
     projectHubBoardCreateChannel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:board-create-channel",
       tag: WS_METHODS.projectHubBoardCreateChannel,

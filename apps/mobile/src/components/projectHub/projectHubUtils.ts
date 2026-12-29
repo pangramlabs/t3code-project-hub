@@ -95,6 +95,7 @@ export const ARTIFACT_KIND_FILTERS: ReadonlyArray<{
   readonly label: string | Msg;
 }> = [
   { value: "all", label: msg({ context: "artifact filter" })`All` },
+  { value: "canvas", label: msg("Canvas") },
   { value: "markdown", label: msg("Markdown") },
   { value: "json", label: msg("JSON") },
   { value: "html", label: msg("HTML") },

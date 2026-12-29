@@ -225,6 +225,9 @@ vi.mock("../../lib/copyTextWithHaptic", () => ({
 vi.mock("./ProjectHubMarkdown", () => ({
   ProjectHubMarkdown: ({ markdown }: { markdown: string }) => <div data-md>{markdown}</div>,
 }));
+vi.mock("./ProjectHubCanvasViewer", () => ({
+  ProjectHubCanvasViewer: () => <div data-canvas-viewer />,
+}));
 vi.mock("../../lib/openExternalUrl", () => ({
   tryOpenExternalUrl: (...args: unknown[]) => mockState.tryOpenExternalUrl(...args),
 }));
