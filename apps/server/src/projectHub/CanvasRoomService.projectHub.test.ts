@@ -1504,4 +1504,120 @@ describe("CanvasRoomService", () => {
         clientDoc.destroy();
       }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
   );
+
+  it.effect(
+    "refuses replacing an archived dirty canvas until unarchived and propagates missing merge base on publish (R3)",
+    () =>
+      Effect.gen(function* () {
+        const published = yield* seedCanvasArtifact();
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const rooms = yield* CanvasRoomService.CanvasRoomService;
+
+        const peer = yield* makeMemorySocket();
+        const fiber = yield* rooms
+          .handleSocket(peer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2 = yield* peer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const clientDoc = createEmptyCanvasYDoc();
+        if (sync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+        }
+        const base = readCanvasFromYDoc(clientDoc);
+        const edited: B3CanvasDocumentV1 = {
+          ...base,
+          elements: {
+            ...base.elements,
+            "node-1": {
+              ...(base.elements["node-1"] as B3CanvasNodeElement),
+              title: "Survives Archive",
+            },
+          },
+        };
+        yield* peer.sendFrame({
+          type: "update",
+          update: applyCanvasDocumentDiffCapturingUpdate(clientDoc, edited, "ben")!,
+        });
+        yield* peer.sendFrame({ type: "ping" });
+        yield* peer.nextFrameWhere((f) => f.type === "pong");
+
+        // Archive while dirty (persists yjs_state, evicts active room).
+        yield* artifacts.archive(PROJ_ID, published.artifact.id, true);
+        yield* peer.nextFrameWhere((f) => f.type === "room_closed");
+        yield* peer.closeEof();
+        yield* Fiber.join(fiber);
+
+        // Replacing an archived dirty canvas must fail closed without deleting hub_canvas_rooms.
+        const archivedReplace = yield* artifacts
+          .publish({
+            projectId: PROJ_ID,
+            slug: published.artifact.slug,
+            title: "Markdown Override",
+            kind: "markdown",
+            content: "# Overwritten",
+            expectedVersion: 1,
+          })
+          .pipe(Effect.result);
+        expect(archivedReplace._tag).toBe("Failure");
+        if (archivedReplace._tag === "Failure") {
+          expect(archivedReplace.failure._tag).toBe("ProjectHubConflictError");
+        }
+        const roomRows = yield* db.sql`
+          SELECT artifact_id FROM hub_canvas_rooms WHERE artifact_id = ${published.artifact.id}
+        `;
+        expect(roomRows).toHaveLength(1);
+
+        // Unarchive, advance to v2 outside room sync, and remove v1 merge base -> publish must fail closed.
+        yield* artifacts.archive(PROJ_ID, published.artifact.id, false);
+        const initialV2 = makeInitialCanvas();
+        const v2Doc: B3CanvasDocumentV1 = {
+          ...initialV2,
+          elements: {
+            ...initialV2.elements,
+            "node-1": {
+              ...(initialV2.elements["node-1"] as B3CanvasNodeElement),
+              body: "v2 body",
+            },
+          },
+        };
+        yield* artifacts.publish({
+          projectId: PROJ_ID,
+          slug: published.artifact.slug,
+          title: "Canvas v2",
+          kind: "canvas",
+          content: JSON.stringify(v2Doc),
+          expectedVersion: 1,
+          canvasPublishMeta: { skipRoomSync: true },
+        });
+        yield* db.sql`
+          DELETE FROM hub_artifact_versions
+          WHERE artifact_id = ${published.artifact.id} AND version = 1
+        `;
+        const missingBasePublish = yield* artifacts
+          .publish({
+            projectId: PROJ_ID,
+            slug: published.artifact.slug,
+            title: "Markdown After Missing Base",
+            kind: "markdown",
+            content: "# Should Fail",
+            expectedVersion: 2,
+          })
+          .pipe(Effect.result);
+        expect(missingBasePublish._tag).toBe("Failure");
+        if (missingBasePublish._tag === "Failure") {
+          expect(missingBasePublish.failure._tag).toBe("ProjectHubStorageError");
+        }
+        expect((yield* artifacts.read(PROJ_ID, published.artifact.id)).artifact.kind).toBe(
+          "canvas",
+        );
+
+        clientDoc.destroy();
+      }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
 });

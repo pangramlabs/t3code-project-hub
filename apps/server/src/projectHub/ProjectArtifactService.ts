@@ -1019,7 +1019,15 @@ const make = Effect.gen(function* () {
           () => executePublish(input, validated),
         ).pipe(
           Effect.catchTags({
-            ProjectHubNotFoundError: () => executePublish(input, validated),
+            ProjectHubNotFoundError: (error) =>
+              error.entity === "ProjectArtifact" && error.id === existing.id
+                ? executePublish(input, validated)
+                : Effect.fail(
+                    new ProjectHubStorageError({
+                      operation: "artifact.publish.canvasCoordinator",
+                      cause: error,
+                    }),
+                  ),
           }),
         );
       }

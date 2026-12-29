@@ -1183,20 +1183,59 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
   });
 
   const flushPersistedRowIfDirtyLocked = Effect.fn("CanvasRoomService.flushPersistedRow")(
-    function* (projectId: ProjectId, artifactId: string) {
+    function* (
+      projectId: ProjectId,
+      artifactId: string,
+      options?: { readonly onArchivedDirty?: "skip" | "reject" },
+    ) {
+      const onArchivedDirty = options?.onArchivedDirty ?? "skip";
       const row = yield* loadRoomRow(artifactId);
       if (row === null || row.project_id !== projectId || row.room_authority !== "local") {
         return { checkpointed: false, version: null };
       }
 
       const initialLoaded = yield* artifacts.read(projectId, artifactId);
-      if (initialLoaded.artifact.archivedAt !== null || initialLoaded.artifact.kind !== "canvas") {
+      if (initialLoaded.artifact.kind !== "canvas") {
+        return { checkpointed: false, version: null };
+      }
+      if (initialLoaded.artifact.archivedAt !== null && onArchivedDirty === "skip") {
         return { checkpointed: false, version: null };
       }
 
       const ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
       return yield* Effect.gen(function* () {
         let baseVersion = Number(row.last_checkpoint_version);
+
+        if (initialLoaded.artifact.archivedAt !== null) {
+          const validatedLatest = validateCanvasDocument(initialLoaded.content);
+          if (!validatedLatest.ok) {
+            return yield* new ProjectHubValidationError({
+              field: "content",
+              reason: validatedLatest.message,
+            });
+          }
+          const baseDoc =
+            baseVersion < initialLoaded.version.version
+              ? yield* loadValidatedBaseDocLocked(projectId, artifactId, baseVersion)
+              : validatedLatest.document;
+          const restoredDoc = yield* Effect.try({
+            try: () => readCanvasFromYDoc(ydoc),
+            catch: (error) =>
+              new ProjectHubValidationError({
+                field: "yjs_state",
+                reason: error instanceof Error ? error.message : String(error),
+              }),
+          });
+          if (encodeJson(restoredDoc) !== encodeJson(baseDoc)) {
+            return yield* new ProjectHubConflictError({
+              entity: "ProjectArtifact",
+              id: artifactId,
+              reason:
+                "Archived canvas has uncheckpointed room edits; unarchive and flush before replacing.",
+            });
+          }
+          return { checkpointed: false, version: initialLoaded.version.version };
+        }
 
         for (let attempt = 0; attempt < MAX_CHECKPOINT_RETRIES; attempt += 1) {
           const currentLoaded =
@@ -1307,6 +1346,7 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     projectId: ProjectId,
     artifactId: string,
     deliveries?: Array<OutboundDelivery>,
+    options?: { readonly onArchivedDirty?: "skip" | "reject" },
   ) {
     const room = rooms.get(artifactId);
     if (room !== undefined && room.projectId === projectId) {
@@ -1315,7 +1355,7 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
       }
       return yield* checkpointRoomLocked(room, deliveries);
     }
-    return yield* flushPersistedRowIfDirtyLocked(projectId, artifactId);
+    return yield* flushPersistedRowIfDirtyLocked(projectId, artifactId, options);
   });
 
   const withArtifactRoomLock: CanvasRoomService["Service"]["withArtifactRoomLock"] = Effect.fn(
@@ -1361,7 +1401,9 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     const published = yield* withArtifactLock(
       input.artifactId,
       Effect.gen(function* () {
-        yield* flushActiveOrPersistedLocked(input.projectId, input.artifactId, deliveries);
+        yield* flushActiveOrPersistedLocked(input.projectId, input.artifactId, deliveries, {
+          onArchivedDirty: "reject",
+        });
         const committed = yield* runPublish();
         const activeRoom = rooms.get(input.artifactId);
         if (committed.artifact.kind !== "canvas") {
