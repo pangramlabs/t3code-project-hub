@@ -2600,6 +2600,9 @@ importers:
 
   packages/shared:
     dependencies:
+      '@dagrejs/dagre':
+        specifier: 3.1.5
+        version: 3.1.5
       '@noble/curves':
         specifier: 'catalog:'
         version: 1.9.1
@@ -4574,6 +4577,12 @@ packages:
     engines: {node: '>=22.13'}
     peerDependencies:
       zod: ^3.25.0 || ^4.0.0
+
+  '@dagrejs/dagre@3.1.5':
+    resolution: {integrity: sha512-KPbJ8C3/hnevW2itK2B9+xXd8lL6Z6zYqQiMWQ1syhSPSpjP//JOAGPz+jK2aJpfdc6JFAF8gAXIZEohacVJrw==}
+
+  '@dagrejs/graphlib@4.1.0':
+    resolution: {integrity: sha512-7oFU4fumrAOl2Rb2Gj9IjxYPyhZNqBd5upBVy/uYjQ3dRaPBccjmgvEeaWTAcFBemhFzUkv6EvPUhCiYrpZIpg==}
 
   '@date-fns/tz@1.5.0':
     resolution: {integrity: sha512-lwYN/vDPeNRULcepoE/LO2Pgx+7/RV+S9ARfbc9lr2DtGkOD7pAiruHvbR1RX3Qyf6ja47EWJDMsNK5vK08DJg==}
@@ -17639,6 +17648,12 @@ snapshots:
       '@cursor/sdk-linux-arm64': 1.7.0
       '@cursor/sdk-linux-x64': 1.7.0
       '@cursor/sdk-win32-x64': 1.7.0
+
+  '@dagrejs/dagre@3.1.5':
+    dependencies:
+      '@dagrejs/graphlib': 4.1.0
+
+  '@dagrejs/graphlib@4.1.0': {}
 
   '@date-fns/tz@1.5.0': {}
 

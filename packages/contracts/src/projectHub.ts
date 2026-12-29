@@ -789,6 +789,7 @@ export const ProjectArtifactKind = Schema.Literals([
   "code_ref",
   "image",
   "file_ref",
+  "canvas",
 ]);
 export type ProjectArtifactKind = typeof ProjectArtifactKind.Type;
 

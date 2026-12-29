@@ -635,6 +635,18 @@ import {
   ProjectHubArtifactShareUpdateResult,
 } from "./artifactShares.ts";
 import {
+  ProjectHubCanvasDiffInput,
+  ProjectHubCanvasDiffResult,
+  ProjectHubCanvasLayoutInput,
+  ProjectHubCanvasLayoutResult,
+  ProjectHubCanvasPatchInput,
+  ProjectHubCanvasPatchResult,
+  ProjectHubCanvasResolveProposalInput,
+  ProjectHubCanvasResolveProposalResult,
+  ProjectHubCanvasSubmitProposalsInput,
+  ProjectHubCanvasSubmitProposalsResult,
+} from "./projectHubCanvas.ts";
+import {
   HomeWidgetApplyEditsInput,
   HomeWidgetApplyEditsResult,
   HomeWidgetDeleteInput,
@@ -905,6 +917,11 @@ export const WS_METHODS = {
   projectHubArtifactShareRevoke: "projectHub.artifactShareRevoke",
   projectHubArtifactShareSyncComments: "projectHub.artifactShareSyncComments",
   projectHubArtifactShareModerateComment: "projectHub.artifactShareModerateComment",
+  projectHubCanvasPatch: "projectHub.canvas.patch",
+  projectHubCanvasLayout: "projectHub.canvas.layout",
+  projectHubCanvasDiff: "projectHub.canvas.diff",
+  projectHubCanvasSubmitProposals: "projectHub.canvas.submitProposals",
+  projectHubCanvasResolveProposal: "projectHub.canvas.resolveProposal",
   projectHubBoardCreateChannel: "projectHub.boardCreateChannel",
   projectHubBoardPost: "projectHub.boardPost",
   projectHubBoardListPosts: "projectHub.boardListPosts",
@@ -3194,6 +3211,36 @@ const WsProjectHubArtifactShareModerateCommentRpc = Rpc.make(
   },
 );
 
+const WsProjectHubCanvasPatchRpc = Rpc.make(WS_METHODS.projectHubCanvasPatch, {
+  payload: ProjectHubCanvasPatchInput,
+  success: ProjectHubCanvasPatchResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubCanvasLayoutRpc = Rpc.make(WS_METHODS.projectHubCanvasLayout, {
+  payload: ProjectHubCanvasLayoutInput,
+  success: ProjectHubCanvasLayoutResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubCanvasDiffRpc = Rpc.make(WS_METHODS.projectHubCanvasDiff, {
+  payload: ProjectHubCanvasDiffInput,
+  success: ProjectHubCanvasDiffResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubCanvasSubmitProposalsRpc = Rpc.make(WS_METHODS.projectHubCanvasSubmitProposals, {
+  payload: ProjectHubCanvasSubmitProposalsInput,
+  success: ProjectHubCanvasSubmitProposalsResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubCanvasResolveProposalRpc = Rpc.make(WS_METHODS.projectHubCanvasResolveProposal, {
+  payload: ProjectHubCanvasResolveProposalInput,
+  success: ProjectHubCanvasResolveProposalResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubBoardCreateChannelRpc = Rpc.make(WS_METHODS.projectHubBoardCreateChannel, {
   payload: ProjectHubBoardCreateChannelInput,
   success: ProjectBoardChannel,
@@ -3862,6 +3909,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubArtifactShareRevokeRpc,
   WsProjectHubArtifactShareSyncCommentsRpc,
   WsProjectHubArtifactShareModerateCommentRpc,
+  WsProjectHubCanvasPatchRpc,
+  WsProjectHubCanvasLayoutRpc,
+  WsProjectHubCanvasDiffRpc,
+  WsProjectHubCanvasSubmitProposalsRpc,
+  WsProjectHubCanvasResolveProposalRpc,
   WsProjectHubBoardCreateChannelRpc,
   WsProjectHubBoardPostRpc,
   WsProjectHubBoardListPostsRpc,

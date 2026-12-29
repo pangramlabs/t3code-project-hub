@@ -14282,5 +14282,6 @@
   "f8367cec15fbb456": "PR stack CLI",
   "5c101261443295d5": "PR stack CLI",
   "d44d13c6f96225db": "Choose how pull requests are submitted for this Hub. Graphite preserves stack metadata and comments via the gt CLI.",
-  "d356add77d113720": "Disconnect"
+  "d356add77d113720": "Disconnect",
+  "fb5c8f81e8083f72": "Canvas"
 }

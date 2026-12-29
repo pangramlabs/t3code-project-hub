@@ -8887,5 +8887,6 @@
   "daec21026025a685": "Graphite (gt)",
   "5c101261443295d5": "PR stack CLI",
   "d44d13c6f96225db": "Choose how pull requests are submitted for this Hub. Graphite preserves stack metadata and comments via the gt CLI.",
-  "1bc1096349f8df1f": "Failed to update PR stack CLI"
+  "1bc1096349f8df1f": "Failed to update PR stack CLI",
+  "fb5c8f81e8083f72": "Canvas"
 }

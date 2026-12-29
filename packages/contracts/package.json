@@ -61,6 +61,7 @@
     "./project": "./src/project.ts",
     "./projectClone": "./src/projectClone.ts",
     "./projectHub": "./src/projectHub.ts",
+    "./projectHubCanvas": "./src/projectHubCanvas.ts",
     "./provider": "./src/provider.ts",
     "./providerInstance": "./src/providerInstance.ts",
     "./providerPolicy": "./src/providerPolicy.ts",

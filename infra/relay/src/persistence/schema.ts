@@ -247,7 +247,7 @@ export const relayArtifactShares = pgTable(
     title: varchar("title", { length: 256 }).notNull(),
     kind: varchar("kind", { length: 32 })
       .notNull()
-      .$type<"markdown" | "html" | "json" | "code_ref" | "image">(),
+      .$type<"markdown" | "html" | "json" | "code_ref" | "image" | "canvas">(),
     mimeType: varchar("mime_type", { length: 128 }).notNull(),
     summary: text("summary").notNull(),
     tagsJson: jsonb("tags_json").notNull().$type<ReadonlyArray<string>>(),

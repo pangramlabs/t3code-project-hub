@@ -53,6 +53,7 @@ import { artifactKindLabel, formatHubTimestamp, formatTimerSchedule } from "./pr
 function artifactKindIcon(kind: ProjectArtifactMeta["kind"]) {
   switch (kind) {
     case "html":
+    case "canvas":
       return LayoutIcon;
     case "image":
       return ImageIcon;

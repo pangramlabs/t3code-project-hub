@@ -49,6 +49,7 @@ const DEFAULT_MIME_BY_KIND: Record<ProjectArtifactKind, string> = {
   code_ref: "text/plain",
   image: "application/octet-stream",
   file_ref: "text/plain",
+  canvas: "application/vnd.t3.canvas+json",
 };
 
 export const EXT_BY_KIND: Record<ProjectArtifactKind, string> = {
@@ -58,6 +59,7 @@ export const EXT_BY_KIND: Record<ProjectArtifactKind, string> = {
   code_ref: "txt",
   image: "bin",
   file_ref: "txt",
+  canvas: "canvas.json",
 };
 
 interface ArtifactRow {

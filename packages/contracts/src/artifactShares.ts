@@ -9,7 +9,14 @@ import {
 } from "./baseSchemas.ts";
 import { ProjectArtifactCommentAnchorKind, ProjectArtifactCommentThread } from "./projectHub.ts";
 
-const SHAREABLE_ARTIFACT_KINDS = ["markdown", "html", "json", "code_ref", "image"] as const;
+const SHAREABLE_ARTIFACT_KINDS = [
+  "markdown",
+  "html",
+  "json",
+  "code_ref",
+  "image",
+  "canvas",
+] as const;
 
 const SHAREABLE_IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 

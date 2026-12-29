@@ -4600,6 +4600,41 @@ export const layerWsRpc = (
                 svc.moderateComment(input).pipe(Effect.mapError(toProjectHubRequestError)),
               ),
             ),
+          [WS_METHODS.projectHubCanvasPatch]: () =>
+            Effect.fail(
+              new ProjectHubRequestError({
+                code: "not_enabled",
+                message: "Canvas RPC is not implemented yet.",
+              }),
+            ),
+          [WS_METHODS.projectHubCanvasLayout]: () =>
+            Effect.fail(
+              new ProjectHubRequestError({
+                code: "not_enabled",
+                message: "Canvas RPC is not implemented yet.",
+              }),
+            ),
+          [WS_METHODS.projectHubCanvasDiff]: () =>
+            Effect.fail(
+              new ProjectHubRequestError({
+                code: "not_enabled",
+                message: "Canvas RPC is not implemented yet.",
+              }),
+            ),
+          [WS_METHODS.projectHubCanvasSubmitProposals]: () =>
+            Effect.fail(
+              new ProjectHubRequestError({
+                code: "not_enabled",
+                message: "Canvas RPC is not implemented yet.",
+              }),
+            ),
+          [WS_METHODS.projectHubCanvasResolveProposal]: () =>
+            Effect.fail(
+              new ProjectHubRequestError({
+                code: "not_enabled",
+                message: "Canvas RPC is not implemented yet.",
+              }),
+            ),
           [WS_METHODS.projectHubBoardCreateChannel]: (input) =>
             projectHub.createChannel(input).pipe(Effect.mapError(toProjectHubRequestError)),
           [WS_METHODS.projectHubBoardPost]: (input) =>

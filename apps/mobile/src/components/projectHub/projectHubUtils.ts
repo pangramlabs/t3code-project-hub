@@ -341,6 +341,7 @@ const ARTIFACT_KIND_LABELS: Record<ProjectArtifactKind, string> = {
   code_ref: msg("Code Ref"),
   image: msg("Image"),
   file_ref: msg("File Ref"),
+  canvas: msg("Canvas"),
 };
 
 export function artifactKindLabel(kind: ProjectArtifactKind, resolve: MessageResolver = m): string {

@@ -287,6 +287,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
   /** Serves `projectHub.*` RPCs for shared memory, board, artifacts, and coordinator threads. */
   projectHub: Schema.optionalKey(Schema.Boolean),
+  /** Serves `projectHub.canvas.*` RPCs and canvas artifact editing/diffs. */
+  projectHubCanvas: Schema.optionalKey(Schema.Boolean),
   feedbackV2: Schema.optionalKey(Schema.Boolean),
   projectHubHomeV1: Schema.optionalKey(Schema.Boolean),
   /** Serves `projectHub.prStacks` and `projectHub.prStacksRecategorize` on All Hubs. */
