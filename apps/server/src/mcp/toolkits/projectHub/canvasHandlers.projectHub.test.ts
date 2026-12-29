@@ -291,3 +291,57 @@ it.effect("project_canvas fits within deferred-proxy tool_search schema budget",
     );
   }),
 );
+
+it.effect(
+  "project_canvas create fails closed when slug already exists instead of overwriting",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("env-canvas-dup");
+      const projectId = ProjectId.make("mcp:proj-canvas-dup");
+      const threadId = ThreadId.make("thread-canvas-dup");
+
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+        yield* hub.enable({
+          projectId,
+          goal: "Create-only slug collision test",
+          createCoordinatorThread: false,
+        });
+
+        yield* hub.publishArtifact({
+          projectId,
+          slug: "existing-spec",
+          title: "Existing Markdown Spec",
+          kind: "markdown",
+          content: "# Do not overwrite",
+        });
+
+        const [res] = yield* toolkit
+          .handle("project_canvas", {
+            action: "create",
+            slug: "existing-spec",
+            title: "Accidental Canvas",
+            template: "blank",
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map((items) => Array.from(items)),
+            Effect.provideService(
+              McpInvocationContext.McpInvocationContext,
+              makeScope(environmentId, threadId),
+            ),
+          );
+
+        expect(res?.isFailure).toBe(true);
+        const failure = decodeCanvasFailure(res?.result);
+        expect(failure.code).toBe("invalid_request");
+        expect(failure.message).toContain("already exists");
+
+        const preserved = yield* hub.artifacts.read(projectId, "existing-spec");
+        expect(preserved.artifact.kind).toBe("markdown");
+        expect(preserved.content).toBe("# Do not overwrite");
+      }).pipe(Effect.provide(makeTestLayer(projectId, threadId, "dup")));
+    }),
+);

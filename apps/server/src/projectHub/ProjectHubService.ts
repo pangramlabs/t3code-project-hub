@@ -573,6 +573,8 @@ export class ProjectHubService extends Context.Service<
       readonly sourceRunId?: RunId | null | undefined;
       readonly sourcePath?: string | null | undefined;
       readonly createIfAbsent?: boolean | undefined;
+      readonly createOnly?: boolean | undefined;
+      readonly expectedVersion?: number | undefined;
     }) => Effect.Effect<ProjectArtifactContent, ProjectHubDomainError>;
     readonly listArtifacts: ProjectArtifactService.ProjectArtifactService["Service"]["list"];
     readonly pinArtifact: (

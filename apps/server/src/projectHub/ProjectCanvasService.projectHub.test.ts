@@ -8,9 +8,12 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import { PreviewBrowserSandboxError } from "../preview/PreviewBrowserHost.ts";
+import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCanvasService from "./ProjectCanvasService.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import { ProjectHubCoordinatorDispatcher } from "./ProjectHubRuntime.ts";
@@ -662,4 +665,346 @@ it.effect(
         ).toBeUndefined();
       }).pipe(Effect.provide(makeTestLayer(root)));
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "resolveProposal reply is strictly non-routing (empty mentions, no post_created event) and ignores foreign anchors",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canvas-nonrouting-" });
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService;
+        const canvas = yield* ProjectCanvasService.ProjectCanvasService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        yield* hub.enable({ projectId, goal: "Non-routing & anchor ownership" });
+
+        // Create a foreign markdown artifact with a comment anchor.
+        const foreign = yield* hub.publishArtifact({
+          projectId,
+          slug: "foreign-doc",
+          title: "Foreign Doc",
+          kind: "markdown",
+          content: "Hello foreign world",
+        });
+        const foreignComment = yield* hub.createArtifactComment({
+          projectId,
+          artifactId: foreign.artifact.id,
+          artifactVersion: 1,
+          anchorKind: "document",
+          quote: "",
+          startOffset: 0,
+          endOffset: 0,
+          body: "Foreign thread",
+          authorKind: "user",
+          authorLabel: "Ben",
+        });
+
+        const doc: B3CanvasDocumentV1 = {
+          schemaVersion: 1,
+          preset: "dag",
+          styleDefaults: { roughness: 0, fontFamily: "sans" },
+          elements: {
+            "n-own": {
+              id: "n-own",
+              type: "node",
+              shape: "card",
+              title: "Owned Proposal",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "prop-own",
+                state: "draft",
+                action: "add",
+                authorLabel: "Ben",
+                authorKind: "user",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+            "n-spoof": {
+              id: "n-spoof",
+              type: "node",
+              shape: "card",
+              title: "Spoofed Anchor Proposal",
+              x: 300,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "prop-spoof",
+                state: "submitted",
+                action: "add",
+                linkedAnchorId: foreignComment.anchor.id,
+                authorLabel: "Ben",
+                authorKind: "user",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+          zOrder: ["n-own", "n-spoof"],
+        };
+        const published = yield* hub.publishArtifact({
+          projectId,
+          slug: "nonrouting-board",
+          title: "Nonrouting Board",
+          kind: "canvas",
+          content: JSON.stringify(doc),
+        });
+        yield* canvas.submitProposals({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          proposalIds: ["prop-own"],
+        });
+
+        // Observe board events during resolution: must NOT emit post_created even with @coordinator in replyBody.
+        const emittedEvents: Array<string> = [];
+        yield* Effect.forkScoped(
+          Stream.runForEach(board.events, (ev) =>
+            Effect.sync(() => {
+              emittedEvents.push(ev.type);
+            }),
+          ),
+        );
+
+        const resolvedOwn = yield* canvas.resolveProposal({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          proposalId: "prop-own",
+          decision: "accept",
+          replyBody: "@coordinator resolved without paging",
+          authorKind: "worker",
+          authorLabel: "Worker",
+        });
+        expect(resolvedOwn.resolvedAnchorId).toBeTruthy();
+        expect(emittedEvents).toEqual([]);
+
+        const ownComments = yield* hub.listArtifactComments(projectId, published.artifact.id, {
+          includeResolved: true,
+        });
+        const ownThread = ownComments.find((t) => t.anchor.id === resolvedOwn.resolvedAnchorId);
+        expect(ownThread?.replies[0]?.mentions).toEqual([]);
+        expect(ownThread?.anchor.resolvedAt).toBeTruthy();
+
+        // Spoofed foreign linkedAnchorId must NOT be replied to or resolved.
+        const resolvedSpoof = yield* canvas.resolveProposal({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          proposalId: "prop-spoof",
+          decision: "accept",
+          replyBody: "Should never land on foreign doc",
+        });
+        expect(resolvedSpoof.resolvedAnchorId).toBeNull();
+        const foreignComments = yield* hub.listArtifactComments(projectId, foreign.artifact.id, {
+          includeResolved: true,
+        });
+        expect(foreignComments[0]?.anchor.resolvedAt).toBeNull();
+        expect(foreignComments[0]?.replies).toHaveLength(0);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer(root)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "enforces Decision 3A for external drafts, deleted targets on accept, and proposedPatch on add accept",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canvas-invariants-" });
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService;
+        const canvas = yield* ProjectCanvasService.ProjectCanvasService;
+        yield* hub.enable({ projectId, goal: "Proposal edge invariants" });
+
+        const doc: B3CanvasDocumentV1 = {
+          schemaVersion: 1,
+          preset: "dag",
+          styleDefaults: { roughness: 0, fontFamily: "sans" },
+          elements: {
+            "n-ext-draft": {
+              id: "n-ext-draft",
+              type: "node",
+              shape: "card",
+              title: "External Draft",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "prop-ext-draft",
+                state: "draft",
+                action: "add",
+                authorLabel: "Guest",
+                authorKind: "external",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+            "n-deleted-target": {
+              id: "n-deleted-target",
+              type: "node",
+              shape: "card",
+              title: "Carrier Node",
+              x: 280,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "prop-missing-target",
+                state: "submitted",
+                action: "modify",
+                targetElementId: null,
+                proposedPatch: { title: "Should Not Mutate Carrier" },
+                authorLabel: "Ben",
+                authorKind: "user",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+            "n-add-patched": {
+              id: "n-add-patched",
+              type: "node",
+              shape: "card",
+              title: "Draft Title",
+              x: 520,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "prop-add-patch",
+                state: "submitted",
+                action: "add",
+                proposedPatch: {
+                  title: "Promoted Patched Title",
+                  status: "running",
+                  fields: { lr: "3e-4" },
+                },
+                authorLabel: "Ben",
+                authorKind: "user",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+          zOrder: ["n-ext-draft", "n-deleted-target", "n-add-patched"],
+        };
+        const published = yield* hub.publishArtifact({
+          projectId,
+          slug: "edge-invariants",
+          title: "Edge Invariants",
+          kind: "canvas",
+          content: JSON.stringify(doc),
+        });
+
+        // 1. Unfiltered submit with allowExternalPromotion: true still NEVER promotes external drafts.
+        const unfilteredExit = yield* Effect.flip(
+          canvas.submitProposals({
+            projectId,
+            artifactIdOrSlug: published.artifact.id,
+            allowExternalPromotion: true,
+          }),
+        );
+        expect(unfilteredExit._tag).toBe("ProjectHubValidationError");
+
+        // 2. Resolving an unsubmitted external draft fails closed.
+        const extResolveErr = yield* Effect.flip(
+          canvas.resolveProposal({
+            projectId,
+            artifactIdOrSlug: published.artifact.id,
+            proposalId: "prop-ext-draft",
+            decision: "accept",
+          }),
+        );
+        expect(extResolveErr._tag).toBe("ProjectHubValidationError");
+
+        // 3. Accepting a proposal whose targetElementId is null (deleted target) fails closed.
+        const missingTargetErr = yield* Effect.flip(
+          canvas.resolveProposal({
+            projectId,
+            artifactIdOrSlug: published.artifact.id,
+            proposalId: "prop-missing-target",
+            decision: "accept",
+          }),
+        );
+        expect(missingTargetErr._tag).toBe("ProjectHubValidationError");
+
+        // Rejecting the missing-target proposal succeeds cleanly.
+        yield* canvas.resolveProposal({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          proposalId: "prop-missing-target",
+          decision: "reject",
+        });
+
+        // 4. Accepting an 'add' proposal applies proposedPatch onto the promoted node.
+        yield* canvas.resolveProposal({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          proposalId: "prop-add-patch",
+          decision: "accept",
+        });
+
+        const inspected = yield* canvas.inspect({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+        });
+        const carrier = inspected.inspection.nodes.find((n) => n.id === "n-deleted-target");
+        expect(carrier?.title).toBe("Carrier Node");
+        expect(carrier?.proposal?.state).toBe("rejected");
+
+        const promoted = inspected.inspection.nodes.find((n) => n.id === "n-add-patched");
+        expect(promoted?.title).toBe("Promoted Patched Title");
+        expect(promoted?.status).toBe("running");
+        expect(promoted?.fields).toEqual({ lr: "3e-4" });
+        expect(promoted?.proposal).toBeUndefined();
+      }).pipe(Effect.provide(makeTestLayer(root)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("render bounds canvas-renders PNG retention to at most 40 files", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canvas-prune-" });
+    const fakePngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString(
+      "base64",
+    );
+    const mockHtmlRender = Layer.succeed(HtmlRender.HtmlRender, {
+      prepare: (html) => Effect.succeed(html),
+      publish: () => Effect.die(new Error("unused")),
+      preview: () =>
+        Effect.succeed({
+          png: fakePngBase64,
+          width: 480,
+          contentHeight: 240,
+          capturedHeight: 240,
+          consoleMessages: [],
+        }),
+    });
+
+    yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService;
+      const canvas = yield* ProjectCanvasService.ProjectCanvasService;
+      yield* hub.enable({ projectId, goal: "Render retention test" });
+      yield* hub.publishArtifact({
+        projectId,
+        slug: "prune-board",
+        title: "Prune Board",
+        kind: "canvas",
+        content: JSON.stringify(createCanvasTemplate("blank")),
+      });
+
+      const first = yield* canvas.render({ projectId, artifactIdOrSlug: "prune-board" });
+      const rendersDir = path.dirname(first.imagePath);
+      // Seed 45 dummy PNGs in the renders directory, then render once more to trigger pruning.
+      for (let i = 0; i < 45; i += 1) {
+        yield* fs.writeFile(
+          path.join(rendersDir, `old-${String(i).padStart(2, "0")}.png`),
+          new Uint8Array([0x89, 0x50]),
+        );
+      }
+
+      const latest = yield* canvas.render({ projectId, artifactIdOrSlug: "prune-board" });
+      const remaining = (yield* fs.readDirectory(rendersDir)).filter((f) => f.endsWith(".png"));
+      expect(remaining.length).toBeLessThanOrEqual(40);
+      expect(remaining).toContain(path.basename(latest.imagePath));
+    }).pipe(Effect.provide(makeTestLayer(root, mockHtmlRender)));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

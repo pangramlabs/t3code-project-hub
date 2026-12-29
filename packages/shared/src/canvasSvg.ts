@@ -6,6 +6,7 @@ import type {
   B3CanvasFrameElement,
   B3CanvasNodeElement,
   B3CanvasNodeStatus,
+  B3CanvasProposalMeta,
   B3CanvasStickyColor,
   B3CanvasStickyElement,
   CanvasDiffBucket,
@@ -280,6 +281,10 @@ function renderFrame(
   return parts.join("");
 }
 
+function isActiveProposal(proposal: B3CanvasProposalMeta | undefined): boolean {
+  return proposal !== undefined && (proposal.state === "draft" || proposal.state === "submitted");
+}
+
 function renderNode(
   node: B3CanvasNodeElement,
   palette: ThemePalette,
@@ -287,8 +292,8 @@ function renderNode(
   dimmed: boolean,
   isGhost = false,
 ): string {
-  const isProposal = node.proposal !== undefined;
-  const isProposedDelete = node.proposal?.action === "delete";
+  const isProposal = isActiveProposal(node.proposal);
+  const isProposedDelete = isProposal && node.proposal?.action === "delete";
   const borderColor = isGhost
     ? "#ef4444"
     : isProposedDelete
@@ -464,7 +469,8 @@ function renderEdge(
     ...(edge.waypoints ?? []),
     [anchor.x2, anchor.y2],
   ];
-  const isProposedDelete = edge.proposal?.action === "delete";
+  const isProposal = isActiveProposal(edge.proposal);
+  const isProposedDelete = isProposal && edge.proposal?.action === "delete";
   const hasActiveDiff = !isGhost && diffItem !== undefined && diffItem.bucket !== "unchanged";
   const stroke = isGhost
     ? "#ef4444"
@@ -472,12 +478,12 @@ function renderEdge(
       ? DIFF_HALO_COLORS[diffItem.bucket].stroke
       : isProposedDelete
         ? "#ef4444"
-        : edge.proposal !== undefined
+        : isProposal
           ? "#38bdf8"
           : palette.edgeStroke;
 
   const dash =
-    isGhost || edge.proposal !== undefined || edge.lineStyle === "dashed"
+    isGhost || isProposal || edge.lineStyle === "dashed"
       ? ' stroke-dasharray="6 4"'
       : edge.lineStyle === "dotted"
         ? ' stroke-dasharray="2 4"'

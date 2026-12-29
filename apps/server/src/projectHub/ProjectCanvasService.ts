@@ -13,6 +13,7 @@ import type {
   B3CanvasNodeElement,
   B3CanvasProposalDecision,
   B3CanvasProposalMeta,
+  B3CanvasProposedPatch,
   B3CanvasStickyElement,
   CanvasInspectionResult,
   CanvasLayoutAlgorithm,
@@ -32,6 +33,7 @@ import {
   validateCanvasDocument,
 } from "@t3tools/shared/canvasSchema";
 import { renderCanvasToSvg } from "@t3tools/shared/canvasSvg";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -60,6 +62,8 @@ import { encodeJson, makeUuidGenerator } from "./projectHubUtils.ts";
 const DEFAULT_RENDER_MAX_WIDTH_PX = 1_400;
 const MIN_RENDER_WIDTH_PX = 240;
 const MAX_RENDER_WIDTH_PX = 1_600;
+const MAX_CANVAS_RENDER_FILES = 40;
+const MAX_CANVAS_RENDER_AGE_MS = 24 * 60 * 60 * 1_000;
 const MAX_ANCHOR_QUOTE_CHARS = 240;
 const CANVAS_PROPOSAL_INBOX_PRIORITY = 85;
 const UNTRUSTED_EXTERNAL_TAG = "untrusted_external_comment";
@@ -154,14 +158,58 @@ function elementCodeRef(doc: B3CanvasDocumentV1, el: B3CanvasElement): B3CanvasC
   return null;
 }
 
+function buildNodePatchOps(
+  targetId: string,
+  patch: B3CanvasProposedPatch | undefined,
+): Array<CanvasOp> {
+  if (patch === undefined) return [];
+  const ops: Array<CanvasOp> = [];
+  const setFields: Record<string, B3CanvasFieldValue> = {};
+  const removeFields: Array<string> = [];
+  if (patch.fields !== undefined) {
+    for (const [k, v] of Object.entries(patch.fields)) {
+      if (v === null) {
+        removeFields.push(k);
+      } else {
+        setFields[k] = v;
+      }
+    }
+  }
+  const hasFieldPatch =
+    patch.title !== undefined ||
+    patch.body !== undefined ||
+    patch.status !== undefined ||
+    patch.codeRef !== undefined ||
+    Object.keys(setFields).length > 0 ||
+    removeFields.length > 0;
+  if (hasFieldPatch) {
+    ops.push({
+      op: "update_fields",
+      id: targetId,
+      ...(patch.title === undefined ? {} : { title: patch.title }),
+      ...(patch.body === undefined ? {} : { body: patch.body }),
+      ...(patch.status === undefined ? {} : { status: patch.status }),
+      ...(patch.codeRef === undefined ? {} : { codeRef: patch.codeRef }),
+      ...(Object.keys(setFields).length === 0 ? {} : { set: setFields }),
+      ...(removeFields.length === 0 ? {} : { remove: removeFields }),
+    });
+  }
+  if (patch.frameId !== undefined) {
+    ops.push({
+      op: "move_to_frame",
+      id: targetId,
+      frameId: patch.frameId,
+    });
+  }
+  return ops;
+}
+
 function buildProposalResolutionOps(
   doc: B3CanvasDocumentV1,
   element: B3CanvasNodeElement | B3CanvasEdgeElement,
   proposal: B3CanvasProposalMeta,
   decision: B3CanvasProposalDecision,
 ): Effect.Effect<ReadonlyArray<CanvasOp>, ProjectHubNotFoundError | ProjectHubValidationError> {
-  const targetId = proposal.targetElementId ?? element.id;
-
   if (decision === "reject") {
     if (proposal.action === "add") {
       return Effect.succeed([{ op: "delete_element", id: element.id }]);
@@ -175,25 +223,39 @@ function buildProposalResolutionOps(
     ]);
   }
 
-  // decision === "accept"
+  // decision === "accept": targetElementId === null means the referenced target was deleted.
+  if (proposal.targetElementId === null) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "proposalId",
+        reason: `Proposal '${proposal.proposalId}' target element was deleted and cannot be accepted; reject the proposal instead.`,
+      }),
+    );
+  }
+
+  const targetId = proposal.targetElementId ?? element.id;
+  const patch = proposal.proposedPatch;
+
   if (proposal.action === "add") {
     if (element.type === "edge") {
       return Effect.succeed([
         {
           op: "connect",
           id: element.id,
-          fromId: element.fromId,
-          toId: element.toId,
-          label: element.label ?? null,
+          fromId: patch?.fromId ?? element.fromId,
+          toId: patch?.toId ?? element.toId,
+          label: patch?.label !== undefined ? patch.label : (element.label ?? null),
           lineStyle:
-            proposal.proposedPatch?.lineStyle ??
-            (element.lineStyle === "dashed" ? "solid" : element.lineStyle),
+            patch?.lineStyle ?? (element.lineStyle === "dashed" ? "solid" : element.lineStyle),
           directed: element.directed,
           proposal: null,
         },
       ]);
     }
-    return Effect.succeed([{ op: "set_proposal", id: element.id, proposal: null }]);
+    return Effect.succeed([
+      ...buildNodePatchOps(element.id, patch),
+      { op: "set_proposal", id: element.id, proposal: null },
+    ]);
   }
 
   if (proposal.action === "delete") {
@@ -213,49 +275,8 @@ function buildProposalResolutionOps(
     return Effect.fail(new ProjectHubNotFoundError({ entity: "CanvasElement", id: targetId }));
   }
 
-  const patch = proposal.proposedPatch;
-  const ops: Array<CanvasOp> = [];
-
   if (target.type === "node") {
-    if (patch !== undefined) {
-      const setFields: Record<string, B3CanvasFieldValue> = {};
-      const removeFields: Array<string> = [];
-      if (patch.fields !== undefined) {
-        for (const [k, v] of Object.entries(patch.fields)) {
-          if (v === null) {
-            removeFields.push(k);
-          } else {
-            setFields[k] = v;
-          }
-        }
-      }
-      const hasFieldPatch =
-        patch.title !== undefined ||
-        patch.body !== undefined ||
-        patch.status !== undefined ||
-        patch.codeRef !== undefined ||
-        Object.keys(setFields).length > 0 ||
-        removeFields.length > 0;
-      if (hasFieldPatch) {
-        ops.push({
-          op: "update_fields",
-          id: target.id,
-          ...(patch.title === undefined ? {} : { title: patch.title }),
-          ...(patch.body === undefined ? {} : { body: patch.body }),
-          ...(patch.status === undefined ? {} : { status: patch.status }),
-          ...(patch.codeRef === undefined ? {} : { codeRef: patch.codeRef }),
-          ...(Object.keys(setFields).length === 0 ? {} : { set: setFields }),
-          ...(removeFields.length === 0 ? {} : { remove: removeFields }),
-        });
-      }
-      if (patch.frameId !== undefined) {
-        ops.push({
-          op: "move_to_frame",
-          id: target.id,
-          frameId: patch.frameId,
-        });
-      }
-    }
+    const ops = buildNodePatchOps(target.id, patch);
     if (target.id === element.id) {
       ops.push({ op: "set_proposal", id: element.id, proposal: null });
     } else {
@@ -265,16 +286,18 @@ function buildProposalResolutionOps(
   }
 
   if (target.type === "edge") {
-    ops.push({
-      op: "connect",
-      id: target.id,
-      fromId: patch?.fromId ?? target.fromId,
-      toId: patch?.toId ?? target.toId,
-      label: patch?.label !== undefined ? patch.label : (target.label ?? null),
-      lineStyle: patch?.lineStyle ?? target.lineStyle,
-      directed: target.directed,
-      ...(target.id === element.id ? { proposal: null } : {}),
-    });
+    const ops: Array<CanvasOp> = [
+      {
+        op: "connect",
+        id: target.id,
+        fromId: patch?.fromId ?? target.fromId,
+        toId: patch?.toId ?? target.toId,
+        label: patch?.label !== undefined ? patch.label : (target.label ?? null),
+        lineStyle: patch?.lineStyle ?? target.lineStyle,
+        directed: target.directed,
+        ...(target.id === element.id ? { proposal: null } : {}),
+      },
+    ];
     if (target.id !== element.id) {
       ops.push({ op: "delete_element", id: element.id });
     }
@@ -568,6 +591,29 @@ const make = Effect.gen(function* () {
         ),
       );
 
+    // Best-effort bounded retention: prune stale (>24h) and oldest PNGs past MAX_CANVAS_RENDER_FILES.
+    yield* Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const entries = yield* fs.readDirectory(rendersDir);
+      const candidates: Array<{ readonly filePath: string; readonly mtimeMs: number }> = [];
+      for (const name of entries) {
+        if (name === fileName || !name.endsWith(".png")) continue;
+        const candidatePath = path.join(rendersDir, name);
+        const info = yield* fs.stat(candidatePath).pipe(Effect.option);
+        if (Option.isNone(info)) continue;
+        const mtimeMs = Option.isSome(info.value.mtime) ? info.value.mtime.value.getTime() : 0;
+        candidates.push({ filePath: candidatePath, mtimeMs });
+      }
+      candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const keptLimit = Math.max(0, MAX_CANVAS_RENDER_FILES - 1);
+      for (let i = 0; i < candidates.length; i += 1) {
+        const entry = candidates[i]!;
+        if (i >= keptLimit || nowMs - entry.mtimeMs > MAX_CANVAS_RENDER_AGE_MS) {
+          yield* fs.remove(entry.filePath).pipe(Effect.ignore);
+        }
+      }
+    }).pipe(Effect.ignore);
+
     return {
       artifact: loaded.artifact,
       version: loaded.version,
@@ -621,6 +667,7 @@ const make = Effect.gen(function* () {
             pinned: current.artifact.pinned,
             content: encodeJson(applied.document),
             changeNote,
+            expectedVersion: current.version.version,
             sourceThreadId:
               input.actorThreadId !== undefined
                 ? input.actorThreadId
@@ -684,6 +731,7 @@ const make = Effect.gen(function* () {
           pinned: current.artifact.pinned,
           content: encodeJson(validated.document),
           changeNote,
+          expectedVersion: current.version.version,
           sourceThreadId:
             input.actorThreadId !== undefined
               ? input.actorThreadId
@@ -739,7 +787,6 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const resolved = yield* loadCanvasArtifact(input.projectId, input.artifactIdOrSlug);
     const reviewsChannelId = yield* resolveReviewsChannelId(input.projectId);
-    const allowExternalPromotion = input.allowExternalPromotion === true;
     const authorLabel = input.authorLabel?.trim() || "You";
     const note = input.note?.trim() || undefined;
 
@@ -755,6 +802,13 @@ const make = Effect.gen(function* () {
         const hasProposalFilter = input.proposalIds !== undefined;
         const hasElementFilter = input.elementIds !== undefined;
         const hasExplicitFilter = hasStickyFilter || hasProposalFilter || hasElementFilter;
+        const hasNonEmptyExplicitFilter =
+          (input.stickyIds !== undefined && input.stickyIds.length > 0) ||
+          (input.proposalIds !== undefined && input.proposalIds.length > 0) ||
+          (input.elementIds !== undefined && input.elementIds.length > 0);
+        // Decision 3A: unfiltered submit-all must never silently promote external stickies/proposals.
+        const allowExternalPromotion =
+          input.allowExternalPromotion === true && hasNonEmptyExplicitFilter;
         const stickyFilterSet = new Set(input.stickyIds ?? []);
         const proposalFilterSet = new Set(input.proposalIds ?? []);
         const elementFilterSet = new Set(input.elementIds ?? []);
@@ -959,6 +1013,8 @@ const make = Effect.gen(function* () {
         }
 
         const changeNote = `Submitted ${selectedStickies.length} sticky note(s) and ${selectedProposals.length} proposal(s) to Coordinator`;
+        const inboxEventId = yield* nextUuid();
+        const firstRecord = pendingAnchors[0]!;
 
         const published = yield* artifacts.publish({
           projectId: input.projectId,
@@ -971,11 +1027,12 @@ const make = Effect.gen(function* () {
           pinned: current.artifact.pinned,
           content: encodeJson(validated.document),
           changeNote,
+          expectedVersion: current.version.version,
           sourceThreadId:
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
-          // Shares the enclosing ProjectCanvasService.submitProposals span.
+          // Shares the enclosing ProjectCanvasService.submitProposals span; commits version, anchors, posts, and batched inbox row atomically.
           onInTransaction: Effect.fnUntraced(function* (publishedArtifact) {
             for (const record of pendingAnchors) {
               yield* db.sql`
@@ -1032,77 +1089,103 @@ const make = Effect.gen(function* () {
                 createdAt: publishedArtifact.version.createdAt,
               });
             }
+
+            const headerLines = [
+              `Canvas feedback submitted on "${publishedArtifact.artifact.title}" (${publishedArtifact.artifact.slug} v${publishedArtifact.version.version}): ${selectedStickies.length} sticky note(s), ${selectedProposals.length} proposal(s).`,
+              ...(note !== undefined ? [`Owner note: ${note}`] : []),
+              ...pendingAnchors.map((item) => item.summaryLine),
+              `Use \`project_canvas\` (\`inspect\` / \`resolve_proposal\` / \`patch\`) to review and act on these items.`,
+            ];
+            const inboxPayload = {
+              deliveryKind: "artifact_comment_route",
+              postId: firstRecord.postId,
+              channelId: reviewsChannelId,
+              taskId: null,
+              authorKind: "user",
+              authorLabel,
+              kind: "review",
+              body: headerLines.join("\n"),
+              ...(note !== undefined ? { note } : {}),
+              artifactComment: {
+                artifactId: publishedArtifact.artifact.id,
+                artifactSlug: publishedArtifact.artifact.slug,
+                artifactTitle: publishedArtifact.artifact.title,
+                artifactVersion: publishedArtifact.version.version,
+                anchorId: firstRecord.anchorId,
+                anchorKind: "element",
+                elementSelector: firstRecord.elementSelector,
+                quote: firstRecord.quote,
+                isReply: false,
+              },
+              canvasProposals: {
+                anchorIds: pendingAnchors.map((item) => item.anchorId),
+                submittedStickyIds: selectedStickies.map((sticky) => sticky.id),
+                submittedProposalIds: selectedProposals.map(({ proposal }) => proposal.proposalId),
+                items: pendingAnchors.map((item) => ({
+                  kind: item.kind,
+                  elementId: item.elementId,
+                  anchorId: item.anchorId,
+                  elementSelector: item.elementSelector,
+                  ...(item.proposalId !== undefined ? { proposalId: item.proposalId } : {}),
+                  ...(item.action !== undefined ? { action: item.action } : {}),
+                  targetElementId: item.targetElementId,
+                  targetTitle: item.targetTitle,
+                  ...(item.codeRef !== null
+                    ? {
+                        codeRef: {
+                          path: item.codeRef.path,
+                          ...(item.codeRef.symbol !== undefined
+                            ? { symbol: item.codeRef.symbol }
+                            : {}),
+                          ...(item.codeRef.line !== undefined ? { line: item.codeRef.line } : {}),
+                        },
+                      }
+                    : {}),
+                  trustLevel: item.trustLevel,
+                  authorLabel: item.authorLabel,
+                })),
+              },
+            };
+            const dedupeKey = `canvas-proposals:${publishedArtifact.artifact.id}:v${publishedArtifact.version.version}`;
+
+            yield* db.sql`
+              INSERT INTO hub_inbox_events (
+                id,
+                project_id,
+                kind,
+                source_type,
+                source_id,
+                dedupe_key,
+                priority,
+                payload_json,
+                status,
+                created_at
+              ) VALUES (
+                ${inboxEventId},
+                ${input.projectId},
+                ${"board_comment"},
+                ${"board"},
+                ${firstRecord.postId},
+                ${dedupeKey},
+                ${CANVAS_PROPOSAL_INBOX_PRIORITY},
+                ${encodeJson(inboxPayload)},
+                'pending',
+                ${publishedArtifact.version.createdAt}
+              )
+            `.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({
+                    operation: "canvas.submitProposals.insertInbox",
+                    cause,
+                  }),
+              ),
+            );
           }),
         });
 
-        const firstRecord = pendingAnchors[0]!;
-        const headerLines = [
-          `Canvas feedback submitted on "${published.artifact.title}" (${published.artifact.slug} v${published.version.version}): ${selectedStickies.length} sticky note(s), ${selectedProposals.length} proposal(s).`,
-          ...(note !== undefined ? [`Owner note: ${note}`] : []),
-          ...pendingAnchors.map((item) => item.summaryLine),
-          `Use \`project_canvas\` (\`inspect\` / \`resolve_proposal\` / \`patch\`) to review and act on these items.`,
-        ];
-
-        // Enqueue ONE batched inbox event so the Coordinator wakes once for the whole submission.
-        yield* inbox.enqueue({
-          projectId: input.projectId,
-          kind: "board_comment",
-          sourceType: "board",
-          sourceId: firstRecord.postId,
-          dedupeKey: `canvas-proposals:${published.artifact.id}:v${published.version.version}`,
-          priority: CANVAS_PROPOSAL_INBOX_PRIORITY,
-          payload: {
-            deliveryKind: "artifact_comment_route",
-            postId: firstRecord.postId,
-            channelId: reviewsChannelId,
-            taskId: null,
-            authorKind: "user",
-            authorLabel,
-            kind: "review",
-            body: headerLines.join("\n"),
-            ...(note !== undefined ? { note } : {}),
-            artifactComment: {
-              artifactId: published.artifact.id,
-              artifactSlug: published.artifact.slug,
-              artifactTitle: published.artifact.title,
-              artifactVersion: published.version.version,
-              anchorId: firstRecord.anchorId,
-              anchorKind: "element",
-              elementSelector: firstRecord.elementSelector,
-              quote: firstRecord.quote,
-              isReply: false,
-            },
-            canvasProposals: {
-              anchorIds: pendingAnchors.map((item) => item.anchorId),
-              submittedStickyIds: selectedStickies.map((sticky) => sticky.id),
-              submittedProposalIds: selectedProposals.map(({ proposal }) => proposal.proposalId),
-              items: pendingAnchors.map((item) => ({
-                kind: item.kind,
-                elementId: item.elementId,
-                anchorId: item.anchorId,
-                elementSelector: item.elementSelector,
-                ...(item.proposalId !== undefined ? { proposalId: item.proposalId } : {}),
-                ...(item.action !== undefined ? { action: item.action } : {}),
-                targetElementId: item.targetElementId,
-                targetTitle: item.targetTitle,
-                ...(item.codeRef !== null
-                  ? {
-                      codeRef: {
-                        path: item.codeRef.path,
-                        ...(item.codeRef.symbol !== undefined
-                          ? { symbol: item.codeRef.symbol }
-                          : {}),
-                        ...(item.codeRef.line !== undefined ? { line: item.codeRef.line } : {}),
-                      },
-                    }
-                  : {}),
-                trustLevel: item.trustLevel,
-                authorLabel: item.authorLabel,
-              })),
-            },
-          },
-        });
-
+        // Signal Coordinator wake and board refresh only after the durable transaction commits.
+        yield* inbox.notifyEnqueued(input.projectId, CANVAS_PROPOSAL_INBOX_PRIORITY);
         yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
 
         return {
@@ -1160,6 +1243,14 @@ const make = Effect.gen(function* () {
           });
         }
 
+        // Decision 3A: external drafts must be explicitly submitted by the owner before resolution.
+        if (matchedProposal.authorKind === "external" && matchedProposal.state !== "submitted") {
+          return yield* new ProjectHubValidationError({
+            field: "proposalId",
+            reason: `External proposal '${input.proposalId}' is in state '${matchedProposal.state}' and must be explicitly submitted by the owner before resolution.`,
+          });
+        }
+
         const resolutionOps = yield* buildProposalResolutionOps(
           current.document,
           matchedElement,
@@ -1176,6 +1267,33 @@ const make = Effect.gen(function* () {
           });
         }
 
+        // Verify linkedAnchorId ownership (visible, belongs to this artifact and carrier element) before mutating.
+        const linkedAnchorId = matchedProposal.linkedAnchorId ?? null;
+        let ownedAnchor: { readonly id: string; readonly channelId: string } | null = null;
+        if (linkedAnchorId !== null) {
+          const existingThread = yield* artifacts
+            .getCommentThread(input.projectId, linkedAnchorId, { includeHidden: false })
+            .pipe(
+              Effect.asSome,
+              Effect.catchTags({
+                ProjectHubNotFoundError: () => Effect.succeedNone,
+              }),
+            );
+          const expectedSelector = `canvas:el:${matchedElement.id}`;
+          if (
+            Option.isSome(existingThread) &&
+            existingThread.value.anchor.artifactId === current.artifact.id &&
+            existingThread.value.anchor.anchorKind === "element" &&
+            existingThread.value.anchor.elementSelector === expectedSelector
+          ) {
+            ownedAnchor = {
+              id: linkedAnchorId,
+              channelId: existingThread.value.rootPost.channelId,
+            };
+          }
+        }
+
+        const replyPostId = ownedAnchor !== null && replyBody.length > 0 ? yield* nextUuid() : null;
         const changeNote =
           input.changeNote?.trim() ||
           `Proposal ${input.proposalId} ${input.decision === "accept" ? "accepted" : "rejected"}`;
@@ -1191,54 +1309,80 @@ const make = Effect.gen(function* () {
           pinned: current.artifact.pinned,
           content: encodeJson(applied.document),
           changeNote,
+          expectedVersion: current.version.version,
           sourceThreadId:
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
-        });
-
-        let resolvedAnchorId: string | null = null;
-        const linkedAnchorId = matchedProposal.linkedAnchorId ?? null;
-        if (linkedAnchorId !== null) {
-          const existingThread = yield* artifacts
-            .getCommentThread(input.projectId, linkedAnchorId, { includeHidden: true })
-            .pipe(
-              Effect.asSome,
-              Effect.catchTags({
-                ProjectHubNotFoundError: () => Effect.succeedNone,
-              }),
-            );
-          if (Option.isSome(existingThread)) {
-            if (replyBody.length > 0) {
-              yield* board.post({
+          // Shares the enclosing ProjectCanvasService.resolveProposal span; commits version, non-routing reply, and anchor resolution atomically.
+          onInTransaction: Effect.fnUntraced(function* (publishedArtifact) {
+            if (ownedAnchor === null) return;
+            if (replyPostId !== null) {
+              // Strictly non-routing reply: empty mentions and no board.post_created event.
+              yield* db.sql`
+                INSERT INTO hub_posts (
+                  id,
+                  project_id,
+                  channel_id,
+                  task_id,
+                  author_kind,
+                  author_thread_id,
+                  author_label,
+                  kind,
+                  body,
+                  artifact_ids_json,
+                  mentions_json,
+                  created_at
+                ) VALUES (
+                  ${replyPostId},
+                  ${input.projectId},
+                  ${ownedAnchor.channelId},
+                  ${null},
+                  ${authorKind},
+                  ${input.actorThreadId ?? null},
+                  ${authorLabel},
+                  ${"review"},
+                  ${replyBody},
+                  ${encodeJson([publishedArtifact.artifact.id])},
+                  ${encodeJson([])},
+                  ${publishedArtifact.version.createdAt}
+                )
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({
+                      operation: "canvas.resolveProposal.insertReply",
+                      cause,
+                    }),
+                ),
+              );
+              yield* artifacts.insertCommentReplyInTx({
                 projectId: input.projectId,
-                channelId: existingThread.value.rootPost.channelId,
-                authorKind,
-                ...(input.actorThreadId === undefined
-                  ? {}
-                  : { authorThreadId: input.actorThreadId }),
-                authorLabel,
-                kind: "review",
-                body: replyBody,
-                artifactIds: [published.artifact.id],
-                onInTransaction: (post) =>
-                  artifacts.insertCommentReplyInTx({
-                    projectId: input.projectId,
-                    anchorId: linkedAnchorId,
-                    postId: post.id,
-                    createdAt: post.createdAt,
-                  }),
+                anchorId: ownedAnchor.id,
+                postId: replyPostId,
+                createdAt: publishedArtifact.version.createdAt,
               });
             }
-            yield* artifacts.resolveComment({
-              projectId: input.projectId,
-              anchorId: linkedAnchorId,
-              resolved: true,
-              resolvedBy: authorLabel,
-              includeHidden: true,
-            });
-            resolvedAnchorId = linkedAnchorId;
-          }
+            yield* db.sql`
+              UPDATE hub_artifact_comment_anchors
+              SET resolved_at = ${publishedArtifact.version.createdAt},
+                  resolved_by = ${authorLabel},
+                  updated_at = ${publishedArtifact.version.createdAt}
+              WHERE project_id = ${input.projectId} AND id = ${ownedAnchor.id}
+            `.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({
+                    operation: "canvas.resolveProposal.resolveAnchor",
+                    cause,
+                  }),
+              ),
+            );
+          }),
+        });
+
+        if (ownedAnchor !== null) {
+          yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
         }
 
         return {
@@ -1246,7 +1390,7 @@ const make = Effect.gen(function* () {
           version: published.version,
           proposalId: input.proposalId,
           decision: input.decision,
-          resolvedAnchorId,
+          resolvedAnchorId: ownedAnchor?.id ?? null,
         };
       }),
     );

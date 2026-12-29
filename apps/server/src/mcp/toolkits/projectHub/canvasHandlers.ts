@@ -193,6 +193,7 @@ export const makeProjectCanvasHandler = (
                 content: encodeJson(doc),
                 changeNote: input.changeNote?.trim() || `Created canvas (${template})`,
                 sourceThreadId: threadId,
+                createOnly: true,
               })
               .pipe(Effect.mapError(deps.mapDomainError));
             return {

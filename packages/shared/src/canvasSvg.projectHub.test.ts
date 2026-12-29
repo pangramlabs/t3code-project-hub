@@ -217,4 +217,72 @@ describe("canvasSvg", () => {
     expect(Number(widthMatch?.[1])).toBeLessThanOrEqual(4_096);
     expect(Number(heightMatch?.[1])).toBeLessThanOrEqual(8_192);
   });
+
+  it("renders proposal dashed styling and badges only for active draft/submitted proposals", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "n-rejected": {
+          id: "n-rejected",
+          type: "node",
+          shape: "card",
+          title: "Rejected Delete",
+          x: 40,
+          y: 40,
+          w: 220,
+          h: 100,
+          proposal: {
+            proposalId: "p-rej",
+            state: "rejected",
+            action: "delete",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T16:00:00.000Z",
+          },
+        },
+        "n-active": {
+          id: "n-active",
+          type: "node",
+          shape: "card",
+          title: "Active Proposal",
+          x: 320,
+          y: 40,
+          w: 220,
+          h: 100,
+          proposal: {
+            proposalId: "p-act",
+            state: "submitted",
+            action: "add",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T16:00:00.000Z",
+          },
+        },
+        "e-rejected": {
+          id: "e-rejected",
+          type: "edge",
+          fromId: "n-rejected",
+          toId: "n-active",
+          lineStyle: "solid",
+          directed: true,
+          proposal: {
+            proposalId: "p-edge-rej",
+            state: "rejected",
+            action: "delete",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T16:00:00.000Z",
+          },
+        },
+      },
+      zOrder: ["n-rejected", "n-active", "e-rejected"],
+    };
+
+    const svg = renderCanvasToSvg(doc, { theme: "dark" });
+    expect(svg).toContain("PROPOSAL:ADD");
+    expect(svg).not.toContain("PROPOSAL:DELETE");
+    expect(svg).not.toContain('text-decoration="line-through"');
+  });
 });

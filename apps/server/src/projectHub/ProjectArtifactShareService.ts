@@ -664,14 +664,29 @@ function prepareScrubbedSnapshot(input: {
     });
   }
 
-  // Publish Artifact Studio HTML data-free by default; only explicit opt-in embeds scrubbed JSON datasets.
-  const textContent =
-    input.kind === "html" && isArtifactStudioHtml(input.rawContent)
-      ? buildStandaloneArtifactStudioSrcDoc({
-          html: input.rawContent,
-          payload: input.frozenStudioPayload ?? null,
-        })
-      : input.rawContent;
+  // Fail closed for malformed canvas documents before preparing a shared snapshot.
+  let textContent: string;
+  if (input.kind === "canvas") {
+    const validated = validateCanvasDocument(input.rawContent);
+    if (!validated.ok) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "content",
+          reason: validated.message,
+        }),
+      );
+    }
+    textContent = JSON.stringify(validated.document);
+  } else {
+    // Publish Artifact Studio HTML data-free by default; only explicit opt-in embeds scrubbed JSON datasets.
+    textContent =
+      input.kind === "html" && isArtifactStudioHtml(input.rawContent)
+        ? buildStandaloneArtifactStudioSrcDoc({
+            html: input.rawContent,
+            payload: input.frozenStudioPayload ?? null,
+          })
+        : input.rawContent;
+  }
 
   const bytes = new TextEncoder().encode(textContent);
   if (bytes.byteLength > MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES) {
@@ -738,9 +753,8 @@ function scanPreparedSnapshotForSecrets(input: {
       appendWarnings(
         scanArtifactContentForSecrets(extractCanvasSearchableText(validated.document)),
       );
-    } else {
-      appendWarnings(scanArtifactContentForSecrets(input.scannableText));
     }
+    appendWarnings(scanArtifactContentForSecrets(input.scannableText));
     return warnings;
   }
 

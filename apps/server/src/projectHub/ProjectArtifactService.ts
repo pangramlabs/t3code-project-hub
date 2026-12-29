@@ -26,6 +26,7 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
+  ProjectHubConflictError,
   ProjectHubNotFoundError,
   ProjectHubStorageError,
   ProjectHubValidationError,
@@ -301,10 +302,15 @@ export class ProjectArtifactService extends Context.Service<
       readonly sourceRunId?: RunId | null | undefined;
       readonly sourcePath?: string | null | undefined;
       readonly createIfAbsent?: boolean | undefined;
+      readonly createOnly?: boolean | undefined;
+      readonly expectedVersion?: number | undefined;
       readonly onInTransaction?: (
         published: ProjectArtifactContent,
       ) => Effect.Effect<void, ProjectHubStorageError>;
-    }) => Effect.Effect<ProjectArtifactContent, ProjectHubValidationError | ProjectHubStorageError>;
+    }) => Effect.Effect<
+      ProjectArtifactContent,
+      ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
+    >;
     readonly pin: (
       projectId: ProjectId,
       artifactId: string,
@@ -600,6 +606,32 @@ const make = Effect.gen(function* () {
             LIMIT 1
           `;
           const existing = existingRows[0];
+
+          if (input.createOnly === true && existing !== undefined) {
+            return yield* new ProjectHubConflictError({
+              entity: "ProjectArtifact",
+              id: slug,
+              reason: `artifact with slug '${slug}' already exists (kind '${existing.kind}')`,
+            });
+          }
+
+          if (input.expectedVersion !== undefined) {
+            if (existing === undefined) {
+              return yield* new ProjectHubConflictError({
+                entity: "ProjectArtifact",
+                id: slug,
+                reason: `expected version ${input.expectedVersion}, but artifact does not exist`,
+              });
+            }
+            const currentVersion = Number(existing.current_version);
+            if (currentVersion !== input.expectedVersion) {
+              return yield* new ProjectHubConflictError({
+                entity: "ProjectArtifact",
+                id: existing.id,
+                reason: `expected version ${input.expectedVersion}, but current version is ${currentVersion}`,
+              });
+            }
+          }
 
           if (input.createIfAbsent === true && existing !== undefined) {
             const existingVersionRows = yield* db.sql<ArtifactVersionRow>`

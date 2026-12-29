@@ -4668,8 +4668,11 @@ export const layerWsRpc = (
             ),
           [WS_METHODS.projectHubCanvasSubmitProposals]: (input) =>
             requireProjectCanvas().pipe(
-              Effect.flatMap((svc) =>
-                svc
+              Effect.flatMap((svc) => {
+                const hasExplicitSelection =
+                  (input.stickyIds !== undefined && input.stickyIds.length > 0) ||
+                  (input.proposalIds !== undefined && input.proposalIds.length > 0);
+                return svc
                   .submitProposals({
                     projectId: input.projectId,
                     artifactIdOrSlug: input.artifactId,
@@ -4680,10 +4683,10 @@ export const layerWsRpc = (
                       ? {}
                       : { expectedVersion: input.expectedVersion }),
                     authorLabel: "You",
-                    allowExternalPromotion: true,
+                    allowExternalPromotion: hasExplicitSelection,
                   })
-                  .pipe(Effect.mapError(toProjectHubRequestError)),
-              ),
+                  .pipe(Effect.mapError(toProjectHubRequestError));
+              }),
             ),
           [WS_METHODS.projectHubCanvasResolveProposal]: (input) =>
             requireProjectCanvas().pipe(

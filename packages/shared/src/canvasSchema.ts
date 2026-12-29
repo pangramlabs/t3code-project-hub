@@ -1528,6 +1528,7 @@ export function extractCanvasSearchableText(doc: B3CanvasDocumentV1): string {
 
   const pushProposal = (proposal: B3CanvasProposalMeta | undefined) => {
     if (proposal === undefined) return;
+    push(proposal.authorLabel);
     push(proposal.rationale);
     const patch = proposal.proposedPatch;
     if (patch === undefined) return;
