@@ -15090,7 +15090,6 @@
   "686bea8f9977a95c": "Les groupes d’utilisateurs Slack nécessitent un forfait Slack payant.",
   "a135155780a71649": "Votre espace de travail Slack restreint la création de groupes d’utilisateurs. Demandez à un administrateur Slack de le créer ou sélectionnez un groupe existant.",
   "4968d8bfb16e86ed": ["Un groupe d’utilisateurs Slack nommé @", { "i": 1, "v": "v" }, " existe déjà. Sélectionnez le groupe existant ou essayez un autre identifiant."],
-  "9968e1f01eb98b21": "Un groupe d’utilisateurs Slack portant ce nom existe déjà. Essayez un autre identifiant.",
   "c8361e4bad882939": "Mettez à jour les autorisations Slack pour créer des groupes d’utilisateurs directement depuis les paramètres B3.",
   "bc122ce583fa5c3c": "Utilisez de 1 à 21 lettres minuscules, chiffres, points, tirets ou tirets bas.",
   "e382677744608f00": "Trop de requêtes. Patientez un instant et réessayez.",
@@ -15098,5 +15097,17 @@
   "72706e0af7b97dc5": "Choisir un groupe existant",
   "bc216a5b93287217": "Canal principal requis",
   "e2cafa86186091cb": "Identifiant de préfixe personnalisé (facultatif)",
-  "7f6aaef9a4288c24": ["Paramètres avancés pour ", ["project"]]
+  "7f6aaef9a4288c24": ["Paramètres avancés pour ", ["project"]],
+  "3421e152c41f4775": "Canal partagé",
+  "d612423935763c16": "Synchronisation du routage incomplète",
+  "290019d37d9198df": "Réessayer la synchro",
+  "f2d2bf7dd11fe379": ["Nouveau nom @group Slack pour ", ["project"]],
+  "b9208493d8f5d299": ["ID utilisateur Slack manuel du collaborateur pour ", ["project"]],
+  "dfad4f9b52015023": ["Nom manuel du collaborateur pour ", ["project"]],
+  "e4c8d8802467786c": "Nom du groupe",
+  "97d014c2dee79e51": "Ajouter un collaborateur par ID utilisateur Slack (pour les grands espaces)",
+  "62feff53ef3d4772": "Invités autorisés",
+  "38d04ade3569605f": ["Ajoutez ", { "t": "code", "i": 1, "c": "usergroups:write" }, " au manifeste de votre app Slack pour créer des déclencheurs @group."],
+  "805352b5305b597e": "Enregistrez d'abord les modifications en attente.",
+  "0d22241a2b3791bb": "Un groupe d'utilisateurs Slack portant ce nom existe déjà. Saisissez un autre nom de groupe et réessayez."
 }

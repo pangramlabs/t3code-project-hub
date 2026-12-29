@@ -14771,7 +14771,6 @@
   "686bea8f9977a95c": "Slack-användargrupper kräver en betald Slack-plan.",
   "a135155780a71649": "Din Slack-arbetsyta begränsar skapande av användargrupper. Be en Slack-administratör skapa den eller välj en befintlig grupp.",
   "4968d8bfb16e86ed": ["En Slack-användargrupp med namnet @", { "i": 1, "v": "v" }, " finns redan. Välj den befintliga gruppen eller prova ett annat namn."],
-  "9968e1f01eb98b21": "En Slack-användargrupp med det namnet finns redan. Prova ett annat namn.",
   "c8361e4bad882939": "Uppgradera Slack-behörigheter för att skapa användargrupper direkt från B3-inställningarna.",
   "bc122ce583fa5c3c": "Använd 1–21 gemener, siffror, punkter, bindestreck eller understreck.",
   "e382677744608f00": "För många förfrågningar. Vänta en stund och försök igen.",
@@ -14779,5 +14778,17 @@
   "72706e0af7b97dc5": "Välj befintlig",
   "bc216a5b93287217": "Behöver hemkanal",
   "e2cafa86186091cb": "Anpassat prefix (valfritt)",
-  "7f6aaef9a4288c24": ["Avancerade inställningar för ", ["project"]]
+  "7f6aaef9a4288c24": ["Avancerade inställningar för ", ["project"]],
+  "3421e152c41f4775": "Delad kanal",
+  "d612423935763c16": "Synkronisering av routning ofullständig",
+  "290019d37d9198df": "Försök synka igen",
+  "f2d2bf7dd11fe379": ["Nytt Slack @group-namn för ", ["project"]],
+  "b9208493d8f5d299": ["Manuellt Slack-användar-ID för medarbetare i ", ["project"]],
+  "dfad4f9b52015023": ["Manuellt namn för medarbetare i ", ["project"]],
+  "e4c8d8802467786c": "Gruppnamn",
+  "97d014c2dee79e51": "Lägg till medarbetare via Slack-användar-ID (för stora arbetsytor)",
+  "62feff53ef3d4772": "Gäster tillåtna",
+  "38d04ade3569605f": ["Lägg till ", { "t": "code", "i": 1, "c": "usergroups:write" }, " i din Slack-apps manifest för att skapa @group-utlösare."],
+  "805352b5305b597e": "Spara väntande ändringar först.",
+  "0d22241a2b3791bb": "En Slack-användargrupp med det namnet finns redan. Ange ett annat gruppnamn och försök igen."
 }

@@ -9482,9 +9482,21 @@
   "686bea8f9977a95c": "Grupos de usuários do Slack exigem um plano pago do Slack.",
   "a135155780a71649": "Seu workspace do Slack restringe a criação de grupos de usuários. Peça a um administrador do Slack para criá-lo ou escolha um grupo existente.",
   "4968d8bfb16e86ed": ["Já existe um grupo de usuários do Slack chamado @", { "i": 1, "v": "v" }, ". Escolha o grupo existente ou tente outro identificador."],
-  "9968e1f01eb98b21": "Já existe um grupo de usuários do Slack com esse nome. Tente outro identificador.",
   "c8361e4bad882939": "Atualize as permissões do Slack para criar grupos de usuários diretamente nas Configurações do B3.",
   "bc122ce583fa5c3c": "Use de 1 a 21 letras minúsculas, dígitos, pontos, hifens ou sublinhados.",
   "e382677744608f00": "Muitas solicitações. Aguarde um momento e tente novamente.",
-  "27b770d3402abfa2": "Avançado"
+  "27b770d3402abfa2": "Avançado",
+  "3421e152c41f4775": "Canal compartilhado",
+  "ee19eaca73348c8e": "Sincronização de roteamento incompleta",
+  "3e5b6a5e0de96595": "Tentar sincronizar novamente",
+  "b9208493d8f5d299": ["ID de usuário do Slack manual do colaborador para ", ["project"]],
+  "dfad4f9b52015023": ["Nome manual do colaborador para ", ["project"]],
+  "88572a822c10b391": ["Adicionar colaborador manual a ", ["project"]],
+  "97d014c2dee79e51": "Adicionar colaborador por ID de usuário do Slack (para workspaces grandes)",
+  "e4c8d8802467786c": "Nome do grupo",
+  "adcb84238c47ccfb": "Adicione usergroups:write ao manifesto do seu app Slack para criar gatilhos @group.",
+  "805352b5305b597e": "Salve as alterações pendentes primeiro.",
+  "62feff53ef3d4772": "Convidados permitidos",
+  "f2d2bf7dd11fe379": ["Novo nome de @group do Slack para ", ["project"]],
+  "0d22241a2b3791bb": "Já existe um grupo de usuários do Slack com esse nome. Digite um nome diferente e tente novamente."
 }

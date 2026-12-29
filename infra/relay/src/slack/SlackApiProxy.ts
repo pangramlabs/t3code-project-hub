@@ -1342,14 +1342,33 @@ const makeWithCache = Effect.fnUntraced(function* (
             },
           };
         }
+        if (slackJson.ok !== true) {
+          return {
+            status: 502,
+            body: { code: "slack_upstream_error", reason: "invalid_usergroup_response" },
+          };
+        }
         const createdGroup = asRecord(slackJson.usergroup);
         const createdId = readOptionalNonEmptyString(createdGroup?.id);
         const createdHandle =
-          readOptionalNonEmptyString(createdGroup?.handle) ?? validated.payload.handle;
-        const createdName =
-          readOptionalNonEmptyString(createdGroup?.name) ?? validated.payload.name;
+          readOptionalNonEmptyString(createdGroup?.handle)?.toLowerCase() ?? null;
+        const createdName = readOptionalNonEmptyString(createdGroup?.name);
         const createdDescription = readOptionalNonEmptyString(createdGroup?.description);
-        if (createdId === null || !SLACK_USERGROUP_ID_PATTERN.test(createdId)) {
+        const rawUserCount = createdGroup?.user_count;
+        const rawUsers = createdGroup?.users;
+        const hasZeroMembers =
+          (rawUserCount === undefined || rawUserCount === 0) &&
+          (rawUsers === undefined ||
+            rawUsers === null ||
+            (Array.isArray(rawUsers) && rawUsers.length === 0));
+        if (
+          createdId === null ||
+          !SLACK_USERGROUP_ID_PATTERN.test(createdId) ||
+          createdHandle === null ||
+          createdHandle !== validated.payload.handle ||
+          createdName === null ||
+          !hasZeroMembers
+        ) {
           return {
             status: 502,
             body: { code: "slack_upstream_error", reason: "invalid_usergroup_response" },
@@ -2671,7 +2690,6 @@ export const layerServerApi = HttpApiBuilder.group(
               homeChannelIds: payload.homeChannelIds,
               sharedChannelIds: payload.sharedChannelIds,
               subteamAliases: payload.subteamAliases,
-              ...(payload.boundThreads !== undefined ? { boundThreads: payload.boundThreads } : {}),
             })
             .pipe(
               Effect.catchTags({

@@ -9538,9 +9538,21 @@
   "686bea8f9977a95c": "Les groupes d’utilisateurs Slack nécessitent un forfait Slack payant.",
   "a135155780a71649": "Votre espace de travail Slack restreint la création de groupes d’utilisateurs. Demandez à un administrateur Slack de le créer ou sélectionnez un groupe existant.",
   "4968d8bfb16e86ed": ["Un groupe d’utilisateurs Slack nommé @", { "i": 1, "v": "v" }, " existe déjà. Sélectionnez le groupe existant ou essayez un autre identifiant."],
-  "9968e1f01eb98b21": "Un groupe d’utilisateurs Slack portant ce nom existe déjà. Essayez un autre identifiant.",
   "c8361e4bad882939": "Mettez à jour les autorisations Slack pour créer des groupes d’utilisateurs directement depuis les paramètres B3.",
   "bc122ce583fa5c3c": "Utilisez de 1 à 21 lettres minuscules, chiffres, points, tirets ou tirets bas.",
   "e382677744608f00": "Trop de requêtes. Patientez un instant et réessayez.",
-  "27b770d3402abfa2": "Avancé"
+  "27b770d3402abfa2": "Avancé",
+  "3421e152c41f4775": "Canal partagé",
+  "ee19eaca73348c8e": "Synchronisation du routage incomplète",
+  "3e5b6a5e0de96595": "Réessayer la synchro",
+  "b9208493d8f5d299": ["ID utilisateur Slack manuel du collaborateur pour ", ["project"]],
+  "dfad4f9b52015023": ["Nom manuel du collaborateur pour ", ["project"]],
+  "88572a822c10b391": ["Ajouter un collaborateur manuellement à ", ["project"]],
+  "97d014c2dee79e51": "Ajouter un collaborateur par ID utilisateur Slack (pour les grands espaces)",
+  "e4c8d8802467786c": "Nom du groupe",
+  "adcb84238c47ccfb": "Ajoutez usergroups:write au manifeste de votre app Slack pour créer des déclencheurs @group.",
+  "805352b5305b597e": "Enregistrez d'abord les modifications en attente.",
+  "62feff53ef3d4772": "Invités autorisés",
+  "f2d2bf7dd11fe379": ["Nouveau nom @group Slack pour ", ["project"]],
+  "0d22241a2b3791bb": "Un groupe d'utilisateurs Slack portant ce nom existe déjà. Saisissez un autre nom de groupe et réessayez."
 }

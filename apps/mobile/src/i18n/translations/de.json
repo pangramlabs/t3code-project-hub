@@ -9678,9 +9678,21 @@
   "686bea8f9977a95c": "Slack-Benutzergruppen erfordern einen kostenpflichtigen Slack-Tarif.",
   "a135155780a71649": "Dein Slack-Workspace schränkt das Erstellen von Benutzergruppen ein. Bitte einen Slack-Admin, sie zu erstellen, oder wähle eine vorhandene Gruppe.",
   "4968d8bfb16e86ed": ["Eine Slack-Benutzergruppe namens @", { "i": 1, "v": "v" }, " existiert bereits. Wähle die vorhandene Gruppe aus oder versuche ein anderes Handle."],
-  "9968e1f01eb98b21": "Eine Slack-Benutzergruppe mit diesem Namen existiert bereits. Versuche ein anderes Handle.",
   "c8361e4bad882939": "Aktualisiere die Slack-Berechtigungen, um Benutzergruppen direkt aus den B3-Einstellungen zu erstellen.",
   "bc122ce583fa5c3c": "Verwende 1–21 Kleinbuchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche.",
   "e382677744608f00": "Zu viele Anfragen. Warte einen Moment und versuche es erneut.",
-  "27b770d3402abfa2": "Erweitert"
+  "27b770d3402abfa2": "Erweitert",
+  "3421e152c41f4775": "Geteilter Kanal",
+  "ee19eaca73348c8e": "Routing-Synchronisierung unvollständig",
+  "3e5b6a5e0de96595": "Sync wiederholen",
+  "b9208493d8f5d299": ["Manuelle Slack-Benutzer-ID für Mitarbeitende in ", ["project"]],
+  "dfad4f9b52015023": ["Manueller Name für Mitarbeitende in ", ["project"]],
+  "88572a822c10b391": ["Mitarbeitende manuell hinzufügen zu ", ["project"]],
+  "97d014c2dee79e51": "Mitarbeitende per Slack-Benutzer-ID hinzufügen (für große Workspaces)",
+  "e4c8d8802467786c": "Gruppenname",
+  "adcb84238c47ccfb": "Füge usergroups:write zu deinem Slack-App-Manifest hinzu, um @group-Trigger zu erstellen.",
+  "805352b5305b597e": "Speichere zuerst ausstehende Änderungen.",
+  "62feff53ef3d4772": "Gäste erlaubt",
+  "f2d2bf7dd11fe379": ["Neuer Slack-@group-Name für ", ["project"]],
+  "0d22241a2b3791bb": "Eine Slack-Benutzergruppe mit diesem Namen existiert bereits. Gib einen anderen Gruppennamen ein und versuche es erneut."
 }

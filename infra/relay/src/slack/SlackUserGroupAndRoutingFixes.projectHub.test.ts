@@ -19,7 +19,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { RELAY_HTTP_ROUTER_CONFIG } from "../http/Api.ts";
-import { relaySlackThreadRoutes } from "../persistence/schema.ts";
+import { relaySlackThreadGrants, relaySlackThreadRoutes } from "../persistence/schema.ts";
 import * as SlackApiProxy from "./SlackApiProxy.ts";
 import { SlackDeliveryQueueSender } from "./SlackDeliveryQueue.ts";
 import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
@@ -33,6 +33,7 @@ import {
   makeTestRelayConfig,
   seedEnvironmentLink,
   seedSlackWorkspaceAndInstallation,
+  TEST_SLACK_APP_ID,
 } from "./slackTestHelpers.ts";
 
 describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
@@ -257,6 +258,43 @@ describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
             expect(res.status).toBe(200);
             expect(res.body).toMatchObject({ ok: false, error: expectedErr });
           }
+
+          // Strict response validation (P2-1): reject missing ok: true, handle mismatch, or non-zero members
+          // without invalidating the directory cache.
+          const countBeforeInvalid = usergroupsListCount;
+          const invalidUpstreamResponses: ReadonlyArray<Record<string, unknown>> = [
+            { usergroup: { id: "S09NEWGRP2", handle: "t3code", name: "T3 Code" } },
+            { ok: true, usergroup: { id: "S09NEWGRP2", handle: "other-handle", name: "T3 Code" } },
+            {
+              ok: true,
+              usergroup: { id: "S09NEWGRP2", handle: "t3code", name: "T3 Code", user_count: 2 },
+            },
+            {
+              ok: true,
+              usergroup: {
+                id: "S09NEWGRP2",
+                handle: "t3code",
+                name: "T3 Code",
+                users: ["U_VICTIM"],
+              },
+            },
+          ];
+          for (const badResponse of invalidUpstreamResponses) {
+            nextCreateResponse = badResponse;
+            const res = yield* proxy.proxy({
+              caller,
+              method: "usergroups.create",
+              body: { name: "T3 Code", handle: "t3code" },
+            });
+            expect(res.status).toBe(502);
+            expect(res.body).toEqual({
+              code: "slack_upstream_error",
+              reason: "invalid_usergroup_response",
+            });
+          }
+          // Directory cache was NOT invalidated by rejected responses.
+          yield* proxy.getDirectory({ caller });
+          expect(usergroupsListCount).toBe(countBeforeInvalid);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -377,7 +415,7 @@ describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
   );
 
   it.effect(
-    "syncRouting restores missing boundThreads fail-closed (ON CONFLICT DO NOTHING) without stealing another installation's route",
+    "completeOAuth re-parents same-owner unexpired thread routes and grants across environment re-link without extending TTL or touching expired/other-owner rows",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -390,96 +428,207 @@ describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
               Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
             ),
             Layer.provideMerge(layerAllowAllUsers),
-            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(
+              makeMockHttpClientLayer((req) => {
+                if (req.url.endsWith("/oauth.v2.access")) {
+                  return new Response(
+                    JSON.stringify({
+                      ok: true,
+                      app_id: TEST_SLACK_APP_ID,
+                      access_token: "xoxb-relinked-token",
+                      scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+                      bot_user_id: "U_BOT_1",
+                      is_enterprise_install: false,
+                      team: { id: "T_REPARENT", name: "Pangram Labs" },
+                      authed_user: { id: "U_BEN" },
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  );
+                }
+                if (req.url.includes("/users.info?")) {
+                  return new Response(
+                    JSON.stringify({
+                      ok: true,
+                      user: { id: "U_BEN", profile: { display_name: "Ben" } },
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  );
+                }
+                return new Response("{}", { status: 200 });
+              }),
+            ),
             Layer.provideMerge(makeSignerLayer(config)),
             Layer.provideMerge(dbLayer),
           );
 
           yield* seedEnvironmentLink(db, {
-            userId: "user_a",
-            environmentId: "env-a",
-            environmentPublicKey: "pub-a",
+            userId: "user_ben",
+            environmentId: "env-ben-old",
+            environmentPublicKey: "pub-ben-old",
           });
           yield* seedEnvironmentLink(db, {
-            userId: "user_b",
-            environmentId: "env-b",
-            environmentPublicKey: "pub-b",
+            userId: "user_ben",
+            environmentId: "env-ben-new",
+            environmentPublicKey: "pub-ben-new",
           });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_other",
+            environmentId: "env-other",
+            environmentPublicKey: "pub-other",
+          });
+
           yield* seedSlackWorkspaceAndInstallation(db, {
-            teamId: "T_RESYNC",
-            installationId: "inst-a",
-            slackUserId: "U_A",
-            ownerUserId: "user_a",
-            environmentId: "env-a",
-            environmentPublicKey: "pub-a",
+            teamId: "T_REPARENT",
+            installationId: "inst-ben-old",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben-old",
+            environmentPublicKey: "pub-ben-old",
           }).pipe(Effect.provide(testLayer));
           yield* seedSlackWorkspaceAndInstallation(db, {
-            teamId: "T_RESYNC",
-            installationId: "inst-b",
-            slackUserId: "U_B",
-            ownerUserId: "user_b",
-            environmentId: "env-b",
-            environmentPublicKey: "pub-b",
+            teamId: "T_REPARENT",
+            installationId: "inst-other",
+            slackUserId: "U_OTHER",
+            ownerUserId: "user_other",
+            environmentId: "env-other",
+            environmentPublicKey: "pub-other",
           }).pipe(Effect.provide(testLayer));
 
-          // inst-a already owns thread 1700000000.0001.
-          yield* db.insert(relaySlackThreadRoutes).values({
-            teamId: "T_RESYNC",
-            channelId: "C01TEAM001",
-            threadTs: "1700000000.0001",
-            installationId: "inst-a",
-            environmentId: "env-a",
-            authorizedMessageTsJson: ["1700000000.0001"],
-            confirmedAt: "2026-12-29T19:00:00.000Z",
-            lastInboundAt: "2026-12-29T19:00:00.000Z",
-            lastOfflineNoticeAt: null,
-            expiresAt: "2027-01-28T19:00:00.000Z",
-          });
+          // Seed 3 thread routes: Ben's unexpired, Ben's expired, and Other's unexpired.
+          const originalExpiresAt = "2027-01-15T12:00:00.000Z";
+          const originalConfirmedAt = "2026-12-20T12:00:00.000Z";
+          const originalLastInboundAt = "2026-12-28T12:00:00.000Z";
+          yield* db.insert(relaySlackThreadRoutes).values([
+            {
+              teamId: "T_REPARENT",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0001",
+              installationId: "inst-ben-old",
+              environmentId: "env-ben-old",
+              authorizedMessageTsJson: ["1700000000.0001"],
+              confirmedAt: originalConfirmedAt,
+              lastInboundAt: originalLastInboundAt,
+              lastOfflineNoticeAt: null,
+              expiresAt: originalExpiresAt,
+            },
+            {
+              teamId: "T_REPARENT",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0002",
+              installationId: "inst-ben-old",
+              environmentId: "env-ben-old",
+              authorizedMessageTsJson: ["1700000000.0002"],
+              confirmedAt: "2026-11-01T00:00:00.000Z",
+              lastInboundAt: "2026-11-01T00:00:00.000Z",
+              lastOfflineNoticeAt: null,
+              expiresAt: "2026-12-01T00:00:00.000Z", // expired
+            },
+            {
+              teamId: "T_REPARENT",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0003",
+              installationId: "inst-other",
+              environmentId: "env-other",
+              authorizedMessageTsJson: ["1700000000.0003"],
+              confirmedAt: originalConfirmedAt,
+              lastInboundAt: originalLastInboundAt,
+              lastOfflineNoticeAt: null,
+              expiresAt: originalExpiresAt,
+            },
+          ]);
+          // Seed Ben's unexpired & expired thread grants + Other's grant.
+          yield* db.insert(relaySlackThreadGrants).values([
+            {
+              teamId: "T_REPARENT",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0009",
+              installationId: "inst-ben-old",
+              authorizedMessageTsJson: ["1700000000.0009"],
+              lastInboundAt: originalLastInboundAt,
+              expiresAt: originalExpiresAt,
+            },
+            {
+              teamId: "T_REPARENT",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0010",
+              installationId: "inst-ben-old",
+              authorizedMessageTsJson: ["1700000000.0010"],
+              lastInboundAt: "2026-11-01T00:00:00.000Z",
+              expiresAt: "2026-12-01T00:00:00.000Z", // expired
+            },
+            {
+              teamId: "T_REPARENT",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0009",
+              installationId: "inst-other",
+              authorizedMessageTsJson: ["1700000000.0009"],
+              lastInboundAt: originalLastInboundAt,
+              expiresAt: originalExpiresAt,
+            },
+          ]);
 
           const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
-
-          // inst-b syncs both inst-a's owned thread and a missing unowned thread.
-          yield* oauth.syncRouting({
-            caller: { environmentId: "env-b", environmentPublicKey: "pub-b" },
-            hasEnabledHubs: true,
-            homeChannelIds: [],
-            sharedChannelIds: [],
-            subteamAliases: [],
-            boundThreads: [
-              { channelId: "C01TEAM001", threadTs: "1700000000.0001" },
-              { channelId: "C01TEAM001", threadTs: "1700000000.0002" },
-            ],
+          const started = yield* oauth.startOAuth({
+            caller: { environmentId: "env-ben-new", environmentPublicKey: "pub-ben-new" },
+            userId: "user_ben",
+            clientAttemptId: "attempt-relink",
+            returnSurface: "web",
           });
+          const launchToken = new URL(started.authorizeUrl).searchParams.get("t") ?? "";
+          const auth = yield* oauth.authorize({ launchToken });
+          const state = new URL(auth.redirectUrl).searchParams.get("state") ?? "";
+          const completed = yield* oauth.callback({
+            code: "code-relink",
+            state,
+            csrfNonce: auth.csrfNonce,
+            error: undefined,
+          });
+          expect(completed.outcome).toBe("connected");
 
-          const rows = yield* db
+          const newStatus = yield* oauth.getStatus({
+            caller: { environmentId: "env-ben-new", environmentPublicKey: "pub-ben-new" },
+          });
+          const newInstId = newStatus.installation?.installationId;
+          expect(newInstId).toBeDefined();
+          expect(newInstId).not.toBe("inst-ben-old");
+
+          const routes = yield* db
             .select()
             .from(relaySlackThreadRoutes)
-            .where(eq(relaySlackThreadRoutes.teamId, "T_RESYNC"));
-          const byTs = new Map(rows.map((row) => [row.threadTs, row]));
+            .where(eq(relaySlackThreadRoutes.teamId, "T_REPARENT"));
+          const routeByTs = new Map(routes.map((row) => [row.threadTs, row]));
 
-          // Existing route stays owned by inst-a (never stolen!).
-          expect(byTs.get("1700000000.0001")?.installationId).toBe("inst-a");
-          expect(byTs.get("1700000000.0001")?.confirmedAt).toBe("2026-12-29T19:00:00.000Z");
+          // Ben's unexpired route was re-parented with timestamps preserved (TTL NOT extended).
+          const reparented = routeByTs.get("1700000000.0001");
+          expect(reparented?.installationId).toBe(newInstId);
+          expect(reparented?.environmentId).toBe("env-ben-new");
+          expect(reparented?.expiresAt).toBe(originalExpiresAt);
+          expect(reparented?.confirmedAt).toBe(originalConfirmedAt);
+          expect(reparented?.lastInboundAt).toBe(originalLastInboundAt);
 
-          // Missing route is restored for inst-b with confirmedAt set and fail-closed null lastInboundAt / empty authorized messages.
-          const restored = byTs.get("1700000000.0002");
-          expect(restored?.installationId).toBe("inst-b");
-          expect(restored?.confirmedAt).toBe("2026-12-29T20:15:00.000Z");
-          expect(restored?.lastInboundAt).toBeNull();
-          expect(restored?.authorizedMessageTsJson).toEqual([]);
+          // Ben's expired route was NOT re-parented (cascade deleted with superseded installation).
+          expect(routeByTs.get("1700000000.0002")).toBeUndefined();
 
-          // DM channel IDs in boundThreads are strictly rejected.
-          const dmErr = yield* Effect.flip(
-            oauth.syncRouting({
-              caller: { environmentId: "env-b", environmentPublicKey: "pub-b" },
-              hasEnabledHubs: true,
-              homeChannelIds: [],
-              sharedChannelIds: [],
-              subteamAliases: [],
-              boundThreads: [{ channelId: "D01DIRECT1", threadTs: "1700000000.0003" }],
-            }),
+          // Other owner's route is completely untouched.
+          const otherRoute = routeByTs.get("1700000000.0003");
+          expect(otherRoute?.installationId).toBe("inst-other");
+          expect(otherRoute?.environmentId).toBe("env-other");
+
+          // Unexpired grant was re-parented; expired grant dropped; other owner's grant untouched.
+          const grants = yield* db
+            .select()
+            .from(relaySlackThreadGrants)
+            .where(eq(relaySlackThreadGrants.teamId, "T_REPARENT"));
+          expect(grants.some((g) => g.threadTs === "1700000000.0010")).toBe(false);
+          const benGrant = grants.find(
+            (g) => g.threadTs === "1700000000.0009" && g.installationId === newInstId,
           );
-          expect(dmErr._tag).toBe("SlackOAuthValidationError");
+          expect(benGrant?.lastInboundAt).toBe(originalLastInboundAt);
+          expect(benGrant?.expiresAt).toBe(originalExpiresAt);
+          const otherGrant = grants.find(
+            (g) => g.threadTs === "1700000000.0009" && g.installationId === "inst-other",
+          );
+          expect(otherGrant?.expiresAt).toBe(originalExpiresAt);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

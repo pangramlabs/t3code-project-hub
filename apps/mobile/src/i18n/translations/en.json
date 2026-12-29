@@ -9034,9 +9034,21 @@
   "686bea8f9977a95c": "Slack User Groups require a paid Slack plan.",
   "a135155780a71649": "Your Slack workspace restricts User Group creation. Ask a Slack admin to create it or pick an existing group.",
   "4968d8bfb16e86ed": ["A Slack User Group named @", { "i": 1, "v": "v" }, " ", "already exists. Pick the existing group or try another handle."],
-  "9968e1f01eb98b21": "A Slack User Group with that name already exists. Try a different handle.",
   "c8361e4bad882939": "Upgrade Slack permissions to create User Groups directly from B3 Settings.",
   "bc122ce583fa5c3c": "Use 1–21 lowercase letters, digits, dots, hyphens, or underscores.",
   "e382677744608f00": "Too many requests. Wait a moment and try again.",
-  "27b770d3402abfa2": "Advanced"
+  "27b770d3402abfa2": "Advanced",
+  "3421e152c41f4775": "Shared channel",
+  "ee19eaca73348c8e": "Routing sync incomplete",
+  "3e5b6a5e0de96595": "Retry sync",
+  "b9208493d8f5d299": ["Manual collaborator Slack User ID for ", ["project"]],
+  "dfad4f9b52015023": ["Manual collaborator name for ", ["project"]],
+  "88572a822c10b391": ["Add manual collaborator to ", ["project"]],
+  "97d014c2dee79e51": "Add collaborator by Slack User ID (for large workspaces)",
+  "e4c8d8802467786c": "Group name",
+  "adcb84238c47ccfb": "Add usergroups:write to your Slack app manifest to create @group triggers.",
+  "805352b5305b597e": "Save pending changes first.",
+  "62feff53ef3d4772": "Guests allowed",
+  "f2d2bf7dd11fe379": ["New Slack @group name for ", ["project"]],
+  "0d22241a2b3791bb": "A Slack User Group with that name already exists. Enter a different group name and try again."
 }

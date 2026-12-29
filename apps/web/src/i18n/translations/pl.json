@@ -15866,7 +15866,6 @@
   "686bea8f9977a95c": "Grupy użytkowników Slack wymagają płatnego planu Slack.",
   "a135155780a71649": "Twój obszar roboczy Slack ogranicza tworzenie grup użytkowników. Poproś administratora Slack o utworzenie grupy lub wybierz istniejącą.",
   "4968d8bfb16e86ed": ["Grupa użytkowników Slack o nazwie @", { "i": 1, "v": "v" }, " już istnieje. Wybierz istniejącą grupę lub spróbuj innego uchwytu."],
-  "9968e1f01eb98b21": "Grupa użytkowników Slack o tej nazwie już istnieje. Spróbuj innego uchwytu.",
   "c8361e4bad882939": "Zaktualizuj uprawnienia Slack, aby tworzyć grupy użytkowników bezpośrednio z ustawień B3.",
   "bc122ce583fa5c3c": "Użyj od 1 do 21 małych liter, cyfr, kropek, myślników lub podkreśleń.",
   "e382677744608f00": "Zbyt wiele żądań. Poczekaj chwilę i spróbuj ponownie.",
@@ -15874,5 +15873,17 @@
   "72706e0af7b97dc5": "Wybierz istniejącą",
   "bc216a5b93287217": "Brak kanału głównego",
   "e2cafa86186091cb": "Niestandardowy prefiks (opcjonalne)",
-  "7f6aaef9a4288c24": ["Ustawienia zaawansowane dla ", ["project"]]
+  "7f6aaef9a4288c24": ["Ustawienia zaawansowane dla ", ["project"]],
+  "3421e152c41f4775": "Kanał współdzielony",
+  "d612423935763c16": "Synchronizacja routingu niepełna",
+  "290019d37d9198df": "Ponów synchronizację",
+  "f2d2bf7dd11fe379": ["Nowa nazwa grupy @group Slack dla ", ["project"]],
+  "b9208493d8f5d299": ["Ręczne ID użytkownika Slack współpracownika dla ", ["project"]],
+  "dfad4f9b52015023": ["Ręczna nazwa współpracownika dla ", ["project"]],
+  "e4c8d8802467786c": "Nazwa grupy",
+  "97d014c2dee79e51": "Dodaj współpracownika po ID użytkownika Slack (dla dużych przestrzeni)",
+  "62feff53ef3d4772": "Goście dozwoleni",
+  "38d04ade3569605f": ["Dodaj ", { "t": "code", "i": 1, "c": "usergroups:write" }, " do manifestu aplikacji Slack, aby tworzyć wyzwalacze @group."],
+  "805352b5305b597e": "Najpierw zapisz oczekujące zmiany.",
+  "0d22241a2b3791bb": "Grupa użytkowników Slack o tej nazwie już istnieje. Wpisz inną nazwę grupy i spróbuj ponownie."
 }

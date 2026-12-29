@@ -2035,11 +2035,9 @@ export type RelayShareSyncHintRequest = typeof RelayShareSyncHintRequest.Type;
 export const MAX_RELAY_SLACK_HOME_CHANNELS = 50;
 export const MAX_RELAY_SLACK_SHARED_CHANNELS = 50;
 export const MAX_RELAY_SLACK_SUBTEAM_ALIASES = 50;
-export const MAX_RELAY_SLACK_BOUND_THREADS = 100;
 export const RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const RELAY_SLACK_FILE_ID_PATTERN = /^F[A-Z0-9]{6,24}$/;
 const RELAY_SLACK_CHANNEL_ID_PATTERN = /^[CDG][A-Z0-9]{6,24}$/;
-const RELAY_SLACK_GROUP_CHANNEL_ID_PATTERN = /^[CG][A-Z0-9]{6,24}$/;
 const RELAY_SLACK_TS_PATTERN = /^\d{1,16}\.\d{1,12}$/;
 
 export const RelaySlackFileDownloadRequest = Schema.Struct({
@@ -2100,12 +2098,6 @@ export const RelaySlackCapabilities = Schema.Struct({
 });
 export type RelaySlackCapabilities = typeof RelaySlackCapabilities.Type;
 
-export const RelaySlackBoundThread = Schema.Struct({
-  channelId: TrimmedNonEmptyString.check(Schema.isPattern(RELAY_SLACK_GROUP_CHANNEL_ID_PATTERN)),
-  threadTs: TrimmedNonEmptyString.check(Schema.isPattern(RELAY_SLACK_TS_PATTERN)),
-});
-export type RelaySlackBoundThread = typeof RelaySlackBoundThread.Type;
-
 export const RelaySlackSubteamAlias = Schema.Struct({
   subteamId: TrimmedNonEmptyString,
   projectId: Schema.optional(ProjectId),
@@ -2162,9 +2154,6 @@ export const RelaySlackSyncRoutingRequest = Schema.Struct({
   ),
   subteamAliases: Schema.Array(RelaySlackSubteamAlias).check(
     Schema.isMaxLength(MAX_RELAY_SLACK_SUBTEAM_ALIASES),
-  ),
-  boundThreads: Schema.optional(
-    Schema.Array(RelaySlackBoundThread).check(Schema.isMaxLength(MAX_RELAY_SLACK_BOUND_THREADS)),
   ),
 });
 export type RelaySlackSyncRoutingRequest = typeof RelaySlackSyncRoutingRequest.Type;

@@ -3180,6 +3180,7 @@ export type ProjectHubSlackCreateUserGroupInput = typeof ProjectHubSlackCreateUs
 export const ProjectHubSlackCreateUserGroupResult = Schema.Struct({
   userGroup: ProjectHubSlackDirectoryUserGroup,
   status: ProjectHubSlackStatus,
+  routingSyncWarning: Schema.optional(TrimmedNonEmptyString),
 });
 export type ProjectHubSlackCreateUserGroupResult = typeof ProjectHubSlackCreateUserGroupResult.Type;
 

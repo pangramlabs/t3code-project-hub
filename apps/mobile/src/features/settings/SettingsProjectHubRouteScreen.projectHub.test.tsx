@@ -1,11 +1,13 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type {
-  ProjectHubPrStacksConfig,
-  ProjectHubSlackCreatedLinkCode,
-  ProjectHubSlackStatus,
+import {
+  ProjectHubRequestError,
+  type ProjectHubPrStacksConfig,
+  type ProjectHubSlackCreatedLinkCode,
+  type ProjectHubSlackStatus,
 } from "@t3tools/contracts/projectHub";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Cause from "effect/Cause";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -74,6 +76,11 @@ const mocks = vi.hoisted(() => ({
     }>,
     fetchedAt: "2026-12-22T20:00:00.000Z",
   },
+  nextCreateUserGroupError: null as {
+    readonly field: string;
+    readonly message: string;
+  } | null,
+  nextCreateUserGroupWarning: null as string | null,
   startOAuthAuthorizeUrl: "https://relay.example.test/slack/oauth/start?state=abc",
   createdLinkCode: {
     code: "ABCD1234",
@@ -229,7 +236,9 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
+    <span data-testid={testID}>{children}</span>
+  ),
   AppTextInput: ({
     testID,
     accessibilityLabel,
@@ -546,6 +555,19 @@ vi.mock("../../state/use-atom-command", () => ({
           });
         }
         case "slackCreateUserGroup": {
+          if (mocks.nextCreateUserGroupError !== null) {
+            const err = mocks.nextCreateUserGroupError;
+            mocks.nextCreateUserGroupError = null;
+            return AsyncResult.failure(
+              Cause.fail(
+                new ProjectHubRequestError({
+                  code: "invalid_request",
+                  field: err.field,
+                  message: err.message,
+                }),
+              ),
+            );
+          }
           const input = payload.input as {
             readonly projectId: ProjectId;
             readonly name: string;
@@ -566,7 +588,13 @@ vi.mock("../../state/use-atom-command", () => ({
             ),
           });
           mocks.slackStatus = next;
-          return AsyncResult.success({ userGroup: created, status: next });
+          const routingSyncWarning = mocks.nextCreateUserGroupWarning;
+          mocks.nextCreateUserGroupWarning = null;
+          return AsyncResult.success({
+            userGroup: created,
+            status: next,
+            ...(routingSyncWarning !== null ? { routingSyncWarning } : {}),
+          });
         }
         case "slackConnect": {
           const next = makeSlackStatus({
@@ -1368,7 +1396,7 @@ describe("SettingsProjectHubRouteScreen", () => {
       screen.container.querySelector(`[data-testid="slack-hub-channel-search-${PROJECT_ID}"]`),
     ).not.toBeNull();
 
-    // 1-click Create @t3 -> editable handle -> Create group -> auto-binds @t3-team.
+    // 1-click Create @t3 -> name_already_exists reveals Group name -> routingSyncWarning + Retry sync.
     await screen.clickButton("Create @t3");
     const handleInput = screen.container.querySelector<HTMLInputElement>(
       `[data-testid="slack-hub-create-group-handle-${PROJECT_ID}"]`,
@@ -1377,17 +1405,213 @@ describe("SettingsProjectHubRouteScreen", () => {
     await act(async () => {
       setInputValue(handleInput!, "t3-team");
     });
+    mocks.nextCreateUserGroupError = {
+      field: "slackUserGroup:name_already_exists",
+      message: "Name exists.",
+    };
+    await screen.clickButton("Create group");
+    const nameInput = screen.container.querySelector<HTMLInputElement>(
+      `[data-testid="slack-hub-create-group-name-${PROJECT_ID}"]`,
+    );
+    expect(nameInput?.value).toBe("T3 Code");
+    await act(async () => {
+      setInputValue(nameInput!, "T3 Core");
+    });
+
+    mocks.nextCreateUserGroupWarning =
+      "Created and bound @t3-team (S09MOBILE1), but syncing routing with B3 Relay failed.";
     await screen.clickButton("Create group");
 
     expect(mocks.commandCalls).toContainEqual({
       name: "slackCreateUserGroup",
       input: {
         projectId: PROJECT_ID,
-        name: "T3 Code",
+        name: "T3 Core",
         handle: "t3-team",
       },
     });
     expect(screen.container.textContent).toContain("@t3-team");
+    expect(
+      screen.container.querySelector(
+        `[data-testid="slack-hub-routing-sync-warning-${PROJECT_ID}"]`,
+      ),
+    ).not.toBeNull();
+    await screen.clickButton("Retry sync");
+    expect(
+      screen.container.querySelector(
+        `[data-testid="slack-hub-routing-sync-warning-${PROJECT_ID}"]`,
+      ),
+    ).toBeNull();
+
+    mocks.slackDirectory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+  });
+
+  it("blocks Create while dirty (P1-2), gates mixed-version/BYO capabilities (P2-4), and keeps manual collaborator ID in Advanced (P2-5) on mobile", async () => {
+    mocks.slackDirectory = {
+      users: [
+        {
+          userId: "U01DIR",
+          displayName: "Dir User",
+          realName: "Dir User",
+          handle: "diruser",
+          avatarUrl: null,
+          isGuest: false,
+        },
+      ],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-29T20:00:00.000Z",
+    };
+
+    {
+      using screen = await renderScreen({
+        slackStatus: makeSlackStatus({
+          configured: true,
+          enabled: true,
+          transportMode: "relay",
+          relayAvailable: true,
+          tunnelReachable: true,
+          connectionState: "connected",
+          teamId: "T05PANGRAM",
+          teamName: "Pangram",
+          needsScopeUpgrade: false,
+          capabilities: {
+            customPersona: true,
+            userGroups: true,
+            userGroupsWrite: true,
+            channelPicker: true,
+          },
+          hubs: [
+            {
+              projectId: PROJECT_ID,
+              projectTitle: "T3 Code",
+              hubEnabled: true,
+              enabled: true,
+              handle: "t3",
+              homeChannelId: null,
+              mirrorOutboxMode: "correlated_only",
+              users: [],
+              accessPolicy: { mode: "owner_only" },
+              sharedHomeChannel: false,
+              aliasSubteamId: null,
+              personaName: null,
+              personaEmoji: null,
+            },
+          ],
+        }),
+      });
+
+      // P1-2: Editing prefix dirties the card -> Create disabled + "Save pending changes first."
+      await screen.clickButton("Advanced settings for T3 Code");
+      const prefixInput = screen.container.querySelector<HTMLInputElement>(
+        `[data-testid="slack-hub-handle-${PROJECT_ID}"]`,
+      );
+      await act(async () => {
+        setInputValue(prefixInput!, "t3-v2");
+      });
+      expect(
+        screen.container.querySelector(`[data-testid="slack-hub-create-save-first-${PROJECT_ID}"]`),
+      ).not.toBeNull();
+
+      // P2-5: Manual collaborator ID fallback stays reachable inside Advanced even when directory has users.
+      const manualUserId = screen.container.querySelector<HTMLInputElement>(
+        `[data-testid="slack-hub-manual-collab-userid-${PROJECT_ID}"]`,
+      );
+      expect(manualUserId).not.toBeNull();
+      await act(async () => {
+        setInputValue(manualUserId!, "U99LARGE1");
+      });
+      await screen.clickButton("Add manual collaborator to T3 Code");
+      expect(mocks.commandCalls.some((c) => c.name === "slackUpdateUsers")).toBe(true);
+    }
+
+    // P2-4a: capabilities.userGroupsWrite === undefined hides both Create and Upgrade.
+    {
+      using screen = await renderScreen({
+        slackStatus: makeSlackStatus({
+          configured: true,
+          enabled: true,
+          transportMode: "relay",
+          relayAvailable: true,
+          tunnelReachable: true,
+          connectionState: "connected",
+          teamId: "T05PANGRAM",
+          teamName: "Pangram",
+          capabilities: {
+            customPersona: true,
+            userGroups: true,
+            channelPicker: true,
+          },
+          hubs: [
+            {
+              projectId: PROJECT_ID,
+              projectTitle: "T3 Code",
+              hubEnabled: true,
+              enabled: true,
+              handle: "t3",
+              homeChannelId: null,
+              mirrorOutboxMode: "correlated_only",
+              users: [],
+              accessPolicy: { mode: "owner_only" },
+              sharedHomeChannel: false,
+              aliasSubteamId: null,
+              personaName: null,
+              personaEmoji: null,
+            },
+          ],
+        }),
+      });
+      expect(screen.container.textContent).not.toContain("Create @t3");
+      expect(screen.container.textContent).not.toContain("Upgrade permissions to create @group");
+    }
+
+    // P2-4b: BYO Socket Mode with userGroupsWrite === false shows manifest note, NOT Relay OAuth upgrade button.
+    {
+      using screen = await renderScreen({
+        slackStatus: makeSlackStatus({
+          configured: true,
+          enabled: true,
+          transportMode: "socket_mode",
+          relayAvailable: false,
+          tunnelReachable: false,
+          connectionState: "connected",
+          teamId: "T05PANGRAM",
+          teamName: "Pangram",
+          capabilities: {
+            customPersona: true,
+            userGroups: true,
+            userGroupsWrite: false,
+            channelPicker: true,
+          },
+          hubs: [
+            {
+              projectId: PROJECT_ID,
+              projectTitle: "T3 Code",
+              hubEnabled: true,
+              enabled: true,
+              handle: "t3",
+              homeChannelId: null,
+              mirrorOutboxMode: "correlated_only",
+              users: [],
+              accessPolicy: { mode: "owner_only" },
+              sharedHomeChannel: false,
+              aliasSubteamId: null,
+              personaName: null,
+              personaEmoji: null,
+            },
+          ],
+        }),
+      });
+      expect(screen.container.textContent).toContain(
+        "Add usergroups:write to your Slack app manifest to create @group triggers.",
+      );
+      expect(screen.container.textContent).not.toContain("Upgrade permissions to create @group");
+    }
 
     mocks.slackDirectory = {
       users: [],

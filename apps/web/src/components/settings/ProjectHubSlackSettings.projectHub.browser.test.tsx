@@ -46,6 +46,7 @@ const state = vi.hoisted(() => ({
     readonly field: string;
     readonly message: string;
   } | null,
+  nextCreateUserGroupWarning: null as string | null,
 }));
 
 vi.mock(import("../../localApi"), async (original) => ({
@@ -192,11 +193,14 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
                 : hub,
             ),
           };
+          const routingSyncWarning = state.nextCreateUserGroupWarning;
+          state.nextCreateUserGroupWarning = null;
           return {
             _tag: "Success",
             value: {
               userGroup: created,
               status: state.status,
+              ...(routingSyncWarning !== null ? { routingSyncWarning } : {}),
             },
           };
         }
@@ -858,17 +862,169 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
     await screen.getByRole("button", { name: "Create group" }).click();
     await expect.element(screen.getByRole("button", { name: "Use @existing-hub" })).toBeVisible();
 
-    // Happy path: edit handle and create 0-member @alpha-team -> auto-binds & renders @alpha-team.
+    // Happy path with name_already_exists retry (P2-6) + routingSyncWarning retry (P2-2):
     await userEvent.clear(handleInput);
     await userEvent.type(handleInput, "alpha-team");
+    state.nextCreateUserGroupError = {
+      field: "slackUserGroup:name_already_exists",
+      message: "Name already exists.",
+    };
+    await screen.getByRole("button", { name: "Create group" }).click();
+    const nameInput = screen.getByLabelText("New Slack @group name for Alpha Hub");
+    await expect.element(nameInput).toHaveValue("Alpha Hub");
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, "Alpha Engineering");
+
+    state.nextCreateUserGroupWarning =
+      "Created and bound @alpha-team (S09CREATED), but syncing routing with B3 Relay failed.";
     await screen.getByRole("button", { name: "Create group" }).click();
 
     expect(state.calls.filter((c) => c.name === "createUserGroup").at(-1)?.input).toEqual({
       projectId: projectAlpha,
-      name: "Alpha Hub",
+      name: "Alpha Engineering",
       handle: "alpha-team",
     });
     await expect.element(screen.getByText("@alpha-team").first()).toBeVisible();
+    await expect.element(screen.getByText("Routing sync incomplete")).toBeVisible();
+    await screen.getByRole("button", { name: "Retry sync" }).click();
+    await expect.poll(() => state.calls.some((c) => c.name === "updateHub")).toBe(true);
+    await expect.element(screen.getByText("Routing sync incomplete")).not.toBeInTheDocument();
+
+    state.directory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+  });
+
+  it("blocks Create while dirty (P1-2), gates mixed-version/BYO capabilities (P2-4), and keeps manual collaborator ID in Advanced (P2-5)", async () => {
+    state.calls = [];
+    state.nextCreateUserGroupError = null;
+    state.nextCreateUserGroupWarning = null;
+    state.directory = {
+      users: [
+        {
+          userId: "U01DIR",
+          displayName: "Dir User",
+          realName: "Dir User",
+          handle: "diruser",
+          avatarUrl: null,
+          isGuest: false,
+        },
+      ],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-29T20:00:00.000Z",
+    };
+    state.status = {
+      configured: true,
+      enabled: true,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "connected",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      appId: "A05B3HUB",
+      botUserId: "U05BOT",
+      installedByUserId: "U05BEN",
+      reauthReason: null,
+      needsScopeUpgrade: false,
+      capabilities: {
+        customPersona: true,
+        userGroups: true,
+        userGroupsWrite: true,
+        channelPicker: true,
+      },
+      appTokenLast4: null,
+      botTokenLast4: null,
+      numConnections: 0,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-29T20:00:00.000Z",
+      users: [],
+      hubs: [
+        {
+          projectId: projectAlpha,
+          projectTitle: "Alpha Hub",
+          hubEnabled: true,
+          enabled: true,
+          handle: "alpha",
+          homeChannelId: null,
+          mirrorOutboxMode: "correlated_only",
+          users: [],
+          accessPolicy: { mode: "owner_only" },
+          sharedHomeChannel: false,
+          aliasSubteamId: null,
+          personaName: null,
+          personaEmoji: null,
+        },
+      ],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3 Project Hub\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    {
+      await using screen = await render(<ProjectHubSlackSettings />);
+
+      // P1-2: Editing Advanced prefix handle dirties the row -> disables Create with "Save pending changes first."
+      await screen.getByRole("button", { name: "Advanced settings for Alpha Hub" }).click();
+      await userEvent.type(screen.getByLabelText("Slack handle for Alpha Hub"), "-v2");
+      await expect.element(screen.getByRole("button", { name: "Create @alpha-v2" })).toBeDisabled();
+      await expect.element(screen.getByText("Save pending changes first.")).toBeVisible();
+
+      // P2-5: Manual collaborator ID fallback stays reachable inside Advanced even when directory has users.
+      await userEvent.type(
+        screen.getByLabelText("Manual collaborator Slack User ID for Alpha Hub"),
+        "U99LARGE1",
+      );
+      await screen.getByRole("button", { name: "Add", exact: true }).click();
+      expect(state.calls.some((c) => c.name === "updateUsers")).toBe(true);
+    }
+
+    // P2-4a: capabilities.userGroupsWrite === undefined (older server) hides both Create and Upgrade.
+    state.status = {
+      ...state.status,
+      capabilities: {
+        customPersona: true,
+        userGroups: true,
+        channelPicker: true,
+      },
+    };
+    {
+      await using screen = await render(<ProjectHubSlackSettings />);
+      await expect
+        .element(screen.getByRole("button", { name: /Create @/ }))
+        .not.toBeInTheDocument();
+      await expect
+        .element(screen.getByRole("button", { name: "Upgrade permissions to create @group" }))
+        .not.toBeInTheDocument();
+    }
+
+    // P2-4b: BYO Socket Mode with userGroupsWrite === false shows manifest note, NOT Relay OAuth upgrade button.
+    state.status = {
+      ...state.status,
+      transportMode: "socket_mode",
+      capabilities: {
+        customPersona: true,
+        userGroups: true,
+        userGroupsWrite: false,
+        channelPicker: true,
+      },
+    };
+    {
+      await using screen = await render(<ProjectHubSlackSettings />);
+      await expect
+        .element(screen.getByText(/to your Slack app manifest to create @group triggers\./))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Upgrade permissions to create @group" }))
+        .not.toBeInTheDocument();
+    }
 
     state.directory = {
       users: [],

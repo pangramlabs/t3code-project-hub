@@ -982,14 +982,29 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     );
     const group = asRecord(res.usergroup);
     const id = readOptionalNonEmptyString(group?.id);
-    if (id === null) {
+    const handle = readOptionalNonEmptyString(group?.handle)?.toLowerCase() ?? null;
+    const expectedHandle = input.handle.trim().replace(/^@+/, "").toLowerCase();
+    const name = readOptionalNonEmptyString(group?.name);
+    const rawUserCount = group?.user_count;
+    const rawUsers = group?.users;
+    const hasZeroMembers =
+      (rawUserCount === undefined || rawUserCount === 0) &&
+      (rawUsers === undefined ||
+        rawUsers === null ||
+        (Array.isArray(rawUsers) && rawUsers.length === 0));
+    if (
+      id === null ||
+      !/^S[A-Z0-9]{6,24}$/.test(id) ||
+      handle === null ||
+      handle !== expectedHandle ||
+      name === null ||
+      !hasZeroMembers
+    ) {
       return yield* new SlackClientError({
         operation: "usergroups.create",
-        slackError: "missing_usergroup",
+        slackError: "invalid_usergroup_response",
       });
     }
-    const handle = readOptionalNonEmptyString(group?.handle) ?? input.handle;
-    const name = readOptionalNonEmptyString(group?.name) ?? input.name;
     const description = readOptionalNonEmptyString(group?.description) ?? undefined;
     return {
       id,

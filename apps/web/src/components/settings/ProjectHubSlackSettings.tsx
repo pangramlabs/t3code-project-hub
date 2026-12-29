@@ -320,7 +320,11 @@ function SlackPeoplePicker({
 }
 
 type CreateSlackUserGroupOutcome =
-  | { readonly ok: true; readonly userGroup: ProjectHubSlackDirectoryUserGroup }
+  | {
+      readonly ok: true;
+      readonly userGroup: ProjectHubSlackDirectoryUserGroup;
+      readonly routingSyncWarning?: string | undefined;
+    }
   | {
       readonly ok: false;
       readonly errorCode: SlackUserGroupCreateErrorCode | null;
@@ -364,7 +368,7 @@ function HubSlackConfigRow({
   readonly saving: boolean;
   readonly creatingUserGroup: boolean;
   readonly busyAction: string | null;
-  readonly onSave: (input: ProjectHubSlackUpdateHubInput) => Promise<void>;
+  readonly onSave: (input: ProjectHubSlackUpdateHubInput) => Promise<boolean>;
   readonly onCreateUserGroup: (input: {
     readonly projectId: ProjectHubSlackHubConfig["projectId"];
     readonly name: string;
@@ -400,13 +404,18 @@ function HubSlackConfigRow({
   const [aliasGroupQuery, setAliasGroupQuery] = useState("");
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [createHandleInput, setCreateHandleInput] = useState("");
+  const [createNameInput, setCreateNameInput] = useState(hub.projectTitle);
+  const [showCreateNameInput, setShowCreateNameInput] = useState(false);
   const [createError, setCreateError] = useState<{
     readonly code: SlackUserGroupCreateErrorCode | null;
     readonly message: string;
     readonly attemptedHandle: string;
   } | null>(null);
+  const [routingSyncWarning, setRoutingSyncWarning] = useState<string | null>(null);
   const [accessGroupQuery, setAccessGroupQuery] = useState("");
   const [manualAccessGroupId, setManualAccessGroupId] = useState("");
+  const [manualCollaboratorId, setManualCollaboratorId] = useState("");
+  const [manualCollaboratorName, setManualCollaboratorName] = useState("");
   const homeChannelInputRef = useRef<HTMLInputElement | null>(null);
 
   if (syncedSignature !== incomingSignature) {
@@ -415,6 +424,7 @@ function HubSlackConfigRow({
   }
 
   const isExpanded = draft.enabled || hub.enabled;
+  const rowEditDisabled = !canEdit || saving || creatingUserGroup;
   const normalizedHandle = draft.handle.trim().toLowerCase() || null;
   const normalizedHomeChannelId = draft.homeChannelId.trim().toUpperCase() || null;
   const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
@@ -451,13 +461,21 @@ function HubSlackConfigRow({
 
   const suggestedGroupHandle =
     deriveSlackUserGroupHandle(aliasGroupQuery) ?? suggestSlackUserGroupHandle(hub, draft.handle);
-  const hasUserGroupsWrite = !isRelayMode || capabilities?.userGroupsWrite === true;
+  const userGroupsWriteCapability = capabilities?.userGroupsWrite;
+  const canShowCreateUserGroup = userGroupsWriteCapability === true;
+  const showRelayUpgradeForUserGroup = isRelayMode && userGroupsWriteCapability === false;
+  const showByoManifestNoteForUserGroup = !isRelayMode && userGroupsWriteCapability === false;
+  const createBlockedByUnsavedChanges = isDirty || !hub.enabled;
   const normalizedCreateHandle = createHandleInput.trim().replace(/^@+/, "").toLowerCase();
+  const resolvedCreateName = (showCreateNameInput ? createNameInput : hub.projectTitle).trim();
   const canSubmitCreateGroup =
+    canShowCreateUserGroup &&
     canCreateUserGroup &&
+    !createBlockedByUnsavedChanges &&
     !saving &&
     !creatingUserGroup &&
     busyAction === null &&
+    resolvedCreateName.length > 0 &&
     isValidSlackUserGroupHandle(normalizedCreateHandle);
 
   const showCollaboratorsSection =
@@ -478,6 +496,9 @@ function HubSlackConfigRow({
       selectedChannel ? `#${selectedChannel.name}` : normalizedHomeChannelId,
     );
   }
+  if (effectiveSharedHomeChannel) {
+    advancedSummaryParts.push(gt`Shared channel`);
+  }
   if (normalizedHandle !== null) {
     advancedSummaryParts.push(gt`prefix: ${{ handle: normalizedHandle }}`);
   }
@@ -490,6 +511,13 @@ function HubSlackConfigRow({
     advancedSummaryParts.push(
       [draft.personaEmoji.trim(), draft.personaName.trim()].filter(Boolean).join(" "),
     );
+  }
+  if (
+    (draft.accessPolicyMode === "shared_channel" ||
+      draft.accessPolicyMode === "workspace_members") &&
+    draft.includeGuests
+  ) {
+    advancedSummaryParts.push(gt`Guests allowed`);
   }
 
   const headerTriggerLabel =
@@ -508,9 +536,18 @@ function HubSlackConfigRow({
     }, 0);
   };
 
+  const handleSaveHubRow = async () => {
+    const ok = await onSave(buildSlackHubUpdatePayload(hub, draft));
+    if (ok) {
+      setRoutingSyncWarning(null);
+    }
+  };
+
   const handleOpenCreateGroup = () => {
     setCreateError(null);
     setCreateHandleInput(suggestedGroupHandle);
+    setCreateNameInput(hub.projectTitle);
+    setShowCreateNameInput(false);
     setCreateGroupOpen(true);
   };
 
@@ -519,15 +556,24 @@ function HubSlackConfigRow({
     setCreateError(null);
     const outcome = await onCreateUserGroup({
       projectId: hub.projectId,
-      name: hub.projectTitle,
+      name: resolvedCreateName,
       handle: normalizedCreateHandle,
     });
     if (outcome.ok) {
       setCreateGroupOpen(false);
       setCreateHandleInput("");
+      setCreateNameInput(hub.projectTitle);
+      setShowCreateNameInput(false);
       setAliasGroupQuery("");
       setCreateError(null);
+      setRoutingSyncWarning(outcome.routingSyncWarning ?? null);
     } else {
+      if (outcome.errorCode === "name_already_exists") {
+        setShowCreateNameInput(true);
+        if (createNameInput.trim().length === 0) {
+          setCreateNameInput(hub.projectTitle);
+        }
+      }
       setCreateError({
         code: outcome.errorCode,
         message: outcome.message,
@@ -578,8 +624,8 @@ function HubSlackConfigRow({
             <Button
               size="xs"
               variant="default"
-              disabled={!canEdit || saving || creatingUserGroup || busyAction !== null}
-              onClick={() => void onSave(buildSlackHubUpdatePayload(hub, draft))}
+              disabled={rowEditDisabled || busyAction !== null}
+              onClick={() => void handleSaveHubRow()}
             >
               <T>Save</T>
             </Button>
@@ -590,7 +636,7 @@ function HubSlackConfigRow({
             </span>
             <Switch
               checked={draft.enabled}
-              disabled={!canEdit || saving}
+              disabled={rowEditDisabled}
               aria-label={gt`Enable Slack for ${{ project: hub.projectTitle }}`}
               onCheckedChange={(checked) =>
                 setDraft((prev) => ({ ...prev, enabled: Boolean(checked) }))
@@ -610,6 +656,28 @@ function HubSlackConfigRow({
               </AlertTitle>
               <AlertDescription>
                 {hubConflicts.map((conflict) => conflict.reason).join(" ")}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {routingSyncWarning !== null ? (
+            <Alert variant="warning" data-slack-routing-sync-warning={hub.projectId}>
+              <AlertTriangleIcon />
+              <AlertTitle>
+                <T>Routing sync incomplete</T>
+              </AlertTitle>
+              <AlertDescription>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{routingSyncWarning}</span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={rowEditDisabled || busyAction !== null}
+                    onClick={() => void handleSaveHubRow()}
+                  >
+                    <T>Retry sync</T>
+                  </Button>
+                </div>
               </AlertDescription>
             </Alert>
           ) : null}
@@ -643,7 +711,7 @@ function HubSlackConfigRow({
                     </span>
                     <button
                       type="button"
-                      disabled={!canEdit || saving}
+                      disabled={rowEditDisabled}
                       aria-label={gt`Clear @group trigger for ${{ project: hub.projectTitle }}`}
                       className="text-muted-foreground hover:text-foreground disabled:opacity-50"
                       onClick={() => setDraft((prev) => ({ ...prev, aliasSubteamId: "" }))}
@@ -659,7 +727,7 @@ function HubSlackConfigRow({
                           <Input
                             size="sm"
                             value={aliasGroupQuery}
-                            disabled={!canEdit || saving || creatingUserGroup}
+                            disabled={rowEditDisabled}
                             placeholder={gt`Search Slack user groups…`}
                             aria-label={gt`Search @group trigger for ${{ project: hub.projectTitle }}`}
                             onChange={(event) => {
@@ -670,13 +738,14 @@ function HubSlackConfigRow({
                         </div>
                       ) : null}
 
-                      {hasUserGroupsWrite ? (
+                      {canShowCreateUserGroup ? (
                         !createGroupOpen ? (
                           <Button
                             size="sm"
                             variant="outline"
                             disabled={
                               !canCreateUserGroup ||
+                              createBlockedByUnsavedChanges ||
                               saving ||
                               creatingUserGroup ||
                               busyAction !== null
@@ -689,7 +758,7 @@ function HubSlackConfigRow({
                             </T>
                           </Button>
                         ) : null
-                      ) : (
+                      ) : showRelayUpgradeForUserGroup ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <Button
                             size="sm"
@@ -701,8 +770,24 @@ function HubSlackConfigRow({
                             <T>Upgrade permissions to create @group</T>
                           </Button>
                         </div>
-                      )}
+                      ) : showByoManifestNoteForUserGroup ? (
+                        <span className="text-2xs text-muted-foreground">
+                          <T>
+                            Add <code className="font-mono">usergroups:write</code> to your Slack
+                            app manifest to create @group triggers.
+                          </T>
+                        </span>
+                      ) : null}
                     </div>
+
+                    {canShowCreateUserGroup && createBlockedByUnsavedChanges ? (
+                      <span
+                        data-slack-create-save-first={hub.projectId}
+                        className="text-2xs text-muted-foreground"
+                      >
+                        <T>Save pending changes first.</T>
+                      </span>
+                    ) : null}
 
                     {directoryGroups.length > 0 && aliasGroupQuery.trim().length > 0 ? (
                       <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
@@ -711,7 +796,7 @@ function HubSlackConfigRow({
                             <button
                               key={group.id}
                               type="button"
-                              disabled={!canEdit || saving}
+                              disabled={rowEditDisabled}
                               className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs hover:bg-muted/50"
                               onClick={() => {
                                 setDraft((prev) => ({ ...prev, aliasSubteamId: group.id }));
@@ -734,47 +819,68 @@ function HubSlackConfigRow({
                       </div>
                     ) : null}
 
-                    {createGroupOpen && hasUserGroupsWrite ? (
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        <div className="flex min-w-0 flex-1 items-center gap-1">
-                          <span className="font-mono text-xs text-muted-foreground">@</span>
-                          <Input
+                    {createGroupOpen && canShowCreateUserGroup ? (
+                      <div className="flex flex-col gap-2 pt-0.5">
+                        {showCreateNameInput ? (
+                          <div className="flex flex-col gap-1">
+                            <label className="text-2xs text-muted-foreground">
+                              <T>Group name</T>
+                            </label>
+                            <Input
+                              size="sm"
+                              value={createNameInput}
+                              disabled={creatingUserGroup || saving}
+                              placeholder={hub.projectTitle}
+                              aria-label={gt`New Slack @group name for ${{ project: hub.projectTitle }}`}
+                              onChange={(event) => {
+                                setCreateNameInput(event.currentTarget.value);
+                                setCreateError(null);
+                              }}
+                            />
+                          </div>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex min-w-0 flex-1 items-center gap-1">
+                            <span className="font-mono text-xs text-muted-foreground">@</span>
+                            <Input
+                              size="sm"
+                              value={createHandleInput}
+                              disabled={creatingUserGroup || saving}
+                              placeholder={suggestedGroupHandle}
+                              aria-label={gt`New Slack @group handle for ${{ project: hub.projectTitle }}`}
+                              onChange={(event) => {
+                                setCreateHandleInput(event.currentTarget.value);
+                                setCreateError(null);
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" && canSubmitCreateGroup) {
+                                  event.preventDefault();
+                                  void handleSubmitCreateGroup();
+                                }
+                              }}
+                            />
+                          </div>
+                          <Button
                             size="sm"
-                            value={createHandleInput}
-                            disabled={creatingUserGroup || saving}
-                            placeholder={suggestedGroupHandle}
-                            aria-label={gt`New Slack @group handle for ${{ project: hub.projectTitle }}`}
-                            onChange={(event) => {
-                              setCreateHandleInput(event.currentTarget.value);
+                            variant="default"
+                            disabled={!canSubmitCreateGroup}
+                            onClick={() => void handleSubmitCreateGroup()}
+                          >
+                            {creatingUserGroup ? <T>Creating…</T> : <T>Create group</T>}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={creatingUserGroup}
+                            onClick={() => {
+                              setCreateGroupOpen(false);
+                              setShowCreateNameInput(false);
                               setCreateError(null);
                             }}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter" && canSubmitCreateGroup) {
-                                event.preventDefault();
-                                void handleSubmitCreateGroup();
-                              }
-                            }}
-                          />
+                          >
+                            <T>Cancel</T>
+                          </Button>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="default"
-                          disabled={!canSubmitCreateGroup}
-                          onClick={() => void handleSubmitCreateGroup()}
-                        >
-                          {creatingUserGroup ? <T>Creating…</T> : <T>Create group</T>}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={creatingUserGroup}
-                          onClick={() => {
-                            setCreateGroupOpen(false);
-                            setCreateError(null);
-                          }}
-                        >
-                          <T>Cancel</T>
-                        </Button>
                       </div>
                     ) : null}
 
@@ -799,14 +905,21 @@ function HubSlackConfigRow({
                             </T>
                           ) : createError.code === "name_already_exists" ? (
                             <T>
-                              A Slack User Group with that name already exists. Try a different
-                              handle.
+                              A Slack User Group with that name already exists. Enter a different
+                              group name and try again.
                             </T>
                           ) : createError.code === "missing_scope" ? (
-                            <T>
-                              Upgrade Slack permissions to create User Groups directly from B3
-                              Settings.
-                            </T>
+                            isRelayMode ? (
+                              <T>
+                                Upgrade Slack permissions to create User Groups directly from B3
+                                Settings.
+                              </T>
+                            ) : (
+                              <T>
+                                Add <code className="font-mono">usergroups:write</code> to your
+                                Slack app manifest to create @group triggers.
+                              </T>
+                            )
                           ) : createError.code === "invalid_arguments" ? (
                             <T>
                               Use 1–21 lowercase letters, digits, dots, hyphens, or underscores.
@@ -849,7 +962,7 @@ function HubSlackConfigRow({
                               <T>Pick existing</T>
                             </Button>
                           )
-                        ) : createError.code === "missing_scope" ? (
+                        ) : createError.code === "missing_scope" && isRelayMode ? (
                           <Button
                             size="xs"
                             variant="outline"
@@ -874,7 +987,7 @@ function HubSlackConfigRow({
                   </label>
                   <Select
                     value={draft.accessPolicyMode}
-                    disabled={!canEdit || saving}
+                    disabled={rowEditDisabled}
                     onValueChange={(value) => {
                       if (
                         value === "owner_only" ||
@@ -949,7 +1062,7 @@ function HubSlackConfigRow({
                                     <span>{matched ? `@${matched.handle}` : groupId}</span>
                                     <button
                                       type="button"
-                                      disabled={!canEdit || saving}
+                                      disabled={rowEditDisabled}
                                       aria-label={gt`Remove user group ${{ groupId }} from ${{ project: hub.projectTitle }}`}
                                       onClick={() =>
                                         setDraft((prev) => ({
@@ -973,7 +1086,7 @@ function HubSlackConfigRow({
                             <Input
                               size="sm"
                               value={accessGroupQuery}
-                              disabled={!canEdit || saving}
+                              disabled={rowEditDisabled}
                               placeholder={gt`Add a Slack user group…`}
                               aria-label={gt`Search allowed user groups for ${{ project: hub.projectTitle }}`}
                               onChange={(event) => setAccessGroupQuery(event.currentTarget.value)}
@@ -985,7 +1098,7 @@ function HubSlackConfigRow({
                                     <button
                                       key={group.id}
                                       type="button"
-                                      disabled={!canEdit || saving}
+                                      disabled={rowEditDisabled}
                                       className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs hover:bg-muted/50"
                                       onClick={() => {
                                         setDraft((prev) => ({
@@ -1019,7 +1132,7 @@ function HubSlackConfigRow({
                             <Input
                               size="sm"
                               value={manualAccessGroupId}
-                              disabled={!canEdit || saving}
+                              disabled={rowEditDisabled}
                               placeholder={gt`Slack User Group ID (e.g. S0123456789)`}
                               aria-label={gt`Allowed Slack User Group ID for ${{ project: hub.projectTitle }}`}
                               onChange={(event) =>
@@ -1029,9 +1142,7 @@ function HubSlackConfigRow({
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={
-                                !canEdit || saving || manualAccessGroupId.trim().length === 0
-                              }
+                              disabled={rowEditDisabled || manualAccessGroupId.trim().length === 0}
                               onClick={() => {
                                 const nextId = manualAccessGroupId.trim().toUpperCase();
                                 if (
@@ -1107,7 +1218,9 @@ function HubSlackConfigRow({
                                 <div className="flex items-center gap-1.5">
                                   <Select
                                     value={user.role}
-                                    disabled={!canManageUsers || busyAction !== null}
+                                    disabled={
+                                      !canManageUsers || creatingUserGroup || busyAction !== null
+                                    }
                                     onValueChange={(value) => {
                                       if (value === "chat" || value === "operator") {
                                         void onChangeCollaboratorRole({
@@ -1138,7 +1251,9 @@ function HubSlackConfigRow({
                                   <Button
                                     size="icon-xs"
                                     variant="ghost-muted"
-                                    disabled={!canManageUsers || busyAction !== null}
+                                    disabled={
+                                      !canManageUsers || creatingUserGroup || busyAction !== null
+                                    }
                                     aria-label={gt`Remove collaborator ${{ userId: user.userId }} from ${{ project: hub.projectTitle }}`}
                                     onClick={() =>
                                       void onRemoveCollaborator(hub.projectId, user.userId)
@@ -1155,7 +1270,7 @@ function HubSlackConfigRow({
                         <SlackPeoplePicker
                           directoryUsers={directoryUsers}
                           excludeUserIds={existingCollaboratorIds}
-                          disabled={!canManageUsers || busyAction !== null}
+                          disabled={!canManageUsers || creatingUserGroup || busyAction !== null}
                           showManualToggle={false}
                           manualIdLabel={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
                           manualNameLabel={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
@@ -1222,7 +1337,7 @@ function HubSlackConfigRow({
                             </span>
                             <button
                               type="button"
-                              disabled={!canEdit || saving}
+                              disabled={rowEditDisabled}
                               aria-label={gt`Clear home channel for ${{ project: hub.projectTitle }}`}
                               className="text-muted-foreground hover:text-foreground disabled:opacity-50"
                               onClick={() =>
@@ -1241,7 +1356,7 @@ function HubSlackConfigRow({
                             ref={homeChannelInputRef}
                             size="sm"
                             value={channelQuery}
-                            disabled={!canEdit || saving}
+                            disabled={rowEditDisabled}
                             placeholder={gt`Search channels…`}
                             aria-label={gt`Search home channel for ${{ project: hub.projectTitle }}`}
                             onChange={(event) => setChannelQuery(event.currentTarget.value)}
@@ -1254,7 +1369,7 @@ function HubSlackConfigRow({
                                 <button
                                   key={channel.id}
                                   type="button"
-                                  disabled={!canEdit || saving}
+                                  disabled={rowEditDisabled}
                                   className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs hover:bg-muted/50"
                                   onClick={() => {
                                     setDraft((prev) => ({ ...prev, homeChannelId: channel.id }));
@@ -1294,7 +1409,7 @@ function HubSlackConfigRow({
                           <Input
                             size="sm"
                             value={draft.homeChannelId}
-                            disabled={!canEdit || saving}
+                            disabled={rowEditDisabled}
                             placeholder="C0123456789"
                             aria-label={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
                             onChange={(event) => {
@@ -1313,7 +1428,7 @@ function HubSlackConfigRow({
                         ref={homeChannelInputRef}
                         size="sm"
                         value={draft.homeChannelId}
-                        disabled={!canEdit || saving}
+                        disabled={rowEditDisabled}
                         placeholder="C0123456789"
                         aria-label={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
                         onChange={(event) => {
@@ -1336,7 +1451,7 @@ function HubSlackConfigRow({
                     <Input
                       size="sm"
                       value={draft.handle}
-                      disabled={!canEdit || saving}
+                      disabled={rowEditDisabled}
                       placeholder={
                         derivedSlug ? gt`Default: ${{ slug: derivedSlug }}` : gt`e.g. t3code`
                       }
@@ -1355,7 +1470,7 @@ function HubSlackConfigRow({
                     </label>
                     <Select
                       value={draft.mirrorOutboxMode}
-                      disabled={!canEdit || saving}
+                      disabled={rowEditDisabled}
                       onValueChange={(value) => {
                         if (
                           value === "off" ||
@@ -1395,7 +1510,7 @@ function HubSlackConfigRow({
                       <Input
                         size="sm"
                         value={draft.aliasSubteamId}
-                        disabled={!canEdit || saving}
+                        disabled={rowEditDisabled}
                         placeholder="S0123456789"
                         aria-label={gt`Slack User Group ID for ${{ project: hub.projectTitle }}`}
                         onChange={(event) => {
@@ -1416,7 +1531,7 @@ function HubSlackConfigRow({
                         <Input
                           size="sm"
                           value={draft.personaName}
-                          disabled={!canEdit || saving}
+                          disabled={rowEditDisabled}
                           placeholder={hub.projectTitle}
                           aria-label={gt`Slack display name for ${{ project: hub.projectTitle }}`}
                           onChange={(event) => {
@@ -1432,7 +1547,7 @@ function HubSlackConfigRow({
                         <Input
                           size="sm"
                           value={draft.personaEmoji}
-                          disabled={!canEdit || saving}
+                          disabled={rowEditDisabled}
                           placeholder=":rocket:"
                           aria-label={gt`Slack emoji for ${{ project: hub.projectTitle }}`}
                           onChange={(event) => {
@@ -1468,7 +1583,7 @@ function HubSlackConfigRow({
                     </div>
                     <Switch
                       checked={effectiveSharedHomeChannel}
-                      disabled={!canEdit || saving || sharedChannelRequired}
+                      disabled={rowEditDisabled || sharedChannelRequired}
                       aria-label={gt`Shared Hub channel for ${{ project: hub.projectTitle }}`}
                       onCheckedChange={(checked) =>
                         setDraft((prev) => ({ ...prev, sharedHomeChannel: Boolean(checked) }))
@@ -1491,12 +1606,61 @@ function HubSlackConfigRow({
                     </div>
                     <Switch
                       checked={draft.includeGuests}
-                      disabled={!canEdit || saving}
+                      disabled={rowEditDisabled}
                       aria-label={gt`Include Slack guests for ${{ project: hub.projectTitle }}`}
                       onCheckedChange={(checked) =>
                         setDraft((prev) => ({ ...prev, includeGuests: Boolean(checked) }))
                       }
                     />
+                  </div>
+                ) : null}
+
+                {hasWorkspace && hub.users !== undefined && directoryUsers.length > 0 ? (
+                  <div className="flex flex-col gap-1.5 border-t border-border/60 pt-3">
+                    <label className="text-xs text-muted-foreground">
+                      <T>Add collaborator by Slack User ID (for large workspaces)</T>
+                    </label>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                      <Input
+                        size="sm"
+                        value={manualCollaboratorId}
+                        disabled={!canManageUsers || creatingUserGroup || busyAction !== null}
+                        placeholder={gt`Slack User ID (e.g. U0123456789)`}
+                        aria-label={gt`Manual collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
+                        onChange={(event) => setManualCollaboratorId(event.currentTarget.value)}
+                      />
+                      <Input
+                        size="sm"
+                        value={manualCollaboratorName}
+                        disabled={!canManageUsers || creatingUserGroup || busyAction !== null}
+                        placeholder={gt`Name (optional)`}
+                        aria-label={gt`Manual collaborator name for ${{ project: hub.projectTitle }}`}
+                        onChange={(event) => setManualCollaboratorName(event.currentTarget.value)}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          !canManageUsers ||
+                          creatingUserGroup ||
+                          busyAction !== null ||
+                          manualCollaboratorId.trim().length === 0
+                        }
+                        onClick={async () => {
+                          const ok = await onAddCollaborator({
+                            projectId: hub.projectId,
+                            userId: manualCollaboratorId.trim(),
+                            displayName: manualCollaboratorName.trim(),
+                          });
+                          if (ok) {
+                            setManualCollaboratorId("");
+                            setManualCollaboratorName("");
+                          }
+                        }}
+                      >
+                        <T>Add</T>
+                      </Button>
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -2053,7 +2217,7 @@ function ProjectHubSlackEnvironmentPanel({
     }
   };
 
-  const handleSaveHub = async (input: ProjectHubSlackUpdateHubInput) => {
+  const handleSaveHub = async (input: ProjectHubSlackUpdateHubInput): Promise<boolean> => {
     setBusyAction(`hub:${input.projectId}`);
     setActionError(null);
     const result = await runUpdateHub({
@@ -2069,9 +2233,10 @@ function ProjectHubSlackEnvironmentPanel({
           title: gt`Slack Hub settings saved`,
         }),
       );
-    } else {
-      reportError(gt`Could not save Hub settings`, squashAtomCommandFailure(result));
+      return true;
     }
+    reportError(gt`Could not save Hub settings`, squashAtomCommandFailure(result));
+    return false;
   };
 
   const handleCreateUserGroup = async (input: {
@@ -2104,13 +2269,21 @@ function ProjectHubSlackEnvironmentPanel({
         ].toSorted((a, b) => a.handle.localeCompare(b.handle));
         return { ...prev, userGroups: merged };
       });
-      toastManager.add(
-        stackedThreadToast({
-          type: "success",
-          title: gt`Created @${{ handle: created.handle }}`,
-        }),
-      );
-      return { ok: true, userGroup: created };
+      if (result.value.routingSyncWarning === undefined) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt`Created @${{ handle: created.handle }}`,
+          }),
+        );
+      }
+      return {
+        ok: true,
+        userGroup: created,
+        ...(result.value.routingSyncWarning !== undefined
+          ? { routingSyncWarning: result.value.routingSyncWarning }
+          : {}),
+      };
     }
     const failure = squashAtomCommandFailure(result);
     const errorCode = resolveSlackUserGroupCreateErrorCode(failure);

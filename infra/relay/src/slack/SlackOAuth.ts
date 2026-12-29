@@ -1,11 +1,9 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  MAX_RELAY_SLACK_BOUND_THREADS,
   MAX_RELAY_SLACK_HOME_CHANNELS,
   MAX_RELAY_SLACK_SHARED_CHANNELS,
   MAX_RELAY_SLACK_SUBTEAM_ALIASES,
   RelayApi,
-  type RelaySlackBoundThread,
   type RelaySlackCapabilities,
   type RelaySlackReturnSurface,
   type RelaySlackRoutingConflict,
@@ -15,7 +13,7 @@ import {
   type RelaySlackSyncRoutingResponse,
 } from "@t3tools/contracts/relay";
 import { normalizeRelayIssuer } from "@t3tools/shared/relayJwt";
-import { and, eq, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -92,12 +90,10 @@ const SLACK_OAUTH_STATE_TTL = Duration.minutes(10);
 const SLACK_OAUTH_EXCHANGE_TIMEOUT = Duration.seconds(8);
 const SLACK_USERS_INFO_TIMEOUT = Duration.seconds(3);
 const SLACK_CONVERSATIONS_VERIFY_TIMEOUT = Duration.seconds(4);
-const SLACK_THREAD_ROUTE_TTL = Duration.days(30);
 const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
 const DEFAULT_SLACK_OAUTH_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize";
 const SLACK_HOME_CHANNEL_ID_PATTERN = /^[CG][A-Z0-9]{6,24}$/;
 const SLACK_SUBTEAM_ID_PATTERN = /^S[A-Z0-9]{6,24}$/;
-const SLACK_TS_PATTERN = /^\d{1,16}\.\d{1,12}$/;
 const RELAY_SLACK_OAUTH_PATH_PREFIX = "/v1/slack/oauth/";
 const SLACK_OAUTH_CONFIRM_MAX_BODY_BYTES = 4 * 1024;
 const ALLOWED_SLACK_BOT_SCOPE_SET: ReadonlySet<string> = new Set(RELAY_SLACK_BOT_SCOPES);
@@ -408,7 +404,6 @@ export class SlackOAuth extends Context.Service<
       readonly homeChannelIds: ReadonlyArray<string>;
       readonly sharedChannelIds: ReadonlyArray<string>;
       readonly subteamAliases: ReadonlyArray<RelaySlackSubteamAlias>;
-      readonly boundThreads?: ReadonlyArray<RelaySlackBoundThread> | undefined;
     }) => Effect.Effect<
       RelaySlackSyncRoutingResponse,
       | SlackOAuthValidationError
@@ -1077,16 +1072,12 @@ const make = Effect.gen(function* () {
               ) {
                 continue;
               }
+              // Deactivate before inserting/activating the successor row so the partial active-team-user
+              // unique index is free while FK-cascaded thread routes/grants stay alive for re-parenting.
               yield* db
-                .delete(relaySlackInstallations)
+                .update(relaySlackInstallations)
+                .set({ status: "reauth_required", updatedAt: nowIso })
                 .where(eq(relaySlackInstallations.installationId, prior.installationId));
-              yield* consumePendingOAuthStatesForEnv(
-                {
-                  environmentId: prior.environmentId,
-                  environmentPublicKey: prior.environmentPublicKey,
-                },
-                nowIso,
-              );
               superseded.push(prior);
             }
 
@@ -1150,6 +1141,75 @@ const make = Effect.gen(function* () {
                 createdAt: nowIso,
                 updatedAt: nowIso,
               });
+            }
+
+            // Re-parent Relay-authoritative unexpired thread routes and grants from same-owner
+            // superseded installations (preserving existing TTL/timestamps) before deleting them.
+            if (superseded.length > 0) {
+              const supersededIds = superseded.map((prior) => prior.installationId);
+              yield* db
+                .update(relaySlackThreadRoutes)
+                .set({
+                  installationId,
+                  environmentId: stateRow.environmentId,
+                })
+                .where(
+                  and(
+                    eq(relaySlackThreadRoutes.teamId, teamId),
+                    inArray(relaySlackThreadRoutes.installationId, supersededIds),
+                    gt(relaySlackThreadRoutes.expiresAt, nowIso),
+                  ),
+                );
+              const unexpiredGrants = yield* db
+                .select({
+                  teamId: relaySlackThreadGrants.teamId,
+                  channelId: relaySlackThreadGrants.channelId,
+                  threadTs: relaySlackThreadGrants.threadTs,
+                  authorizedMessageTsJson: relaySlackThreadGrants.authorizedMessageTsJson,
+                  lastInboundAt: relaySlackThreadGrants.lastInboundAt,
+                  expiresAt: relaySlackThreadGrants.expiresAt,
+                })
+                .from(relaySlackThreadGrants)
+                .where(
+                  and(
+                    eq(relaySlackThreadGrants.teamId, teamId),
+                    inArray(relaySlackThreadGrants.installationId, supersededIds),
+                    gt(relaySlackThreadGrants.expiresAt, nowIso),
+                  ),
+                );
+              for (const grant of unexpiredGrants) {
+                yield* db
+                  .insert(relaySlackThreadGrants)
+                  .values({
+                    teamId: grant.teamId,
+                    channelId: grant.channelId,
+                    threadTs: grant.threadTs,
+                    installationId,
+                    authorizedMessageTsJson: grant.authorizedMessageTsJson,
+                    lastInboundAt: grant.lastInboundAt,
+                    expiresAt: grant.expiresAt,
+                  })
+                  .onConflictDoNothing({
+                    target: [
+                      relaySlackThreadGrants.teamId,
+                      relaySlackThreadGrants.channelId,
+                      relaySlackThreadGrants.threadTs,
+                      relaySlackThreadGrants.installationId,
+                    ],
+                  });
+              }
+              for (const prior of superseded) {
+                yield* db
+                  .delete(relaySlackInstallations)
+                  .where(eq(relaySlackInstallations.installationId, prior.installationId));
+                yield* consumePendingOAuthStatesForEnv(
+                  {
+                    environmentId: prior.environmentId,
+                    environmentPublicKey: prior.environmentPublicKey,
+                  },
+                  nowIso,
+                );
+              }
             }
 
             // Finalize this attempt and invalidate any other pending OAuth attempts for this environment.
@@ -1770,14 +1830,7 @@ const make = Effect.gen(function* () {
 
   const syncRouting: SlackOAuth["Service"]["syncRouting"] = Effect.fn(
     "relay.slack.oauth.syncRouting",
-  )(function* ({
-    caller,
-    hasEnabledHubs,
-    homeChannelIds,
-    sharedChannelIds,
-    subteamAliases,
-    boundThreads,
-  }) {
+  )(function* ({ caller, hasEnabledHubs, homeChannelIds, sharedChannelIds, subteamAliases }) {
     const dedupedHome = yield* validateChannelIdList(
       homeChannelIds,
       MAX_RELAY_SLACK_HOME_CHANNELS,
@@ -1809,35 +1862,6 @@ const make = Effect.gen(function* () {
           subteamId,
           ...(alias.projectId !== undefined ? { projectId: alias.projectId } : {}),
         });
-      }
-    }
-
-    const dedupedBoundThreads: Array<RelaySlackBoundThread> = [];
-    if (boundThreads !== undefined) {
-      if (boundThreads.length > MAX_RELAY_SLACK_BOUND_THREADS) {
-        return yield* new SlackOAuthValidationError({
-          reason: `At most ${MAX_RELAY_SLACK_BOUND_THREADS} bound threads are allowed.`,
-        });
-      }
-      const seenThreads = new Set<string>();
-      for (const entry of boundThreads) {
-        const channelId = entry.channelId.trim();
-        const threadTs = entry.threadTs.trim();
-        if (!SLACK_HOME_CHANNEL_ID_PATTERN.test(channelId)) {
-          return yield* new SlackOAuthValidationError({
-            reason: `Invalid Slack bound thread channel ID: ${channelId}`,
-          });
-        }
-        if (!SLACK_TS_PATTERN.test(threadTs)) {
-          return yield* new SlackOAuthValidationError({
-            reason: `Invalid Slack bound thread timestamp: ${threadTs}`,
-          });
-        }
-        const key = `${channelId}:${threadTs}`;
-        if (!seenThreads.has(key)) {
-          seenThreads.add(key);
-          dedupedBoundThreads.push({ channelId, threadTs });
-        }
       }
     }
 
@@ -1901,10 +1925,7 @@ const make = Effect.gen(function* () {
       allowConversationsFallback: true,
     });
 
-    const now = yield* DateTime.now;
-    const nowIso = DateTime.formatIso(now);
-    const threadExpiresAt = DateTime.formatIso(DateTime.addDuration(now, SLACK_THREAD_ROUTE_TTL));
-    const effectiveBoundThreads = hasEnabledHubs ? dedupedBoundThreads : [];
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
     const { appliedShared, appliedAliases, conflicts } = yield* transactions
       .withTransaction(
         Effect.gen(function* () {
@@ -2130,33 +2151,6 @@ const make = Effect.gen(function* () {
                 });
               nextAliases.push(alias);
             }
-          }
-
-          // Fail-closed thread-route restore: recover missing rows after disconnect/re-link while
-          // never overwriting or stealing another installation's active route, and never granting
-          // history/file read windows (`lastInboundAt: null`, `authorizedMessageTsJson: []`).
-          for (const thread of effectiveBoundThreads) {
-            yield* db
-              .insert(relaySlackThreadRoutes)
-              .values({
-                teamId: installation.teamId,
-                channelId: thread.channelId,
-                threadTs: thread.threadTs,
-                installationId: installation.installationId,
-                environmentId: caller.environmentId,
-                authorizedMessageTsJson: [],
-                confirmedAt: nowIso,
-                lastInboundAt: null,
-                lastOfflineNoticeAt: null,
-                expiresAt: threadExpiresAt,
-              })
-              .onConflictDoNothing({
-                target: [
-                  relaySlackThreadRoutes.teamId,
-                  relaySlackThreadRoutes.channelId,
-                  relaySlackThreadRoutes.threadTs,
-                ],
-              });
           }
 
           return {
