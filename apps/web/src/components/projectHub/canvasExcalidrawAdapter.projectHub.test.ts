@@ -604,4 +604,271 @@ describe("canvasExcalidrawAdapter", () => {
     expect(orig?.type === "node" ? orig.proposal?.authorKind : null).toBe("external");
     expect(copy?.type === "node" ? copy.proposal : "missing").toBeUndefined();
   });
+
+  it.each([
+    {
+      label: "draft add node",
+      state: "draft" as const,
+      action: "add" as const,
+      carrier: "node" as const,
+    },
+    {
+      label: "submitted add node",
+      state: "submitted" as const,
+      action: "add" as const,
+      carrier: "node" as const,
+    },
+    {
+      label: "draft modify node title",
+      state: "draft" as const,
+      action: "modify" as const,
+      carrier: "node" as const,
+    },
+    {
+      label: "submitted modify node title",
+      state: "submitted" as const,
+      action: "modify" as const,
+      carrier: "node" as const,
+    },
+    {
+      label: "rejected modify node title",
+      state: "rejected" as const,
+      action: "modify" as const,
+      carrier: "node" as const,
+    },
+    {
+      label: "draft delete node",
+      state: "draft" as const,
+      action: "delete" as const,
+      carrier: "node" as const,
+    },
+    {
+      label: "submitted delete node",
+      state: "submitted" as const,
+      action: "delete" as const,
+      carrier: "node" as const,
+    },
+    {
+      label: "draft delete solid edge",
+      state: "draft" as const,
+      action: "delete" as const,
+      carrier: "edge" as const,
+    },
+    {
+      label: "submitted rewire solid edge",
+      state: "submitted" as const,
+      action: "rewire" as const,
+      carrier: "edge" as const,
+    },
+    {
+      label: "rejected modify solid edge",
+      state: "rejected" as const,
+      action: "modify" as const,
+      carrier: "edge" as const,
+    },
+  ])(
+    "round-trips untouched board with $label cleanly in both Edit and Propose modes (R2 P1 + P2-A + P2-B)",
+    ({ state, action, carrier }) => {
+      const nodeProposal =
+        carrier === "node"
+          ? {
+              proposalId: `prop-node-${state}-${action}`,
+              state,
+              action,
+              targetElementId: action === "add" ? null : "n-a",
+              ...(action === "modify"
+                ? { proposedPatch: { title: "PROPOSED NEW TITLE", body: "Proposed body" } }
+                : {}),
+              ...(state === "submitted" ? { linkedAnchorId: "anc-1" } : {}),
+              authorLabel: "Ben",
+              authorKind: "user" as const,
+              createdAt: "2026-12-29T12:00:00.000Z",
+            }
+          : undefined;
+      const edgeProposal =
+        carrier === "edge"
+          ? {
+              proposalId: `prop-edge-${state}-${action}`,
+              state,
+              action,
+              targetElementId: "e-ab",
+              ...(action === "rewire"
+                ? { proposedPatch: { fromId: "n-a", toId: "n-c" } }
+                : action === "modify"
+                  ? { proposedPatch: { label: "proposed-edge-label" } }
+                  : {}),
+              ...(state === "submitted" ? { linkedAnchorId: "anc-edge-1" } : {}),
+              authorLabel: "Ben",
+              authorKind: "user" as const,
+              createdAt: "2026-12-29T12:00:00.000Z",
+            }
+          : undefined;
+
+      const doc: B3CanvasDocumentV1 = {
+        schemaVersion: 1,
+        preset: "dag",
+        styleDefaults: { roughness: 0, fontFamily: "sans" },
+        elements: {
+          "n-a": {
+            id: "n-a",
+            type: "node",
+            shape: "card",
+            title: "OLD CANONICAL TITLE",
+            body: "Canonical body",
+            x: 40,
+            y: 40,
+            w: 220,
+            h: 110,
+            ...(nodeProposal !== undefined ? { proposal: nodeProposal } : {}),
+          },
+          "n-b": {
+            id: "n-b",
+            type: "node",
+            shape: "card",
+            title: "Target B",
+            x: 340,
+            y: 40,
+            w: 200,
+            h: 100,
+          },
+          "n-c": {
+            id: "n-c",
+            type: "node",
+            shape: "card",
+            title: "Target C",
+            x: 340,
+            y: 200,
+            w: 200,
+            h: 100,
+          },
+          "e-ab": {
+            id: "e-ab",
+            type: "edge",
+            fromId: "n-a",
+            toId: "n-b",
+            label: "runs",
+            lineStyle: "solid",
+            directed: true,
+            ...(edgeProposal !== undefined ? { proposal: edgeProposal } : {}),
+          },
+        },
+        zOrder: ["n-a", "n-b", "n-c", "e-ab"],
+      };
+
+      for (const mode of ["edit", "propose"] as const) {
+        const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" });
+        const synced = excalidrawElementsToB3Document(ex, doc, {
+          mode,
+          nowIso: "2026-12-29T12:00:00.000Z",
+        });
+
+        expect(areB3CanvasDocumentsEqual(doc, synced), `mode=${mode}`).toBe(true);
+        expect(validateCanvasDocument(synced).ok).toBe(true);
+        expect(validateCanvasSubmissionProvenance(doc, synced).ok).toBe(true);
+
+        const syncedNode = synced.elements["n-a"];
+        expect(syncedNode?.type === "node" ? syncedNode.title : null).toBe("OLD CANONICAL TITLE");
+        const syncedEdge = synced.elements["e-ab"];
+        expect(syncedEdge?.type === "edge" ? syncedEdge.lineStyle : null).toBe("solid");
+      }
+    },
+  );
+
+  it("never revives rejected node or edge proposals in Propose Mode and starts a fresh proposalId on new edits (R2 P2-B)", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "n-a": {
+          id: "n-a",
+          type: "node",
+          shape: "card",
+          title: "Canonical Node",
+          x: 40,
+          y: 40,
+          w: 220,
+          h: 110,
+          proposal: {
+            proposalId: "prop-rejected-node",
+            state: "rejected",
+            action: "modify",
+            targetElementId: "n-a",
+            rationale: "Old rejected rationale",
+            proposedPatch: { title: "Rejected Title", body: "Rejected body" },
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T12:00:00.000Z",
+          },
+        },
+        "n-b": {
+          id: "n-b",
+          type: "node",
+          shape: "card",
+          title: "Target B",
+          x: 340,
+          y: 40,
+          w: 200,
+          h: 100,
+        },
+        "e-ab": {
+          id: "e-ab",
+          type: "edge",
+          fromId: "n-a",
+          toId: "n-b",
+          label: "calls",
+          lineStyle: "solid",
+          directed: true,
+          proposal: {
+            proposalId: "prop-rejected-edge",
+            state: "rejected",
+            action: "modify",
+            targetElementId: "e-ab",
+            rationale: "Old edge rationale",
+            proposedPatch: { label: "rejected-label" },
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T12:00:00.000Z",
+          },
+        },
+      },
+      zOrder: ["n-a", "n-b", "e-ab"],
+    };
+
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" });
+    // Edit node title & edge label in Propose Mode -> must create NEW draft proposalIds with clean proposedPatch
+    const editedEx = ex.map((el) => {
+      if (el.containerId === "n-a" && el.type === "text") {
+        return { ...el, text: "Fresh Proposed Title", originalText: "Fresh Proposed Title" };
+      }
+      if (el.containerId === "e-ab" && el.type === "text") {
+        return { ...el, text: "fresh-edge-label", originalText: "fresh-edge-label" };
+      }
+      return el;
+    });
+
+    const synced = excalidrawElementsToB3Document(editedEx, doc, {
+      mode: "propose",
+      nowIso: "2026-12-29T13:00:00.000Z",
+    });
+
+    const syncedNode = synced.elements["n-a"];
+    expect(syncedNode?.type).toBe("node");
+    if (syncedNode?.type === "node") {
+      expect(syncedNode.title).toBe("Canonical Node");
+      expect(syncedNode.proposal?.state).toBe("draft");
+      expect(syncedNode.proposal?.proposalId).not.toBe("prop-rejected-node");
+      expect(syncedNode.proposal?.proposedPatch).toEqual({ title: "Fresh Proposed Title" });
+      expect(syncedNode.proposal?.rationale).toBe("");
+    }
+
+    const syncedEdge = synced.elements["e-ab"];
+    expect(syncedEdge?.type).toBe("edge");
+    if (syncedEdge?.type === "edge") {
+      expect(syncedEdge.label).toBe("calls");
+      expect(syncedEdge.proposal?.state).toBe("draft");
+      expect(syncedEdge.proposal?.proposalId).not.toBe("prop-rejected-edge");
+      expect(syncedEdge.proposal?.proposedPatch).toEqual({ label: "fresh-edge-label" });
+    }
+  });
 });

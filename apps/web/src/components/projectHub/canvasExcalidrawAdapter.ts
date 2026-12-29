@@ -267,17 +267,20 @@ function buildNodeDisplayText(node: B3CanvasNodeElement): string {
 function extractEditedNodeTitle(
   boundText: string | undefined,
   previousNode: B3CanvasNodeElement | undefined,
+  mode: "edit" | "propose",
 ): string {
   // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical fallback title stored in b3.canvas.v1 document JSON.
   if (boundText === undefined) return previousNode?.title ?? "Untitled";
-  if (previousNode !== undefined && boundText === buildNodeDisplayText(previousNode)) {
-    const activeProposal = isActiveProposal(previousNode.proposal)
+  const activeProposal =
+    previousNode !== undefined && isActiveProposal(previousNode.proposal)
       ? previousNode.proposal
       : undefined;
-    if (activeProposal?.action === "modify" && activeProposal.proposedPatch?.title !== undefined) {
-      return activeProposal.proposedPatch.title;
-    }
-    return previousNode.title;
+  const displayedTitle =
+    activeProposal?.action === "modify" && activeProposal.proposedPatch?.title !== undefined
+      ? activeProposal.proposedPatch.title
+      : previousNode?.title;
+  if (previousNode !== undefined && boundText === buildNodeDisplayText(previousNode)) {
+    return mode === "propose" && displayedTitle !== undefined ? displayedTitle : previousNode.title;
   }
   const firstLine = boundText.split(/\r?\n/, 1)[0] ?? "";
   const cleaned = firstLine.startsWith(DELETE_PREFIX)
@@ -285,7 +288,16 @@ function extractEditedNodeTitle(
     : firstLine.startsWith(PROPOSED_PREFIX)
       ? firstLine.slice(PROPOSED_PREFIX.length)
       : firstLine;
-  return cleaned.trim();
+  const trimmed = cleaned.trim();
+  if (
+    mode === "edit" &&
+    previousNode !== undefined &&
+    displayedTitle !== undefined &&
+    trimmed === displayedTitle.trim()
+  ) {
+    return previousNode.title;
+  }
+  return trimmed;
 }
 
 function anchorPoint(
@@ -858,13 +870,14 @@ function sanitizeProposalForCanvasSync(params: {
       ? "draft"
       : candidate.state;
   const preservedLinkedAnchorId =
-    prevSameProposal !== undefined ? (prevSameProposal.linkedAnchorId ?? null) : null;
+    prevSameProposal !== undefined ? prevSameProposal.linkedAnchorId : undefined;
   const preservedAuthorKind = isExternalOrigin ? "external" : candidate.authorKind;
 
+  const { linkedAnchorId: _ignoredAnchor, ...candidateWithoutAnchor } = candidate;
   return {
-    ...candidate,
+    ...candidateWithoutAnchor,
     state: preservedState,
-    linkedAnchorId: preservedLinkedAnchorId,
+    ...(preservedLinkedAnchorId !== undefined ? { linkedAnchorId: preservedLinkedAnchorId } : {}),
     authorKind: preservedAuthorKind,
   };
 }
@@ -1058,7 +1071,7 @@ export function excalidrawElementsToB3DocumentWithMeta(
     const prevNode = prev?.type === "node" ? prev : undefined;
     const isBrandNew = prevNode === undefined;
     const boundText = boundTextByContainer.get(id);
-    const editedTitle = extractEditedNodeTitle(boundText, prevNode);
+    const editedTitle = extractEditedNodeTitle(boundText, prevNode, mode);
 
     // P1-4: In Propose Mode, canonical nodes stay intact; geometry moves/resizes revert and text edits become proposedPatch.
     if (mode === "propose" && isCanonicalProtectedElement(prevNode)) {
@@ -1075,10 +1088,15 @@ export function excalidrawElementsToB3DocumentWithMeta(
         nextH !== prevNode.h ||
         nextFrameId !== prevFrameId;
 
+      const activePrevProposal = isActiveProposal(prevNode.proposal)
+        ? prevNode.proposal
+        : undefined;
+      const draftPrevProposal =
+        activePrevProposal?.state === "draft" ? activePrevProposal : undefined;
       const currentEffectiveTitle =
-        prevNode.proposal?.action === "modify" &&
-        prevNode.proposal.proposedPatch?.title !== undefined
-          ? prevNode.proposal.proposedPatch.title
+        activePrevProposal?.action === "modify" &&
+        activePrevProposal.proposedPatch?.title !== undefined
+          ? activePrevProposal.proposedPatch.title
           : prevNode.title;
       const titleEdited =
         boundText !== undefined && editedTitle.length > 0 && editedTitle !== currentEffectiveTitle;
@@ -1086,19 +1104,21 @@ export function excalidrawElementsToB3DocumentWithMeta(
       let nextProposal = prevNode.proposal;
       if (titleEdited) {
         nextProposal = {
-          proposalId: prevNode.proposal?.proposalId ?? nextProposalId(),
+          proposalId: draftPrevProposal?.proposalId ?? nextProposalId(),
           state: "draft",
           action: "modify",
           targetElementId: prevNode.id,
-          rationale: prevNode.proposal?.rationale ?? "",
+          rationale: draftPrevProposal?.rationale ?? "",
           proposedPatch: {
-            ...prevNode.proposal?.proposedPatch,
+            ...draftPrevProposal?.proposedPatch,
             title: editedTitle,
           },
-          linkedAnchorId: prevNode.proposal?.linkedAnchorId ?? null,
-          authorLabel: prevNode.proposal?.authorLabel ?? authorLabel,
+          ...(draftPrevProposal?.linkedAnchorId !== undefined
+            ? { linkedAnchorId: draftPrevProposal.linkedAnchorId }
+            : {}),
+          authorLabel: draftPrevProposal?.authorLabel ?? authorLabel,
           authorKind: prevNode.proposal?.authorKind === "external" ? "external" : "user",
-          createdAt: prevNode.proposal?.createdAt ?? nowIso,
+          createdAt: draftPrevProposal?.createdAt ?? nowIso,
         };
       }
 
@@ -1274,26 +1294,33 @@ export function excalidrawElementsToB3DocumentWithMeta(
 
     // P1-4: In Propose Mode, canonical edges stay intact; rewires/label edits become draft proposals.
     if (mode === "propose" && isCanonicalProtectedElement(prevEdge)) {
+      const activePrevProposal = isActiveProposal(prevEdge.proposal)
+        ? prevEdge.proposal
+        : undefined;
+      const draftPrevProposal =
+        activePrevProposal?.state === "draft" ? activePrevProposal : undefined;
       const endpointsChanged = fromId !== prevEdge.fromId || toId !== prevEdge.toId;
       const trimmedLabel = boundLabel?.trim();
       const labelChanged = boundLabel !== undefined && trimmedLabel !== (prevEdge.label ?? "");
       let nextProposal = prevEdge.proposal;
       if (endpointsChanged || labelChanged) {
         nextProposal = {
-          proposalId: prevEdge.proposal?.proposalId ?? nextProposalId(),
+          proposalId: draftPrevProposal?.proposalId ?? nextProposalId(),
           state: "draft",
           action: endpointsChanged ? "rewire" : "modify",
           targetElementId: prevEdge.id,
-          rationale: prevEdge.proposal?.rationale ?? "",
+          rationale: draftPrevProposal?.rationale ?? "",
           proposedPatch: {
-            ...prevEdge.proposal?.proposedPatch,
+            ...draftPrevProposal?.proposedPatch,
             ...(endpointsChanged ? { fromId, toId } : {}),
             ...(labelChanged ? { label: trimmedLabel || null } : {}),
           },
-          linkedAnchorId: prevEdge.proposal?.linkedAnchorId ?? null,
-          authorLabel: prevEdge.proposal?.authorLabel ?? authorLabel,
+          ...(draftPrevProposal?.linkedAnchorId !== undefined
+            ? { linkedAnchorId: draftPrevProposal.linkedAnchorId }
+            : {}),
+          authorLabel: draftPrevProposal?.authorLabel ?? authorLabel,
           authorKind: prevEdge.proposal?.authorKind === "external" ? "external" : "user",
-          createdAt: prevEdge.proposal?.createdAt ?? nowIso,
+          createdAt: draftPrevProposal?.createdAt ?? nowIso,
         };
         requiresSurfaceResync = true;
       }
@@ -1338,9 +1365,11 @@ export function excalidrawElementsToB3DocumentWithMeta(
       nowIso,
     });
     const lineStyle: B3CanvasEdgeLineStyle =
-      el.strokeStyle === "dashed" || el.strokeStyle === "dotted"
-        ? el.strokeStyle
-        : (prevEdge?.lineStyle ?? "solid");
+      prevEdge !== undefined && isActiveProposal(prevEdge.proposal) && el.strokeStyle === "dashed"
+        ? prevEdge.lineStyle
+        : el.strokeStyle === "dashed" || el.strokeStyle === "dotted"
+          ? el.strokeStyle
+          : (prevEdge?.lineStyle ?? "solid");
 
     // Preserve intermediate waypoints if the user created a multi-segment arrow.
     const waypoints: Array<B3CanvasPoint> = [];

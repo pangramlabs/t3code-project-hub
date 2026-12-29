@@ -1204,4 +1204,125 @@ describe("ArtifactCanvasEditor & Canvas UI", () => {
     await expect.element(screen.getByText("Unsaved changes")).toBeVisible();
     await expect.element(screen.getByText(/3 draft stickies/)).toBeVisible();
   });
+
+  it("R2 P1 + P2-A: opening and leaving a real Excalidraw board with submitted title & edge delete proposals publishes nothing", async () => {
+    using _env = installFakeEnvironment([]);
+    let publishCount = 0;
+
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "n-old": {
+          id: "n-old",
+          type: "node",
+          shape: "card",
+          title: "OLD",
+          x: 60,
+          y: 60,
+          w: 220,
+          h: 110,
+          proposal: {
+            proposalId: "prop-title-sub",
+            state: "submitted",
+            action: "modify",
+            targetElementId: "n-old",
+            proposedPatch: { title: "NEW" },
+            linkedAnchorId: "anc-1",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T12:00:00.000Z",
+          },
+        },
+        "n-dst": {
+          id: "n-dst",
+          type: "node",
+          shape: "card",
+          title: "Target",
+          x: 360,
+          y: 60,
+          w: 200,
+          h: 100,
+        },
+        "e-solid": {
+          id: "e-solid",
+          type: "edge",
+          fromId: "n-old",
+          toId: "n-dst",
+          lineStyle: "solid",
+          directed: true,
+          proposal: {
+            proposalId: "prop-edge-del",
+            state: "draft",
+            action: "delete",
+            targetElementId: "e-solid",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T12:00:00.000Z",
+          },
+        },
+      },
+      zOrder: ["n-old", "n-dst", "e-solid"],
+    };
+    const loaded = makeLoadedArtifact(JSON.stringify(doc), 1);
+
+    using _publishRpc = answerRpc(WS_METHODS.projectHubArtifactPublish, (input) => {
+      publishCount += 1;
+      const payload = input as {
+        readonly content: string;
+        readonly slug: string;
+        readonly title: string;
+      };
+      return Effect.succeed(makeLoadedArtifact(payload.content, 2, payload.slug, payload.title));
+    });
+
+    const screen = await render(
+      withRegistry(
+        <ArtifactCanvasEditor
+          environmentId={ENVIRONMENT_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot={undefined}
+          loaded={loaded}
+          versions={[loaded.version]}
+          supportsCanvas={true}
+          commentThreads={[]}
+          resolvedAnchors={new Map()}
+          loadingComments={false}
+          showResolvedComments={false}
+          onToggleShowResolvedComments={() => {}}
+          activeCommentId={null}
+          onSelectCommentThread={() => {}}
+          pendingDraftAnchor={null}
+          submittingDraft={false}
+          onStartElementComment={() => {}}
+          onCancelDraft={() => {}}
+          onSubmitDraft={async () => true}
+          onSubmitDocumentComment={async () => true}
+          submittingReplyAnchorId={null}
+          resolvingAnchorId={null}
+          canCreateComment={true}
+          canReplyComment={true}
+          canResolveComment={true}
+          onSubmitReply={async () => true}
+          onToggleResolveComment={async () => {}}
+          onArtifactUpdated={() => {}}
+          onRequestReload={() => {}}
+        />,
+      ),
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector(".excalidraw canvas")).not.toBeNull();
+      },
+      { timeout: 10_000 },
+    );
+    await expect.element(screen.getByRole("button", { name: "Save Version" })).toBeVisible();
+    expect(screen.getByText("Unsaved changes").query()).toBeNull();
+
+    // Unmount (leave the canvas) -> must NOT flush-publish any phantom version.
+    await screen.unmount();
+    expect(publishCount).toBe(0);
+  });
 });
