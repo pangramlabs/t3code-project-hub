@@ -6,6 +6,7 @@ import type { B3CanvasDocumentV1 } from "@t3tools/contracts/projectHubCanvas";
 import { useEffect, useRef } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { observeResize } from "../../lib/observeResize";
 import {
   areB3CanvasDocumentsEqual,
   b3DocumentToExcalidrawElements,
@@ -49,14 +50,59 @@ export default function ExcalidrawCanvasSurface({
 }: ExcalidrawCanvasSurfaceProps) {
   ensureExcalidrawAssetPath();
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const latestDocRef = useRef<B3CanvasDocumentV1>(document);
   const modeRef = useRef<"edit" | "propose">(mode);
   const lastSelectedIdRef = useRef<string | null>(null);
+  const userViewportEditedRef = useRef(false);
+  const lastFittedSizeRef = useRef<{ readonly width: number; readonly height: number } | null>(
+    null,
+  );
   const appliedSyncRef = useRef<{ readonly key: number; readonly theme: CanvasThemeMode }>({
     key: externalSyncKey,
     theme,
   });
+
+  const fitCanvasToViewport = useStableCallback((api: ExcalidrawImperativeAPI | null) => {
+    if (!api) return;
+    const elements = api.getSceneElements();
+    if (elements.length === 0) return;
+    api.scrollToContent(elements, {
+      fitToViewport: true,
+      viewportZoomFactor: 0.82,
+      animate: false,
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fits the canvas into the visible viewport on mount and on large layout transitions (e.g., expanding from the inline split pane to fullscreen) until the user manually pans or zooms.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let rafId = 0;
+    const stopObserving = observeResize(container, (entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 80 || rect.height < 80) return;
+      if (userViewportEditedRef.current) return;
+      const prev = lastFittedSizeRef.current;
+      if (
+        prev !== null &&
+        Math.abs(prev.width - rect.width) < 80 &&
+        Math.abs(prev.height - rect.height) < 80
+      ) {
+        return;
+      }
+      lastFittedSizeRef.current = { width: rect.width, height: rect.height };
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        fitCanvasToViewport(apiRef.current);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(rafId);
+      stopObserving();
+    };
+  }, [fitCanvasToViewport]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps latest canonical document and mode readable from Excalidraw's imperative onChange callback.
   useEffect(() => {
@@ -143,10 +189,24 @@ export default function ExcalidrawCanvasSurface({
   );
 
   return (
-    <div className="relative h-full min-h-0 w-full flex-1">
+    <div
+      ref={containerRef}
+      className="relative h-full min-h-0 w-full flex-1"
+      onPointerDown={() => {
+        userViewportEditedRef.current = true;
+      }}
+      onWheel={() => {
+        userViewportEditedRef.current = true;
+      }}
+    >
       <Excalidraw
         excalidrawAPI={(api) => {
           apiRef.current = api;
+          requestAnimationFrame(() => {
+            if (!userViewportEditedRef.current) {
+              fitCanvasToViewport(api);
+            }
+          });
         }}
         theme={theme}
         viewModeEnabled={readOnly}

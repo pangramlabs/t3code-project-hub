@@ -1293,9 +1293,9 @@ function ArtifactCanvasEditorInner({
               <div
                 role="region"
                 aria-label={gt`Draft canvas feedback`}
-                className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-xs"
+                className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-2xl border border-border bg-card/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-xs"
               >
-                <span className="whitespace-nowrap text-foreground">
+                <span className="min-w-0 truncate text-foreground">
                   <T>
                     <Var>{totalDraftStickies}</Var> draft stickies ·{" "}
                     <Var>{totalDraftProposals}</Var> proposed edits
