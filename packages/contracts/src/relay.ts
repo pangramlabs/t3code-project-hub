@@ -2060,6 +2060,9 @@ export const RelayCanvasBridgeProofPayload = Schema.Struct({
   environmentId: EnvironmentId,
   shareId: TrimmedNonEmptyString,
   action: RelayCanvasBridgeAction,
+  payloadSha256: Schema.optional(TrimmedNonEmptyString),
+  baseVersion: Schema.optional(PositiveInt),
+  freeze: Schema.optional(Schema.Boolean),
 });
 export type RelayCanvasBridgeProofPayload = typeof RelayCanvasBridgeProofPayload.Type;
 
@@ -2080,6 +2083,7 @@ export type RelayServerCanvasRoomSeedResponse = typeof RelayServerCanvasRoomSeed
 
 export const RelayServerCanvasRoomPullStateRequest = Schema.Struct({
   proof: TrimmedNonEmptyString,
+  freeze: Schema.optional(Schema.Boolean),
 });
 export type RelayServerCanvasRoomPullStateRequest =
   typeof RelayServerCanvasRoomPullStateRequest.Type;

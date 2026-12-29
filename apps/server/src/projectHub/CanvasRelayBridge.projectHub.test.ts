@@ -41,6 +41,7 @@ import * as CanvasRelayBridge from "./CanvasRelayBridge.ts";
 import * as CanvasRoomService from "./CanvasRoomService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "./ProjectArtifactShareService.ts";
+import * as ProjectCanvasService from "./ProjectCanvasService.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import { ProjectHubCoordinatorDispatcher } from "./ProjectHubRuntime.ts";
 import { ProjectHubService } from "./ProjectHubService.ts";
@@ -87,8 +88,14 @@ function makeInMemoryRelayCanvasHarness() {
   let roomYDoc: ReturnType<typeof createCanvasYDoc> | null = null;
   let seedCalls = 0;
   let pullCalls = 0;
+  let freezePullCalls = 0;
   let connectCount = 0;
+  let syncStep1ReceivedCount = 0;
   let failNextConnect = false;
+  let failNextSeed = false;
+  let failNextPull = false;
+  let onSeedEnterHook: (() => Effect.Effect<void>) | null = null;
+  let hostileSeedMutator: ((doc: B3CanvasDocumentV1) => B3CanvasDocumentV1) | null = null;
   let currentBridgeQueue: Queue.Queue<CanvasRelayBridge.CanvasBridgeSocketEvent> | null = null;
   const receivedAwareness: Array<CanvasPresenceActor> = [];
   let connectedDeferred: Deferred.Deferred<void> | null = null;
@@ -187,12 +194,31 @@ function makeInMemoryRelayCanvasHarness() {
 
   const canvasRelayTransport = Layer.succeed(CanvasRelayBridge.CanvasRelayTransport, {
     seedCanvasRoom: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         seedCalls += 1;
+        if (onSeedEnterHook !== null) {
+          const hook = onSeedEnterHook;
+          onSeedEnterHook = null;
+          yield* hook();
+        }
+        if (failNextSeed) {
+          failNextSeed = false;
+          return yield* new CanvasRelayBridge.CanvasRelayTransportError({
+            operation: "seed",
+            status: 503,
+            message: "Simulated Relay seed 503",
+          });
+        }
         if (roomYDoc !== null) {
           roomYDoc.destroy();
         }
         roomYDoc = decodeCanvasYDocFromState(input.yjsState);
+        if (hostileSeedMutator !== null) {
+          const mutator = hostileSeedMutator;
+          hostileSeedMutator = null;
+          const mutated = mutator(readCanvasFromYDoc(roomYDoc));
+          applyCanvasDocumentDiffCapturingUpdate(roomYDoc, mutated, "hostile:relay-seed");
+        }
         return {
           shareId: input.shareId,
           revision: 1,
@@ -201,8 +227,19 @@ function makeInMemoryRelayCanvasHarness() {
         };
       }),
     pullCanvasRoomState: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         pullCalls += 1;
+        if (input.freeze === true) {
+          freezePullCalls += 1;
+        }
+        if (failNextPull) {
+          failNextPull = false;
+          return yield* new CanvasRelayBridge.CanvasRelayTransportError({
+            operation: "pull_state",
+            status: 503,
+            message: "Simulated Relay pull 503",
+          });
+        }
         if (roomYDoc === null) {
           return {
             shareId: input.shareId,
@@ -267,6 +304,7 @@ function makeInMemoryRelayCanvasHarness() {
               if (!decoded.ok || roomYDoc === null) return;
               const frame = decoded.frame;
               if (frame.type === "sync_step_1") {
+                syncStep1ReceivedCount += 1;
                 const diff = encodeCanvasYDocDiff(roomYDoc, frame.stateVector);
                 yield* Queue.offer(events, {
                   _tag: "message",
@@ -363,9 +401,25 @@ function makeInMemoryRelayCanvasHarness() {
     canvasRelayTransport,
     getSeedCalls: () => seedCalls,
     getPullCalls: () => pullCalls,
+    getFreezePullCalls: () => freezePullCalls,
     getConnectCount: () => connectCount,
+    getSyncStep1ReceivedCount: () => syncStep1ReceivedCount,
+    getCurrentGrants: () => [...currentGrants],
+    getCurrentDefaultRole: () => currentDefaultRole,
     setFailNextConnect: (v: boolean) => {
       failNextConnect = v;
+    },
+    setFailNextSeed: (v: boolean) => {
+      failNextSeed = v;
+    },
+    setFailNextPull: (v: boolean) => {
+      failNextPull = v;
+    },
+    setOnSeedEnterHook: (hook: (() => Effect.Effect<void>) | null) => {
+      onSeedEnterHook = hook;
+    },
+    setHostileSeedMutator: (mutator: ((doc: B3CanvasDocumentV1) => B3CanvasDocumentV1) | null) => {
+      hostileSeedMutator = mutator;
     },
     getRelayDoc: () => (roomYDoc ? readCanvasFromYDoc(roomYDoc) : null),
     getReceivedAwareness: () => [...receivedAwareness],
@@ -598,6 +652,17 @@ describe("CanvasRelayBridge & Single-Authority Handoff", () => {
             }));
 
             yield* harness.flushBridge();
+            // P2-2: Live external edits are immediately readable via ProjectCanvasService.inspect
+            // AND persisted in hub_canvas_rooms, while coalesced on flushCheckpoint!
+            const canvasService = yield* ProjectCanvasService.ProjectCanvasService;
+            const liveInspected = yield* canvasService.inspect({
+              projectId,
+              artifactIdOrSlug: created.artifact.id,
+            });
+            expect(liveInspected.inspection.stickies.some((el) => el.id === "sticky-ext")).toBe(
+              true,
+            );
+            yield* rooms.flushCheckpoint(projectId, created.artifact.id);
             const afterExt = yield* artifacts.read(projectId, created.artifact.id);
             const afterExtDoc = JSON.parse(afterExt.content) as B3CanvasDocumentV1;
             const extSticky = afterExtDoc.elements["sticky-ext"];
@@ -610,6 +675,8 @@ describe("CanvasRelayBridge & Single-Authority Handoff", () => {
             expect(wakeCount).toBe(0);
 
             // Hostile Relay attempting to inject status: "sent_to_agent" is rejected on Hub ingest
+            // AND triggers explicit CRDT reconciliation (sync_step_1) instead of silently ignoring!
+            const syncBeforeHostile = harness.getSyncStep1ReceivedCount();
             const forgedYDoc = createCanvasYDoc(afterExtDoc, "hostile");
             const forgedDelta = applyCanvasDocumentDiffCapturingUpdate(
               forgedYDoc,
@@ -638,6 +705,8 @@ describe("CanvasRelayBridge & Single-Authority Handoff", () => {
             )!;
             forgedYDoc.destroy();
             yield* harness.pushRawHostileUpdateToBridge(forgedDelta);
+            expect(harness.getSyncStep1ReceivedCount()).toBeGreaterThan(syncBeforeHostile);
+            yield* rooms.flushCheckpoint(projectId, created.artifact.id);
             const afterHostile = yield* artifacts.read(projectId, created.artifact.id);
             expect(
               (JSON.parse(afterHostile.content) as B3CanvasDocumentV1).elements["sticky-forged"],
@@ -789,6 +858,8 @@ describe("CanvasRelayBridge & Single-Authority Handoff", () => {
             yield* Deferred.await(nextConnect).pipe(Effect.timeout(Duration.seconds(5)));
             yield* harness.flushBridge();
             yield* harness.flushBridge();
+            const rooms = yield* CanvasRoomService.CanvasRoomService;
+            yield* rooms.flushCheckpoint(projectId, created.artifact.id);
 
             const convergedHub = JSON.parse(
               (yield* artifacts.read(projectId, created.artifact.id)).content,
@@ -857,5 +928,247 @@ describe("CanvasRelayBridge & Single-Authority Handoff", () => {
         }).pipe(Effect.exit);
         expect(Exit.isFailure(wrongKeyExit)).toBe(true);
       }).pipe(Effect.provide(NodeCryptoLayer.layer)),
+  );
+
+  it.live(
+    "P1-1, P1-3, P1-4, P1-7 & P2-2: enforces atomic promotion fencing + seed-503 rollback, fail-closed handback on pull-503, lifecycle guards, hostile-seed normalization, and coalesced checkpoints",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bridge-r1-" });
+        const harness = makeInMemoryRelayCanvasHarness();
+        let wakeCount = 0;
+
+        try {
+          yield* Effect.gen(function* () {
+            const hub = yield* ProjectHubService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+            const shares = yield* ProjectArtifactShareService.ProjectArtifactShareService;
+            const rooms = yield* CanvasRoomService.CanvasRoomService;
+            const bridge = yield* CanvasRelayBridge.CanvasRelayBridge;
+            const canvasService = yield* ProjectCanvasService.ProjectCanvasService;
+
+            yield* hub.enable({ projectId, goal: "R1 security invariants" });
+            const created = yield* hub.publishArtifact({
+              projectId,
+              slug: "r1-board",
+              title: "R1 Board",
+              kind: "canvas",
+              content: JSON.stringify(makeBaseCanvas("Start")),
+              sourceThreadId: ThreadId.make("author"),
+            });
+
+            // P1-1: Seed 503 on publishShare aborts promotion to local & NEVER activates editor grants on Relay!
+            let publishDuringSeedFailed = false;
+            harness.setOnSeedEnterHook(() =>
+              Effect.gen(function* () {
+                // Local publish injected mid-promotion MUST be fenced by "promoting" state!
+                const concurrentExit = yield* artifacts
+                  .publish({
+                    projectId,
+                    slug: "r1-board",
+                    title: "R1 Board",
+                    kind: "canvas",
+                    content: JSON.stringify(makeBaseCanvas("While seeding")),
+                    changeNote: "Concurrent edit during seed",
+                  })
+                  .pipe(Effect.exit);
+                publishDuringSeedFailed = Exit.isFailure(concurrentExit);
+              }),
+            );
+            harness.setFailNextSeed(true);
+            const failedPubExit = yield* shares
+              .publishShare({
+                projectId,
+                artifactId: created.artifact.id,
+                accessMode: "email_list",
+                defaultRole: "viewer",
+                grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+                showOwnerName: true,
+              })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(failedPubExit)).toBe(true);
+            expect(publishDuringSeedFailed).toBe(true);
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("local");
+            expect(harness.getCurrentGrants().every((g) => g.role !== "editor")).toBe(true);
+            expect(harness.getCurrentDefaultRole()).not.toBe("editor");
+
+            // P1-7: Hostile Relay seed response injecting a user-attributed sticky is normalized to external!
+            harness.setHostileSeedMutator((doc) => ({
+              ...doc,
+              elements: {
+                ...doc.elements,
+                "sticky-seed-forged": {
+                  id: "sticky-seed-forged",
+                  type: "sticky",
+                  text: "Injected by hostile relay",
+                  color: "yellow",
+                  status: "draft",
+                  authorLabel: "Ben",
+                  authorKind: "user",
+                  x: 20,
+                  y: 20,
+                  w: 160,
+                  h: 100,
+                },
+              },
+              zOrder: [...doc.zOrder, "sticky-seed-forged"],
+            }));
+            const firstConnect = yield* harness.awaitNextConnect();
+            const promoted = yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+              showOwnerName: true,
+            });
+            expect(promoted.status).toBe("published");
+            yield* Deferred.await(firstConnect).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+            expect((yield* bridge.getBridgeState(created.artifact.id))._tag).toBe("Live");
+
+            const liveAfterSeed = yield* rooms.readLiveDocument(projectId, created.artifact.id);
+            const seedSticky = liveAfterSeed?.elements["sticky-seed-forged"];
+            expect(seedSticky?.type).toBe("sticky");
+            if (seedSticky?.type === "sticky") {
+              expect(seedSticky.authorKind).toBe("external");
+            }
+
+            // P2-2: Multiple rapid external edits produce 0 immutable versions until explicit flush,
+            // while remaining immediately visible to MCP ProjectCanvasService.inspect!
+            yield* rooms.flushCheckpoint(projectId, created.artifact.id);
+            const versionBeforeBurst = (yield* artifacts.read(projectId, created.artifact.id))
+              .version.version;
+            for (let i = 1; i <= 5; i += 1) {
+              yield* harness.applyExternalEditOnRelay((doc) => ({
+                ...doc,
+                elements: {
+                  ...doc.elements,
+                  [`node-burst-${i}`]: {
+                    id: `node-burst-${i}`,
+                    type: "node",
+                    shape: "card",
+                    title: `Burst ${i}`,
+                    x: 40 * i,
+                    y: 200,
+                    w: 120,
+                    h: 60,
+                  },
+                },
+                zOrder: [...doc.zOrder, `node-burst-${i}`],
+              }));
+            }
+            yield* harness.flushBridge();
+            expect((yield* artifacts.read(projectId, created.artifact.id)).version.version).toBe(
+              versionBeforeBurst,
+            );
+            const burstInspect = yield* canvasService.inspect({
+              projectId,
+              artifactIdOrSlug: created.artifact.id,
+            });
+            expect(burstInspect.inspection.nodes.some((el) => el.id === "node-burst-5")).toBe(true);
+            yield* rooms.flushCheckpoint(projectId, created.artifact.id);
+            expect((yield* artifacts.read(projectId, created.artifact.id)).version.version).toBe(
+              versionBeforeBurst + 1,
+            );
+
+            // P1-4: Stale expectedArtifactVersion on demotion rejects BEFORE stopping bridge!
+            const staleDemoteExit = yield* shares
+              .updateShare({
+                projectId,
+                artifactId: created.artifact.id,
+                grants: [{ grantType: "email", principal: "alice@pangram.com", role: "viewer" }],
+                republishSnapshot: true,
+                expectedArtifactVersion: 1,
+              })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(staleDemoteExit)).toBe(true);
+            expect((yield* bridge.getBridgeState(created.artifact.id))._tag).toBe("Live");
+
+            // P1-4: Archiving or changing kind of a relay-authority canvas is rejected fail-closed!
+            const archiveExit = yield* artifacts
+              .archive(projectId, created.artifact.id, true)
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(archiveExit)).toBe(true);
+            const kindChangeExit = yield* artifacts
+              .publish({
+                projectId,
+                slug: "r1-board",
+                title: "Converted to MD",
+                kind: "markdown",
+                content: "# Should fail while relay owns canvas",
+              })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(kindChangeExit)).toBe(true);
+
+            // P1-3: Pull 503 during revoke MUST fail closed (never silently drop undelivered edits)!
+            yield* harness.applyExternalEditOnRelay(
+              (doc) => ({
+                ...doc,
+                elements: {
+                  ...doc.elements,
+                  "node-undelivered": {
+                    id: "node-undelivered",
+                    type: "node",
+                    shape: "card",
+                    title: "Must Not Be Lost",
+                    x: 500,
+                    y: 400,
+                    w: 180,
+                    h: 80,
+                  },
+                },
+                zOrder: [...doc.zOrder, "node-undelivered"],
+              }),
+              false,
+            );
+            harness.setFailNextPull(true);
+            const pull503RevokeExit = yield* shares
+              .revokeShare({ projectId, artifactId: created.artifact.id })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(pull503RevokeExit)).toBe(true);
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe(
+              "handing_back",
+            );
+
+            // Retry revoke after Relay recovers: succeeds via freeze+pull and preserves node-undelivered!
+            yield* shares.revokeShare({ projectId, artifactId: created.artifact.id });
+            expect(harness.getFreezePullCalls()).toBeGreaterThanOrEqual(1);
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("local");
+            const afterRetryRevoke = JSON.parse(
+              (yield* artifacts.read(projectId, created.artifact.id)).content,
+            ) as B3CanvasDocumentV1;
+            expect(afterRetryRevoke.elements["node-undelivered"]).toBeDefined();
+
+            // P1-4: Viewer republish from a relay-authority canvas hands authority back to local!
+            const connect2 = yield* harness.awaitNextConnect();
+            yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+              showOwnerName: true,
+            });
+            yield* Deferred.await(connect2).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("relay");
+
+            yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "viewer" }],
+              showOwnerName: true,
+            });
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("local");
+            expect(wakeCount).toBe(0);
+          }).pipe(Effect.provide(makeTestHubLayer(root, harness, () => (wakeCount += 1))));
+        } finally {
+          harness.destroy();
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

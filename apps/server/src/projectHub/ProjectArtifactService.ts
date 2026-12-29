@@ -189,6 +189,7 @@ export type CanvasPublishCoordinator = <E>(
   input: {
     readonly projectId: ProjectId;
     readonly artifactId: string;
+    readonly nextKind?: ProjectArtifactKind | undefined;
     readonly expectedVersion?: number | undefined;
     readonly meta: CanvasPublishSyncMeta;
   },
@@ -208,7 +209,7 @@ export type CanvasArchiveCoordinator = <A, E>(
     readonly artifactId: string;
   },
   runArchive: () => Effect.Effect<A, E>,
-) => Effect.Effect<A, E | ProjectHubStorageError>;
+) => Effect.Effect<A, E | ProjectHubConflictError | ProjectHubStorageError>;
 
 // Pre-v26 servers treat every non-document row as a nonempty text range on rollback.
 export function storedCommentAnchorKind(kind: ProjectArtifactCommentAnchorKind) {
@@ -375,7 +376,10 @@ export class ProjectArtifactService extends Context.Service<
       options?: {
         readonly matchBySlug?: boolean | undefined;
       },
-    ) => Effect.Effect<ProjectArtifactMeta, ProjectHubNotFoundError | ProjectHubStorageError>;
+    ) => Effect.Effect<
+      ProjectArtifactMeta,
+      ProjectHubNotFoundError | ProjectHubConflictError | ProjectHubStorageError
+    >;
     readonly history: (
       projectId: ProjectId,
       artifactId: string,
@@ -1011,6 +1015,7 @@ const make = Effect.gen(function* () {
           {
             projectId: input.projectId,
             artifactId: existing.id,
+            nextKind: validated.kind,
             ...(input.expectedVersion === undefined
               ? {}
               : { expectedVersion: input.expectedVersion }),

@@ -28,10 +28,15 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import { drizzle } from "drizzle-orm/pglite";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -44,6 +49,7 @@ import * as NodePath from "node:path";
 
 import * as RelayConfiguration from "../Config.ts";
 import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
+import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
 import * as RelayShareIdentityAuth from "../auth/ShareIdentityAuth.ts";
 import * as UserAdmission from "../auth/UserAdmission.ts";
@@ -53,8 +59,20 @@ import * as RelayHttpApi from "../http/Api.ts";
 import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
 import * as ArtifactShares from "./ArtifactShares.ts";
 import * as CanvasRoomClient from "./CanvasRoomClient.ts";
+import * as CanvasRoomObject from "./CanvasRoomObject.ts";
 import * as CanvasRoomStore from "./CanvasRoomStore.ts";
 import * as SharedArtifactObjects from "./SharedArtifactObjects.ts";
+import * as AccountDeletion from "../accounts/AccountDeletion.ts";
+import * as AccountEmails from "../accounts/AccountEmails.ts";
+import * as CloudflareApiPause from "../environments/CloudflareApiPause.ts";
+import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
+import * as ManagedEndpointAllocations from "../environments/ManagedEndpointAllocations.ts";
+import * as ManagedEndpointConnectorTokens from "../environments/ManagedEndpointConnectorTokens.ts";
+import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvider.ts";
+import * as ManagedTunnelLimits from "../environments/ManagedTunnelLimits.ts";
+import * as HookInbox from "../hooks/HookInbox.ts";
+import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 class FakeHibernatableSocket implements CanvasRoomStore.CanvasRoomWebSocket {
   attachment: CanvasRoomStore.CanvasRoomSocketAttachment | null = null;
@@ -680,6 +698,78 @@ describe("CanvasRoomObject (Hibernating DO Engine)", () => {
         }).pipe(Effect.provide(sqliteLayer));
       }),
   );
+
+  it.effect(
+    "P1-2: preserves single CRDT lineage across editor disable and re-promotion without resurrecting Hub-deleted nodes",
+    () =>
+      Effect.gen(function* () {
+        const sqliteLayer = NodeSqliteClient.layer({ filename: ":memory:" });
+        const { layer: r2Layer } = SharedArtifactObjects.makeMemorySharedArtifactObjects();
+        const fullLayer = Layer.mergeAll(sqliteLayer, r2Layer);
+
+        yield* Effect.gen(function* () {
+          const fakeHost = makeFakeHost();
+          const engine = yield* CanvasRoomStore.makeCanvasRoomEngine({ host: fakeHost.host });
+
+          const docWithTwoNodes: B3CanvasDocumentV1 = {
+            ...makeSampleCanvas("Keep"),
+            elements: {
+              ...makeSampleCanvas("Keep").elements,
+              "node-delete-me": {
+                id: "node-delete-me",
+                type: "node",
+                shape: "card",
+                title: "Will be deleted locally",
+                x: 300,
+                y: 40,
+                w: 180,
+                h: 90,
+              },
+            },
+            zOrder: [...makeSampleCanvas("Keep").zOrder, "node-delete-me"],
+          };
+
+          const seed1 = createCanvasYDoc(docWithTwoNodes, "hub:v1");
+          yield* engine.seedOrSync({
+            shareId: "share-lineage",
+            ownerUserId: "user_owner",
+            environmentId: "env-1",
+            yjsState: encodeCanvasYDocState(seed1),
+            baseVersion: 1,
+          });
+          seed1.destroy();
+
+          // Disable editor access (downgrade to viewer): DO clears its Yjs lineage so re-promotion
+          // never merges a stale independent history with the Hub's next canonical seed.
+          yield* engine.enforceAccessUpdate({
+            kind: "canvas",
+            ownerUserId: "user_owner",
+            accessMode: "email_list",
+            defaultRole: "viewer",
+            grants: [{ grantType: "email", principal: "alice@pangram.com", role: "viewer" }],
+            reason: "config_updated",
+          });
+
+          // Hub deletes node-delete-me locally (even from a fresh local Y.Doc) and re-promotes.
+          const docAfterDelete = makeSampleCanvas("Keep");
+          const seed2 = createCanvasYDoc(docAfterDelete, "hub:v2");
+          yield* engine.seedOrSync({
+            shareId: "share-lineage",
+            ownerUserId: "user_owner",
+            environmentId: "env-1",
+            yjsState: encodeCanvasYDocState(seed2),
+            baseVersion: 2,
+          });
+          seed2.destroy();
+
+          const stateAfter = yield* engine.getState();
+          expect(stateAfter.canonicalDocumentJson).not.toBeNull();
+          const parsed = JSON.parse(stateAfter.canonicalDocumentJson!) as B3CanvasDocumentV1;
+          expect(parsed.elements["node-1"]).toBeDefined();
+          expect(parsed.elements["node-delete-me"]).toBeUndefined();
+        }).pipe(Effect.provide(fullLayer));
+      }),
+  );
 });
 
 describe("ArtifactShares + CanvasRoomObject fail-closed editor sharing & synchronous revocation", () => {
@@ -699,18 +789,32 @@ describe("ArtifactShares + CanvasRoomObject fail-closed editor sharing & synchro
             });
             const canvasClientLayer = Layer.succeed(CanvasRoomClient.CanvasRoomClient, {
               getGrantEpoch: () => roomEngine.getGrantEpoch(),
-              getState: () => roomEngine.getState(),
-              seedOrSync: (input) =>
-                roomEngine.seedOrSync(input).pipe(
+              getState: (shareId, options) =>
+                roomEngine.getState(options).pipe(
                   Effect.mapError(
                     (err) =>
-                      new CanvasRoomClient.CanvasRoomValidationClientError({
-                        shareId: input.shareId,
+                      new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                        shareId,
                         reason: err.message,
                       }),
                   ),
                 ),
+              seedOrSync: (input) =>
+                roomEngine.seedOrSync(input).pipe(
+                  Effect.mapError((err) =>
+                    err._tag === "CanvasRoomProofReplayError"
+                      ? new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                          shareId: input.shareId,
+                          reason: err.message,
+                        })
+                      : new CanvasRoomClient.CanvasRoomValidationClientError({
+                          shareId: input.shareId,
+                          reason: err.message,
+                        }),
+                  ),
+                ),
               enforceAccessUpdate: (_shareId, policy) => roomEngine.enforceAccessUpdate(policy),
+              evictActor: (_shareId, actorId, reason) => roomEngine.evictActor(actorId, reason),
               terminate: (_shareId, reason) => roomEngine.terminate(reason),
               upgradeWebSocket: () => Effect.succeed(HttpServerResponse.empty({ status: 101 })),
             });
@@ -823,7 +927,7 @@ describe("ArtifactShares + CanvasRoomObject fail-closed editor sharing & synchro
                 .pipe(Effect.exit);
               expect(Exit.isFailure(markdownEditorExit)).toBe(true);
 
-              // 3. Valid email_list canvas editor share succeeds & auto-seeds CanvasRoomObject
+              // 3. Valid email_list canvas editor share succeeds; Hub seeds CanvasRoomObject explicitly
               const published = yield* shares.publish({
                 caller,
                 ownerUserId: "user_owner",
@@ -849,6 +953,18 @@ describe("ArtifactShares + CanvasRoomObject fail-closed editor sharing & synchro
                   contentEncoding: "utf8",
                 },
               });
+              const seedDoc = createCanvasYDoc(makeSampleCanvas("Shared Board"), "hub:seed");
+              try {
+                yield* roomEngine.seedOrSync({
+                  shareId: published.shareId,
+                  ownerUserId: "user_owner",
+                  environmentId: "env-1",
+                  yjsState: encodeCanvasYDocState(seedDoc),
+                  baseVersion: 1,
+                });
+              } finally {
+                seedDoc.destroy();
+              }
 
               // 4. Anonymous viewer cannot authorize live canvas room
               const anonExit = yield* shares
@@ -1056,18 +1172,32 @@ describe("ArtifactShares + CanvasRoomObject fail-closed editor sharing & synchro
             });
             const canvasRoomClientLayer = Layer.succeed(CanvasRoomClient.CanvasRoomClient, {
               getGrantEpoch: () => roomEngine.getGrantEpoch(),
-              getState: () => roomEngine.getState(),
-              seedOrSync: (input) =>
-                roomEngine.seedOrSync(input).pipe(
+              getState: (shareId, options) =>
+                roomEngine.getState(options).pipe(
                   Effect.mapError(
                     (e) =>
-                      new CanvasRoomClient.CanvasRoomValidationClientError({
-                        shareId: input.shareId,
+                      new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                        shareId,
                         reason: e.message,
                       }),
                   ),
                 ),
+              seedOrSync: (input) =>
+                roomEngine.seedOrSync(input).pipe(
+                  Effect.mapError((e) =>
+                    e._tag === "CanvasRoomProofReplayError"
+                      ? new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                          shareId: input.shareId,
+                          reason: e.message,
+                        })
+                      : new CanvasRoomClient.CanvasRoomValidationClientError({
+                          shareId: input.shareId,
+                          reason: e.message,
+                        }),
+                  ),
+                ),
               enforceAccessUpdate: (_shareId, policy) => roomEngine.enforceAccessUpdate(policy),
+              evictActor: (_shareId, actorId, reason) => roomEngine.evictActor(actorId, reason),
               terminate: (_shareId, reason) => roomEngine.terminate(reason),
               upgradeWebSocket: (input) =>
                 Effect.sync(() => {
@@ -1284,6 +1414,632 @@ describe("ArtifactShares + CanvasRoomObject fail-closed editor sharing & synchro
               expect(upgradedPeers[1]?.role).toBe("hub_bridge");
               expect(upgradedPeers[1]?.actorId).toBe("env:env-ws-1");
             }).pipe(Effect.provide(servicesLayer));
+          }).pipe(Effect.provide(sqliteLayer));
+        } finally {
+          yield* Effect.promise(() => pglite.close());
+        }
+      }),
+  );
+
+  it.effect(
+    "P2-3: encodes Unicode collaborator display names (e.g. '李') as Fetch Header-safe ASCII",
+    () =>
+      Effect.sync(() => {
+        const payload = {
+          shareId: "share-unicode",
+          peerId: "peer-1",
+          role: "editor" as const,
+          actorId: "user_li",
+          actorLabel: "李",
+          email: "li@pangram.com",
+          verifiedEmails: ["li@pangram.com"],
+          verifiedDomains: ["pangram.com"],
+          grantEpoch: 1,
+          jti: "jti-uni",
+          expMs: 1_800_000_000_000,
+        };
+        const encoded = CanvasRoomObject.encodeCanvasRoomDoConnectHeader(payload);
+        const headers = new Headers();
+        headers.set(CanvasRoomObject.CANVAS_ROOM_DO_PEER_HEADER, encoded);
+        const roundTripped = CanvasRoomObject.decodeCanvasRoomDoConnectHeader(
+          headers.get(CanvasRoomObject.CANVAS_ROOM_DO_PEER_HEADER) ?? "",
+        );
+        expect(Option.isSome(roundTripped)).toBe(true);
+        if (Option.isSome(roundTripped)) {
+          expect(roundTripped.value.actorLabel).toBe("李");
+        }
+      }),
+  );
+
+  it.effect(
+    "P1-3, P1-5 & P1-8: freeze preserves final state for retry, terminate fences before R2 delete & blocks delayed seed, and HTTP bridge JTIs are single-use",
+    () =>
+      Effect.gen(function* () {
+        const sqliteLayer = NodeSqliteClient.layer({ filename: ":memory:" });
+        const r2DeleteStarted = yield* Deferred.make<void>();
+        const releaseR2Delete = yield* Deferred.make<void>();
+        const r2Objects: SharedArtifactObjects.SharedArtifactObjects["Service"] = {
+          put: () => Effect.void,
+          get: () => Effect.succeed(null),
+          delete: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(r2DeleteStarted, undefined);
+              yield* Deferred.await(releaseR2Delete);
+            }),
+          deletePrefix: () => Effect.void,
+        };
+
+        yield* Effect.gen(function* () {
+          const fakeHost = makeFakeHost();
+          const engine = yield* CanvasRoomStore.makeCanvasRoomEngine({
+            host: fakeHost.host,
+            objects: r2Objects,
+          });
+          const nowMs = yield* Clock.currentTimeMillis;
+          const seedDoc = createCanvasYDoc(makeSampleCanvas("Initial"), "hub");
+          const seedBytes = encodeCanvasYDocState(seedDoc);
+          seedDoc.destroy();
+
+          // P1-8: Seed consumes single-use proof JTI; replay fails with CanvasRoomProofReplayError
+          yield* engine.seedOrSync({
+            shareId: "share-freeze",
+            ownerUserId: "user_owner",
+            environmentId: "env-1",
+            yjsState: seedBytes,
+            baseVersion: 1,
+            proof: { jti: "seed-jti-1", expMs: nowMs + 60_000 },
+          });
+          const replaySeedExit = yield* engine
+            .seedOrSync({
+              shareId: "share-freeze",
+              ownerUserId: "user_owner",
+              environmentId: "env-1",
+              yjsState: seedBytes,
+              baseVersion: 1,
+              proof: { jti: "seed-jti-1", expMs: nowMs + 60_000 },
+            })
+            .pipe(Effect.exit);
+          expect(Exit.isFailure(replaySeedExit)).toBe(true);
+
+          const ws = fakeHost.register();
+          expect(
+            (yield* engine.connectSocket(ws, {
+              shareId: "share-freeze",
+              peerId: "peer-1",
+              role: "editor",
+              actorId: "user_alice",
+              actorLabel: "Alice",
+              email: "alice@pangram.com",
+              verifiedEmails: ["alice@pangram.com"],
+              verifiedDomains: ["pangram.com"],
+              grantEpoch: 1,
+              jti: "ws-jti-1",
+              expMs: nowMs + 60_000,
+            })).ok,
+          ).toBe(true);
+
+          // P1-3: Freeze atomically evicts open sockets & preserves final state for retry pulls
+          const frozen1 = yield* engine.getState({
+            freeze: true,
+            proof: { jti: "pull-jti-1", expMs: nowMs + 60_000 },
+          });
+          expect(frozen1.initialized).toBe(true);
+          expect(frozen1.yjsState).not.toBeNull();
+          expect(ws.closed?.code).toBe(CANVAS_ROOM_CLOSE_CODES.REVOKED);
+
+          // Replayed pull JTI fails closed
+          const replayPullExit = yield* engine
+            .getState({ freeze: true, proof: { jti: "pull-jti-1", expMs: nowMs + 60_000 } })
+            .pipe(Effect.exit);
+          expect(Exit.isFailure(replayPullExit)).toBe(true);
+
+          // Retry pull with fresh JTI returns the exact preserved frozen state
+          const frozenRetry = yield* engine.getState({
+            freeze: true,
+            proof: { jti: "pull-jti-2", expMs: nowMs + 60_000 },
+          });
+          expect(frozenRetry.initialized).toBe(true);
+          expect(frozenRetry.canonicalDocumentJson).toBe(frozen1.canonicalDocumentJson);
+
+          // P1-5: terminate fences in-memory state + closes sockets BEFORE R2 delete finishes,
+          // and rejects delayed seeds permanently.
+          const termFiber = yield* Effect.forkChild(engine.terminate("revoked"));
+          yield* Deferred.await(r2DeleteStarted);
+          const duringR2Delete = yield* engine.getState();
+          expect(duringR2Delete.initialized).toBe(false);
+          expect(duringR2Delete.terminatedReason).toBe("revoked");
+          yield* Deferred.succeed(releaseR2Delete, undefined);
+          yield* Fiber.join(termFiber);
+
+          const delayedSeedExit = yield* engine
+            .seedOrSync({
+              shareId: "share-freeze",
+              ownerUserId: "user_owner",
+              environmentId: "env-1",
+              yjsState: seedBytes,
+              baseVersion: 2,
+            })
+            .pipe(Effect.exit);
+          expect(Exit.isFailure(delayedSeedExit)).toBe(true);
+        }).pipe(Effect.provide(sqliteLayer));
+      }),
+  );
+
+  it.effect(
+    "P1-6, P1-7 & P2-1: evicts silent expired readers on broadcast/alarm, allows hub_bridge draft->sent_to_agent, and tracks newer R2 dirty revisions",
+    () =>
+      Effect.gen(function* () {
+        const sqliteLayer = NodeSqliteClient.layer({ filename: ":memory:" });
+        let putCount = 0;
+        let injectedDuringFirstPut = false;
+        const firstPutStarted = yield* Deferred.make<void>();
+        const releaseFirstPut = yield* Deferred.make<void>();
+        const r2Objects: SharedArtifactObjects.SharedArtifactObjects["Service"] = {
+          put: () =>
+            Effect.gen(function* () {
+              putCount += 1;
+              if (putCount === 1) {
+                yield* Deferred.succeed(firstPutStarted, undefined);
+                yield* Deferred.await(releaseFirstPut);
+              }
+            }),
+          get: () => Effect.succeed(null),
+          delete: () => Effect.void,
+          deletePrefix: () => Effect.void,
+        };
+
+        yield* Effect.gen(function* () {
+          const fakeHost = makeFakeHost();
+          const engine = yield* CanvasRoomStore.makeCanvasRoomEngine({
+            host: fakeHost.host,
+            objects: r2Objects,
+          });
+          const startMs = yield* Clock.currentTimeMillis;
+
+          const baseDoc: B3CanvasDocumentV1 = {
+            ...makeSampleCanvas("Bridge Base"),
+            elements: {
+              ...makeSampleCanvas("Bridge Base").elements,
+              "sticky-1": {
+                id: "sticky-1",
+                type: "sticky",
+                text: "Send me to coordinator",
+                color: "yellow",
+                status: "draft",
+                authorLabel: "Ben",
+                authorKind: "user",
+                x: 40,
+                y: 40,
+                w: 160,
+                h: 100,
+              },
+            },
+            zOrder: [...makeSampleCanvas("Bridge Base").zOrder, "sticky-1"],
+          };
+          const hubYDoc = createCanvasYDoc(baseDoc, "hub");
+          yield* engine.seedOrSync({
+            shareId: "share-p167",
+            ownerUserId: "user_owner",
+            environmentId: "env-1",
+            yjsState: encodeCanvasYDocState(hubYDoc),
+            baseVersion: 1,
+          });
+
+          const wsBridge = fakeHost.register();
+          const wsSilentReader = fakeHost.register();
+          expect(
+            (yield* engine.connectSocket(wsBridge, {
+              shareId: "share-p167",
+              peerId: "hub:env-1",
+              role: "hub_bridge",
+              actorId: "env:env-1",
+              actorLabel: "Hub Bridge",
+              email: null,
+              verifiedEmails: [],
+              verifiedDomains: [],
+              grantEpoch: 0,
+              jti: "jti-bridge-p167",
+              expMs: startMs + 60_000,
+            })).ok,
+          ).toBe(true);
+          expect(
+            (yield* engine.connectSocket(wsSilentReader, {
+              shareId: "share-p167",
+              peerId: "peer-silent",
+              role: "viewer",
+              actorId: "user_viewer",
+              actorLabel: "Silent Reader",
+              email: "viewer@pangram.com",
+              verifiedEmails: ["viewer@pangram.com"],
+              verifiedDomains: ["pangram.com"],
+              grantEpoch: 1,
+              jti: "jti-silent-1",
+              expMs: startMs + 10_000,
+            })).ok,
+          ).toBe(true);
+
+          // Advance clock past silent reader expiry (10s)
+          yield* TestClock.adjust(Duration.seconds(15));
+          const sentBeforeUpdate = wsSilentReader.sent.length;
+
+          // P1-7: Authenticated hub_bridge sends server-managed draft -> sent_to_agent transition
+          const sentStickyDoc: B3CanvasDocumentV1 = {
+            ...baseDoc,
+            elements: {
+              ...baseDoc.elements,
+              "sticky-1": {
+                id: "sticky-1",
+                type: "sticky",
+                text: "Send me to coordinator",
+                color: "yellow",
+                status: "sent_to_agent",
+                linkedAnchorId: "anchor-real-42",
+                authorLabel: "Ben",
+                authorKind: "user",
+                x: 40,
+                y: 40,
+                w: 160,
+                h: 100,
+              },
+            },
+          };
+          const bridgeDelta = applyCanvasDocumentDiffCapturingUpdate(
+            hubYDoc,
+            sentStickyDoc,
+            "hub:submit",
+          )!;
+          yield* engine.handleWebSocketMessage(
+            wsBridge,
+            encodeCanvasRoomFrame({ type: "update", update: bridgeDelta }),
+          );
+
+          // Bridge update succeeded (no provenance_violation error frame!)
+          expect(decodeErrors(wsBridge.sent)).toHaveLength(0);
+          const afterBridge = JSON.parse(
+            (yield* engine.getState()).canonicalDocumentJson!,
+          ) as B3CanvasDocumentV1;
+          const stickyAfter = afterBridge.elements["sticky-1"];
+          expect(stickyAfter?.type === "sticky" && stickyAfter.status).toBe("sent_to_agent");
+
+          // P1-6: Expired silent reader was evicted BEFORE receiving the broadcast update!
+          expect(wsSilentReader.closed?.code).toBe(CANVAS_ROOM_CLOSE_CODES.REVOKED);
+          const postExpiryFrames = wsSilentReader.sent.slice(sentBeforeUpdate);
+          expect(
+            postExpiryFrames.every((raw) => {
+              const decoded = decodeCanvasRoomFrame(raw);
+              return decoded.ok && decoded.frame.type !== "update";
+            }),
+          ).toBe(true);
+
+          // P2-1: Inject a newer edit during an awaited R2 put -> second alarm MUST put again
+          const alarmFiber = yield* Effect.forkChild(engine.handleAlarm());
+          yield* Deferred.await(firstPutStarted);
+          if (!injectedDuringFirstPut) {
+            injectedDuringFirstPut = true;
+            const newerDoc: B3CanvasDocumentV1 = {
+              ...sentStickyDoc,
+              elements: {
+                ...sentStickyDoc.elements,
+                "node-during-put": {
+                  id: "node-during-put",
+                  type: "node",
+                  shape: "card",
+                  title: "Concurrent With R2 Put",
+                  x: 300,
+                  y: 100,
+                  w: 180,
+                  h: 80,
+                },
+              },
+              zOrder: [...sentStickyDoc.zOrder, "node-during-put"],
+            };
+            const concurrentDelta = applyCanvasDocumentDiffCapturingUpdate(
+              hubYDoc,
+              newerDoc,
+              "hub:concurrent",
+            )!;
+            yield* engine.handleWebSocketMessage(
+              wsBridge,
+              encodeCanvasRoomFrame({ type: "update", update: concurrentDelta }),
+            );
+          }
+          yield* Deferred.succeed(releaseFirstPut, undefined);
+          yield* Fiber.join(alarmFiber);
+
+          // Trigger the rescheduled alarm -> must execute a 2nd R2 put for the newer revision
+          yield* engine.handleAlarm();
+          expect(putCount).toBe(2);
+          hubYDoc.destroy();
+        }).pipe(Effect.provide(sqliteLayer));
+      }),
+  );
+
+  it.effect(
+    "P1-4 & P1-6: implicit republish rotates token & evicts sockets, canvas->markdown terminates DO, and AccountDeletion.request immediately evicts invitees",
+    () =>
+      Effect.gen(function* () {
+        const { client: pglite, db, transactions } = yield* Effect.promise(createPgliteRelayDb);
+        const sqliteLayer = NodeSqliteClient.layer({ filename: ":memory:" });
+        const { layer: r2Layer } = SharedArtifactObjects.makeMemorySharedArtifactObjects();
+
+        try {
+          yield* Effect.gen(function* () {
+            const fakeHost = makeFakeHost();
+            const roomEngine = yield* CanvasRoomStore.makeCanvasRoomEngine({
+              host: fakeHost.host,
+            });
+            const canvasClientLayer = Layer.succeed(CanvasRoomClient.CanvasRoomClient, {
+              getGrantEpoch: () => roomEngine.getGrantEpoch(),
+              getState: (shareId, options) =>
+                roomEngine.getState(options).pipe(
+                  Effect.mapError(
+                    (err) =>
+                      new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                        shareId,
+                        reason: err.message,
+                      }),
+                  ),
+                ),
+              seedOrSync: (input) =>
+                roomEngine.seedOrSync(input).pipe(
+                  Effect.mapError((err) =>
+                    err._tag === "CanvasRoomProofReplayError"
+                      ? new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                          shareId: input.shareId,
+                          reason: err.message,
+                        })
+                      : new CanvasRoomClient.CanvasRoomValidationClientError({
+                          shareId: input.shareId,
+                          reason: err.message,
+                        }),
+                  ),
+                ),
+              enforceAccessUpdate: (_shareId, policy) => roomEngine.enforceAccessUpdate(policy),
+              evictActor: (_shareId, actorId, reason) => roomEngine.evictActor(actorId, reason),
+              terminate: (_shareId, reason) => roomEngine.terminate(reason),
+              upgradeWebSocket: () => Effect.succeed(HttpServerResponse.empty({ status: 101 })),
+            });
+
+            const identityLayer = Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+              lookupUser: (userId) =>
+                Effect.succeed({
+                  status: "active" as const,
+                  userId,
+                  displayName: userId === "user_alice" ? "Alice" : "Ben",
+                  verifiedEmails: new Set([
+                    userId === "user_alice" ? "alice@pangram.com" : "ben@pangram.com",
+                  ]),
+                  verifiedDomains: new Set(["pangram.com"]),
+                }),
+            });
+
+            const configLayer = Layer.succeed(RelayConfiguration.RelayConfiguration, {
+              relayIssuer: "https://relay.example.test",
+              apns: null,
+              clerkSecretKey: Redacted.make("clerk-secret"),
+              clerkPublishableKey: "pk_test",
+              clerkJwtAudience: "t3-code-relay",
+              apnsDeliveryJobSigningSecret: Redacted.make("apns-secret"),
+              cloudMintPrivateKey: Redacted.make("unused"),
+              cloudMintPublicKey: "unused",
+              managedEndpointBaseDomain: undefined,
+              managedEndpointNamespace: undefined,
+              managedEndpointConnectorTokenKey: Redacted.make("unused"),
+            });
+
+            const heldHookCounts = new Map<string, number>();
+            const boundaryLayer = Layer.mergeAll(
+              Layer.succeed(RelayDb.RelayDb, db),
+              Layer.succeed(RelayDb.RelayTransactions, transactions),
+              r2Layer,
+              identityLayer,
+              canvasClientLayer,
+              configLayer,
+              NodeCryptoLayer.layer,
+              FetchHttpClient.layer,
+              Layer.succeed(AccountEmails.AccountEmails, {
+                sendDeletionNotice: () => Effect.void,
+              }),
+              Layer.succeed(IdentityProvider.IdentityProvider, {
+                verifySessionToken: () =>
+                  Effect.succeed({ sub: "user_owner", aud: "t3-code-relay" }),
+                verifyOAuthToken: () => Effect.succeed({ sub: "user_owner" }),
+                getUserEmails: () =>
+                  Effect.succeed({
+                    primaryEmail: "ben@pangram.com",
+                    verifiedEmails: ["ben@pangram.com"],
+                  }),
+              }),
+              Layer.succeed(HookInbox.HookInbox, {
+                hold: ({ endpointKey }) =>
+                  Effect.sync(() => {
+                    heldHookCounts.set(endpointKey, (heldHookCounts.get(endpointKey) ?? 0) + 1);
+                    return true;
+                  }),
+                wake: ({ endpointKey }) =>
+                  Effect.sync(() => (heldHookCounts.get(endpointKey) ?? 0) > 0),
+                clear: ({ endpointKey }) =>
+                  Effect.sync(() => {
+                    heldHookCounts.delete(endpointKey);
+                  }),
+              }),
+              ManagedEndpointProvider.layerTunnelClient({
+                get: (tunnelId) =>
+                  Effect.succeed({ id: tunnelId, name: tunnelId, connections: [] }),
+                list: () => Effect.succeed({ result: [] }),
+                create: ({ name }) => Effect.succeed({ id: name, name, connections: [] }),
+                putConfiguration: () => Effect.void,
+                getConfiguration: () => Effect.succeed({ ingress: [] }),
+                getToken: () => Effect.succeed("token"),
+                delete: () => Effect.void,
+                disconnect: () => Effect.void,
+              }),
+              ManagedEndpointProvider.layerDnsClient({
+                listRecords: () => Effect.succeed([]),
+                createRecord: () => Effect.succeed({ id: "dns-1" }),
+                updateRecord: () => Effect.void,
+                deleteRecord: () => Effect.void,
+              }),
+            );
+
+            const t3ChatLayer = T3ChatAccounts.layer.pipe(Layer.provideMerge(boundaryLayer));
+
+            const infraLayer = Layer.mergeAll(
+              EnvironmentLinks.layer,
+              EnvironmentCredentials.layer,
+              CloudflareApiPause.layer,
+              ManagedEndpointAllocations.layer,
+              ManagedEndpointConnectorTokens.layer,
+              ManagedTunnelLimits.layer,
+            ).pipe(Layer.provideMerge(t3ChatLayer));
+
+            const providerLayer = ManagedEndpointProvider.layer.pipe(
+              Layer.provideMerge(infraLayer),
+            );
+
+            const fullLayer = Layer.mergeAll(ArtifactShares.layer, AccountDeletion.layer).pipe(
+              Layer.provideMerge(providerLayer),
+            );
+
+            yield* Effect.gen(function* () {
+              const shares = yield* ArtifactShares.ArtifactShares;
+              const accountDeletion = yield* AccountDeletion.AccountDeletion;
+              const caller = { environmentId: "env-1", environmentPublicKey: "pub-1" };
+              const canvasJson = JSON.stringify(makeSampleCanvas("Board"));
+
+              const pub = yield* shares.publish({
+                caller,
+                ownerUserId: "user_owner",
+                payload: {
+                  sourceProjectHash: "a".repeat(64),
+                  sourceArtifactId: "art-evict",
+                  slug: "evict-board",
+                  title: "Evict Board",
+                  kind: "canvas",
+                  mimeType: "application/vnd.t3.canvas+json",
+                  summary: "",
+                  tags: [],
+                  showOwnerName: true,
+                  ownerDisplayName: "Ben",
+                  accessMode: "email_list",
+                  defaultRole: "viewer",
+                  grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+                  publishedVersion: 1,
+                  content: canvasJson,
+                  contentEncoding: "utf8",
+                },
+              });
+              const seedDoc = createCanvasYDoc(makeSampleCanvas("Board"), "hub");
+              yield* roomEngine.seedOrSync({
+                shareId: pub.shareId,
+                ownerUserId: "user_owner",
+                environmentId: "env-1",
+                yjsState: encodeCanvasYDocState(seedDoc),
+                baseVersion: 1,
+              });
+              seedDoc.destroy();
+
+              // Connect Alice (invitee)
+              const wsAlice = fakeHost.register();
+              expect(
+                (yield* roomEngine.connectSocket(wsAlice, {
+                  shareId: pub.shareId,
+                  peerId: "peer-alice-del",
+                  role: "editor",
+                  actorId: "user_alice",
+                  actorLabel: "Alice",
+                  email: "alice@pangram.com",
+                  verifiedEmails: ["alice@pangram.com"],
+                  verifiedDomains: ["pangram.com"],
+                  grantEpoch: 1,
+                  jti: "jti-alice-del",
+                  expMs: (yield* Clock.currentTimeMillis) + 60_000,
+                })).ok,
+              ).toBe(true);
+
+              // P1-6: AccountDeletion.request immediately evicts Alice's invitee socket & blocks new tickets!
+              yield* accountDeletion.request({
+                userId: "user_alice",
+                notifyEmail: "alice@pangram.com",
+              });
+              expect(wsAlice.closed?.code).toBe(CANVAS_ROOM_CLOSE_CODES.REVOKED);
+              const aliceTicketExit = yield* shares
+                .authorizeCanvasRoomForViewer({
+                  token: pub.shareToken,
+                  viewerUserId: "user_alice",
+                })
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(aliceTicketExit)).toBe(true);
+
+              // P1-4: Implicit republish rotates token & evicts active owner socket
+              const ownerAuth = yield* shares.authorizeCanvasRoomForViewer({
+                token: pub.shareToken,
+                viewerUserId: "user_owner",
+              });
+              const wsOwner = fakeHost.register();
+              expect(
+                (yield* roomEngine.connectSocket(wsOwner, {
+                  shareId: pub.shareId,
+                  peerId: "peer-owner-rot",
+                  role: ownerAuth.effectiveRole,
+                  actorId: ownerAuth.actorId,
+                  actorLabel: ownerAuth.actorLabel,
+                  email: ownerAuth.email,
+                  verifiedEmails: ownerAuth.verifiedEmails,
+                  verifiedDomains: ownerAuth.verifiedDomains,
+                  grantEpoch: ownerAuth.grantEpoch,
+                  jti: "jti-owner-rot",
+                  expMs: (yield* Clock.currentTimeMillis) + 60_000,
+                })).ok,
+              ).toBe(true);
+
+              yield* shares.publish({
+                caller,
+                ownerUserId: "user_owner",
+                payload: {
+                  sourceProjectHash: "a".repeat(64),
+                  sourceArtifactId: "art-evict",
+                  slug: "evict-board",
+                  title: "Evict Board v2",
+                  kind: "canvas",
+                  mimeType: "application/vnd.t3.canvas+json",
+                  summary: "",
+                  tags: [],
+                  showOwnerName: true,
+                  ownerDisplayName: "Ben",
+                  accessMode: "email_list",
+                  defaultRole: "viewer",
+                  grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+                  publishedVersion: 2,
+                  content: canvasJson,
+                  contentEncoding: "utf8",
+                },
+              });
+              expect(wsOwner.closed?.code).toBe(CANVAS_ROOM_CLOSE_CODES.REVOKED);
+
+              // P1-4: Canvas -> Markdown updateSnapshot terminates the DO immediately
+              yield* shares.updateSnapshot({
+                caller,
+                ownerUserId: "user_owner",
+                shareId: pub.shareId,
+                payload: {
+                  slug: "evict-board",
+                  title: "Now Markdown",
+                  kind: "markdown",
+                  mimeType: "text/markdown",
+                  summary: "",
+                  tags: [],
+                  publishedVersion: 3,
+                  content: "# Converted",
+                  contentEncoding: "utf8",
+                  defaultRole: "viewer",
+                  grants: [],
+                },
+              });
+              const afterKindChange = yield* roomEngine.getState();
+              expect(afterKindChange.initialized).toBe(false);
+              expect(afterKindChange.terminatedReason).toBe("artifact_kind_changed");
+            }).pipe(Effect.provide(fullLayer));
           }).pipe(Effect.provide(sqliteLayer));
         } finally {
           yield* Effect.promise(() => pglite.close());

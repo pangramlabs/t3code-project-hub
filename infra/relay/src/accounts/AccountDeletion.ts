@@ -1,5 +1,5 @@
 import { RelayApi } from "@t3tools/contracts/relay";
-import { and, asc, eq, gt, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, exists, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -28,6 +28,7 @@ import {
   relayAccountDeletions,
   relayAgentActivityRows,
   relayArtifactShareComments,
+  relayArtifactShareGrants,
   relayArtifactShares,
   relayDeliveryAttempts,
   relayEnvironmentCredentials,
@@ -124,6 +125,60 @@ const make = Effect.gen(function* () {
   // unlinkEnvironmentRecord reads these from context; capture them once for the service.
   const unlinkContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof unlinkEnvironmentRecord>>>();
+
+  const evictDeletedUserCanvasRooms = Effect.fn("relay.account_deletion.evictCanvasRooms")(
+    function* (userId: string) {
+      if (canvasRoomClientOpt._tag === "None") return;
+      // 1. Terminate any active canvas rooms owned by this user immediately.
+      const ownedCanvasShares = yield* db
+        .select({ shareId: relayArtifactShares.shareId })
+        .from(relayArtifactShares)
+        .where(
+          and(
+            eq(relayArtifactShares.ownerUserId, userId),
+            eq(relayArtifactShares.kind, "canvas"),
+            isNull(relayArtifactShares.revokedAt),
+            isNull(relayArtifactShares.takedownAt),
+          ),
+        );
+      yield* Effect.forEach(
+        ownedCanvasShares,
+        (row) => canvasRoomClientOpt.value.terminate(row.shareId, "account_deleted"),
+        { discard: true },
+      );
+
+      // 2. Evict any active invitee sessions belonging to this user on other owners' live canvas rooms.
+      const activeEditorCanvasShares = yield* db
+        .select({ shareId: relayArtifactShares.shareId })
+        .from(relayArtifactShares)
+        .where(
+          and(
+            eq(relayArtifactShares.kind, "canvas"),
+            isNull(relayArtifactShares.revokedAt),
+            isNull(relayArtifactShares.takedownAt),
+            or(
+              eq(relayArtifactShares.defaultRole, "editor"),
+              exists(
+                db
+                  .select({ one: sql`1` })
+                  .from(relayArtifactShareGrants)
+                  .where(
+                    and(
+                      eq(relayArtifactShareGrants.shareId, relayArtifactShares.shareId),
+                      eq(relayArtifactShareGrants.role, "editor"),
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        );
+      yield* Effect.forEach(
+        activeEditorCanvasShares,
+        (row) => canvasRoomClientOpt.value.evictActor(row.shareId, userId, "account_deleted"),
+        { discard: true },
+      );
+    },
+  );
 
   const deleteAccount = Effect.fn("relay.account_deletion.delete_account")(function* (input: {
     readonly userId: string;
@@ -238,6 +293,9 @@ const make = Effect.gen(function* () {
               .terminate(row.shareId, "account_deleted")
               .pipe(Effect.mapError(fail("purge-shared-artifacts"))),
           { discard: true },
+        );
+        yield* evictDeletedUserCanvasRooms(userId).pipe(
+          Effect.mapError(fail("purge-shared-artifacts")),
         );
       }
       yield* sharedArtifactObjects.value
@@ -375,6 +433,18 @@ const make = Effect.gen(function* () {
             new AccountDeletionFailed({ userId: input.userId, stage: "record-request", cause }),
         ),
       );
+    // Immediately sever both owned canvas rooms and invitee canvas sessions instead of waiting
+    // for the 5-minute deletion sweep.
+    yield* evictDeletedUserCanvasRooms(input.userId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AccountDeletionFailed({
+            userId: input.userId,
+            stage: "purge-shared-artifacts",
+            cause,
+          }),
+      ),
+    );
   });
 
   const processPending = Effect.gen(function* () {

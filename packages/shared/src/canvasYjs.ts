@@ -1053,16 +1053,25 @@ function elementSemanticPayload(el: B3CanvasElement): Record<string, unknown> {
 export function validateCanvasYjsUpdateProvenance(
   previousDoc: B3CanvasDocumentV1,
   candidateDoc: B3CanvasDocumentV1,
-  options: { readonly actorTrustLevel: B3CanvasTrustLevel },
+  options: {
+    readonly actorTrustLevel: B3CanvasTrustLevel;
+    readonly allowServerManagedTransitions?: boolean | undefined;
+  },
 ): CanvasYjsProvenanceResult {
   const validated = validateCanvasDocument(candidateDoc);
   if (!validated.ok) {
     return { ok: false, message: validated.message };
   }
 
-  const provenance = validateCanvasSubmissionProvenance(previousDoc, validated.document);
-  if (!provenance.ok) {
-    return { ok: false, message: provenance.message };
+  // Only the authenticated Hub server bridge (never a browser socket or untrusted external peer)
+  // may replicate server-managed draft -> submitted / sent_to_agent / resolved transitions.
+  if (!(
+    options.actorTrustLevel === "trusted_owner" && options.allowServerManagedTransitions === true
+  )) {
+    const provenance = validateCanvasSubmissionProvenance(previousDoc, validated.document);
+    if (!provenance.ok) {
+      return { ok: false, message: provenance.message };
+    }
   }
 
   if (options.actorTrustLevel !== "untrusted_external") {
@@ -1282,6 +1291,7 @@ export function stageAndValidateCanvasYjsUpdate(
   update: Uint8Array,
   options: {
     readonly actorTrustLevel: B3CanvasTrustLevel;
+    readonly allowServerManagedTransitions?: boolean | undefined;
     readonly maxDocBytes?: number;
     readonly mode?: "incremental" | "full_state";
   },
@@ -1378,6 +1388,7 @@ export function stageAndValidateCanvasYjsUpdate(
 
     const provenance = validateCanvasYjsUpdateProvenance(previousDoc, candidateDoc, {
       actorTrustLevel: options.actorTrustLevel,
+      allowServerManagedTransitions: options.allowServerManagedTransitions,
     });
     if (!provenance.ok) {
       return {

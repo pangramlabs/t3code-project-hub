@@ -497,6 +497,7 @@ const make = Effect.gen(function* () {
     projectId: ProjectId,
     artifactIdOrSlug: string,
     version?: number,
+    options?: { readonly includeLiveRoom?: boolean | undefined },
   ) {
     yield* requireEnabledHub(projectId);
     const loaded = yield* artifacts.read(projectId, artifactIdOrSlug, version);
@@ -505,6 +506,23 @@ const make = Effect.gen(function* () {
         field: "artifactId",
         reason: `Artifact '${loaded.artifact.slug}' has kind '${loaded.artifact.kind}', expected 'canvas'.`,
       });
+    }
+    if (
+      options?.includeLiveRoom === true &&
+      version === undefined &&
+      loaded.artifact.archivedAt === null &&
+      Option.isSome(canvasRoomsOpt)
+    ) {
+      const liveDoc = yield* canvasRoomsOpt.value
+        .readLiveDocument(projectId, loaded.artifact.id)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (liveDoc !== null) {
+        return {
+          artifact: loaded.artifact,
+          version: loaded.version,
+          document: liveDoc,
+        };
+      }
     }
     const validated = validateCanvasDocument(loaded.content);
     if (!validated.ok) {
@@ -541,6 +559,7 @@ const make = Effect.gen(function* () {
       input.projectId,
       input.artifactIdOrSlug,
       input.version,
+      { includeLiveRoom: true },
     );
     const inspection = buildCanvasInspection(loaded.document, {
       ...(input.frameId === undefined ? {} : { frameId: input.frameId }),
@@ -564,6 +583,7 @@ const make = Effect.gen(function* () {
       input.projectId,
       input.artifactIdOrSlug,
       input.version,
+      { includeLiveRoom: true },
     );
     if (Option.isNone(htmlRenderOpt)) {
       return yield* new ProjectHubValidationError({

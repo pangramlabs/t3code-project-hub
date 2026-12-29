@@ -23,7 +23,6 @@ import {
 import { PositiveInt } from "@t3tools/contracts/baseSchemas";
 import { isValidArtifactCommentAnchor } from "@t3tools/contracts/projectHub";
 import { validateCanvasDocument } from "@t3tools/shared/canvasSchema";
-import { createCanvasYDoc, encodeCanvasYDocState } from "@t3tools/shared/canvasYjs";
 import type {
   RelayPublicShareComment,
   RelayPublicShareCommentCreateRequest,
@@ -58,6 +57,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as RelayShareIdentityAuth from "../auth/ShareIdentityAuth.ts";
 import * as RelayDb from "../db.ts";
 import {
+  relayAccountDeletions,
   relayArtifactShareComments,
   relayArtifactShareGrants,
   relayArtifactShareReports,
@@ -678,38 +678,8 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
 
-  const seedCanvasRoomFromCanonicalJson = Effect.fn("ArtifactShares.seedCanvasRoomFromSnapshot")(
-    function* (input: {
-      readonly shareId: string;
-      readonly ownerUserId: string;
-      readonly environmentId: string;
-      readonly publishedVersion: number;
-      readonly content: string;
-    }) {
-      if (Option.isNone(canvasRoomClientOpt)) return;
-      const validated = validateCanvasDocument(input.content);
-      if (!validated.ok) return;
-      const ydoc = createCanvasYDoc(validated.document, "relay:snapshot-seed");
-      let yjsState: Uint8Array;
-      try {
-        yjsState = encodeCanvasYDocState(ydoc);
-      } finally {
-        ydoc.destroy();
-      }
-      yield* canvasRoomClientOpt.value
-        .seedOrSync({
-          shareId: input.shareId,
-          ownerUserId: input.ownerUserId,
-          environmentId: input.environmentId,
-          yjsState,
-          baseVersion: input.publishedVersion,
-        })
-        .pipe(Effect.ignore);
-    },
-  );
-
   // Re-reads latest committed share + grants before pushing to CanvasRoomObject so concurrent
-  // policy updates can never apply stale grants out of order.
+  // policy updates can never apply stale grants out of order. Fails closed on DB or DO error.
   const syncLatestAccessPolicyToCanvasRoom = Effect.fn(
     "ArtifactShares.syncLatestAccessPolicyToCanvasRoom",
   )(function* (shareId: string, reason: "config_updated" | "token_rotated") {
@@ -729,11 +699,13 @@ const make = Effect.gen(function* () {
           return { share, grants };
         }),
       )
-      .pipe(Effect.orElseSucceed(() => null));
+      .pipe(Effect.mapError(mapPersistenceError("canvasRoom.syncPolicyRead")));
 
     if (latest === null) return;
     if (latest.share.revokedAt !== null || latest.share.takedownAt !== null) {
-      yield* canvasRoomClientOpt.value.terminate(shareId, "revoked").pipe(Effect.ignore);
+      yield* canvasRoomClientOpt.value
+        .terminate(shareId, "revoked")
+        .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
       return;
     }
 
@@ -1128,6 +1100,7 @@ const make = Effect.gen(function* () {
           return {
             shareId,
             existed: existing !== null,
+            previousKind: existing?.kind ?? null,
             snapshotSeq,
             createdAt,
             finalR2Key,
@@ -1156,24 +1129,17 @@ const make = Effect.gen(function* () {
       yield* objects.delete([committed.previousR2ObjectKey]).pipe(Effect.ignore);
     }
 
-    if (
-      shareHasEditorAccess({
-        kind: input.payload.kind,
-        accessMode: input.payload.accessMode,
-        defaultRole: input.payload.defaultRole,
-        grants,
-      })
-    ) {
-      yield* seedCanvasRoomFromCanonicalJson({
-        shareId: committed.shareId,
-        ownerUserId: input.ownerUserId,
-        environmentId: input.caller.environmentId,
-        publishedVersion: input.payload.publishedVersion,
-        content: input.payload.content,
-      });
-    }
-    if (committed.existed && input.payload.kind === "canvas") {
-      yield* syncLatestAccessPolicyToCanvasRoom(committed.shareId, "config_updated");
+    if (committed.existed) {
+      if (committed.previousKind === "canvas" && input.payload.kind !== "canvas") {
+        if (Option.isSome(canvasRoomClientOpt)) {
+          yield* canvasRoomClientOpt.value
+            .terminate(committed.shareId, "artifact_kind_changed")
+            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
+        }
+      } else if (committed.previousKind === "canvas" || input.payload.kind === "canvas") {
+        // Republishing an existing share always rotates shareTokenHash; evict all existing room sockets.
+        yield* syncLatestAccessPolicyToCanvasRoom(committed.shareId, "token_rotated");
+      }
     }
 
     return {
@@ -1330,6 +1296,7 @@ const make = Effect.gen(function* () {
 
           return {
             shareId: existing.shareId,
+            previousKind: existing.kind,
             accessMode: nextAccessMode,
             defaultRole: nextDefaultRole,
             grants: finalGrants,
@@ -1352,7 +1319,13 @@ const make = Effect.gen(function* () {
       yield* objects.delete([committed.previousR2ObjectKey]).pipe(Effect.ignore);
     }
 
-    if (
+    if (committed.previousKind === "canvas" && input.payload.kind !== "canvas") {
+      if (Option.isSome(canvasRoomClientOpt)) {
+        yield* canvasRoomClientOpt.value
+          .terminate(committed.shareId, "artifact_kind_changed")
+          .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
+      }
+    } else if (
       input.payload.kind === "canvas" &&
       (input.payload.accessMode !== undefined ||
         input.payload.defaultRole !== undefined ||
@@ -1420,33 +1393,6 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapTxError("updateConfig.db")));
 
     if (updated.kind === "canvas") {
-      if (
-        shareHasEditorAccess({
-          kind: updated.kind,
-          accessMode: input.payload.accessMode,
-          defaultRole: input.payload.defaultRole,
-          grants,
-        }) &&
-        Option.isSome(canvasRoomClientOpt)
-      ) {
-        const roomState = yield* canvasRoomClientOpt.value
-          .getState(updated.shareId)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (roomState === null || !roomState.initialized) {
-          const snapshotBytes = yield* objects
-            .get(updated.r2ObjectKey)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (snapshotBytes !== null) {
-            yield* seedCanvasRoomFromCanonicalJson({
-              shareId: updated.shareId,
-              ownerUserId: input.ownerUserId,
-              environmentId: input.caller.environmentId,
-              publishedVersion: updated.publishedVersion,
-              content: new TextDecoder().decode(snapshotBytes),
-            });
-          }
-        }
-      }
       yield* syncLatestAccessPolicyToCanvasRoom(updated.shareId, "config_updated");
     }
 
@@ -1738,6 +1684,18 @@ const make = Effect.gen(function* () {
           const share = rows[0];
           if (!share || share.revokedAt !== null || share.takedownAt !== null) {
             return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+          }
+          const checkedUserIds =
+            viewerUserId !== null ? [share.ownerUserId, viewerUserId] : [share.ownerUserId];
+          const deletedUsers = yield* db
+            .select({ userId: relayAccountDeletions.userId })
+            .from(relayAccountDeletions)
+            .where(inArray(relayAccountDeletions.userId, checkedUserIds));
+          if (deletedUsers.some((row) => row.userId === share.ownerUserId)) {
+            return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+          }
+          if (viewerUserId !== null && deletedUsers.some((row) => row.userId === viewerUserId)) {
+            return yield* new ArtifactShareAccessDeniedError({});
           }
           const effectiveRole = yield* resolveViewerRoleInTx(share, identity);
           const extra = options.readInTx

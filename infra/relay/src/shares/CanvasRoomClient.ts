@@ -8,6 +8,7 @@ import type {
   CanvasRoomAccessPolicy,
   CanvasRoomConnectRequest,
   CanvasRoomEnforceResult,
+  CanvasRoomGetStateOptions,
   CanvasRoomPullStateResult,
   CanvasRoomSeedInput,
   CanvasRoomSeedResult,
@@ -21,6 +22,7 @@ export class CanvasRoomClientError extends Schema.TaggedError<CanvasRoomClientEr
       "getState",
       "seedOrSync",
       "enforceAccessUpdate",
+      "evictActor",
       "terminate",
       "upgradeWebSocket",
     ]),
@@ -48,6 +50,18 @@ export class CanvasRoomValidationClientError extends Schema.TaggedError<CanvasRo
   }
 }
 
+export class CanvasRoomProofReplayClientError extends Schema.TaggedError<CanvasRoomProofReplayClientError>()(
+  "CanvasRoomProofReplayClientError",
+  {
+    shareId: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export class CanvasRoomClient extends Context.Service<
   CanvasRoomClient,
   {
@@ -56,17 +70,26 @@ export class CanvasRoomClient extends Context.Service<
     ) => Effect.Effect<number | null, CanvasRoomClientError>;
     readonly getState: (
       shareId: string,
-    ) => Effect.Effect<CanvasRoomPullStateResult, CanvasRoomClientError>;
+      options?: CanvasRoomGetStateOptions,
+    ) => Effect.Effect<
+      CanvasRoomPullStateResult,
+      CanvasRoomClientError | CanvasRoomProofReplayClientError
+    >;
     readonly seedOrSync: (
       input: CanvasRoomSeedInput,
     ) => Effect.Effect<
       CanvasRoomSeedResult,
-      CanvasRoomClientError | CanvasRoomValidationClientError
+      CanvasRoomClientError | CanvasRoomValidationClientError | CanvasRoomProofReplayClientError
     >;
     readonly enforceAccessUpdate: (
       shareId: string,
       policy: CanvasRoomAccessPolicy,
     ) => Effect.Effect<CanvasRoomEnforceResult, CanvasRoomClientError>;
+    readonly evictActor: (
+      shareId: string,
+      actorId: string,
+      reason: string,
+    ) => Effect.Effect<number, CanvasRoomClientError>;
     readonly terminate: (
       shareId: string,
       reason: string,

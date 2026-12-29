@@ -2580,19 +2580,6 @@ export const layerServerApi = HttpApiBuilder.group(
               MAX_SHARE_SNAPSHOT_HTTP_BODY_BYTES,
               decodeServerCanvasRoomSeedBody,
             );
-            yield* verifyCanvasBridgeProof({
-              proof: payload.proof,
-              environmentId: principal.environmentId,
-              environmentPublicKey: principal.environmentPublicKey,
-              shareId: params.shareId,
-              action: "seed",
-            });
-            const authorized = yield* sharesOpt.value.authorizeCanvasBridgeForServer({
-              caller: principal,
-              ownerUserId,
-              shareId: params.shareId,
-              requireEditorEnabled: true,
-            });
             const decodedYjs = Base64.decode(payload.yjsStateBase64);
             if (Result.isFailure(decodedYjs)) {
               const traceId = yield* currentTraceId;
@@ -2602,12 +2589,38 @@ export const layerServerApi = HttpApiBuilder.group(
                 traceId,
               });
             }
+            const digestBuffer = yield* Effect.promise(() =>
+              crypto.subtle.digest("SHA-256", Uint8Array.from(decodedYjs.success)),
+            );
+            const expectedPayloadSha256 = Array.from(new Uint8Array(digestBuffer), (byte) =>
+              byte.toString(16).padStart(2, "0"),
+            ).join("");
+            const verifiedProof = yield* verifyCanvasBridgeProof({
+              proof: payload.proof,
+              environmentId: principal.environmentId,
+              environmentPublicKey: principal.environmentPublicKey,
+              shareId: params.shareId,
+              action: "seed",
+              expectedPayloadSha256,
+              expectedBaseVersion: payload.baseVersion,
+            });
+            const authorized = yield* sharesOpt.value.authorizeCanvasBridgeForServer({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              // Allow seeding before editor access is activated so Hub can promote atomically.
+              requireEditorEnabled: false,
+            });
             const seeded = yield* canvasRoomsOpt.value.seedOrSync({
               shareId: authorized.shareId,
               ownerUserId: authorized.ownerUserId,
               environmentId: authorized.environmentId,
               yjsState: decodedYjs.success,
               baseVersion: payload.baseVersion,
+              proof: {
+                jti: verifiedProof.jti,
+                expMs: verifiedProof.exp * 1_000,
+              },
             });
             yield* appendRelayCredentialResponseHeaders;
             return {
@@ -2621,6 +2634,7 @@ export const layerServerApi = HttpApiBuilder.group(
             ...shareServerErrorTags,
             ...shareBodyErrorTags("snapshot_too_large"),
             ArtifactShareValidationError: mapShareValidationError,
+            CanvasRoomProofReplayClientError: () => new HttpApiError.Unauthorized({}),
             CanvasRoomValidationClientError: (error, traceId) =>
               new RelayShareValidationError({
                 code: "share_invalid",
@@ -2660,12 +2674,14 @@ export const layerServerApi = HttpApiBuilder.group(
               MAX_SHARE_CONFIG_HTTP_BODY_BYTES,
               decodeServerCanvasRoomPullStateBody,
             );
-            yield* verifyCanvasBridgeProof({
+            const shouldFreeze = payload.freeze === true;
+            const verifiedProof = yield* verifyCanvasBridgeProof({
               proof: payload.proof,
               environmentId: principal.environmentId,
               environmentPublicKey: principal.environmentPublicKey,
               shareId: params.shareId,
               action: "pull_state",
+              expectedFreeze: shouldFreeze,
             });
             const authorized = yield* sharesOpt.value.authorizeCanvasBridgeForServer({
               caller: principal,
@@ -2673,7 +2689,13 @@ export const layerServerApi = HttpApiBuilder.group(
               shareId: params.shareId,
               requireEditorEnabled: false,
             });
-            const state = yield* canvasRoomsOpt.value.getState(authorized.shareId);
+            const state = yield* canvasRoomsOpt.value.getState(authorized.shareId, {
+              freeze: shouldFreeze,
+              proof: {
+                jti: verifiedProof.jti,
+                expMs: verifiedProof.exp * 1_000,
+              },
+            });
             yield* appendRelayCredentialResponseHeaders;
             return {
               shareId: authorized.shareId,
@@ -2689,6 +2711,7 @@ export const layerServerApi = HttpApiBuilder.group(
             ...shareServerErrorTags,
             ...shareBodyErrorTags("body_too_large"),
             ArtifactShareValidationError: mapShareValidationError,
+            CanvasRoomProofReplayClientError: () => new HttpApiError.Unauthorized({}),
             CanvasRoomClientError: (_error, traceId) =>
               new RelayShareUnavailableError({
                 code: "share_unavailable",
@@ -3175,6 +3198,9 @@ const verifyCanvasBridgeProof = Effect.fn("relay.api.verifyCanvasBridgeProof")(f
   readonly environmentPublicKey: string;
   readonly shareId: string;
   readonly action: "ws_connect" | "seed" | "pull_state";
+  readonly expectedPayloadSha256?: string | undefined;
+  readonly expectedBaseVersion?: number | undefined;
+  readonly expectedFreeze?: boolean | undefined;
 }) {
   const config = yield* RelayConfiguration.RelayConfiguration;
   const signature = yield* Signature.Signature;
@@ -3199,6 +3225,21 @@ const verifyCanvasBridgeProof = Effect.fn("relay.api.verifyCanvasBridgeProof")(f
     verified.action !== input.action
   ) {
     return yield* new HttpApiError.Unauthorized({});
+  }
+  if (input.action === "seed") {
+    if (
+      verified.payloadSha256 === undefined ||
+      verified.payloadSha256 !== input.expectedPayloadSha256 ||
+      verified.baseVersion === undefined ||
+      verified.baseVersion !== input.expectedBaseVersion
+    ) {
+      return yield* new HttpApiError.Unauthorized({});
+    }
+  }
+  if (input.action === "pull_state") {
+    if ((verified.freeze === true) !== (input.expectedFreeze === true)) {
+      return yield* new HttpApiError.Unauthorized({});
+    }
   }
   return verified;
 });

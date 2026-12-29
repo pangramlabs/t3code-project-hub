@@ -7,8 +7,10 @@ import * as Effect from "effect/Effect";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Base64 from "effect/encoding/Base64";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
 
 import * as CanvasRoomStore from "./CanvasRoomStore.ts";
@@ -32,17 +34,40 @@ export const CanvasRoomDoConnectHeaderPayload = Schema.Struct({
 });
 export type CanvasRoomDoConnectHeaderPayload = typeof CanvasRoomDoConnectHeaderPayload.Type;
 
-export const encodeCanvasRoomDoConnectHeader = Schema.encodeSync(
+const encodeRawConnectJson = Schema.encodeSync(
   Schema.fromJsonString(CanvasRoomDoConnectHeaderPayload),
 );
-const decodeCanvasRoomDoConnectHeader = Schema.decodeUnknownOption(
+const decodeRawConnectJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(CanvasRoomDoConnectHeaderPayload),
 );
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+// Encode as ASCII base64url so Unicode display names (e.g. "李") stay Fetch ByteString-safe.
+export function encodeCanvasRoomDoConnectHeader(payload: CanvasRoomDoConnectHeaderPayload): string {
+  return Base64Url.encode(utf8Encoder.encode(encodeRawConnectJson(payload)));
+}
+
+export function decodeCanvasRoomDoConnectHeader(
+  headerValue: string,
+): Option.Option<CanvasRoomDoConnectHeaderPayload> {
+  const decodedBytes = Base64Url.decode(headerValue);
+  if (Result.isFailure(decodedBytes)) {
+    return Option.none();
+  }
+  try {
+    return decodeRawConnectJson(utf8Decoder.decode(decodedBytes.success));
+  } catch {
+    return Option.none();
+  }
+}
 
 type Call<A> = Effect.Effect<A, never, Alchemy.RuntimeContext>;
 
 export interface CanvasRoomSeedRpcResult {
   readonly ok: boolean;
+  readonly errorCode?: "validation" | "proof_replay" | undefined;
   readonly shareId: string;
   readonly revision: number;
   readonly grantEpoch: number;
@@ -51,6 +76,9 @@ export interface CanvasRoomSeedRpcResult {
 }
 
 export interface CanvasRoomPullStateRpcResult {
+  readonly ok: boolean;
+  readonly errorCode?: "proof_replay" | undefined;
+  readonly errorMessage?: string | undefined;
   readonly shareId: string;
   readonly initialized: boolean;
   readonly revision: number;
@@ -65,17 +93,21 @@ export class CanvasRoomObject extends Cloudflare.DurableObject<
   CanvasRoomObject,
   {
     readonly getGrantEpoch: () => Call<number | null>;
-    readonly getState: () => Call<CanvasRoomPullStateRpcResult>;
+    readonly getState: (
+      options?: CanvasRoomStore.CanvasRoomGetStateOptions,
+    ) => Call<CanvasRoomPullStateRpcResult>;
     readonly seedOrSync: (input: {
       readonly shareId: string;
       readonly ownerUserId: string;
       readonly environmentId: string;
       readonly yjsStateBase64: string;
       readonly baseVersion: number;
+      readonly proof?: CanvasRoomStore.CanvasRoomBridgeProofReplayCheck | undefined;
     }) => Call<CanvasRoomSeedRpcResult>;
     readonly enforceAccessUpdate: (
       policy: CanvasRoomStore.CanvasRoomAccessPolicy,
     ) => Call<CanvasRoomStore.CanvasRoomEnforceResult>;
+    readonly evictActor: (actorId: string, reason: string) => Call<number>;
     readonly terminate: (reason: string) => Call<void>;
     readonly fetch: Cloudflare.DurableObjectShape["fetch"];
     readonly alarm: Cloudflare.DurableObjectShape["alarm"];
@@ -215,9 +247,28 @@ export const layer = CanvasRoomObject.make(
         getGrantEpoch: Effect.fnUntraced(function* () {
           return yield* engine.getGrantEpoch();
         }, withRoomSpan("relay.canvas_room.get_grant_epoch")),
-        getState: Effect.fnUntraced(function* () {
-          const result = yield* engine.getState();
+        getState: Effect.fnUntraced(function* (
+          options?: CanvasRoomStore.CanvasRoomGetStateOptions,
+        ) {
+          const outcome = yield* engine.getState(options).pipe(Effect.result);
+          if (outcome._tag === "Failure") {
+            return {
+              ok: false,
+              errorCode: "proof_replay",
+              errorMessage: outcome.failure.message,
+              shareId: "",
+              initialized: false,
+              revision: 0,
+              grantEpoch: 1,
+              yjsStateBase64: null,
+              canonicalDocumentJson: null,
+              hasExternalEdits: false,
+              terminatedReason: null,
+            } satisfies CanvasRoomPullStateRpcResult;
+          }
+          const result = outcome.success;
           return {
+            ok: true,
             shareId: result.shareId,
             initialized: result.initialized,
             revision: result.revision,
@@ -233,6 +284,7 @@ export const layer = CanvasRoomObject.make(
           if (Result.isFailure(decoded)) {
             return {
               ok: false,
+              errorCode: "validation",
               shareId: input.shareId,
               revision: 0,
               grantEpoch: 1,
@@ -247,11 +299,16 @@ export const layer = CanvasRoomObject.make(
               environmentId: input.environmentId,
               yjsState: decoded.success,
               baseVersion: input.baseVersion,
+              proof: input.proof,
             })
             .pipe(Effect.result);
           if (outcome._tag === "Failure") {
             return {
               ok: false,
+              errorCode:
+                outcome.failure._tag === "CanvasRoomProofReplayError"
+                  ? "proof_replay"
+                  : "validation",
               shareId: input.shareId,
               revision: 0,
               grantEpoch: 1,
@@ -272,6 +329,9 @@ export const layer = CanvasRoomObject.make(
         ) {
           return yield* engine.enforceAccessUpdate(policy);
         }, withRoomSpan("relay.canvas_room.enforce_access")),
+        evictActor: Effect.fnUntraced(function* (actorId: string, reason: string) {
+          return yield* engine.evictActor(actorId, reason);
+        }, withRoomSpan("relay.canvas_room.evict_actor")),
         terminate: Effect.fnUntraced(function* (reason: string) {
           yield* engine.terminate(reason);
         }, withRoomSpan("relay.canvas_room.terminate")),

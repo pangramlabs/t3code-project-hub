@@ -106,13 +106,28 @@ export interface CanvasRoomAccessPolicy {
   readonly grants: ReadonlyArray<ArtifactShareGrant>;
 }
 
+export interface CanvasRoomBridgeProofReplayCheck {
+  readonly jti: string;
+  readonly expMs: number;
+}
+
 export interface CanvasRoomSeedInput {
   readonly shareId: string;
   readonly ownerUserId: string;
   readonly environmentId: string;
   readonly yjsState: Uint8Array;
   readonly baseVersion: number;
+  readonly proof?: CanvasRoomBridgeProofReplayCheck | undefined;
 }
+
+export interface CanvasRoomGetStateOptions {
+  readonly freeze?: boolean | undefined;
+  readonly proof?: CanvasRoomBridgeProofReplayCheck | undefined;
+}
+
+export type CanvasRoomBridgeOperationError =
+  | { readonly _tag: "CanvasRoomValidationError"; readonly message: string }
+  | { readonly _tag: "CanvasRoomProofReplayError"; readonly message: string };
 
 export interface CanvasRoomSeedResult {
   readonly shareId: string;
@@ -279,13 +294,15 @@ export const migrate = Effect.gen(function* () {
 
 export interface CanvasRoomEngine {
   readonly getGrantEpoch: () => Effect.Effect<number | null>;
-  readonly getState: () => Effect.Effect<CanvasRoomPullStateResult>;
+  readonly getState: (
+    options?: CanvasRoomGetStateOptions,
+  ) => Effect.Effect<
+    CanvasRoomPullStateResult,
+    { readonly _tag: "CanvasRoomProofReplayError"; readonly message: string }
+  >;
   readonly seedOrSync: (
     input: CanvasRoomSeedInput,
-  ) => Effect.Effect<
-    CanvasRoomSeedResult,
-    { readonly _tag: "CanvasRoomValidationError"; readonly message: string }
-  >;
+  ) => Effect.Effect<CanvasRoomSeedResult, CanvasRoomBridgeOperationError>;
   readonly validateConnect: (
     req: CanvasRoomConnectRequest,
   ) => Effect.Effect<CanvasRoomConnectResult>;
@@ -306,9 +323,17 @@ export interface CanvasRoomEngine {
   readonly enforceAccessUpdate: (
     policy: CanvasRoomAccessPolicy,
   ) => Effect.Effect<CanvasRoomEnforceResult>;
+  readonly evictActor: (actorId: string, reason: string) => Effect.Effect<number>;
   readonly terminate: (reason: string) => Effect.Effect<void>;
   readonly handleAlarm: () => Effect.Effect<void>;
 }
+
+const PERMANENT_TERMINATION_REASONS = new Set([
+  "revoked",
+  "account_deleted",
+  "artifact_kind_changed",
+]);
+const FROZEN_HANDBACK_REASON = "frozen_for_handback";
 
 /**
  * Pure Effect room engine backed by DO SQLite + optional R2 checkpoints + hibernatable WebSockets.
@@ -447,12 +472,42 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
     }
   });
 
+  const evictIfExpired = Effect.fnUntraced(function* (ws: CanvasRoomWebSocket, nowMs: number) {
+    const att = ws.deserializeAttachment();
+    if (att === null) {
+      // Skip outbound delivery to a socket without an attachment yet; inbound frames and
+      // policy sweeps still close attachment-less sockets fail-closed.
+      return true;
+    }
+    if (att.role !== "hub_bridge" && nowMs >= att.expMs) {
+      ephemeralPresence.delete(att.peerId);
+      chunkReassemblers.delete(ws);
+      yield* sendErrorFrame(
+        ws,
+        "revoked",
+        "Canvas room session expired. Reconnect to refresh access.",
+        true,
+        CANVAS_ROOM_CLOSE_CODES.REVOKED,
+      );
+      return true;
+    }
+    return false;
+  });
+
   const sendSyncPayload = Effect.fnUntraced(function* (
     sockets: ReadonlyArray<CanvasRoomWebSocket>,
     payload: Uint8Array,
     kind: "sync_step_2" | "update",
   ) {
     if (sockets.length === 0) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const liveSockets: Array<CanvasRoomWebSocket> = [];
+    for (const socket of sockets) {
+      if (!(yield* evictIfExpired(socket, nowMs))) {
+        liveSockets.push(socket);
+      }
+    }
+    if (liveSockets.length === 0) return;
     nextTransferId += 1;
     const encodedResult = yield* Effect.try({
       try: () =>
@@ -468,7 +523,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
       }),
     }).pipe(Effect.result);
     if (encodedResult._tag === "Failure") {
-      for (const socket of sockets) {
+      for (const socket of liveSockets) {
         yield* sendErrorFrame(
           socket,
           "frame_too_large",
@@ -480,7 +535,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
       return;
     }
     const frames = encodedResult.success;
-    for (const socket of sockets) {
+    for (const socket of liveSockets) {
       for (const frame of frames) {
         yield* sendSafe(socket, frame);
       }
@@ -488,13 +543,15 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
   });
 
   const buildPresenceSnapshot = Effect.fnUntraced(function* () {
-    const nowIso = isoFromMs(yield* Clock.currentTimeMillis);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMs(nowMs);
     const sockets = yield* host.getWebSockets();
     const actors: Array<CanvasPresenceActor> = [];
     const seenIds = new Set<string>();
     for (const socket of sockets) {
       const att = socket.deserializeAttachment();
       if (att === null || att.role === "hub_bridge") continue;
+      if (nowMs >= att.expMs) continue;
       const existing = ephemeralPresence.get(att.peerId);
       if (existing !== undefined) {
         actors.push(existing);
@@ -519,12 +576,19 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
   });
 
   const broadcastAwareness = Effect.fnUntraced(function* (excludeWs?: CanvasRoomWebSocket) {
+    const nowMs = yield* Clock.currentTimeMillis;
     const sockets = yield* host.getWebSockets();
-    const targets = excludeWs ? sockets.filter((s) => s !== excludeWs) : sockets;
-    if (targets.length === 0) return;
+    const liveTargets: Array<CanvasRoomWebSocket> = [];
+    for (const socket of sockets) {
+      if (socket === excludeWs) continue;
+      if (!(yield* evictIfExpired(socket, nowMs))) {
+        liveTargets.push(socket);
+      }
+    }
+    if (liveTargets.length === 0) return;
     const actors = yield* buildPresenceSnapshot();
     const frame = encodeCanvasRoomFrame({ type: "awareness", snapshot: { actors } }, maxFrameBytes);
-    for (const socket of targets) {
+    for (const socket of liveTargets) {
       yield* sendSafe(socket, frame);
     }
   });
@@ -554,10 +618,32 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
     return Number(row.grant_epoch);
   });
 
+  const verifyAndConsumeBridgeProof = Effect.fnUntraced(function* (
+    proof: CanvasRoomBridgeProofReplayCheck | undefined,
+  ) {
+    if (proof === undefined) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (proof.expMs <= nowMs) {
+      return yield* Effect.fail({
+        _tag: "CanvasRoomProofReplayError" as const,
+        message: "Canvas bridge proof has expired.",
+      });
+    }
+    const fresh = yield* consumeTicketJti(proof.jti, proof.expMs, nowMs);
+    if (!fresh) {
+      return yield* Effect.fail({
+        _tag: "CanvasRoomProofReplayError" as const,
+        message: "Canvas bridge proof JTI was already consumed.",
+      });
+    }
+  });
+
   const getState: CanvasRoomEngine["getState"] = Effect.fn("CanvasRoomEngine.getState")(
-    function* () {
-      const hydrated = yield* ensureHydrated;
-      if (hydrated === null) {
+    function* (options) {
+      yield* verifyAndConsumeBridgeProof(options?.proof);
+      const shouldFreeze = options?.freeze === true;
+      const row = yield* readStateRow;
+      if (row === null) {
         return {
           shareId: "",
           initialized: false,
@@ -569,36 +655,105 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
           terminatedReason: null,
         };
       }
-      if (hydrated.ydoc === null || hydrated.row.terminated_reason !== null) {
+
+      const isFrozen = row.terminated_reason === FROZEN_HANDBACK_REASON;
+      if (row.terminated_reason !== null && !isFrozen) {
         return {
-          shareId: hydrated.row.share_id,
+          shareId: row.share_id,
           initialized: false,
-          revision: Number(hydrated.row.revision),
-          grantEpoch: Number(hydrated.row.grant_epoch),
+          revision: Number(row.revision),
+          grantEpoch: Number(row.grant_epoch),
           yjsState: null,
           canonicalDocumentJson: null,
-          hasExternalEdits: Number(hydrated.row.has_external_edits) !== 0,
-          terminatedReason: hydrated.row.terminated_reason,
+          hasExternalEdits: Number(row.has_external_edits) !== 0,
+          terminatedReason: row.terminated_reason,
         };
       }
-      const yjsState = encodeCanvasYDocState(hydrated.ydoc);
-      const canonicalDoc = readCanvasFromYDoc(hydrated.ydoc);
+
+      let ydocToRead: CanvasYDoc;
+      let shouldDestroyTempDoc = false;
+      if (hydratedDoc !== null && !isFrozen) {
+        ydocToRead = hydratedDoc;
+      } else {
+        let stateBytes = toUint8Array(row.yjs_state);
+        if (stateBytes.byteLength === 0 && row.r2_checkpoint_key && objects !== undefined) {
+          const fromR2 = yield* objects
+            .get(row.r2_checkpoint_key)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (fromR2 !== null) {
+            stateBytes = fromR2;
+          }
+        }
+        ydocToRead = decodeCanvasYDocFromState(stateBytes, maxDocBytes);
+        shouldDestroyTempDoc = true;
+      }
+
+      const yjsState = encodeCanvasYDocState(ydocToRead);
+      const canonicalDoc = readCanvasFromYDoc(ydocToRead);
+      if (shouldDestroyTempDoc) {
+        ydocToRead.destroy();
+      }
       const canonicalDocumentJson = yield* encodeCanonicalDocJson(canonicalDoc).pipe(Effect.orDie);
+
+      let effectiveEpoch = Number(row.grant_epoch);
+      let effectiveTerminatedReason = row.terminated_reason;
+
+      if (shouldFreeze && !isFrozen) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const updatedAt = isoFromMs(nowMs);
+        effectiveEpoch = Number(row.grant_epoch) + 1;
+        effectiveTerminatedReason = FROZEN_HANDBACK_REASON;
+
+        // Fence in-memory + SQLite state and evict all open sockets atomically while preserving yjs_state for retry.
+        if (hydratedDoc !== null) {
+          hydratedDoc.destroy();
+          hydratedDoc = null;
+        }
+        ephemeralPresence.clear();
+        yield* sql`
+        UPDATE canvas_room_state
+        SET
+          grant_epoch = ${effectiveEpoch},
+          yjs_state = ${yjsState},
+          terminated_reason = ${FROZEN_HANDBACK_REASON},
+          updated_at = ${updatedAt}
+        WHERE id = 1
+      `.pipe(Effect.orDie);
+        hydratedRow = {
+          ...row,
+          grant_epoch: effectiveEpoch,
+          yjs_state: yjsState,
+          terminated_reason: FROZEN_HANDBACK_REASON,
+          updated_at: updatedAt,
+        };
+        const sockets = yield* host.getWebSockets();
+        const closedFrame = encodeCanvasRoomFrame(
+          { type: "room_closed", payload: { reason: "handback_in_progress" } },
+          maxFrameBytes,
+        );
+        for (const socket of sockets) {
+          chunkReassemblers.delete(socket);
+          yield* sendSafe(socket, closedFrame);
+          yield* closeSafe(socket, CANVAS_ROOM_CLOSE_CODES.REVOKED, "Handback in progress");
+        }
+      }
+
       return {
-        shareId: hydrated.row.share_id,
+        shareId: row.share_id,
         initialized: true,
-        revision: Number(hydrated.row.revision),
-        grantEpoch: Number(hydrated.row.grant_epoch),
+        revision: Number(row.revision),
+        grantEpoch: effectiveEpoch,
         yjsState,
         canonicalDocumentJson,
-        hasExternalEdits: Number(hydrated.row.has_external_edits) !== 0,
-        terminatedReason: null,
+        hasExternalEdits: Number(row.has_external_edits) !== 0,
+        terminatedReason: effectiveTerminatedReason,
       };
     },
   );
 
   const seedOrSync: CanvasRoomEngine["seedOrSync"] = Effect.fn("CanvasRoomEngine.seedOrSync")(
     function* (seedInput) {
+      yield* verifyAndConsumeBridgeProof(seedInput.proof);
       const validatedDoc = yield* Effect.try({
         try: () => {
           const doc = decodeCanvasYDocFromState(seedInput.yjsState, maxDocBytes);
@@ -615,6 +770,19 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
       const updatedAt = isoFromMs(nowMs);
       const r2Key = r2KeyForCanvasRoomCheckpoint(seedInput.ownerUserId, seedInput.shareId);
       const existing = yield* ensureHydrated;
+
+      // Never allow a delayed/stale seed to reopen a permanently terminated room.
+      if (
+        existing !== null &&
+        existing.row.terminated_reason !== null &&
+        PERMANENT_TERMINATION_REASONS.has(existing.row.terminated_reason)
+      ) {
+        validatedDoc.destroy();
+        return yield* Effect.fail({
+          _tag: "CanvasRoomValidationError" as const,
+          message: `Canvas room has been permanently terminated (${existing.row.terminated_reason}).`,
+        });
+      }
 
       if (existing === null || existing.ydoc === null || existing.row.terminated_reason !== null) {
         const nextEpoch = existing !== null ? Number(existing.row.grant_epoch) + 1 : 1;
@@ -691,10 +859,12 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         };
       }
 
-      // Already initialized: merge incoming Hub state into existing Y.Doc as trusted_owner.
+      // Already initialized: merge incoming Hub state into existing Y.Doc as trusted_owner
+      // with server-managed transitions enabled.
       validatedDoc.destroy();
       const staged = stageAndValidateCanvasYjsUpdate(existing.ydoc, seedInput.yjsState, {
         actorTrustLevel: "trusted_owner",
+        allowServerManagedTransitions: true,
         maxDocBytes,
         mode: "full_state",
       });
@@ -813,6 +983,9 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
     }
 
     ws.serializeAttachment(attachment);
+    if (attachment.role !== "hub_bridge") {
+      yield* host.scheduleAlarm(attachment.expMs);
+    }
 
     // Send initial Yjs SYNC_STEP_1, SYNC_STEP_2 (chunked if needed), and current awareness.
     const stateVector = encodeCanvasYDocStateVector(hydrated.ydoc);
@@ -848,6 +1021,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
 
     const staged = stageAndValidateCanvasYjsUpdate(ydoc, updateBytes, {
       actorTrustLevel: attachment.trustLevel,
+      allowServerManagedTransitions: attachment.role === "hub_bridge",
       maxDocBytes,
       mode,
     });
@@ -913,7 +1087,9 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         );
         return;
       }
-      if (nowMs > attachment.expMs) {
+      if (nowMs >= attachment.expMs) {
+        ephemeralPresence.delete(attachment.peerId);
+        chunkReassemblers.delete(ws);
         yield* sendErrorFrame(
           ws,
           "revoked",
@@ -1128,22 +1304,50 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
     const row = yield* readStateRow;
     const nextEpoch = row !== null ? Number(row.grant_epoch) + 1 : 2;
 
+    const editorEnabled = shareHasEditorAccess(policy);
     if (row !== null) {
-      yield* sql`
-        UPDATE canvas_room_state
-        SET grant_epoch = ${nextEpoch}, updated_at = ${updatedAt}
-        WHERE id = 1
-      `.pipe(Effect.orDie);
-      if (hydratedRow !== null) {
+      if (!editorEnabled && policy.reason !== "token_rotated") {
+        // Clear DO state when editor access is disabled so future re-promotion starts from Hub's
+        // single authoritative Yjs lineage without resurrecting deleted nodes.
+        if (hydratedDoc !== null) {
+          hydratedDoc.destroy();
+          hydratedDoc = null;
+        }
+        ephemeralPresence.clear();
+        yield* sql`
+          UPDATE canvas_room_state
+          SET
+            grant_epoch = ${nextEpoch},
+            yjs_state = ${new Uint8Array(0)},
+            dirty_r2 = 0,
+            terminated_reason = ${"editor_disabled"},
+            updated_at = ${updatedAt}
+          WHERE id = 1
+        `.pipe(Effect.orDie);
         hydratedRow = {
-          ...hydratedRow,
+          ...(hydratedRow ?? row),
           grant_epoch: nextEpoch,
+          yjs_state: new Uint8Array(0),
+          dirty_r2: 0,
+          terminated_reason: "editor_disabled",
           updated_at: updatedAt,
         };
+      } else {
+        yield* sql`
+          UPDATE canvas_room_state
+          SET grant_epoch = ${nextEpoch}, updated_at = ${updatedAt}
+          WHERE id = 1
+        `.pipe(Effect.orDie);
+        if (hydratedRow !== null) {
+          hydratedRow = {
+            ...hydratedRow,
+            grant_epoch: nextEpoch,
+            updated_at: updatedAt,
+          };
+        }
       }
     }
 
-    const editorEnabled = shareHasEditorAccess(policy);
     const sockets = yield* host.getWebSockets();
     let evictedCount = 0;
     let downgradedCount = 0;
@@ -1237,6 +1441,54 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
     };
   });
 
+  const evictActor: CanvasRoomEngine["evictActor"] = Effect.fn("CanvasRoomEngine.evictActor")(
+    function* (actorId, reason) {
+      const sockets = yield* host.getWebSockets();
+      let evicted = 0;
+      for (const socket of sockets) {
+        const att = socket.deserializeAttachment();
+        if (att === null || att.role === "hub_bridge" || att.actorId !== actorId) {
+          continue;
+        }
+        ephemeralPresence.delete(att.peerId);
+        chunkReassemblers.delete(socket);
+        yield* sendErrorFrame(
+          socket,
+          "revoked",
+          `Session revoked (${reason}).`,
+          true,
+          CANVAS_ROOM_CLOSE_CODES.REVOKED,
+        );
+        evicted += 1;
+      }
+      if (evicted > 0) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const updatedAt = isoFromMs(nowMs);
+        const row = yield* readStateRow;
+        if (row !== null) {
+          const nextEpoch = Number(row.grant_epoch) + 1;
+          yield* sql`
+            UPDATE canvas_room_state
+            SET grant_epoch = ${nextEpoch}, updated_at = ${updatedAt}
+            WHERE id = 1
+          `.pipe(Effect.orDie);
+          if (hydratedRow !== null) {
+            hydratedRow = { ...hydratedRow, grant_epoch: nextEpoch, updated_at: updatedAt };
+          }
+          const remaining = yield* host.getWebSockets();
+          for (const socket of remaining) {
+            const att = socket.deserializeAttachment();
+            if (att !== null && att.role !== "hub_bridge" && att.actorId !== actorId) {
+              socket.serializeAttachment({ ...att, grantEpoch: nextEpoch });
+            }
+          }
+        }
+        yield* broadcastAwareness();
+      }
+      return evicted;
+    },
+  );
+
   const terminate: CanvasRoomEngine["terminate"] = Effect.fn("CanvasRoomEngine.terminate")(
     function* (reason) {
       const nowMs = yield* Clock.currentTimeMillis;
@@ -1245,6 +1497,12 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
       const nextEpoch = row !== null ? Number(row.grant_epoch) + 1 : 2;
       const r2Key = row?.r2_checkpoint_key ?? null;
 
+      // Fence in-memory state, SQLite state, and all open sockets BEFORE any external R2 I/O.
+      ephemeralPresence.clear();
+      if (hydratedDoc !== null) {
+        hydratedDoc.destroy();
+        hydratedDoc = null;
+      }
       if (row !== null) {
         yield* sql`
           UPDATE canvas_room_state
@@ -1256,13 +1514,17 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
             updated_at = ${updatedAt}
           WHERE id = 1
         `.pipe(Effect.orDie);
+        hydratedRow = {
+          ...row,
+          grant_epoch: nextEpoch,
+          yjs_state: new Uint8Array(0),
+          dirty_r2: 0,
+          terminated_reason: reason,
+          updated_at: updatedAt,
+        };
       }
       yield* sql`DELETE FROM canvas_room_used_jtis`.pipe(Effect.orDie);
       yield* host.deleteAlarm();
-
-      if (r2Key && objects !== undefined) {
-        yield* objects.delete([r2Key]).pipe(Effect.ignore);
-      }
 
       const sockets = yield* host.getWebSockets();
       const closedFrame = encodeCanvasRoomFrame(
@@ -1270,24 +1532,13 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         maxFrameBytes,
       );
       for (const socket of sockets) {
+        chunkReassemblers.delete(socket);
         yield* sendSafe(socket, closedFrame);
         yield* closeSafe(socket, CANVAS_ROOM_CLOSE_CODES.REVOKED, reason);
       }
 
-      ephemeralPresence.clear();
-      if (hydratedDoc !== null) {
-        hydratedDoc.destroy();
-        hydratedDoc = null;
-      }
-      if (hydratedRow !== null) {
-        hydratedRow = {
-          ...hydratedRow,
-          grant_epoch: nextEpoch,
-          yjs_state: new Uint8Array(0),
-          dirty_r2: 0,
-          terminated_reason: reason,
-          updated_at: updatedAt,
-        };
+      if (r2Key && objects !== undefined) {
+        yield* objects.delete([r2Key]).pipe(Effect.ignore);
       }
     },
   );
@@ -1299,28 +1550,71 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         Effect.orDie,
       );
 
+      // Evict any silent expired external sockets and track the next expiration deadline.
+      const socketsBeforeSweep = yield* host.getWebSockets();
+      let earliestNextExpMs: number | null = null;
+      let evictedAny = false;
+      for (const socket of socketsBeforeSweep) {
+        if (yield* evictIfExpired(socket, nowMs)) {
+          evictedAny = true;
+        } else {
+          const att = socket.deserializeAttachment();
+          if (att !== null && att.role !== "hub_bridge") {
+            earliestNextExpMs =
+              earliestNextExpMs === null ? att.expMs : Math.min(earliestNextExpMs, att.expMs);
+          }
+        }
+      }
+      if (evictedAny) {
+        yield* broadcastAwareness();
+      }
+
       const row = yield* readStateRow;
+      let needsAnotherR2Checkpoint = false;
       if (row !== null && row.terminated_reason === null && Number(row.dirty_r2) !== 0) {
         if (objects !== undefined && row.r2_checkpoint_key) {
+          const targetRevision = Number(row.revision);
           const bytes = toUint8Array(row.yjs_state);
           const putResult = yield* objects
             .put(row.r2_checkpoint_key, bytes, { contentType: "application/octet-stream" })
             .pipe(Effect.result);
           if (putResult._tag === "Success") {
-            const updatedAt = isoFromMs(nowMs);
-            yield* sql`
+            const updatedAt = isoFromMs(yield* Clock.currentTimeMillis);
+            // Clear dirty_r2 ONLY if no newer revision arrived during the awaited R2 put.
+            const updatedRows = yield* sql<{ readonly dirty_r2: number }>`
               UPDATE canvas_room_state
-              SET dirty_r2 = 0, updated_at = ${updatedAt}
-              WHERE id = 1
+              SET
+                dirty_r2 = CASE WHEN revision = ${targetRevision} THEN 0 ELSE 1 END,
+                updated_at = ${updatedAt}
+              WHERE id = 1 AND terminated_reason IS NULL
+              RETURNING dirty_r2
             `.pipe(Effect.orDie);
+            const stillDirty = Number(updatedRows[0]?.dirty_r2 ?? 0) !== 0;
             if (hydratedRow !== null) {
-              hydratedRow = { ...hydratedRow, dirty_r2: 0, updated_at: updatedAt };
+              hydratedRow = {
+                ...hydratedRow,
+                dirty_r2: stillDirty ? 1 : 0,
+                updated_at: updatedAt,
+              };
+            }
+            if (stillDirty) {
+              needsAnotherR2Checkpoint = true;
             }
           } else {
-            // Retry R2 checkpoint on next alarm if R2 was transiently unavailable.
-            yield* host.scheduleAlarm(nowMs + r2CheckpointIdleMs);
+            needsAnotherR2Checkpoint = true;
           }
         }
+      }
+
+      const alarmCandidates: Array<number> = [];
+      if (needsAnotherR2Checkpoint) {
+        alarmCandidates.push((yield* Clock.currentTimeMillis) + r2CheckpointIdleMs);
+      }
+      if (earliestNextExpMs !== null) {
+        alarmCandidates.push(earliestNextExpMs);
+      }
+      if (alarmCandidates.length > 0) {
+        yield* host.scheduleAlarm(Math.min(...alarmCandidates));
       }
 
       // Free in-memory Y.Doc when idle with zero active sockets.
@@ -1344,6 +1638,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
     handleWebSocketClose,
     handleWebSocketError,
     enforceAccessUpdate,
+    evictActor,
     terminate,
     handleAlarm,
   } satisfies CanvasRoomEngine;

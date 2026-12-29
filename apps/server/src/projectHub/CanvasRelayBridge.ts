@@ -27,6 +27,7 @@ import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Digest from "effect/crypto/Digest";
 import * as Base64 from "effect/encoding/Base64";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -41,12 +42,14 @@ import { makeRelayEnvironmentClient } from "../relay/relayEnvironmentClient.ts";
 import * as CanvasRoomService from "./CanvasRoomService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
-import { ProjectHubValidationError, type ProjectHubDomainError } from "./ProjectHubErrors.ts";
+import { ProjectHubValidationError } from "./ProjectHubErrors.ts";
 import { makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
 const DEFAULT_RECONNECT_BASE_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
 const DEFAULT_PROOF_TTL_SECONDS = 60;
+const DEFAULT_BRIDGE_IDLE_CHECKPOINT_MS = 30_000;
+const BRIDGE_EVENT_QUEUE_CAPACITY = 256;
 const AGENT_PRESENCE_COLOR = "#8b5cf6";
 
 export type CanvasBridgeConnectionState =
@@ -100,6 +103,7 @@ export interface CanvasRelayTransportService {
   readonly pullCanvasRoomState: (input: {
     readonly environmentId: EnvironmentId;
     readonly shareId: string;
+    readonly freeze?: boolean | undefined;
   }) => Effect.Effect<
     {
       readonly shareId: string;
@@ -126,6 +130,7 @@ export class CanvasRelayTransport extends Context.Service<
 export interface CanvasRelayBridgeOptions {
   readonly reconnectBaseMs?: number | undefined;
   readonly reconnectMaxMs?: number | undefined;
+  readonly idleCheckpointMs?: number | undefined;
   readonly maxFrameBytes?: number | undefined;
   readonly maxDocBytes?: number | undefined;
 }
@@ -134,18 +139,25 @@ export class CanvasRelayBridge extends Context.Service<
   CanvasRelayBridge,
   {
     readonly start: () => Effect.Effect<void>;
-    readonly promoteToRelay: (input: {
-      readonly projectId: ProjectId;
-      readonly artifactId: string;
-      readonly shareId: string;
+    readonly seedRelayRoom: (input: {
       readonly environmentId: EnvironmentId;
+      readonly shareId: string;
       readonly yjsState: Uint8Array;
       readonly baseVersion: number;
-    }) => Effect.Effect<void, ProjectHubDomainError>;
+    }) => Effect.Effect<
+      {
+        readonly shareId: string;
+        readonly revision: number;
+        readonly grantEpoch: number;
+        readonly yjsState: Uint8Array;
+      },
+      ProjectHubValidationError
+    >;
     readonly stopBridge: (artifactId: string, reason: string) => Effect.Effect<void>;
     readonly pullFinalRelayState: (input: {
       readonly environmentId: EnvironmentId;
       readonly shareId: string;
+      readonly freeze?: boolean | undefined;
     }) => Effect.Effect<Uint8Array | null, ProjectHubValidationError>;
     readonly ensureBridgeConnected: (input: {
       readonly projectId: ProjectId;
@@ -179,6 +191,7 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
     const secretStoreOpt = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
     const signingKeyOpt = yield* Effect.serviceOption(EnvironmentKeys.EnvironmentSigningKey);
     const httpClientOpt = yield* Effect.serviceOption(HttpClient.HttpClient);
+    const digest = yield* Digest.Digest;
     const nextUuid = yield* makeUuidGenerator;
 
     const provideHttp = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
@@ -220,6 +233,9 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
       readonly shareId: string;
       readonly action: "ws_connect" | "seed" | "pull_state";
       readonly relayIssuer: string;
+      readonly payloadSha256?: string | undefined;
+      readonly baseVersion?: number | undefined;
+      readonly freeze?: boolean | undefined;
     }) {
       if (Option.isNone(signingKeyOpt)) {
         return yield* new CanvasRelayTransportError({
@@ -245,6 +261,9 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
             environmentId: input.environmentId,
             shareId: input.shareId,
             action: input.action,
+            ...(input.payloadSha256 !== undefined ? { payloadSha256: input.payloadSha256 } : {}),
+            ...(input.baseVersion !== undefined ? { baseVersion: input.baseVersion } : {}),
+            ...(input.freeze !== undefined ? { freeze: input.freeze } : {}),
           },
         })
         .pipe(
@@ -261,11 +280,17 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
     return CanvasRelayTransport.of({
       seedCanvasRoom: Effect.fn("CanvasRelayTransport.seedCanvasRoom")(function* (input) {
         const { connection, relayIssuer } = yield* loadConnectionAndIssuer("seed");
+        const digestBytes = yield* digest.digest(Digest.sha256, input.yjsState);
+        const payloadSha256 = Array.from(digestBytes, (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join("");
         const proof = yield* signBridgeProof({
           environmentId: input.environmentId,
           shareId: input.shareId,
           action: "seed",
           relayIssuer,
+          payloadSha256,
+          baseVersion: input.baseVersion,
         });
         const client = yield* makeRelayEnvironmentClient(connection).pipe(provideHttp);
         const response = yield* client.server
@@ -303,17 +328,19 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
       }),
       pullCanvasRoomState: Effect.fn("CanvasRelayTransport.pullCanvasRoomState")(function* (input) {
         const { connection, relayIssuer } = yield* loadConnectionAndIssuer("pull_state");
+        const freeze = input.freeze === true;
         const proof = yield* signBridgeProof({
           environmentId: input.environmentId,
           shareId: input.shareId,
           action: "pull_state",
           relayIssuer,
+          freeze,
         });
         const client = yield* makeRelayEnvironmentClient(connection).pipe(provideHttp);
         const response = yield* client.server
           .pullArtifactShareCanvasRoomState({
             params: { environmentId: input.environmentId, shareId: input.shareId },
-            payload: { proof },
+            payload: { proof, ...(freeze ? { freeze: true } : {}) },
           })
           .pipe(
             Effect.mapError(
@@ -328,9 +355,13 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
         let yjsState: Uint8Array | null = null;
         if (response.yjsStateBase64 !== null) {
           const decoded = Base64.decode(response.yjsStateBase64);
-          if (Result.isSuccess(decoded)) {
-            yjsState = decoded.success;
+          if (Result.isFailure(decoded)) {
+            return yield* new CanvasRelayTransportError({
+              operation: "pull_state",
+              message: "Relay returned invalid base64 canvas state.",
+            });
           }
+          yjsState = decoded.success;
         }
         return {
           shareId: response.shareId,
@@ -353,7 +384,7 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
         const wsOrigin = connection.url.replace(/\/+$/u, "").replace(/^http/i, "ws");
         const wsUrl = `${wsOrigin}/v1/environments/${encodeURIComponent(input.environmentId)}/shares/${encodeURIComponent(input.shareId)}/canvas-room/ws`;
 
-        const events = yield* Queue.unbounded<CanvasBridgeSocketEvent>();
+        const events = yield* Queue.bounded<CanvasBridgeSocketEvent>(BRIDGE_EVENT_QUEUE_CAPACITY);
         const opened = yield* Deferred.make<void, CanvasRelayTransportError>();
         const { WebSocket: UndiciWebSocket } = loadUndici();
 
@@ -366,14 +397,25 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
         });
         rawSocket.binaryType = "arraybuffer";
 
+        const offerOrBackpressureClose = (event: CanvasBridgeSocketEvent) => {
+          const offered = Queue.offerUnsafe(events, event);
+          if (!offered) {
+            try {
+              rawSocket.close(1011, "Bridge queue overflow");
+            } catch {
+              // ignore already-closed socket
+            }
+          }
+        };
+
         rawSocket.onopen = () => {
           Deferred.doneUnsafe(opened, Exit.succeed(undefined));
         };
         rawSocket.onmessage = (event: { readonly data: unknown }) => {
           if (event.data instanceof ArrayBuffer) {
-            Queue.offerUnsafe(events, { _tag: "message", data: new Uint8Array(event.data) });
+            offerOrBackpressureClose({ _tag: "message", data: new Uint8Array(event.data) });
           } else if (ArrayBuffer.isView(event.data)) {
-            Queue.offerUnsafe(events, {
+            offerOrBackpressureClose({
               _tag: "message",
               data: new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength),
             });
@@ -385,7 +427,7 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
             message: "Relay canvas bridge WebSocket connection failed.",
           });
           Deferred.doneUnsafe(opened, Exit.fail(err));
-          Queue.offerUnsafe(events, { _tag: "error", message: err.message });
+          offerOrBackpressureClose({ _tag: "error", message: err.message });
         };
         rawSocket.onclose = (event: { readonly code?: number; readonly reason?: string }) => {
           const code = typeof event.code === "number" ? event.code : 1006;
@@ -399,7 +441,7 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
               }),
             ),
           );
-          Queue.offerUnsafe(events, { _tag: "close", code, reason });
+          offerOrBackpressureClose({ _tag: "close", code, reason });
         };
 
         yield* Effect.addFinalizer(() =>
@@ -439,6 +481,7 @@ interface ActiveBridgeEntry {
   activeSocket: CanvasBridgeSocketHandle | null;
   nextTransferId: number;
   fiber: Fiber.Fiber<void, never> | null;
+  idleCheckpointFiber: Fiber.Fiber<void, never> | null;
 }
 
 const make = Effect.fn("CanvasRelayBridge.make")(function* (
@@ -454,10 +497,31 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
 
   const reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS;
   const reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
+  const idleCheckpointMs = options.idleCheckpointMs ?? DEFAULT_BRIDGE_IDLE_CHECKPOINT_MS;
   const maxFrameBytes = options.maxFrameBytes ?? MAX_YJS_FRAME_BYTES;
   const maxDocBytes = options.maxDocBytes ?? MAX_YJS_DOC_BYTES;
 
   const bridges = new Map<string, ActiveBridgeEntry>();
+
+  const cancelIdleCheckpoint = (entry: ActiveBridgeEntry) =>
+    Effect.suspend(() => {
+      const existingTimer = entry.idleCheckpointFiber;
+      entry.idleCheckpointFiber = null;
+      return existingTimer !== null
+        ? Fiber.interrupt(existingTimer).pipe(Effect.ignore)
+        : Effect.void;
+    });
+
+  const scheduleIdleCheckpoint = Effect.fnUntraced(function* (entry: ActiveBridgeEntry) {
+    yield* cancelIdleCheckpoint(entry);
+    const timer = yield* Effect.sleep(Duration.millis(idleCheckpointMs)).pipe(
+      Effect.andThen(
+        canvasRooms.flushCheckpoint(entry.projectId, entry.artifactId).pipe(Effect.ignore),
+      ),
+      Effect.forkIn(serviceScope),
+    );
+    entry.idleCheckpointFiber = timer;
+  });
 
   const isCopiedState = () =>
     Option.isSome(stateOwnershipOpt) && stateOwnershipOpt.value.copiedFrom !== null;
@@ -620,14 +684,37 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
                   shareId: entry.shareId,
                   updateBytes: assembled.update,
                   mode: "full_state",
-                  checkpointNow: true,
+                  checkpointNow: false,
                 })
                 .pipe(Effect.orElseSucceed(() => null));
               if (applied?.applied) {
                 const syncedMs = yield* Clock.currentTimeMillis;
                 entry.state = { _tag: "Live", connectedAtMs, lastSyncedAtMs: syncedMs };
+                yield* scheduleIdleCheckpoint(entry);
                 if (applied.normalized && applied.normalizedUpdate !== null) {
                   yield* sendPayloadOnBridge(entry, socket, applied.normalizedUpdate, "update");
+                }
+              } else if (applied?.errorCode === "room_closed") {
+                stopReason = "authority_not_relay";
+              } else if (applied !== null) {
+                // Trigger explicit CRDT reconciliation instead of silently staying Live on rejected delta.
+                entry.state = { _tag: "Syncing", attempt: 0, connectedAtMs };
+                const local = yield* canvasRooms
+                  .loadRelayBridgeYjsState({
+                    projectId: entry.projectId,
+                    artifactId: entry.artifactId,
+                    shareId: entry.shareId,
+                  })
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (local !== null) {
+                  yield* socket
+                    .send(
+                      encodeCanvasRoomFrame(
+                        { type: "sync_step_1", stateVector: local.stateVector },
+                        maxFrameBytes,
+                      ),
+                    )
+                    .pipe(Effect.ignoreCause);
                 }
               }
               break;
@@ -641,17 +728,38 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
                   shareId: entry.shareId,
                   updateBytes: frame.update,
                   mode: frame.type === "sync_step_2" ? "full_state" : "incremental",
-                  checkpointNow: true,
+                  checkpointNow: false,
                 })
                 .pipe(Effect.orElseSucceed(() => null));
               if (applied?.applied) {
                 const syncedMs = yield* Clock.currentTimeMillis;
                 entry.state = { _tag: "Live", connectedAtMs, lastSyncedAtMs: syncedMs };
+                yield* scheduleIdleCheckpoint(entry);
                 if (applied.normalized && applied.normalizedUpdate !== null) {
                   yield* sendPayloadOnBridge(entry, socket, applied.normalizedUpdate, "update");
                 }
               } else if (applied?.errorCode === "room_closed") {
                 stopReason = "authority_not_relay";
+              } else if (applied !== null) {
+                // Trigger explicit CRDT reconciliation instead of silently staying Live on rejected delta.
+                entry.state = { _tag: "Syncing", attempt: 0, connectedAtMs };
+                const local = yield* canvasRooms
+                  .loadRelayBridgeYjsState({
+                    projectId: entry.projectId,
+                    artifactId: entry.artifactId,
+                    shareId: entry.shareId,
+                  })
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (local !== null) {
+                  yield* socket
+                    .send(
+                      encodeCanvasRoomFrame(
+                        { type: "sync_step_1", stateVector: local.stateVector },
+                        maxFrameBytes,
+                      ),
+                    )
+                    .pipe(Effect.ignoreCause);
+                }
               }
               break;
             }
@@ -659,6 +767,9 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
         }
       } finally {
         reassembler.reset();
+        yield* cancelIdleCheckpoint(entry);
+        // Flush any coalesced live external edits on bridge disconnect.
+        yield* canvasRooms.flushCheckpoint(entry.projectId, entry.artifactId).pipe(Effect.ignore);
         if (entry.activeSocket === socket) {
           entry.activeSocket = null;
         }
@@ -696,6 +807,7 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
     if (existing === undefined) return;
     existing.state = { _tag: "Stopped", reason };
     bridges.delete(artifactId);
+    yield* cancelIdleCheckpoint(existing);
     if (existing.activeSocket !== null) {
       yield* existing.activeSocket
         .close(CANVAS_ROOM_CLOSE_CODES.NORMAL, reason)
@@ -732,16 +844,17 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
       activeSocket: null,
       nextTransferId: 0,
       fiber: null,
+      idleCheckpointFiber: null,
     };
     bridges.set(input.artifactId, entry);
     const fiber = yield* runBridgeLoop(entry).pipe(Effect.forkIn(serviceScope));
     entry.fiber = fiber;
   });
 
-  const promoteToRelay: CanvasRelayBridge["Service"]["promoteToRelay"] = Effect.fn(
-    "CanvasRelayBridge.promoteToRelay",
+  const seedRelayRoom: CanvasRelayBridge["Service"]["seedRelayRoom"] = Effect.fn(
+    "CanvasRelayBridge.seedRelayRoom",
   )(function* (input) {
-    const seeded = yield* transport
+    return yield* transport
       .seedCanvasRoom({
         environmentId: input.environmentId,
         shareId: input.shareId,
@@ -757,19 +870,6 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
             }),
         ),
       );
-    yield* canvasRooms.commitRelayAuthority({
-      projectId: input.projectId,
-      artifactId: input.artifactId,
-      shareId: input.shareId,
-      yjsState: seeded.yjsState,
-      checkpointVersion: input.baseVersion,
-    });
-    yield* ensureBridgeConnected({
-      projectId: input.projectId,
-      artifactId: input.artifactId,
-      shareId: input.shareId,
-      environmentId: input.environmentId,
-    });
   });
 
   const pullFinalRelayState: CanvasRelayBridge["Service"]["pullFinalRelayState"] = Effect.fn(
@@ -779,6 +879,7 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
       .pullCanvasRoomState({
         environmentId: input.environmentId,
         shareId: input.shareId,
+        freeze: input.freeze ?? true,
       })
       .pipe(Effect.result);
     if (pulled._tag === "Failure") {
@@ -800,6 +901,7 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
         Effect.orElseSucceed(() => null),
       );
       if (environmentId === null) return;
+
       const rows = yield* db.sql<{
         readonly artifact_id: string;
         readonly project_id: string;
@@ -883,7 +985,7 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
 
   return CanvasRelayBridge.of({
     start,
-    promoteToRelay,
+    seedRelayRoom,
     stopBridge,
     pullFinalRelayState,
     ensureBridgeConnected,

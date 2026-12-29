@@ -504,17 +504,29 @@ export const layer = Api.make(
           .getGrantEpoch()
           .pipe(canvasRoomCall("getGrantEpoch", shareId));
       }),
-      getState: Effect.fn("CanvasRoomClient.getState")(function* (shareId) {
+      getState: Effect.fn("CanvasRoomClient.getState")(function* (shareId, options) {
         const rpc = yield* canvasRooms
           .getByName(shareId)
-          .getState()
+          .getState(options)
           .pipe(canvasRoomCall("getState", shareId));
+        if (!rpc.ok) {
+          return yield* new CanvasRoomClient.CanvasRoomProofReplayClientError({
+            shareId,
+            reason: rpc.errorMessage ?? "Canvas bridge proof replay or expiry detected.",
+          });
+        }
         let yjsState: Uint8Array | null = null;
         if (rpc.yjsStateBase64 !== null) {
           const decoded = Base64.decode(rpc.yjsStateBase64);
-          if (Result.isSuccess(decoded)) {
-            yjsState = decoded.success;
+          if (Result.isFailure(decoded)) {
+            return yield* new CanvasRoomClient.CanvasRoomClientError({
+              operation: "getState",
+              shareId,
+              reason: "Durable Object returned malformed base64 state.",
+              cause: decoded.failure,
+            });
           }
+          yjsState = decoded.success;
         }
         return {
           shareId: rpc.shareId,
@@ -536,9 +548,16 @@ export const layer = Api.make(
             environmentId: input.environmentId,
             yjsStateBase64: Base64.encode(input.yjsState),
             baseVersion: input.baseVersion,
+            proof: input.proof,
           })
           .pipe(canvasRoomCall("seedOrSync", input.shareId));
         if (!rpc.ok) {
+          if (rpc.errorCode === "proof_replay") {
+            return yield* new CanvasRoomClient.CanvasRoomProofReplayClientError({
+              shareId: input.shareId,
+              reason: rpc.errorMessage ?? "Canvas bridge proof replay or expiry detected.",
+            });
+          }
           return yield* new CanvasRoomClient.CanvasRoomValidationClientError({
             shareId: input.shareId,
             reason: rpc.errorMessage ?? "Invalid canvas room seed payload.",
@@ -568,6 +587,12 @@ export const layer = Api.make(
             .pipe(canvasRoomCall("enforceAccessUpdate", shareId));
         },
       ),
+      evictActor: Effect.fn("CanvasRoomClient.evictActor")(function (shareId, actorId, reason) {
+        return canvasRooms
+          .getByName(shareId)
+          .evictActor(actorId, reason)
+          .pipe(canvasRoomCall("evictActor", shareId));
+      }),
       terminate: Effect.fn("CanvasRoomClient.terminate")(function (shareId, reason) {
         return canvasRooms
           .getByName(shareId)

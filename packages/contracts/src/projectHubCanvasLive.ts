@@ -60,7 +60,7 @@ export const CanvasLiveSyncState = Schema.Literals([
 ]);
 export type CanvasLiveSyncState = typeof CanvasLiveSyncState.Type;
 
-export const CanvasRoomAuthority = Schema.Literals(["local", "relay"]);
+export const CanvasRoomAuthority = Schema.Literals(["local", "promoting", "relay", "handing_back"]);
 export type CanvasRoomAuthority = typeof CanvasRoomAuthority.Type;
 
 export const CanvasRoomLifecycleState = Schema.Literals([
