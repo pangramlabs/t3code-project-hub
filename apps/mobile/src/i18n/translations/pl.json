@@ -10186,5 +10186,11 @@
   "805352b5305b597e": "Najpierw zapisz oczekujące zmiany.",
   "62feff53ef3d4772": "Goście dozwoleni",
   "f2d2bf7dd11fe379": ["Nowa nazwa grupy @group Slack dla ", ["project"]],
-  "0d22241a2b3791bb": "Grupa użytkowników Slack o tej nazwie już istnieje. Wpisz inną nazwę grupy i spróbuj ponownie."
+  "0d22241a2b3791bb": "Grupa użytkowników Slack o tej nazwie już istnieje. Wpisz inną nazwę grupy i spróbuj ponownie.",
+  "2805cdc9e0f7da38": "Połączenie z hostem nie jest gotowe.",
+  "c3f2b2c1de8d49a8": "Edytor",
+  "c6c0a555eb471cbc": "Zewnętrzni edytorzy kanwy mogą współedytować na żywo i dodawać robocze karteczki lub propozycje, które pozostają oznaczone jako zewnętrzne i nigdy automatycznie nie wybudzają Koordynatora.",
+  "8045f7ecd0e86aef": "Linki publiczne umożliwiają wyłącznie podgląd lub komentowanie po zalogowaniu. Przełącz na Zaproszone adresy e-mail, aby przyznać dostęp Edytora na żywo.",
+  "9c9ea95f3e0af5e2": "Agent edytuje...",
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " współpracownik"], "few": [["count"], " współpracowników"], "many": [["count"], " współpracowników"], "other": [["count"], " współpracowników"] }]]
 }

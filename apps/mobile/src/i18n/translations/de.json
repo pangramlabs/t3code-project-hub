@@ -9694,5 +9694,11 @@
   "805352b5305b597e": "Speichere zuerst ausstehende Änderungen.",
   "62feff53ef3d4772": "Gäste erlaubt",
   "f2d2bf7dd11fe379": ["Neuer Slack-@group-Name für ", ["project"]],
-  "0d22241a2b3791bb": "Eine Slack-Benutzergruppe mit diesem Namen existiert bereits. Gib einen anderen Gruppennamen ein und versuche es erneut."
+  "0d22241a2b3791bb": "Eine Slack-Benutzergruppe mit diesem Namen existiert bereits. Gib einen anderen Gruppennamen ein und versuche es erneut.",
+  "2805cdc9e0f7da38": "Die Host-Verbindung ist nicht bereit.",
+  "c3f2b2c1de8d49a8": "Bearbeiter",
+  "c6c0a555eb471cbc": "Externe Canvas-Bearbeiter können live mitbearbeiten und Entwurfs-Haftnotizen oder Vorschläge hinzufügen; diese bleiben als extern markiert und wecken den Koordinator nie automatisch auf.",
+  "8045f7ecd0e86aef": "Öffentliche Links erlauben nur Ansehen oder Kommentieren nach Anmeldung. Wechsle zu Eingeladene E-Mails, um Live-Bearbeiterzugriff zu gewähren.",
+  "9c9ea95f3e0af5e2": "Agent bearbeitet...",
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " Mitarbeitender"], "other": [["count"], " Mitarbeitende"] }]]
 }

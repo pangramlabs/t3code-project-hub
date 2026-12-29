@@ -980,6 +980,60 @@ export function createActorUndoManager(
   );
 }
 
+export interface CanvasActorHistoryStepResult {
+  readonly applied: boolean;
+  readonly update: Uint8Array | null;
+  readonly document: B3CanvasDocumentV1 | null;
+}
+
+function runActorHistoryStep(
+  ydoc: Y.Doc,
+  undoManager: Y.UndoManager,
+  direction: "undo" | "redo",
+): CanvasActorHistoryStepResult {
+  const stack = direction === "undo" ? undoManager.undoStack : undoManager.redoStack;
+  if (stack.length === 0) {
+    return { applied: false, update: null, document: null };
+  }
+  const captured: Array<Uint8Array> = [];
+  const onUpdate = (update: Uint8Array) => {
+    captured.push(update);
+  };
+  ydoc.on("update", onUpdate);
+  try {
+    if (direction === "undo") {
+      undoManager.undo();
+    } else {
+      undoManager.redo();
+    }
+  } finally {
+    ydoc.off("update", onUpdate);
+  }
+  if (captured.length === 0) {
+    return { applied: false, update: null, document: null };
+  }
+  const update = captured.length === 1 ? captured[0]! : Y.mergeUpdates(captured);
+  return {
+    applied: true,
+    update,
+    document: readCanvasFromYDoc(ydoc),
+  };
+}
+
+export function undoActorCanvasYDoc(
+  ydoc: Y.Doc,
+  undoManager: Y.UndoManager,
+): CanvasActorHistoryStepResult {
+  return runActorHistoryStep(ydoc, undoManager, "undo");
+}
+
+export function redoActorCanvasYDoc(
+  ydoc: Y.Doc,
+  undoManager: Y.UndoManager,
+): CanvasActorHistoryStepResult {
+  return runActorHistoryStep(ydoc, undoManager, "redo");
+}
+
 function stickyContentChanged(prev: B3CanvasStickyElement, next: B3CanvasStickyElement): boolean {
   return (
     prev.text !== next.text ||

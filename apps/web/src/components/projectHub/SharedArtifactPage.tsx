@@ -1,3 +1,4 @@
+import type { CanvasRoomWebSocketLike } from "@t3tools/client-runtime/project-hub-canvas-live";
 import { useAuth, useClerk } from "@clerk/react";
 import type { ResolvedArtifactCommentAnchor } from "@t3tools/contracts/artifactCommentAnchors";
 import type {
@@ -69,6 +70,7 @@ import {
 } from "./artifactElementComments";
 import commentBootstrap from "./artifactElementPicker.js?raw";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
+import type { ExcalidrawCanvasSurfaceProps } from "./ExcalidrawCanvasSurface";
 
 const LazySharedCanvasViewer = lazy(() => import("./SharedCanvasViewer"));
 import {
@@ -520,6 +522,10 @@ export interface SharedArtifactPageContentProps {
   readonly sandboxOrigin?: string;
   readonly sandboxFrameUrl?: string;
   readonly fetchImpl?: typeof fetch;
+  readonly createCanvasWebSocket?:
+    | ((url: string, protocols?: ReadonlyArray<string>) => CanvasRoomWebSocketLike)
+    | undefined;
+  readonly CanvasSurfaceComponent?: React.ComponentType<ExcalidrawCanvasSurfaceProps> | undefined;
 }
 
 async function fetchShareViewState(
@@ -612,7 +618,11 @@ function SharedArtifactDetailsPopover({ share }: { readonly share: RelayPublicSh
                   </>
                 )}
               </Badge>
-              {share.effectiveRole === "commenter" ? (
+              {share.effectiveRole === "editor" ? (
+                <Badge variant="outline" size="sm">
+                  <T>Editor</T>
+                </Badge>
+              ) : share.effectiveRole === "commenter" ? (
                 <Badge variant="outline" size="sm">
                   <T>Commenter</T>
                 </Badge>
@@ -660,6 +670,8 @@ export function SharedArtifactPageContent({
   sandboxOrigin: sandboxOriginProp,
   sandboxFrameUrl: sandboxFrameUrlProp,
   fetchImpl = globalThis.fetch.bind(globalThis),
+  createCanvasWebSocket,
+  CanvasSurfaceComponent,
 }: SharedArtifactPageContentProps) {
   const gt = useGT();
   const relayUrl = relayUrlProp !== undefined ? relayUrlProp : resolveCloudPublicConfig().relayUrl;
@@ -898,7 +910,8 @@ export function SharedArtifactPageContent({
   );
   const showCommentsSection = Boolean(
     readyShare &&
-    (readyShare.effectiveRole === "commenter" ||
+    (readyShare.effectiveRole === "editor" ||
+      readyShare.effectiveRole === "commenter" ||
       readyShare.effectiveRole === "owner" ||
       commentThreads.length > 0),
   );
@@ -1441,6 +1454,15 @@ export function SharedArtifactPageContent({
                   <LazySharedCanvasViewer
                     content={state.share.content ?? ""}
                     title={state.share.title}
+                    shareId={state.share.shareId}
+                    shareToken={shareToken}
+                    relayUrl={normalizedRelayUrl || undefined}
+                    effectiveRole={state.share.effectiveRole}
+                    auth={auth}
+                    fetchImpl={fetchImpl}
+                    createWebSocket={createCanvasWebSocket}
+                    SurfaceComponent={CanvasSurfaceComponent}
+                    onRequestReloadShare={() => setReloadNonce((prev) => prev + 1)}
                     comments={{
                       mode: elementMode,
                       pins: htmlPins,

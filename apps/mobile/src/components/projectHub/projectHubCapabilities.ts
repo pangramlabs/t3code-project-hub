@@ -7,6 +7,7 @@ export interface ProjectHubCapabilityConfigLike {
     readonly capabilities?: {
       readonly projectHub?: boolean;
       readonly projectHubCanvas?: boolean;
+      readonly projectHubCanvasLive?: boolean;
     };
   };
 }
@@ -21,6 +22,15 @@ export function isProjectHubCanvasSupportedByConfig(
   config: ProjectHubCapabilityConfigLike | null | undefined,
 ): boolean {
   return config?.environment?.capabilities?.projectHubCanvas === true;
+}
+
+export function isProjectHubCanvasLiveSupportedByConfig(
+  config: ProjectHubCapabilityConfigLike | null | undefined,
+): boolean {
+  return (
+    config?.environment?.capabilities?.projectHubCanvas === true &&
+    config?.environment?.capabilities?.projectHubCanvasLive === true
+  );
 }
 
 export function filterProjectHubSupportedEnvironmentIds(

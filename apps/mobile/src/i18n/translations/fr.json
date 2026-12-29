@@ -9554,5 +9554,11 @@
   "805352b5305b597e": "Enregistrez d'abord les modifications en attente.",
   "62feff53ef3d4772": "Invités autorisés",
   "f2d2bf7dd11fe379": ["Nouveau nom @group Slack pour ", ["project"]],
-  "0d22241a2b3791bb": "Un groupe d'utilisateurs Slack portant ce nom existe déjà. Saisissez un autre nom de groupe et réessayez."
+  "0d22241a2b3791bb": "Un groupe d'utilisateurs Slack portant ce nom existe déjà. Saisissez un autre nom de groupe et réessayez.",
+  "2805cdc9e0f7da38": "La connexion à l’hôte n’est pas prête.",
+  "c3f2b2c1de8d49a8": "Éditeur",
+  "c6c0a555eb471cbc": "Les éditeurs externes du canevas peuvent coéditer en direct et ajouter des pense-bêtes ou des propositions en brouillon, qui restent marqués comme externes et ne réveillent jamais automatiquement le Coordinateur.",
+  "8045f7ecd0e86aef": "Les liens publics autorisent uniquement la lecture ou les commentaires après connexion. Passez à E-mails invités pour accorder un accès Éditeur en direct.",
+  "9c9ea95f3e0af5e2": "L’agent modifie le canevas...",
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " collaborateur"], "other": [["count"], " collaborateurs"] }]]
 }

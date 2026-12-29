@@ -1,7 +1,24 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import {
+  buildRelayCanvasRoomSubprotocols,
+  createCanvasLiveRoomController,
+  extractShareTokenFromUrl,
+  fetchRelayCanvasRoomTicket,
+  getProjectHubCanvasRoomUrl,
+  type CanvasLiveAuthority,
+  type CanvasLiveConnectionDescriptor,
+  type CanvasLiveRoomController,
+  type CanvasLiveSyncMachineState,
+  type CanvasRoomWebSocketLike,
+} from "@t3tools/client-runtime/project-hub-canvas-live";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { ResolvedArtifactCommentAnchor } from "@t3tools/contracts/artifactCommentAnchors";
-import type { ShareCommentModerationAction } from "@t3tools/contracts/artifactShares";
+import {
+  shareHasEditorAccess,
+  type ArtifactShareSummary,
+  type ShareCommentModerationAction,
+} from "@t3tools/contracts/artifactShares";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
   ProjectArtifactCommentThread,
@@ -20,9 +37,11 @@ import {
 } from "@t3tools/contracts/projectHubCanvas";
 import { validateCanvasDocument } from "@t3tools/shared/canvasSchema";
 import { renderCanvasToSvg } from "@t3tools/shared/canvasSvg";
+import * as Effect from "effect/Effect";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
+  CopyIcon,
   GitBranchIcon,
   GitCompareIcon,
   GlobeIcon,
@@ -33,14 +52,19 @@ import {
   SaveIcon,
   SendIcon,
   StickyNoteIcon,
+  WifiOffIcon,
 } from "lucide-react";
 import { lazy, type RefObject, Suspense, useContext, useEffect, useRef, useState } from "react";
 
+import { resolveCloudPublicConfig } from "../../cloud/publicConfig";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useTheme } from "../../hooks/useTheme";
 import { randomUUID } from "../../lib/utils";
+import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { readPreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ResizablePane } from "../ResizablePane";
 import { Badge } from "../ui/badge";
@@ -60,6 +84,7 @@ import {
   parseCanvasAnchorSelector,
   prepareRestoredCanvasDocument,
 } from "./canvasExcalidrawAdapter";
+import { CanvasPresenceToolbarStrip } from "./CanvasPresenceOverlay";
 import type { ExcalidrawCanvasSurfaceProps } from "./ExcalidrawCanvasSurface";
 
 const LazyExcalidrawCanvasSurface = lazy(() => import("./ExcalidrawCanvasSurface"));
@@ -171,6 +196,8 @@ export interface ArtifactCanvasEditorProps {
   readonly loaded: ProjectArtifactContent;
   readonly versions: ReadonlyArray<ProjectArtifactVersion>;
   readonly supportsCanvas: boolean;
+  readonly supportsCanvasLive?: boolean | undefined;
+  readonly activeShare?: ArtifactShareSummary | null | undefined;
   readonly commentThreads: ReadonlyArray<ProjectArtifactCommentThread>;
   readonly resolvedAnchors: ReadonlyMap<string, ResolvedArtifactCommentAnchor>;
   readonly loadingComments: boolean;
@@ -203,6 +230,10 @@ export interface ArtifactCanvasEditorProps {
   readonly flushRef?: RefObject<(() => void) | null> | undefined;
   readonly idleAutoSaveMs?: number | undefined;
   readonly SurfaceComponent?: React.ComponentType<ExcalidrawCanvasSurfaceProps> | undefined;
+  readonly resolveLiveRoomConnection?: (() => Promise<CanvasLiveConnectionDescriptor>) | undefined;
+  readonly createLiveWebSocket?:
+    | ((url: string, protocols?: ReadonlyArray<string>) => CanvasRoomWebSocketLike)
+    | undefined;
 }
 
 function StaticFallbackSvg({
@@ -245,6 +276,8 @@ function ArtifactCanvasEditorInner({
   loaded,
   versions,
   supportsCanvas,
+  supportsCanvasLive = false,
+  activeShare = null,
   commentThreads,
   resolvedAnchors,
   loadingComments,
@@ -275,12 +308,21 @@ function ArtifactCanvasEditorInner({
   flushRef,
   idleAutoSaveMs = CANVAS_IDLE_AUTOSAVE_MS,
   SurfaceComponent,
+  resolveLiveRoomConnection,
+  createLiveWebSocket,
 }: ArtifactCanvasEditorProps) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
   const { resolvedTheme } = useTheme();
   const theme = resolvedTheme === "light" ? "light" : "dark";
+  const { copyToClipboard: copyCanvasJson } = useCopyToClipboard({
+    target: {
+      target: "canvas-json",
+      unavailableMessage: msg("Clipboard API is unavailable while copying canvas JSON."),
+      failureMessage: msg("Failed to copy canvas JSON to the clipboard."),
+    },
+  });
 
   const canPublish = useAtomValue(
     serverEnvironment.projectHubArtifactPublish.permissionAtom(environmentId),
@@ -354,6 +396,9 @@ function ArtifactCanvasEditorInner({
 
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const lastFlushedRevisionRef = useRef<number>(-1);
+  const liveControllerRef = useRef<CanvasLiveRoomController | null>(null);
+  const [localActorId] = useState(() => `web-${randomUUID().slice(0, 8)}`);
+  const [liveReconnectNonce, setLiveReconnectNonce] = useState(0);
 
   // Explicit transition when a different remote version arrives for the same artifactId.
   if (remoteDoc !== null && loaded.version.version !== observedRemoteVersion) {
@@ -407,9 +452,50 @@ function ArtifactCanvasEditorInner({
   }
 
   const isViewingLatest = loaded.version.version === loaded.artifact.currentVersion;
-  const canEdit = supportsCanvas && canPublish && isViewingLatest;
+  const isRelaySharedEditor =
+    activeShare !== null &&
+    shareHasEditorAccess({
+      kind: "canvas",
+      accessMode: activeShare.accessMode,
+      defaultRole: activeShare.defaultRole,
+      grants: activeShare.grants,
+    });
+  const desiredLiveAuthority: CanvasLiveAuthority = isRelaySharedEditor ? "relay" : "local";
+  const shouldConnectLive =
+    supportsCanvas &&
+    supportsCanvasLive &&
+    isViewingLatest &&
+    mode !== "diff" &&
+    remoteDoc !== null;
+  const liveSessionKey = shouldConnectLive
+    ? `${loaded.artifact.id}:${desiredLiveAuthority}:${activeShare?.shareId ?? ""}:${activeShare?.shareUrl ?? ""}:${liveReconnectNonce}`
+    : null;
+  const [liveSyncEntry, setLiveSyncEntry] = useState<{
+    readonly sessionKey: string;
+    readonly state: CanvasLiveSyncMachineState;
+  } | null>(null);
+  const liveSyncState: CanvasLiveSyncMachineState =
+    liveSessionKey !== null && liveSyncEntry !== null && liveSyncEntry.sessionKey === liveSessionKey
+      ? liveSyncEntry.state
+      : {
+          kind: "snapshot_only",
+          reason: !supportsCanvasLive
+            ? "unsupported"
+            : !isViewingLatest
+              ? "historical"
+              : "inactive",
+        };
+  const isLiveConflictReadOnly =
+    liveSyncState.kind === "conflict_fallback" && liveSyncState.downgradedToReadOnly;
+  const isLiveReadOnly =
+    (liveSyncState.kind === "synced_live" && !liveSyncState.canWrite) || isLiveConflictReadOnly;
+  const canEdit = supportsCanvas && canPublish && isViewingLatest && !isLiveReadOnly;
+  const livePeers = liveSyncState.kind === "synced_live" ? liveSyncState.peers : [];
+  const ownerDisplayLabel = gt`Owner`;
 
   const docStateRef = useRef(docState);
+  const remoteDocRef = useRef(remoteDoc);
+  const liveSyncStateRef = useRef(liveSyncState);
   const flushContextRef = useRef({
     registry,
     environmentId,
@@ -417,11 +503,14 @@ function ArtifactCanvasEditorInner({
     artifact: loaded.artifact,
     canEdit,
     docState,
+    liveSyncState,
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps current state snapshot readable from timers, keyboard shortcuts, and unmount flush without re-arming unmount listeners.
   useEffect(() => {
     docStateRef.current = docState;
+    remoteDocRef.current = remoteDoc;
+    liveSyncStateRef.current = liveSyncState;
     flushContextRef.current = {
       registry,
       environmentId,
@@ -429,12 +518,162 @@ function ArtifactCanvasEditorInner({
       artifact: loaded.artifact,
       canEdit,
       docState,
+      liveSyncState,
     };
-  }, [canEdit, docState, environmentId, loaded.artifact, projectId, registry]);
+  }, [
+    canEdit,
+    docState,
+    environmentId,
+    liveSyncState,
+    loaded.artifact,
+    projectId,
+    registry,
+    remoteDoc,
+  ]);
+
+  const resolveDefaultLiveConnection = useStableCallback(
+    async (): Promise<CanvasLiveConnectionDescriptor> => {
+      if (resolveLiveRoomConnection) {
+        return resolveLiveRoomConnection();
+      }
+      if (desiredLiveAuthority === "relay" && activeShare !== null) {
+        const shareToken = extractShareTokenFromUrl(activeShare.shareUrl);
+        const relayUrl = resolveCloudPublicConfig().relayUrl;
+        const relaySession = registry.get(managedRelaySessionAtom);
+        if (!shareToken || !relayUrl || !relaySession) {
+          return {
+            ok: false,
+            terminal: true,
+            reason: "room_closed",
+            message: gt`Sign in to B3 Connect to co-edit this externally shared canvas live.`,
+            downgradedToReadOnly: false,
+          };
+        }
+        const bearerToken = await Effect.runPromise(
+          relaySession.readClerkToken().pipe(Effect.orElseSucceed(() => null)),
+        );
+        const ticketRes = await fetchRelayCanvasRoomTicket({
+          relayUrl,
+          shareToken,
+          bearerToken,
+        });
+        if (!ticketRes.ok) {
+          return {
+            ok: false,
+            terminal: ticketRes.terminal,
+            reason: ticketRes.reason,
+            message: ticketRes.message,
+            downgradedToReadOnly:
+              ticketRes.reason === "revoked" || ticketRes.reason === "role_downgraded",
+          };
+        }
+        return {
+          ok: true,
+          authority: "relay",
+          url: ticketRes.ticket.wsUrl,
+          protocols: buildRelayCanvasRoomSubprotocols(ticketRes.ticket.ticket),
+          canWrite:
+            canPublish && (ticketRes.ticket.role === "owner" || ticketRes.ticket.role === "editor"),
+          role: ticketRes.ticket.role,
+          localActorId: relaySession.accountId,
+        };
+      }
+
+      const prepared = readPreparedConnection(environmentId);
+      if (prepared === null) {
+        return {
+          ok: false,
+          terminal: false,
+          reason: "room_closed",
+          message: gt`Host connection is not ready yet.`,
+        };
+      }
+      const wsUrl = await runEnvironmentSpeech(
+        getProjectHubCanvasRoomUrl(prepared, {
+          projectId,
+          artifactId: loaded.artifact.id,
+          label: ownerDisplayLabel,
+        }),
+      );
+      return {
+        ok: true,
+        authority: "local",
+        url: wsUrl,
+        canWrite: canPublish,
+        role: canPublish ? "local_owner" : "viewer",
+      };
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Manages the external live Yjs WebSocket lifecycle and per-actor Y.UndoManager when projectHubCanvasLive is supported.
+  useEffect(() => {
+    if (liveSessionKey === null) {
+      liveControllerRef.current?.stop("inactive");
+      liveControllerRef.current = null;
+      return;
+    }
+
+    const seedDoc = docStateRef.current?.draftDoc ?? remoteDocRef.current;
+    if (!seedDoc) return;
+
+    const controller = createCanvasLiveRoomController({
+      authority: desiredLiveAuthority,
+      initialDocument: seedDoc,
+      localActorId,
+      localLabel: ownerDisplayLabel,
+      localColor: "#3b82f6",
+      localTrustLevel: "trusted_owner",
+      resolveConnection: resolveDefaultLiveConnection,
+      createWebSocket: createLiveWebSocket,
+      onStateChange: (next) => {
+        setLiveSyncEntry({ sessionKey: liveSessionKey, state: next });
+      },
+      onDocumentSync: (syncedDoc) => {
+        setDocState((prev) => {
+          if (!prev) return prev;
+          if (areB3CanvasDocumentsEqual(prev.draftDoc, syncedDoc)) {
+            return prev;
+          }
+          const nextDirty = !areB3CanvasDocumentsEqual(prev.baseDoc, syncedDoc);
+          return {
+            ...prev,
+            draftDoc: syncedDoc,
+            editRevision: prev.editRevision + 1,
+            dirty: nextDirty,
+          };
+        });
+        setExternalSyncKey((prev) => prev + 1);
+      },
+      onAuthorityChanged: () => {
+        onRequestReload();
+      },
+    });
+    liveControllerRef.current = controller;
+    controller.start();
+
+    return () => {
+      if (liveControllerRef.current === controller) {
+        liveControllerRef.current = null;
+      }
+      controller.stop("inactive");
+    };
+  }, [
+    createLiveWebSocket,
+    desiredLiveAuthority,
+    liveSessionKey,
+    localActorId,
+    onRequestReload,
+    ownerDisplayLabel,
+    resolveDefaultLiveConnection,
+  ]);
 
   const flushDirtyOnLeave = useStableCallback(() => {
     const ctx = flushContextRef.current;
     const state = ctx.docState;
+    // In SyncedLive mode the server/DO room owns debounced persistence & last-peer-leave checkpoints.
+    if (ctx.liveSyncState.kind === "synced_live") {
+      return;
+    }
     if (
       !ctx.canEdit ||
       !state ||
@@ -494,10 +733,39 @@ function ArtifactCanvasEditorInner({
         savePhase: prev.savePhase.kind === "error" ? { kind: "idle" } : prev.savePhase,
       };
     });
+    const controller = liveControllerRef.current;
+    const currentLive = liveSyncStateRef.current;
+    if (controller && (currentLive.kind === "synced_live" || currentLive.kind === "reconnecting")) {
+      controller.applyLocalDocument(nextDoc);
+    }
     if (syncToSurface) {
       setExternalSyncKey((prev) => prev + 1);
     }
   };
+
+  const handleLiveUndo = useStableCallback((): boolean => {
+    const controller = liveControllerRef.current;
+    const currentLive = liveSyncStateRef.current;
+    if (
+      !controller ||
+      (currentLive.kind !== "synced_live" && currentLive.kind !== "reconnecting")
+    ) {
+      return false;
+    }
+    return controller.undo();
+  });
+
+  const handleLiveRedo = useStableCallback((): boolean => {
+    const controller = liveControllerRef.current;
+    const currentLive = liveSyncStateRef.current;
+    if (
+      !controller ||
+      (currentLive.kind !== "synced_live" && currentLive.kind !== "reconnecting")
+    ) {
+      return false;
+    }
+    return controller.redo();
+  });
 
   const persistDocument = useStableCallback(
     async (
@@ -588,9 +856,13 @@ function ArtifactCanvasEditorInner({
     },
   );
 
-  // Decision 4A: 2-minute idle auto-checkpoint when dirty.
+  // Decision 4A: 2-minute idle auto-checkpoint when dirty in snapshot_only mode (live rooms auto-checkpoint server-side).
   const isDirtyIdle =
-    canEdit && docState !== null && docState.dirty && docState.savePhase.kind === "idle";
+    canEdit &&
+    liveSyncState.kind === "snapshot_only" &&
+    docState !== null &&
+    docState.dirty &&
+    docState.savePhase.kind === "idle";
   const currentEditRevision = docState?.editRevision ?? 0;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Schedules and cancels the 2-minute idle auto-checkpoint timer whenever local canvas edits occur.
@@ -617,12 +889,12 @@ function ArtifactCanvasEditorInner({
     setFocusElementRequest((prev) => ({ elementId: stickyId, nonce: (prev?.nonce ?? 0) + 1 }));
   });
 
-  // P2-3: Capture-phase keydown listener on window so P/N work reliably even when Excalidraw's canvas has focus.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers capture-phase keyboard shortcuts (P for Propose Mode, N for Quick Sticky) before Excalidraw's own bubbling handlers consume keys.
+  // P2-3: Capture-phase keydown listener on window so P/N and live per-actor Cmd/Ctrl+Z work reliably even when Excalidraw's canvas has focus.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers capture-phase keyboard shortcuts (P for Propose Mode, N for Quick Sticky, Cmd/Ctrl+Z for per-actor Y.UndoManager) before Excalidraw's own bubbling handlers consume keys.
   useEffect(() => {
     if (!canEdit || mode === "diff") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.altKey) return;
       if (isEditableKeyboardTarget(event.target)) return;
       const container = editorContainerRef.current;
       if (!container) return;
@@ -642,6 +914,21 @@ function ArtifactCanvasEditorInner({
         return;
       }
       const key = event.key.toLowerCase();
+      if (event.metaKey || event.ctrlKey) {
+        const liveKind = liveSyncStateRef.current.kind;
+        if (liveKind === "synced_live" || liveKind === "reconnecting") {
+          if (key === "z" && !event.shiftKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            handleLiveUndo();
+          } else if ((key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey)) {
+            event.preventDefault();
+            event.stopPropagation();
+            handleLiveRedo();
+          }
+        }
+        return;
+      }
       if (key === "p") {
         event.preventDefault();
         event.stopPropagation();
@@ -654,7 +941,7 @@ function ArtifactCanvasEditorInner({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [canEdit, handleQuickAddSticky, mode]);
+  }, [canEdit, handleLiveRedo, handleLiveUndo, handleQuickAddSticky, mode]);
 
   if (!validatedRemote.ok || docState === null) {
     return (
@@ -1099,7 +1386,7 @@ function ArtifactCanvasEditorInner({
             </Button>
           ) : null}
 
-          {/* Omit normal-state telemetry pill when clean; show only saving/conflict/error/dirty */}
+          {/* Omit normal-state telemetry pills; show only abnormal states or active peers/agent */}
           {docState.savePhase.kind === "saving" ? (
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <Spinner size="sm" />
@@ -1113,11 +1400,23 @@ function ArtifactCanvasEditorInner({
             <Badge variant="destructive" size="sm">
               <T>Save failed</T>
             </Badge>
-          ) : docState.dirty ? (
+          ) : liveSyncState.kind === "reconnecting" ? (
+            <Badge variant="warning" size="sm" data-testid="canvas-reconnecting-badge">
+              <WifiOffIcon className="size-3" />
+              <T>Reconnecting...</T>
+            </Badge>
+          ) : liveSyncState.kind === "conflict_fallback" ? (
+            <Badge variant="destructive" size="sm" data-testid="canvas-conflict-fallback-badge">
+              <AlertTriangleIcon className="size-3" />
+              <T>Live sync paused</T>
+            </Badge>
+          ) : docState.dirty && liveSyncState.kind !== "synced_live" ? (
             <Badge variant="warning" size="sm">
               <T>Unsaved changes</T>
             </Badge>
           ) : null}
+
+          <CanvasPresenceToolbarStrip peers={livePeers} />
 
           {!isViewingLatest && mode !== "diff" ? (
             <Badge variant="outline" size="sm">
@@ -1220,6 +1519,44 @@ function ArtifactCanvasEditorInner({
         </div>
       </div>
 
+      {liveSyncState.kind === "conflict_fallback" ? (
+        <div
+          role="alert"
+          data-testid="canvas-conflict-fallback-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-foreground"
+        >
+          <span>
+            <T>
+              Live canvas sync stopped (<Var>{liveSyncState.message}</Var>). Reload to refresh or
+              copy a backup of your canvas JSON.
+            </T>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                void copyCanvasJson(JSON.stringify(liveSyncState.frozenDoc ?? doc, null, 2));
+              }}
+            >
+              <CopyIcon />
+              <T>Copy JSON</T>
+            </Button>
+            <Button
+              size="xs"
+              variant="default"
+              onClick={() => {
+                onRequestReload();
+                setLiveReconnectNonce((prev) => prev + 1);
+              }}
+            >
+              <RefreshCwIcon />
+              <T>Reload latest</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {docState.savePhase.kind === "conflict" ? (
         <div
           role="alert"
@@ -1279,13 +1616,32 @@ function ArtifactCanvasEditorInner({
                 theme={theme}
                 mode={mode === "propose" ? "propose" : "edit"}
                 readOnly={!canEdit}
+                peers={livePeers}
                 focusElementRequest={focusElementRequest}
                 onDocumentChange={(nextDoc) => {
                   applyLocalMutation(nextDoc, false);
                 }}
                 onSelectElement={(elementId) => {
                   setSelectedElementId(elementId);
+                  liveControllerRef.current?.publishPresence({ selectedElementId: elementId });
                 }}
+                onPointerMoveCanvas={
+                  liveSyncState.kind === "synced_live"
+                    ? (cursor) => {
+                        liveControllerRef.current?.publishPresence({ cursor });
+                      }
+                    : undefined
+                }
+                onUndoRequest={
+                  liveSyncState.kind === "synced_live" || liveSyncState.kind === "reconnecting"
+                    ? handleLiveUndo
+                    : undefined
+                }
+                onRedoRequest={
+                  liveSyncState.kind === "synced_live" || liveSyncState.kind === "reconnecting"
+                    ? handleLiveRedo
+                    : undefined
+                }
               />
             </Suspense>
 

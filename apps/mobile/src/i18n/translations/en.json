@@ -9050,5 +9050,11 @@
   "805352b5305b597e": "Save pending changes first.",
   "62feff53ef3d4772": "Guests allowed",
   "f2d2bf7dd11fe379": ["New Slack @group name for ", ["project"]],
-  "0d22241a2b3791bb": "A Slack User Group with that name already exists. Enter a different group name and try again."
+  "0d22241a2b3791bb": "A Slack User Group with that name already exists. Enter a different group name and try again.",
+  "2805cdc9e0f7da38": "Host connection is not ready.",
+  "c3f2b2c1de8d49a8": "Editor",
+  "c6c0a555eb471cbc": "External canvas editors can co-edit live and add draft stickies or proposals, which stay marked external and never automatically wake the Coordinator.",
+  "8045f7ecd0e86aef": "Public links allow viewing or signed-in commenting only. Switch to Invited emails to grant live Editor access.",
+  "9c9ea95f3e0af5e2": "Agent is editing...",
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " collaborator"], "other": [["count"], " collaborators"] }]]
 }

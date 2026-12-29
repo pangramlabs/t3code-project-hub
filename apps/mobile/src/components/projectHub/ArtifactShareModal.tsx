@@ -3,6 +3,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   isShareableArtifactKind,
   parseShareGrantInput,
+  validateShareRoleForArtifact,
   type ActiveShareAccessMode,
   type ArtifactShareGrant,
   type ArtifactShareSecretWarning,
@@ -62,11 +63,29 @@ type PendingSecretConfirmation = (
   readonly warnings: ReadonlyArray<ArtifactShareSecretWarning>;
 };
 
-function draftValuesFromShare(share: ArtifactShareSummary | null): ShareDraftValues {
+function sanitizeShareRoleForContext(
+  role: ShareRole,
+  kind: ProjectArtifactMeta["kind"],
+  accessMode: ActiveShareAccessMode,
+): ShareRole {
+  if (validateShareRoleForArtifact({ kind, accessMode, role }).ok) {
+    return role;
+  }
+  return "commenter";
+}
+
+function draftValuesFromShare(
+  share: ArtifactShareSummary | null,
+  kind: ProjectArtifactMeta["kind"],
+): ShareDraftValues {
+  const accessMode = share?.accessMode ?? "email_list";
   return {
-    accessMode: share?.accessMode ?? "email_list",
-    defaultRole: share?.defaultRole ?? "viewer",
-    grants: share?.grants ?? [],
+    accessMode,
+    defaultRole: sanitizeShareRoleForContext(share?.defaultRole ?? "viewer", kind, accessMode),
+    grants: (share?.grants ?? []).map((entry) => ({
+      ...entry,
+      role: sanitizeShareRoleForContext(entry.role, kind, accessMode),
+    })),
     showOwnerName: share?.showOwnerName ?? false,
     freezeToggled: null,
   };
@@ -189,7 +208,13 @@ function ArtifactShareModalInner({
     return null;
   }
 
-  const values = draft.kind === "dirty" ? draft.values : draftValuesFromShare(share);
+  const values = draft.kind === "dirty" ? draft.values : draftValuesFromShare(share, artifact.kind);
+  const canUseEditorRole = artifact.kind === "canvas" && values.accessMode === "email_list";
+  const effectiveGrantRole = sanitizeShareRoleForContext(
+    grantRole,
+    artifact.kind,
+    values.accessMode,
+  );
   const effectiveRelayConnected = liveRelayConnected ?? relayConnected;
   const shareable = isShareableArtifactKind(artifact.kind);
   const isViewingOlderVersion =
@@ -214,7 +239,9 @@ function ArtifactShareModalInner({
   const updateDraft = (updater: (current: ShareDraftValues) => ShareDraftValues) => {
     setDraft((prev) => ({
       kind: "dirty",
-      values: updater(prev.kind === "dirty" ? prev.values : draftValuesFromShare(share)),
+      values: updater(
+        prev.kind === "dirty" ? prev.values : draftValuesFromShare(share, artifact.kind),
+      ),
     }));
   };
 
@@ -247,7 +274,7 @@ function ArtifactShareModalInner({
 
   const handleAddGrant = () => {
     setGrantError(null);
-    const parsed = parseShareGrantInput(grantInput, grantRole);
+    const parsed = parseShareGrantInput(grantInput, effectiveGrantRole);
     if (!parsed.ok) {
       setGrantError(
         parsed.reason === "consumer_webmail_domain"
@@ -285,7 +312,15 @@ function ArtifactShareModalInner({
   };
 
   const handleToggleGrantRole = (target: ArtifactShareGrant) => {
-    const nextRole: ShareRole = target.role === "commenter" ? "viewer" : "commenter";
+    const nextRole: ShareRole = canUseEditorRole
+      ? target.role === "viewer"
+        ? "commenter"
+        : target.role === "commenter"
+          ? "editor"
+          : "viewer"
+      : target.role === "commenter"
+        ? "viewer"
+        : "commenter";
     updateDraft((current) => ({
       ...current,
       grants: current.grants.map((item) =>
@@ -299,14 +334,23 @@ function ArtifactShareModalInner({
   const runPublish = async (acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
+    const safeDefaultRole = sanitizeShareRoleForContext(
+      values.defaultRole,
+      artifact.kind,
+      values.accessMode,
+    );
+    const safeGrants = values.grants.map((entry) => ({
+      ...entry,
+      role: sanitizeShareRoleForContext(entry.role, artifact.kind, values.accessMode),
+    }));
     const result = await publishShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
         accessMode: values.accessMode,
-        defaultRole: values.defaultRole,
-        grants: [...values.grants],
+        defaultRole: safeDefaultRole,
+        grants: safeGrants,
         showOwnerName: values.showOwnerName,
         expectedArtifactVersion: artifact.currentVersion,
         ...(freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
@@ -337,14 +381,23 @@ function ArtifactShareModalInner({
   const runUpdate = async (republishSnapshot: boolean, acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
+    const safeDefaultRole = sanitizeShareRoleForContext(
+      values.defaultRole,
+      artifact.kind,
+      values.accessMode,
+    );
+    const safeGrants = values.grants.map((entry) => ({
+      ...entry,
+      role: sanitizeShareRoleForContext(entry.role, artifact.kind, values.accessMode),
+    }));
     const result = await updateShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
         accessMode: values.accessMode,
-        defaultRole: values.defaultRole,
-        grants: [...values.grants],
+        defaultRole: safeDefaultRole,
+        grants: safeGrants,
         showOwnerName: values.showOwnerName,
         republishSnapshot,
         ...(republishSnapshot ? { expectedArtifactVersion: artifact.currentVersion } : {}),
@@ -551,7 +604,22 @@ function ArtifactShareModalInner({
                       selected={values.accessMode === "public"}
                       disabled={!canManageShare || busy}
                       onPress={() => {
-                        updateDraft((current) => ({ ...current, accessMode: "public" }));
+                        if (grantRole === "editor") {
+                          setGrantRole("commenter");
+                        }
+                        updateDraft((current) => ({
+                          ...current,
+                          accessMode: "public",
+                          defaultRole: sanitizeShareRoleForContext(
+                            current.defaultRole,
+                            artifact.kind,
+                            "public",
+                          ),
+                          grants: current.grants.map((entry) => ({
+                            ...entry,
+                            role: sanitizeShareRoleForContext(entry.role, artifact.kind, "public"),
+                          })),
+                        }));
                       }}
                     />
                   </View>
@@ -580,7 +648,34 @@ function ArtifactShareModalInner({
                         updateDraft((current) => ({ ...current, defaultRole: "commenter" }));
                       }}
                     />
+                    {canUseEditorRole ? (
+                      <Chip
+                        label={gt`Editor`}
+                        size="small"
+                        selected={values.defaultRole === "editor"}
+                        disabled={!canManageShare || busy}
+                        onPress={() => {
+                          updateDraft((current) => ({ ...current, defaultRole: "editor" }));
+                        }}
+                      />
+                    ) : null}
                   </View>
+                  {artifact.kind === "canvas" ? (
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {canUseEditorRole ? (
+                        <T>
+                          External canvas editors can co-edit live and add draft stickies or
+                          proposals, which stay marked external and never automatically wake the
+                          Coordinator.
+                        </T>
+                      ) : (
+                        <T>
+                          Public links allow viewing or signed-in commenting only. Switch to Invited
+                          emails to grant live Editor access.
+                        </T>
+                      )}
+                    </Text>
+                  ) : null}
                 </View>
 
                 {values.accessMode === "email_list" ? (
@@ -609,17 +704,26 @@ function ArtifactShareModalInner({
                             <Chip
                               label={gt`Viewer`}
                               size="small"
-                              selected={grantRole === "viewer"}
+                              selected={effectiveGrantRole === "viewer"}
                               disabled={busy}
                               onPress={() => setGrantRole("viewer")}
                             />
                             <Chip
                               label={gt`Commenter`}
                               size="small"
-                              selected={grantRole === "commenter"}
+                              selected={effectiveGrantRole === "commenter"}
                               disabled={busy}
                               onPress={() => setGrantRole("commenter")}
                             />
+                            {canUseEditorRole ? (
+                              <Chip
+                                label={gt`Editor`}
+                                size="small"
+                                selected={effectiveGrantRole === "editor"}
+                                disabled={busy}
+                                onPress={() => setGrantRole("editor")}
+                              />
+                            ) : null}
                           </View>
                           <Button
                             label={gt`Add invite`}
@@ -657,7 +761,13 @@ function ArtifactShareModalInner({
                             </Text>
                             <View className="flex-row items-center gap-1.5">
                               <Chip
-                                label={entry.role === "commenter" ? gt`Commenter` : gt`Viewer`}
+                                label={
+                                  entry.role === "editor" && canUseEditorRole
+                                    ? gt`Editor`
+                                    : entry.role === "commenter"
+                                      ? gt`Commenter`
+                                      : gt`Viewer`
+                                }
                                 size="small"
                                 disabled={!canManageShare || busy}
                                 onPress={() => handleToggleGrantRole(entry)}

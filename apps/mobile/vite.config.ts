@@ -70,6 +70,7 @@ const reactTests = [
   "src/components/projectHub/NewProjectHubSheet.test.tsx",
   "src/components/projectHub/OutboxQuestion.test.tsx",
   "src/components/projectHub/ProjectHubArtifactsTab.test.tsx",
+  "src/components/projectHub/ProjectHubCanvasLive.projectHub.test.tsx",
   "src/components/projectHub/ProjectHubCanvasViewer.projectHub.test.tsx",
   "src/components/projectHub/ProjectHubBoardGroomingSheet.test.tsx",
   "src/components/projectHub/ProjectHubBoardTab.projectHub.test.tsx",

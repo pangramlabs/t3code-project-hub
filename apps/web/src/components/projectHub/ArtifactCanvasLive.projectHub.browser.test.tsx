@@ -1,0 +1,653 @@
+import type { CanvasRoomWebSocketLike } from "@t3tools/client-runtime/project-hub-canvas-live";
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
+import type { ProjectArtifactContent, ProjectArtifactMeta } from "@t3tools/contracts/projectHub";
+import {
+  PROJECT_ARTIFACT_CANVAS_MIME_TYPE,
+  type B3CanvasDocumentV1,
+  type B3CanvasNodeElement,
+} from "@t3tools/contracts/projectHubCanvas";
+import {
+  CANVAS_ROOM_CLOSE_CODES,
+  CANVAS_ROOM_TICKET_SUBPROTOCOL_PREFIX,
+  CANVAS_ROOM_WS_SUBPROTOCOL,
+} from "@t3tools/contracts/projectHubCanvasLive";
+import { createCanvasTemplate } from "@t3tools/shared/canvasSchema";
+import {
+  applyCanvasDocumentDiffCapturingUpdate,
+  createCanvasYDoc,
+  encodeCanvasRoomFrame,
+  encodeCanvasYDocState,
+} from "@t3tools/shared/canvasYjs";
+import type * as Context from "effect/Context";
+import { type ReactNode, useState } from "react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { useEnvironments } from "~/state/environments";
+import {
+  ENVIRONMENT_ID,
+  PROJECT_ID,
+  installFakeEnvironment,
+  type FakeDriver,
+} from "../../../test/fakeEnvironment";
+import { render } from "../../../test/render";
+import "../../index.css";
+import { ArtifactCanvasEditor } from "./ArtifactCanvasEditor";
+import { ArtifactSharePopover } from "./ArtifactSharePopover";
+import { CanvasPresenceViewportOverlay } from "./CanvasPresenceOverlay";
+import type { ExcalidrawCanvasSurfaceProps } from "./ExcalidrawCanvasSurface";
+import SharedCanvasViewer from "./SharedCanvasViewer";
+
+const publishShareMockCalls: Array<Record<string, unknown>> = [];
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Replaces only the WebSocket ConnectionDriver layer with fakeEnvironment's in-process driver so real client-runtime RPC commands and permissions run end-to-end.
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Intercepts only artifact-share commands for isolated ArtifactSharePopover Editor-gating test.
+vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    runAtomCommand: (async (
+      registry: unknown,
+      command: { readonly label?: string },
+      payload: { readonly input?: Record<string, unknown> },
+      options?: unknown,
+    ) => {
+      const label = command?.label ?? "";
+      const input = payload?.input ?? {};
+      if (label.endsWith("artifact-share-get")) {
+        return { _tag: "Success", value: { share: null, relayConnected: true } };
+      }
+      if (label.endsWith("artifact-share-publish")) {
+        publishShareMockCalls.push(input);
+        const share: ArtifactShareSummary = {
+          shareId: "share-canvas-1",
+          artifactId: String(input.artifactId ?? "art-canvas-1"),
+          shareUrl: "https://app.b3hub.dev/s/tok-canvas-1",
+          accessMode: (input.accessMode as "email_list" | "public") ?? "email_list",
+          defaultRole: (input.defaultRole as "viewer" | "commenter" | "editor") ?? "viewer",
+          grants: (input.grants as ArtifactShareSummary["grants"]) ?? [],
+          publishedVersion: 1,
+          snapshotSeq: 1,
+          notifyMode: "digest",
+          showOwnerName: Boolean(input.showOwnerName),
+          createdAt: "2026-12-29T22:00:00.000Z",
+          updatedAt: "2026-12-29T22:00:00.000Z",
+        };
+        return { _tag: "Success", value: { status: "published", share } };
+      }
+      return (actual.runAtomCommand as (...args: ReadonlyArray<unknown>) => unknown)(
+        registry,
+        command,
+        payload,
+        options,
+      );
+    }) as typeof actual.runAtomCommand,
+  };
+});
+
+const NOW = "2026-12-29T22:00:00.000Z";
+
+class BrowserFakeCanvasSocket implements CanvasRoomWebSocketLike {
+  binaryType = "arraybuffer";
+  readyState = 1;
+  readonly sent: Array<Uint8Array> = [];
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { readonly data: unknown }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  onclose: ((event: { readonly code?: number; readonly reason?: string }) => void) | null = null;
+
+  send(data: Uint8Array | ArrayBuffer): void {
+    this.sent.push(data instanceof Uint8Array ? data : new Uint8Array(data));
+  }
+
+  close(): void {
+    this.readyState = 3;
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+
+  emitFrame(bytes: Uint8Array): void {
+    this.onmessage?.({ data: bytes });
+  }
+
+  emitClose(code: number, reason = ""): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason });
+  }
+}
+
+function ConnectedCanvasHarness({ children }: { readonly children: ReactNode }) {
+  useEnvironments();
+  return <>{children}</>;
+}
+
+function withRegistry(ui: ReactNode) {
+  return (
+    <AppAtomRegistryProvider>
+      <ConnectedCanvasHarness>{ui}</ConnectedCanvasHarness>
+    </AppAtomRegistryProvider>
+  );
+}
+
+function makeCanvasDoc(): B3CanvasDocumentV1 {
+  const base = createCanvasTemplate("freeform");
+  return {
+    ...base,
+    elements: {
+      "node-a": {
+        id: "node-a",
+        type: "node",
+        shape: "card",
+        title: "Card A",
+        x: 40,
+        y: 40,
+        w: 220,
+        h: 110,
+      },
+      "node-b": {
+        id: "node-b",
+        type: "node",
+        shape: "card",
+        title: "Card B",
+        x: 320,
+        y: 40,
+        w: 220,
+        h: 110,
+      },
+    },
+    zOrder: ["node-a", "node-b"],
+  };
+}
+
+function makeLoaded(doc: B3CanvasDocumentV1): ProjectArtifactContent {
+  const content = JSON.stringify(doc);
+  return {
+    artifact: {
+      id: "art-canvas-live-1",
+      projectId: PROJECT_ID,
+      slug: "live-board",
+      title: "Live Board",
+      kind: "canvas",
+      mimeType: PROJECT_ARTIFACT_CANVAS_MIME_TYPE,
+      summary: "Live multiplayer canvas",
+      tags: ["canvas"],
+      pinned: false,
+      currentVersion: 1,
+      sourceThreadId: null,
+      sourceRunId: null,
+      sourcePath: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: null,
+    },
+    version: {
+      id: "ver-1",
+      artifactId: "art-canvas-live-1",
+      version: 1,
+      sha256: "sha-1",
+      byteSize: content.length,
+      changeNote: "Initial",
+      createdByThreadId: null,
+      createdByRunId: null,
+      createdAt: NOW,
+    },
+    content,
+  };
+}
+
+function LiveTestSurface({
+  document,
+  peers = [],
+  readOnly,
+  onDocumentChange,
+}: ExcalidrawCanvasSurfaceProps) {
+  return (
+    <div
+      data-testid="live-test-surface"
+      data-readonly={String(readOnly)}
+      className="relative flex-1"
+    >
+      {document.zOrder.map((id) => {
+        const el = document.elements[id];
+        if (!el) return null;
+        const label =
+          el.type === "node" || el.type === "frame"
+            ? el.title
+            : el.type === "sticky"
+              ? el.text
+              : el.id;
+        return (
+          <div key={id} data-surface-el={id}>
+            <span>{label}</span>
+            {el.type === "sticky" ? (
+              <span data-sticky-author-kind={el.authorKind}>{el.authorKind}</span>
+            ) : null}
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        disabled={readOnly}
+        onClick={() => {
+          const prevA = document.elements["node-a"] as B3CanvasNodeElement;
+          onDocumentChange({
+            ...document,
+            elements: {
+              ...document.elements,
+              "node-a": { ...prevA, title: "Human Edited A" },
+            },
+          });
+        }}
+      >
+        Edit Card A Locally
+      </button>
+      <CanvasPresenceViewportOverlay
+        peers={peers}
+        document={document}
+        viewport={{ scrollX: 0, scrollY: 0, zoom: 1 }}
+      />
+    </div>
+  );
+}
+
+describe("R-80 Phase 2C Web Live Co-Editing, Presence & Editor Share Gating", () => {
+  it("stays in SnapshotOnly with zero WebSockets when supportsCanvasLive is false (older server)", async () => {
+    using _env = installFakeEnvironment([]);
+    const createWs = vi.fn();
+    const doc = makeCanvasDoc();
+
+    await using screen = await render(
+      withRegistry(
+        <div className="flex h-[560px] w-[960px] flex-col">
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot="/tmp/repo"
+            loaded={makeLoaded(doc)}
+            versions={[makeLoaded(doc).version]}
+            supportsCanvas={true}
+            supportsCanvasLive={false}
+            commentThreads={[]}
+            resolvedAnchors={new Map()}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={() => {}}
+            activeCommentId={null}
+            onSelectCommentThread={() => {}}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={() => {}}
+            onCancelDraft={() => {}}
+            onSubmitDraft={async () => true}
+            onSubmitDocumentComment={async () => true}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={async () => true}
+            onToggleResolveComment={async () => {}}
+            onArtifactUpdated={() => {}}
+            onRequestReload={() => {}}
+            SurfaceComponent={LiveTestSurface}
+            createLiveWebSocket={createWs}
+          />
+        </div>,
+      ),
+    );
+
+    await expect.element(screen.getByTestId("live-test-surface")).toBeVisible();
+    expect(createWs).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="canvas-presence-strip"]')).toBeNull();
+  });
+
+  it("renders live peer cursors, 'Agent is editing...' strictly while active, and isolates per-actor Cmd+Z undo", async () => {
+    using _env = installFakeEnvironment([]);
+    const baseDoc = makeCanvasDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const socket = new BrowserFakeCanvasSocket();
+
+    await using screen = await render(
+      withRegistry(
+        <div className="flex h-[600px] w-[980px] flex-col">
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot="/tmp/repo"
+            loaded={makeLoaded(baseDoc)}
+            versions={[makeLoaded(baseDoc).version]}
+            supportsCanvas={true}
+            supportsCanvasLive={true}
+            commentThreads={[]}
+            resolvedAnchors={new Map()}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={() => {}}
+            activeCommentId={null}
+            onSelectCommentThread={() => {}}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={() => {}}
+            onCancelDraft={() => {}}
+            onSubmitDraft={async () => true}
+            onSubmitDocumentComment={async () => true}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={async () => true}
+            onToggleResolveComment={async () => {}}
+            onArtifactUpdated={() => {}}
+            onRequestReload={() => {}}
+            SurfaceComponent={LiveTestSurface}
+            resolveLiveRoomConnection={async () => ({
+              ok: true,
+              authority: "local",
+              url: "wss://hub.test/api/project-hub/canvas-room",
+              canWrite: true,
+              role: "local_owner",
+            })}
+            createLiveWebSocket={() => socket}
+          />
+        </div>,
+      ),
+    );
+
+    await expect.element(screen.getByTestId("live-test-surface")).toBeVisible();
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+
+    // Solo connected: no normal-state "Connected" pill or presence strip rendered.
+    expect(document.querySelector('[data-testid="canvas-presence-strip"]')).toBeNull();
+
+    // Broadcast peer cursor + active agent presence.
+    socket.emitFrame(
+      encodeCanvasRoomFrame({
+        type: "awareness",
+        snapshot: {
+          actors: [
+            {
+              actorId: "peer-alice",
+              actorKind: "human",
+              label: "Alice",
+              color: "#10b981",
+              trustLevel: "untrusted_external",
+              cursor: { x: 140, y: 80 },
+              selectedElementId: "node-b",
+              updatedAt: NOW,
+            },
+            {
+              actorId: "agent-coord",
+              actorKind: "agent",
+              label: "Coordinator",
+              color: "#8b5cf6",
+              trustLevel: "trusted_owner",
+              selectedElementId: "node-a",
+              statusLabel: "Updating DAG",
+              updatedAt: NOW,
+            },
+          ],
+        },
+      }),
+    );
+
+    await expect.element(screen.getByTestId("canvas-agent-editing-badge")).toBeVisible();
+    await expect.element(screen.getByText("Agent is editing...")).toBeVisible();
+    expect(document.querySelector('[data-canvas-peer-cursor="peer-alice"]')).not.toBeNull();
+    expect(document.querySelector('[data-canvas-peer-selection="node-a"]')).not.toBeNull();
+
+    // Local human edits Card A, then remote agent edits Card B.
+    await userEvent.click(screen.getByRole("button", { name: "Edit Card A Locally" }));
+    await expect.element(screen.getByText("Human Edited A")).toBeVisible();
+
+    const agentDoc: B3CanvasDocumentV1 = {
+      ...baseDoc,
+      elements: {
+        ...baseDoc.elements,
+        "node-b": {
+          ...(baseDoc.elements["node-b"] as B3CanvasNodeElement),
+          title: "Agent Updated B",
+        },
+      },
+    };
+    const agentDelta = applyCanvasDocumentDiffCapturingUpdate(
+      serverYDoc,
+      agentDoc,
+      "agent:coordinator",
+    );
+    socket.emitFrame(encodeCanvasRoomFrame({ type: "update", update: agentDelta! }));
+    await expect.element(screen.getByText("Agent Updated B")).toBeVisible();
+
+    // Press Ctrl+Z -> reverts ONLY local human edit on Card A; Agent Updated B stays intact!
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    await expect.element(screen.getByText("Card A")).toBeVisible();
+    await expect.element(screen.getByText("Agent Updated B")).toBeVisible();
+
+    // Clearing agent from awareness hides the "Agent is editing..." badge.
+    socket.emitFrame(encodeCanvasRoomFrame({ type: "awareness", snapshot: { actors: [] } }));
+    await expect
+      .poll(() => document.querySelector('[data-testid="canvas-agent-editing-badge"]'))
+      .toBeNull();
+
+    serverYDoc.destroy();
+  });
+
+  it("fail-closed gates Editor role in ArtifactSharePopover to canvas + email_list only and downgrades on switch to public", async () => {
+    using _env = installFakeEnvironment([]);
+    publishShareMockCalls.length = 0;
+    const envId = ENVIRONMENT_ID;
+    const projId = PROJECT_ID;
+
+    const markdownArtifact: ProjectArtifactMeta = {
+      id: "art-md-1",
+      projectId: projId,
+      slug: "notes",
+      title: "Notes",
+      kind: "markdown",
+      mimeType: "text/markdown",
+      summary: "Markdown doc",
+      tags: [],
+      pinned: false,
+      currentVersion: 1,
+      sourceThreadId: null,
+      sourceRunId: null,
+      sourcePath: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: null,
+    };
+
+    const canvasArtifact: ProjectArtifactMeta = {
+      ...markdownArtifact,
+      id: "art-canvas-share-1",
+      slug: "roadmap-canvas",
+      title: "Roadmap Canvas",
+      kind: "canvas",
+      mimeType: PROJECT_ARTIFACT_CANVAS_MIME_TYPE,
+    };
+
+    function ShareHarness({ artifact }: { readonly artifact: ProjectArtifactMeta }) {
+      const [share, setShare] = useState<ArtifactShareSummary | null>(null);
+      return withRegistry(
+        <ArtifactSharePopover
+          environmentId={envId}
+          projectId={projId}
+          artifact={artifact}
+          share={share}
+          relayConnected={true}
+          onShareChanged={(_id, next) => setShare(next)}
+        />,
+      );
+    }
+
+    // 1. Markdown artifact: Editor must NOT be offered.
+    {
+      await using mdScreen = await render(<ShareHarness artifact={markdownArtifact} />);
+      await userEvent.click(mdScreen.getByRole("button", { name: "Share" }));
+      await userEvent.click(page.getByRole("combobox", { name: "Default share role" }));
+      await expect.element(page.getByRole("option", { name: "Commenter" })).toBeVisible();
+      expect(document.querySelector('[role="option"][data-value="editor"]')).toBeNull();
+      expect(
+        Array.from(document.querySelectorAll('[role="option"]')).some(
+          (el) => el.textContent?.trim() === "Editor",
+        ),
+      ).toBe(false);
+    }
+
+    // 2. Canvas artifact with Invited emails: Editor IS offered + Decision 3A copy shown.
+    {
+      await using canvasScreen = await render(<ShareHarness artifact={canvasArtifact} />);
+      await userEvent.click(canvasScreen.getByRole("button", { name: "Share" }));
+      await expect
+        .element(page.getByText(/never automatically wake the Coordinator/i))
+        .toBeVisible();
+
+      await userEvent.click(page.getByRole("combobox", { name: "Default share role" }));
+      const editorOpt = page.getByRole("option", { name: "Editor" });
+      await expect.element(editorOpt).toBeVisible();
+      await editorOpt.click();
+      await expect
+        .element(page.getByRole("combobox", { name: "Default share role" }))
+        .toHaveTextContent("Editor");
+
+      // Switching to Anyone with link (public) immediately downgrades Editor -> Commenter and hides Editor!
+      await userEvent.click(page.getByRole("combobox", { name: "Share access mode" }));
+      const publicOpt = page.getByRole("option", { name: "Anyone with link" });
+      await expect.element(publicOpt).toBeVisible();
+      await publicOpt.click();
+      await expect
+        .element(page.getByRole("combobox", { name: "Default share role" }))
+        .toHaveTextContent("Commenter");
+      await expect
+        .element(page.getByText(/Switch to Invited emails to grant live Editor access/i))
+        .toBeVisible();
+
+      await userEvent.click(page.getByRole("button", { name: "Create share link" }));
+      await expect.poll(() => publishShareMockCalls.length).toBe(1);
+      expect(publishShareMockCalls[0]).toMatchObject({
+        accessMode: "public",
+        defaultRole: "commenter",
+      });
+    }
+  });
+
+  it("upgrades SharedCanvasViewer to live co-editing via subprotocol ticket and downgrades to read-only on eviction without reconnecting", async () => {
+    const baseDoc = makeCanvasDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const socket = new BrowserFakeCanvasSocket();
+    const wsCalls: Array<{
+      readonly url: string;
+      readonly protocols?: ReadonlyArray<string> | undefined;
+    }> = [];
+    const ticketFetchCalls: Array<string> = [];
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      ticketFetchCalls.push(url);
+      if (url.endsWith("/v1/shares/tok-live/canvas-room/ticket")) {
+        return new Response(
+          JSON.stringify({
+            shareId: "share-live-1",
+            ticket: "signed-room-ticket-xyz",
+            wsUrl: "wss://relay.example.test/v1/shares/tok-live/canvas-room/ws",
+            role: "editor",
+            grantEpoch: 1,
+            expiresAt: "2026-12-29T23:00:00.000Z",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    await using screen = await render(
+      <div className="flex h-[560px] w-[960px] flex-col">
+        <SharedCanvasViewer
+          content={JSON.stringify(baseDoc)}
+          title="Shared Architecture"
+          shareId="share-live-1"
+          shareToken="tok-live"
+          relayUrl="https://relay.example.test"
+          effectiveRole="editor"
+          auth={{
+            isSignedIn: true,
+            sessionKey: "user-ext-1",
+            getToken: async () => "clerk-jwt-1",
+          }}
+          fetchImpl={fetchImpl}
+          createWebSocket={(url, protocols) => {
+            wsCalls.push({ url, protocols });
+            return socket;
+          }}
+          SurfaceComponent={LiveTestSurface}
+        />
+      </div>,
+    );
+
+    await expect.poll(() => wsCalls.length).toBe(1);
+    // Ticket MUST be sent via Sec-WebSocket-Protocol, NEVER query string.
+    expect(wsCalls[0]!.url).toBe("wss://relay.example.test/v1/shares/tok-live/canvas-room/ws");
+    expect(wsCalls[0]!.url).not.toContain("ticket=");
+    expect(wsCalls[0]!.protocols).toEqual([
+      CANVAS_ROOM_WS_SUBPROTOCOL,
+      `${CANVAS_ROOM_TICKET_SUBPROTOCOL_PREFIX}signed-room-ticket-xyz`,
+    ]);
+
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    await expect
+      .element(screen.getByTestId("live-test-surface"))
+      .toHaveAttribute("data-readonly", "false");
+
+    // External editor adds a quick sticky -> stamped authorKind: "external" (Decision 3A).
+    await userEvent.click(screen.getByRole("button", { name: "Sticky" }));
+    await expect.element(screen.getByText("external")).toBeVisible();
+
+    // Relay revokes editor share -> sends error + closes with 4003.
+    socket.emitFrame(
+      encodeCanvasRoomFrame({
+        type: "error",
+        payload: {
+          code: "role_downgraded",
+          message: "Live editing was disabled for this shared canvas.",
+          fatal: true,
+        },
+      }),
+    );
+    socket.emitClose(CANVAS_ROOM_CLOSE_CODES.REVOKED, "Live editing disabled");
+
+    // Immediately downgrades to read-only SVG viewer + shows actionable banner, zero reconnect attempts.
+    await expect.element(screen.getByTestId("shared-canvas-downgraded-banner")).toBeVisible();
+    await expect
+      .element(screen.getByText(/Live editing access ended: viewing read-only snapshot/i))
+      .toBeVisible();
+    expect(document.querySelector('[data-testid="live-test-surface"]')).toBeNull();
+    expect(wsCalls).toHaveLength(1);
+    expect(ticketFetchCalls).toHaveLength(1);
+
+    serverYDoc.destroy();
+  });
+});

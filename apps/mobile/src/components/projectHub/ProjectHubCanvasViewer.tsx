@@ -1,4 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  createCanvasLiveRoomController,
+  type CanvasLiveConnectionDescriptor,
+  type CanvasLiveSyncMachineState,
+  type CanvasRoomWebSocketLike,
+} from "@t3tools/client-runtime/project-hub-canvas-live";
 import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -7,9 +13,14 @@ import type {
   ProjectArtifactMeta,
   ProjectArtifactVersion,
 } from "@t3tools/contracts/projectHub";
-import type { B3CanvasElement, CanvasDiffItem } from "@t3tools/contracts/projectHubCanvas";
+import type {
+  B3CanvasDocumentV1,
+  B3CanvasElement,
+  CanvasDiffItem,
+} from "@t3tools/contracts/projectHubCanvas";
+import * as Option from "effect/Option";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
@@ -23,6 +34,7 @@ import {
 } from "../../native/native-layout-metrics";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text } from "../ui/AppText";
@@ -33,15 +45,20 @@ import { Notice } from "../ui/Notice";
 import { useControlTheme } from "../ui/useControlTheme";
 import { ProjectHubCanvasDiffView } from "./ProjectHubCanvasDiffView";
 import { ProjectHubCanvasInspectorSheet } from "./ProjectHubCanvasInspectorSheet";
-import { isProjectHubCanvasSupportedByConfig } from "./projectHubCapabilities";
+import {
+  isProjectHubCanvasLiveSupportedByConfig,
+  isProjectHubCanvasSupportedByConfig,
+} from "./projectHubCapabilities";
 import {
   buildCanvasControlScript,
+  buildCanvasInteractiveSvgMarkup,
   buildCanvasWebViewHtml,
   buildOwnerBatchSubmissionIds,
   parseCanvasDocumentContent,
   parseCanvasWebViewMessage,
   summarizeCanvasDraftActions,
 } from "./projectHubCanvasHelpers";
+import { resolveMobileCanvasRoomUrl } from "./projectHubCanvasLiveBinding";
 
 export type ProjectHubCanvasViewMode = "canvas" | "diffs";
 
@@ -62,6 +79,10 @@ export interface ProjectHubCanvasViewerProps {
   readonly onCanvasMutated: (artifact: ProjectArtifactMeta) => void;
   readonly onCommentsChanged: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
+  readonly resolveLiveRoomConnection?: (() => Promise<CanvasLiveConnectionDescriptor>) | undefined;
+  readonly createLiveWebSocket?:
+    | ((url: string, protocols?: ReadonlyArray<string>) => CanvasRoomWebSocketLike)
+    | undefined;
 }
 
 type InspectedSelection =
@@ -117,7 +138,9 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
   const isRefreshingLatest = isFollowingLatest && isBehindLatest;
 
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
+  const preparedConnection = usePreparedConnection(props.environmentId);
   const supportsCanvas = isProjectHubCanvasSupportedByConfig(serverConfig);
+  const supportsCanvasLive = isProjectHubCanvasLiveSupportedByConfig(serverConfig);
 
   const canPatch = useAtomValue(
     serverEnvironment.projectHubCanvasPatch.permissionAtom(props.environmentId),
@@ -162,25 +185,147 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
     () => parseCanvasDocumentContent(props.loaded.content),
     [props.loaded.content],
   );
-  const document = parsedDoc.ok ? parsedDoc.document : null;
+  const snapshotDocument = parsedDoc.ok ? parsedDoc.document : null;
+
+  const [liveSyncEntry, setLiveSyncEntry] = useState<{
+    readonly sessionKey: string;
+    readonly state: CanvasLiveSyncMachineState;
+  } | null>(null);
+  const [liveDocOverride, setLiveDocOverride] = useState<{
+    readonly artifactKey: string;
+    readonly doc: B3CanvasDocumentV1;
+  } | null>(null);
+
+  const artifactKey = `${props.loaded.artifact.id}:${props.loaded.version.version}`;
+  const document =
+    liveDocOverride !== null && liveDocOverride.artifactKey === artifactKey
+      ? liveDocOverride.doc
+      : snapshotDocument;
+
+  const shouldObserveLive =
+    supportsCanvasLive && !isHistoricalVersion && mode === "canvas" && snapshotDocument !== null;
+  const liveSessionKey = shouldObserveLive ? artifactKey : null;
+  const liveSyncState: CanvasLiveSyncMachineState =
+    liveSessionKey !== null && liveSyncEntry !== null && liveSyncEntry.sessionKey === liveSessionKey
+      ? liveSyncEntry.state
+      : {
+          kind: "snapshot_only",
+          reason: !supportsCanvasLive
+            ? "unsupported"
+            : isHistoricalVersion
+              ? "historical"
+              : "inactive",
+        };
+  const mobileActorLabel = gt`Mobile`;
+  const hostNotReadyMessage = gt`Host connection is not ready.`;
+
+  const preparedRef = useRef(preparedConnection);
+  const resolveLiveOverrideRef = useRef(props.resolveLiveRoomConnection);
+  const createLiveWsOverrideRef = useRef(props.createLiveWebSocket);
+  const svgTheme: "dark" | "light" = colorScheme === "dark" ? "dark" : "light";
+  const svgThemeRef = useRef(svgTheme);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps current prepared connection, theme, and optional test overrides readable inside the live observer lifecycle without reconnecting on every render.
+  useEffect(() => {
+    preparedRef.current = preparedConnection;
+    resolveLiveOverrideRef.current = props.resolveLiveRoomConnection;
+    createLiveWsOverrideRef.current = props.createLiveWebSocket;
+    svgThemeRef.current = svgTheme;
+  }, [preparedConnection, props.createLiveWebSocket, props.resolveLiveRoomConnection, svgTheme]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to live Yjs presence and seamless canvas updates when the connected server supports projectHubCanvasLive.
+  useEffect(() => {
+    if (liveSessionKey === null || snapshotDocument === null) {
+      return;
+    }
+
+    const controller = createCanvasLiveRoomController({
+      authority: "local",
+      initialDocument: snapshotDocument,
+      localActorId: `mobile-${props.loaded.artifact.id}`,
+      localLabel: mobileActorLabel,
+      localColor: "#06b6d4",
+      localTrustLevel: "trusted_owner",
+      resolveConnection: async (): Promise<CanvasLiveConnectionDescriptor> => {
+        if (resolveLiveOverrideRef.current) {
+          return resolveLiveOverrideRef.current();
+        }
+        const prepared = Option.getOrNull(preparedRef.current);
+        if (prepared === null) {
+          return {
+            ok: false,
+            terminal: false,
+            reason: "room_closed",
+            message: hostNotReadyMessage,
+          };
+        }
+        const wsUrl = await resolveMobileCanvasRoomUrl(prepared, {
+          projectId: props.projectId,
+          artifactId: props.loaded.artifact.id,
+          label: mobileActorLabel,
+        });
+        return {
+          ok: true,
+          authority: "local",
+          url: wsUrl,
+          canWrite: false,
+          role: "viewer",
+        };
+      },
+      createWebSocket: createLiveWsOverrideRef.current,
+      onStateChange: (next) => {
+        setLiveSyncEntry({ sessionKey: liveSessionKey, state: next });
+      },
+      onDocumentSync: (syncedDoc) => {
+        setLiveDocOverride({ artifactKey: liveSessionKey, doc: syncedDoc });
+        const nextSvg = buildCanvasInteractiveSvgMarkup({
+          document: syncedDoc,
+          theme: svgThemeRef.current,
+        });
+        webViewRef.current?.injectJavaScript(
+          buildCanvasControlScript({ kind: "updateSvg", svgMarkup: nextSvg }),
+        );
+      },
+    });
+    controller.start();
+    return () => {
+      controller.stop("inactive");
+    };
+  }, [
+    hostNotReadyMessage,
+    liveSessionKey,
+    mobileActorLabel,
+    props.loaded.artifact.id,
+    props.projectId,
+    snapshotDocument,
+  ]);
 
   const draftSummary = useMemo(
     () => (document !== null ? summarizeCanvasDraftActions(document) : null),
     [document],
   );
 
-  const svgTheme: "dark" | "light" = colorScheme === "dark" ? "dark" : "light";
+  // Build base WebView HTML strictly from snapshotDocument so live Yjs updates refresh in-place via updateSvg without resetting pan/zoom.
   const webViewHtml = useMemo(
     () =>
-      document !== null
+      snapshotDocument !== null
         ? buildCanvasWebViewHtml({
-            document,
+            document: snapshotDocument,
             theme: svgTheme,
             selectedElementId: null,
           })
         : null,
-    [document, svgTheme],
+    [snapshotDocument, svgTheme],
   );
+
+  const livePeers = liveSyncState.kind === "synced_live" ? liveSyncState.peers : [];
+  const activeAgentPeer = livePeers.find((peer) => peer.actorKind === "agent") ?? null;
+  const activeHumanPeers = livePeers.filter((peer) => peer.actorKind === "human");
+  const showPresenceOverlayPill =
+    mode === "canvas" &&
+    (activeAgentPeer !== null ||
+      activeHumanPeers.length > 0 ||
+      liveSyncState.kind === "reconnecting");
 
   const inspectedElement: B3CanvasElement | null = useMemo(() => {
     if (selection === null) return null;
@@ -424,6 +569,80 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
                   backgroundColor: svgTheme === "dark" ? "#000000" : "#f8fafc",
                 }}
               />
+            ) : null}
+
+            {showPresenceOverlayPill ? (
+              <View
+                testID="canvas-live-presence-pill"
+                pointerEvents="none"
+                className="absolute top-3 flex-row flex-wrap items-center gap-1.5"
+                style={{
+                  left: 12 + contentSideInsets.left,
+                  right: 12 + contentSideInsets.right,
+                }}
+              >
+                {activeAgentPeer !== null ? (
+                  <View
+                    testID="canvas-mobile-agent-editing-pill"
+                    className="flex-row items-center gap-1.5 rounded-full bg-update px-2.5 py-1"
+                  >
+                    <SymbolView
+                      name="robot"
+                      size={12}
+                      tintColorClassName="accent-update-foreground"
+                    />
+                    <Text
+                      textRole="micro"
+                      numberOfLines={1}
+                      className="font-t3-semibold text-update-foreground"
+                    >
+                      {gt`Agent is editing...`}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {activeHumanPeers.length > 0 ? (
+                  <View
+                    testID="canvas-mobile-peers-pill"
+                    className="flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-card/95 px-2.5 py-1"
+                  >
+                    <View
+                      className="size-2 rounded-full"
+                      style={{ backgroundColor: activeHumanPeers[0]!.color }}
+                    />
+                    <Text
+                      textRole="micro"
+                      numberOfLines={1}
+                      className="font-t3-semibold text-foreground"
+                    >
+                      {activeHumanPeers.length === 1
+                        ? activeHumanPeers[0]!.label
+                        : gt`${plural(
+                            { count: activeHumanPeers.length },
+                            {
+                              one: part`${{ count: activeHumanPeers.length }} collaborator`,
+                              other: part`${{ count: activeHumanPeers.length }} collaborators`,
+                            },
+                          )}`}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {liveSyncState.kind === "reconnecting" ? (
+                  <View
+                    testID="canvas-mobile-reconnecting-pill"
+                    className="flex-row items-center gap-1.5 rounded-full bg-warning px-2.5 py-1"
+                  >
+                    <Text
+                      textRole="micro"
+                      numberOfLines={1}
+                      className="font-t3-semibold text-warning-foreground"
+                    >
+                      {gt`Reconnecting...`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
             ) : null}
 
             <View

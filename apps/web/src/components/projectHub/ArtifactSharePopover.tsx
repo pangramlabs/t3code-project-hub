@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   isShareableArtifactKind,
   parseShareGrantInput,
+  validateShareRoleForArtifact,
   type ActiveShareAccessMode,
   type ArtifactShareGrant,
   type ArtifactShareSecretWarning,
@@ -76,11 +77,29 @@ type PendingSecretConfirmation = (
   readonly warnings: ReadonlyArray<ArtifactShareSecretWarning>;
 };
 
-function draftValuesFromShare(share: ArtifactShareSummary | null): ShareDraftValues {
+function sanitizeShareRoleForContext(
+  role: ShareRole,
+  kind: ProjectArtifactMeta["kind"],
+  accessMode: ActiveShareAccessMode,
+): ShareRole {
+  if (validateShareRoleForArtifact({ kind, accessMode, role }).ok) {
+    return role;
+  }
+  return "commenter";
+}
+
+function draftValuesFromShare(
+  share: ArtifactShareSummary | null,
+  kind: ProjectArtifactMeta["kind"],
+): ShareDraftValues {
+  const accessMode = share?.accessMode ?? "email_list";
   return {
-    accessMode: share?.accessMode ?? "email_list",
-    defaultRole: share?.defaultRole ?? "viewer",
-    grants: share?.grants ?? [],
+    accessMode,
+    defaultRole: sanitizeShareRoleForContext(share?.defaultRole ?? "viewer", kind, accessMode),
+    grants: (share?.grants ?? []).map((entry) => ({
+      ...entry,
+      role: sanitizeShareRoleForContext(entry.role, kind, accessMode),
+    })),
     showOwnerName: share?.showOwnerName ?? false,
     freezeToggled: null,
   };
@@ -229,7 +248,26 @@ function ArtifactSharePopoverInner({
     return null;
   }
 
-  const values = draft.kind === "dirty" ? draft.values : draftValuesFromShare(share);
+  const roleLabel = (role: ShareRole): string => {
+    switch (role) {
+      case "editor":
+        return gt`Editor`;
+      case "commenter":
+        return gt`Commenter`;
+      case "viewer":
+        return gt`Viewer`;
+    }
+  };
+  const accessModeLabel = (mode: ActiveShareAccessMode): string =>
+    mode === "public" ? gt`Anyone with link` : gt`Invited emails`;
+
+  const values = draft.kind === "dirty" ? draft.values : draftValuesFromShare(share, artifact.kind);
+  const canUseEditorRole = artifact.kind === "canvas" && values.accessMode === "email_list";
+  const effectiveGrantRole = sanitizeShareRoleForContext(
+    grantRole,
+    artifact.kind,
+    values.accessMode,
+  );
   const effectiveRelayConnected = liveRelayConnected ?? relayConnected;
   const isViewingOlderVersion =
     viewingVersion !== undefined && viewingVersion !== artifact.currentVersion;
@@ -254,7 +292,9 @@ function ArtifactSharePopoverInner({
   const updateDraft = (updater: (current: ShareDraftValues) => ShareDraftValues) => {
     setDraft((prev) => ({
       kind: "dirty",
-      values: updater(prev.kind === "dirty" ? prev.values : draftValuesFromShare(share)),
+      values: updater(
+        prev.kind === "dirty" ? prev.values : draftValuesFromShare(share, artifact.kind),
+      ),
     }));
   };
 
@@ -281,7 +321,7 @@ function ArtifactSharePopoverInner({
 
   const handleAddGrant = () => {
     setGrantError(null);
-    const parsed = parseShareGrantInput(grantInput, grantRole);
+    const parsed = parseShareGrantInput(grantInput, effectiveGrantRole);
     if (!parsed.ok) {
       setGrantError(
         parsed.reason === "consumer_webmail_domain"
@@ -319,11 +359,12 @@ function ArtifactSharePopoverInner({
   };
 
   const handleChangeGrantRole = (target: ArtifactShareGrant, role: ShareRole) => {
+    const safeRole = sanitizeShareRoleForContext(role, artifact.kind, values.accessMode);
     updateDraft((current) => ({
       ...current,
       grants: current.grants.map((item) =>
         item.grantType === target.grantType && item.principal === target.principal
-          ? { ...item, role }
+          ? { ...item, role: safeRole }
           : item,
       ),
     }));
@@ -332,14 +373,23 @@ function ArtifactSharePopoverInner({
   const runPublish = async (acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
+    const safeDefaultRole = sanitizeShareRoleForContext(
+      values.defaultRole,
+      artifact.kind,
+      values.accessMode,
+    );
+    const safeGrants = values.grants.map((entry) => ({
+      ...entry,
+      role: sanitizeShareRoleForContext(entry.role, artifact.kind, values.accessMode),
+    }));
     const result = await publishShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
         accessMode: values.accessMode,
-        defaultRole: values.defaultRole,
-        grants: [...values.grants],
+        defaultRole: safeDefaultRole,
+        grants: safeGrants,
         showOwnerName: values.showOwnerName,
         expectedArtifactVersion: artifact.currentVersion,
         ...(freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
@@ -374,14 +424,23 @@ function ArtifactSharePopoverInner({
   const runUpdate = async (republishSnapshot: boolean, acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
+    const safeDefaultRole = sanitizeShareRoleForContext(
+      values.defaultRole,
+      artifact.kind,
+      values.accessMode,
+    );
+    const safeGrants = values.grants.map((entry) => ({
+      ...entry,
+      role: sanitizeShareRoleForContext(entry.role, artifact.kind, values.accessMode),
+    }));
     const result = await updateShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
         accessMode: values.accessMode,
-        defaultRole: values.defaultRole,
-        grants: [...values.grants],
+        defaultRole: safeDefaultRole,
+        grants: safeGrants,
         showOwnerName: values.showOwnerName,
         republishSnapshot,
         ...(republishSnapshot ? { expectedArtifactVersion: artifact.currentVersion } : {}),
@@ -594,12 +653,27 @@ function ArtifactSharePopoverInner({
                     disabled={!canManageShare || busy}
                     onValueChange={(value) => {
                       if (value === "email_list" || value === "public") {
-                        updateDraft((current) => ({ ...current, accessMode: value }));
+                        if (value === "public" && grantRole === "editor") {
+                          setGrantRole("commenter");
+                        }
+                        updateDraft((current) => ({
+                          ...current,
+                          accessMode: value,
+                          defaultRole: sanitizeShareRoleForContext(
+                            current.defaultRole,
+                            artifact.kind,
+                            value,
+                          ),
+                          grants: current.grants.map((entry) => ({
+                            ...entry,
+                            role: sanitizeShareRoleForContext(entry.role, artifact.kind, value),
+                          })),
+                        }));
                       }
                     }}
                   >
                     <SelectTrigger size="xs" aria-label={gt`Share access mode`}>
-                      <SelectValue />
+                      <SelectValue>{accessModeLabel(values.accessMode)}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       <SelectItem value="email_list">{gt`Invited emails`}</SelectItem>
@@ -613,24 +687,60 @@ function ArtifactSharePopoverInner({
                     <T>Default role</T>
                   </span>
                   <Select
-                    value={values.defaultRole}
+                    key={canUseEditorRole ? "default-role-editor" : "default-role-standard"}
+                    value={sanitizeShareRoleForContext(
+                      values.defaultRole,
+                      artifact.kind,
+                      values.accessMode,
+                    )}
                     disabled={!canManageShare || busy}
                     onValueChange={(value) => {
-                      if (value === "viewer" || value === "commenter") {
+                      if (
+                        value === "viewer" ||
+                        value === "commenter" ||
+                        (value === "editor" && canUseEditorRole)
+                      ) {
                         updateDraft((current) => ({ ...current, defaultRole: value }));
                       }
                     }}
                   >
                     <SelectTrigger size="xs" aria-label={gt`Default share role`}>
-                      <SelectValue />
+                      <SelectValue>
+                        {roleLabel(
+                          sanitizeShareRoleForContext(
+                            values.defaultRole,
+                            artifact.kind,
+                            values.accessMode,
+                          ),
+                        )}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
                       <SelectItem value="viewer">{gt`Viewer`}</SelectItem>
                       <SelectItem value="commenter">{gt`Commenter`}</SelectItem>
+                      {canUseEditorRole ? (
+                        <SelectItem value="editor">{gt`Editor`}</SelectItem>
+                      ) : null}
                     </SelectPopup>
                   </Select>
                 </div>
               </div>
+
+              {artifact.kind === "canvas" ? (
+                <p className="text-2xs leading-relaxed text-muted-foreground">
+                  {canUseEditorRole ? (
+                    <T>
+                      External canvas editors can co-edit live and add draft stickies or proposals,
+                      which stay marked external and never automatically wake the Coordinator.
+                    </T>
+                  ) : (
+                    <T>
+                      Public links allow viewing or signed-in commenting only. Switch to Invited
+                      emails to grant live Editor access.
+                    </T>
+                  )}
+                </p>
+              ) : null}
 
               {values.accessMode === "email_list" ? (
                 <div className="flex flex-col gap-2">
@@ -658,20 +768,28 @@ function ArtifactSharePopoverInner({
                       />
                       <div className="w-28 shrink-0">
                         <Select
-                          value={grantRole}
+                          key={canUseEditorRole ? "invite-role-editor" : "invite-role-standard"}
+                          value={effectiveGrantRole}
                           disabled={busy}
                           onValueChange={(value) => {
-                            if (value === "viewer" || value === "commenter") {
+                            if (
+                              value === "viewer" ||
+                              value === "commenter" ||
+                              (value === "editor" && canUseEditorRole)
+                            ) {
                               setGrantRole(value);
                             }
                           }}
                         >
                           <SelectTrigger size="xs" aria-label={gt`Invite role`}>
-                            <SelectValue />
+                            <SelectValue>{roleLabel(effectiveGrantRole)}</SelectValue>
                           </SelectTrigger>
                           <SelectPopup>
                             <SelectItem value="viewer">{gt`Viewer`}</SelectItem>
                             <SelectItem value="commenter">{gt`Commenter`}</SelectItem>
+                            {canUseEditorRole ? (
+                              <SelectItem value="editor">{gt`Editor`}</SelectItem>
+                            ) : null}
                           </SelectPopup>
                         </Select>
                       </div>
@@ -704,20 +822,44 @@ function ArtifactSharePopoverInner({
                           <div className="flex shrink-0 items-center gap-1">
                             <div className="w-24">
                               <Select
-                                value={entry.role}
+                                key={
+                                  canUseEditorRole
+                                    ? `grant-role-editor:${entry.grantType}:${entry.principal}`
+                                    : `grant-role-standard:${entry.grantType}:${entry.principal}`
+                                }
+                                value={sanitizeShareRoleForContext(
+                                  entry.role,
+                                  artifact.kind,
+                                  values.accessMode,
+                                )}
                                 disabled={!canManageShare || busy}
                                 onValueChange={(value) => {
-                                  if (value === "viewer" || value === "commenter") {
+                                  if (
+                                    value === "viewer" ||
+                                    value === "commenter" ||
+                                    (value === "editor" && canUseEditorRole)
+                                  ) {
                                     handleChangeGrantRole(entry, value);
                                   }
                                 }}
                               >
                                 <SelectTrigger size="xs" aria-label={gt`Grant role`}>
-                                  <SelectValue />
+                                  <SelectValue>
+                                    {roleLabel(
+                                      sanitizeShareRoleForContext(
+                                        entry.role,
+                                        artifact.kind,
+                                        values.accessMode,
+                                      ),
+                                    )}
+                                  </SelectValue>
                                 </SelectTrigger>
                                 <SelectPopup>
                                   <SelectItem value="viewer">{gt`Viewer`}</SelectItem>
                                   <SelectItem value="commenter">{gt`Commenter`}</SelectItem>
+                                  {canUseEditorRole ? (
+                                    <SelectItem value="editor">{gt`Editor`}</SelectItem>
+                                  ) : null}
                                 </SelectPopup>
                               </Select>
                             </div>

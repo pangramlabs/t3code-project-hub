@@ -1,5 +1,6 @@
 import { createLockedMedia } from "./lockedMedia";
 import { getProjectHubVoiceMediaUrl } from "@t3tools/client-runtime/project-hub-call";
+import { getProjectHubCanvasRoomUrl } from "@t3tools/client-runtime/project-hub-canvas-live";
 import {
   getCloudSpeechKeys,
   getEnvironmentSpeechStatus,
@@ -9,6 +10,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import { AppState } from "react-native";
 
+import { registerMobileCanvasRoomUrlResolver } from "../../../components/projectHub/projectHubCanvasLiveBinding";
 import { createHubVoiceController } from "../../../../modules/t3-hub-voice";
 import { uuidv4 } from "../../../lib/uuid";
 import { appAtomRegistry } from "../../../state/atom-registry";
@@ -78,6 +80,10 @@ registerHubCallPlatformBindings({
   subscribeAppState: (listener) => AppState.addEventListener("change", listener),
   generateId: uuidv4,
 });
+
+registerMobileCanvasRoomUrlResolver((prepared, params) =>
+  runSpeech(getProjectHubCanvasRoomUrl(prepared, params)),
+);
 
 export async function probeMobileEnvironmentSpeechReadiness(
   environmentId: EnvironmentId,

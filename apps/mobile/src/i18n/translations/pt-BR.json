@@ -9498,5 +9498,11 @@
   "805352b5305b597e": "Salve as alterações pendentes primeiro.",
   "62feff53ef3d4772": "Convidados permitidos",
   "f2d2bf7dd11fe379": ["Novo nome de @group do Slack para ", ["project"]],
-  "0d22241a2b3791bb": "Já existe um grupo de usuários do Slack com esse nome. Digite um nome diferente e tente novamente."
+  "0d22241a2b3791bb": "Já existe um grupo de usuários do Slack com esse nome. Digite um nome diferente e tente novamente.",
+  "2805cdc9e0f7da38": "A conexão com o host não está pronta.",
+  "c3f2b2c1de8d49a8": "Editor",
+  "c6c0a555eb471cbc": "Editores externos da tela podem coeditar ao vivo e adicionar notas adesivas ou propostas em rascunho, que permanecem marcadas como externas e nunca acordam o Coordenador automaticamente.",
+  "8045f7ecd0e86aef": "Links públicos permitem apenas visualização ou comentários com login. Altere para E-mails convidados para conceder acesso de Editor ao vivo.",
+  "9c9ea95f3e0af5e2": "O agente está editando...",
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " colaborador"], "other": [["count"], " colaboradores"] }]]
 }

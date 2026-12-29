@@ -207,6 +207,9 @@ export function ProjectHubArtifactsTab({
   const serverConfigs = useServerConfigs();
   const supportsCanvas =
     serverConfigs.get(environmentId)?.environment.capabilities.projectHubCanvas === true;
+  const supportsCanvasLive =
+    supportsCanvas &&
+    serverConfigs.get(environmentId)?.environment.capabilities.projectHubCanvasLive === true;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
   const notifyActiveArtifactContext = useStableCallback((context: ActiveArtifactContext | null) => {
     onActiveArtifactContextChange?.(context);
@@ -2377,6 +2380,8 @@ export function ProjectHubArtifactsTab({
                     loaded={loaded}
                     versions={versions}
                     supportsCanvas={supportsCanvas}
+                    supportsCanvasLive={supportsCanvasLive}
+                    activeShare={sharesByArtifactId.get(loaded.artifact.id) ?? null}
                     commentThreads={commentThreads}
                     resolvedAnchors={resolvedAnchors}
                     loadingComments={loadingComments}

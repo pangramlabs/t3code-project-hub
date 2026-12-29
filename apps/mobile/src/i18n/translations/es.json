@@ -9534,5 +9534,11 @@
   "805352b5305b597e": "Guarda primero los cambios pendientes.",
   "62feff53ef3d4772": "Invitados permitidos",
   "f2d2bf7dd11fe379": ["Nuevo nombre de @group de Slack para ", ["project"]],
-  "0d22241a2b3791bb": "Ya existe un grupo de usuarios de Slack con ese nombre. Ingresa un nombre diferente e inténtalo de nuevo."
+  "0d22241a2b3791bb": "Ya existe un grupo de usuarios de Slack con ese nombre. Ingresa un nombre diferente e inténtalo de nuevo.",
+  "2805cdc9e0f7da38": "La conexión con el host no está lista.",
+  "c3f2b2c1de8d49a8": "Editor",
+  "c6c0a555eb471cbc": "Los editores externos del lienzo pueden coeditar en vivo y añadir notas adhesivas o propuestas en borrador, que permanecen marcadas como externas y nunca despiertan automáticamente al Coordinador.",
+  "8045f7ecd0e86aef": "Los enlaces públicos solo permiten ver o comentar con sesión iniciada. Cambia a Correos invitados para conceder acceso de Editor en vivo.",
+  "9c9ea95f3e0af5e2": "El agente está editando...",
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " colaborador"], "other": [["count"], " colaboradores"] }]]
 }

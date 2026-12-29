@@ -2,8 +2,12 @@ import "@excalidraw/excalidraw/index.css";
 
 import { Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
-import type { B3CanvasDocumentV1 } from "@t3tools/contracts/projectHubCanvas";
-import { useEffect, useRef } from "react";
+import type { B3CanvasAuthorKind, B3CanvasDocumentV1 } from "@t3tools/contracts/projectHubCanvas";
+import type {
+  CanvasPresenceActor,
+  CanvasPresenceCursor,
+} from "@t3tools/contracts/projectHubCanvasLive";
+import { useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
@@ -16,6 +20,10 @@ import {
   type CanvasThemeMode,
   type ExcalidrawElementLike,
 } from "./canvasExcalidrawAdapter";
+import {
+  CanvasPresenceViewportOverlay,
+  type CanvasPresenceViewportTransform,
+} from "./CanvasPresenceOverlay";
 
 const EXCALIDRAW_ASSET_PATH = "/excalidraw-assets/";
 
@@ -27,15 +35,34 @@ function ensureExcalidrawAssetPath(): void {
   }
 }
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.tagName === "SELECT" ||
+    target.isContentEditable
+  ) {
+    return true;
+  }
+  return target.closest(".excalidraw-wysiwyg, [contenteditable='true']") !== null;
+}
+
 export interface ExcalidrawCanvasSurfaceProps {
   readonly document: B3CanvasDocumentV1;
   readonly externalSyncKey: number;
   readonly theme: CanvasThemeMode;
   readonly mode: "edit" | "propose";
   readonly readOnly: boolean;
+  readonly authorKind?: B3CanvasAuthorKind | undefined;
+  readonly authorLabel?: string | undefined;
+  readonly peers?: ReadonlyArray<CanvasPresenceActor> | undefined;
   readonly focusElementRequest?: { readonly elementId: string; readonly nonce: number } | null;
   readonly onDocumentChange: (nextDoc: B3CanvasDocumentV1) => void;
   readonly onSelectElement: (elementId: string | null) => void;
+  readonly onPointerMoveCanvas?: ((cursor: CanvasPresenceCursor | null) => void) | undefined;
+  readonly onUndoRequest?: (() => boolean) | undefined;
+  readonly onRedoRequest?: (() => boolean) | undefined;
 }
 
 export default function ExcalidrawCanvasSurface({
@@ -44,9 +71,15 @@ export default function ExcalidrawCanvasSurface({
   theme,
   mode,
   readOnly,
+  authorKind,
+  authorLabel,
+  peers = [],
   focusElementRequest = null,
   onDocumentChange,
   onSelectElement,
+  onPointerMoveCanvas,
+  onUndoRequest,
+  onRedoRequest,
 }: ExcalidrawCanvasSurfaceProps) {
   ensureExcalidrawAssetPath();
 
@@ -63,6 +96,24 @@ export default function ExcalidrawCanvasSurface({
     key: externalSyncKey,
     theme,
   });
+  const [viewport, setViewport] = useState<CanvasPresenceViewportTransform>({
+    scrollX: 0,
+    scrollY: 0,
+    zoom: 1,
+  });
+
+  const syncViewportFromApi = useStableCallback((api: ExcalidrawImperativeAPI | null) => {
+    if (!api) return;
+    const appState = api.getAppState();
+    const scrollX = typeof appState.scrollX === "number" ? appState.scrollX : 0;
+    const scrollY = typeof appState.scrollY === "number" ? appState.scrollY : 0;
+    const zoom = typeof appState.zoom?.value === "number" ? appState.zoom.value : 1;
+    setViewport((prev) =>
+      prev.scrollX === scrollX && prev.scrollY === scrollY && prev.zoom === zoom
+        ? prev
+        : { scrollX, scrollY, zoom },
+    );
+  });
 
   const fitCanvasToViewport = useStableCallback((api: ExcalidrawImperativeAPI | null) => {
     if (!api) return;
@@ -73,6 +124,7 @@ export default function ExcalidrawCanvasSurface({
       viewportZoomFactor: 0.82,
       animate: false,
     });
+    syncViewportFromApi(api);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fits the canvas into the visible viewport on mount and on large layout transitions (e.g., expanding from the inline split pane to fullscreen) until the user manually pans or zooms.
@@ -110,10 +162,39 @@ export default function ExcalidrawCanvasSurface({
     modeRef.current = mode;
   }, [document, mode]);
 
+  // Intercept Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z / Ctrl+Y in capture phase when per-actor Y.UndoManager is active so undo never reverts peer or agent CRDT ops.
+  const handleUndoKey = useStableCallback((event: KeyboardEvent) => {
+    if (readOnly || (!onUndoRequest && !onRedoRequest)) return;
+    if (event.defaultPrevented || event.altKey) return;
+    if (!event.metaKey && !event.ctrlKey) return;
+    if (isEditableKeyboardTarget(event.target)) return;
+    const key = event.key.toLowerCase();
+    if (key === "z" && !event.shiftKey && onUndoRequest) {
+      event.preventDefault();
+      event.stopPropagation();
+      onUndoRequest();
+    } else if (
+      ((key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey)) &&
+      onRedoRequest
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      onRedoRequest();
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches capture-phase undo/redo listener on the canvas container before Excalidraw's global scene history consumes Cmd/Ctrl+Z.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || readOnly || (!onUndoRequest && !onRedoRequest)) return;
+    container.addEventListener("keydown", handleUndoKey, true);
+    return () => container.removeEventListener("keydown", handleUndoKey, true);
+  }, [handleUndoKey, onRedoRequest, onUndoRequest, readOnly]);
+
   const initialElements = b3DocumentToExcalidrawElements(document, { theme });
   const backgroundColor = theme === "dark" ? "#0b0d12" : "#f8fafc";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes external scene mutations (Inspector edits, Auto-Layout, Quick Sticky, version switch, theme) into Excalidraw's imperative scene store without looping on local pointer edits.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes external scene mutations (Inspector edits, Auto-Layout, Quick Sticky, live Yjs peer/agent updates, version switch, theme) into Excalidraw's imperative scene store without looping on local pointer edits.
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
@@ -148,8 +229,9 @@ export default function ExcalidrawCanvasSurface({
           selectedElementIds: { [target.id]: true },
         },
       });
+      syncViewportFromApi(api);
     }
-  }, [focusElementRequest]);
+  }, [focusElementRequest, syncViewportFromApi]);
 
   const handleChange = useStableCallback(
     (
@@ -172,6 +254,8 @@ export default function ExcalidrawCanvasSurface({
         prevDoc,
         {
           mode: modeRef.current,
+          authorKind,
+          authorLabel,
         },
       );
       if (requiresSurfaceResync && apiRef.current) {
@@ -198,6 +282,9 @@ export default function ExcalidrawCanvasSurface({
       onWheel={() => {
         userViewportEditedRef.current = true;
       }}
+      onPointerLeave={() => {
+        onPointerMoveCanvas?.(null);
+      }}
     >
       <Excalidraw
         excalidrawAPI={(api) => {
@@ -205,6 +292,8 @@ export default function ExcalidrawCanvasSurface({
           requestAnimationFrame(() => {
             if (!userViewportEditedRef.current) {
               fitCanvasToViewport(api);
+            } else {
+              syncViewportFromApi(api);
             }
           });
         }}
@@ -232,10 +321,31 @@ export default function ExcalidrawCanvasSurface({
             changeViewBackgroundColor: false,
           },
         }}
+        {...(onPointerMoveCanvas
+          ? {
+              onPointerUpdate: (payload: {
+                readonly pointer: { readonly x: number; readonly y: number };
+              }) => {
+                const { x, y } = payload.pointer;
+                if (Number.isFinite(x) && Number.isFinite(y)) {
+                  onPointerMoveCanvas({ x: Math.round(x), y: Math.round(y) });
+                }
+              },
+            }
+          : {})}
+        onScrollChange={(scrollX, scrollY, zoom) => {
+          const nextZoom = zoom.value;
+          setViewport((prev) =>
+            prev.scrollX === scrollX && prev.scrollY === scrollY && prev.zoom === nextZoom
+              ? prev
+              : { scrollX, scrollY, zoom: nextZoom },
+          );
+        }}
         onChange={(elements, appState) =>
           handleChange(elements as ReadonlyArray<ExcalidrawElementLike>, appState)
         }
       />
+      <CanvasPresenceViewportOverlay peers={peers} document={document} viewport={viewport} />
     </div>
   );
 }

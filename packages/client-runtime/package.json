@@ -318,6 +318,7 @@
     "./project-hub-pr-stacks": "./src/projectHubPrStacks.ts",
     "./project-hub-call": "./src/projectHubCall.ts",
     "./project-hub-call-actions": "./src/projectHubCallActions.ts",
+    "./project-hub-canvas-live": "./src/projectHubCanvasLive.ts",
     "./project-hub-outbox-questions": "./src/projectHubOutboxQuestions.ts",
     "./project-hub-slack": "./src/projectHubSlack.ts",
     "./project-hub-board-search": "./src/projectHubBoardSearch.ts",

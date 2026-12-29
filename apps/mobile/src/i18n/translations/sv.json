@@ -9294,5 +9294,11 @@
   "805352b5305b597e": "Spara väntande ändringar först.",
   "62feff53ef3d4772": "Gäster tillåtna",
   "f2d2bf7dd11fe379": ["Nytt Slack @group-namn för ", ["project"]],
-  "0d22241a2b3791bb": "En Slack-användargrupp med det namnet finns redan. Ange ett annat gruppnamn och försök igen."
+  "0d22241a2b3791bb": "En Slack-användargrupp med det namnet finns redan. Ange ett annat gruppnamn och försök igen.",
+  "2805cdc9e0f7da38": "Värdanslutningen är inte redo.",
+  "c3f2b2c1de8d49a8": "Redigerare",
+  "c6c0a555eb471cbc": "Externa redigerare kan samredigera i realtid och lägga till utkast till klisterlappar eller förslag; dessa förblir markerade som externa och väcker aldrig Koordinatorn automatiskt.",
+  "8045f7ecd0e86aef": "Offentliga länkar tillåter endast visning eller kommentarer efter inloggning. Byt till Inbjudna e-postadresser för att ge live-behörighet som Redigerare.",
+  "9c9ea95f3e0af5e2": "Agenten redigerar...",
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " deltagare"], "other": [["count"], " deltagare"] }]]
 }

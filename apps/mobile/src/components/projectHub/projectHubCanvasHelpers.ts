@@ -586,11 +586,10 @@ export function parseCanvasWebViewMessage(raw: string): CanvasWebViewMessage | n
   }
 }
 
-export function buildCanvasWebViewHtml(options: {
+export function buildCanvasInteractiveSvgMarkup(options: {
   readonly document: B3CanvasDocumentV1;
   readonly theme: "dark" | "light";
   readonly diff?: CanvasDiffResult | undefined;
-  readonly selectedElementId?: string | null | undefined;
 }): string {
   const rawSvg = renderCanvasToSvg(options.document, {
     theme: options.theme,
@@ -600,10 +599,16 @@ export function buildCanvasWebViewHtml(options: {
   const oledSvg =
     options.theme === "dark" ? rawSvg.replace('fill="#0b0d12"', 'fill="#000000"') : rawSvg;
   // Also annotate data-canvas-id alongside data-id so any selector inspecting either attribute succeeds.
-  const interactiveSvg = oledSvg.replace(
-    /\bdata-id="([^"]+)"/g,
-    'data-id="$1" data-canvas-id="$1"',
-  );
+  return oledSvg.replace(/\bdata-id="([^"]+)"/g, 'data-id="$1" data-canvas-id="$1"');
+}
+
+export function buildCanvasWebViewHtml(options: {
+  readonly document: B3CanvasDocumentV1;
+  readonly theme: "dark" | "light";
+  readonly diff?: CanvasDiffResult | undefined;
+  readonly selectedElementId?: string | null | undefined;
+}): string {
+  const interactiveSvg = buildCanvasInteractiveSvgMarkup(options);
   const bg = options.theme === "dark" ? "#000000" : "#f8fafc";
   const initialSelected = JSON.stringify(options.selectedElementId ?? null);
 
@@ -648,7 +653,8 @@ export function buildCanvasWebViewHtml(options: {
     "stage.addEventListener('touchend',function(e){if(mode==='pan'&&!moved&&e.touches.length===0){var hit=findTarget(downTarget);if(hit){setSelected(hit.id);post({type:'select',elementId:hit.id,removed:hit.removed});}else{setSelected(null);post({type:'backgroundTap'});}}if(mode==='pinch'&&e.touches.length<2){post({type:'zoomChange',scale:scale});}if(e.touches.length===0){mode='idle';downTarget=null;}});",
     "stage.addEventListener('click',function(e){if(e.detail===0)return;var hit=findTarget(e.target);if(hit){setSelected(hit.id);post({type:'select',elementId:hit.id,removed:hit.removed});}});",
     "stage.addEventListener('wheel',function(e){e.preventDefault();var factor=e.deltaY<0?1.15:1/1.15;zoomAround(factor,e.clientX,e.clientY);},{passive:false});",
-    "window.__t3Canvas={fitToScreen:fitToScreen,zoomIn:function(){zoomAround(1.25,(stage.clientWidth||360)/2,(stage.clientHeight||480)/2);},zoomOut:function(){zoomAround(0.8,(stage.clientWidth||360)/2,(stage.clientHeight||480)/2);},setSelected:setSelected};",
+    "function updateSvg(svgMarkup){try{var doc=new DOMParser().parseFromString(svgMarkup,'image/svg+xml');var nextSvg=doc.documentElement;if(!nextSvg||nextSvg.nodeName.toLowerCase()!=='svg')return;var imported=document.importNode(nextSvg,true);viewport.replaceChildren(imported);svg=imported;svgW=parseFloat(svg.getAttribute('width'))||svgW;svgH=parseFloat(svg.getAttribute('height'))||svgH;setSelected(selectedId);}catch(_e){}}",
+    "window.__t3Canvas={fitToScreen:fitToScreen,zoomIn:function(){zoomAround(1.25,(stage.clientWidth||360)/2,(stage.clientHeight||480)/2);},zoomOut:function(){zoomAround(0.8,(stage.clientWidth||360)/2,(stage.clientHeight||480)/2);},setSelected:setSelected,updateSvg:updateSvg};",
     "fitToScreen();setSelected(selectedId);",
     "window.addEventListener('resize',fitToScreen);",
     "})();",
@@ -663,7 +669,8 @@ export function buildCanvasControlScript(
     | { readonly kind: "fit" }
     | { readonly kind: "zoomIn" }
     | { readonly kind: "zoomOut" }
-    | { readonly kind: "setSelected"; readonly elementId: string | null },
+    | { readonly kind: "setSelected"; readonly elementId: string | null }
+    | { readonly kind: "updateSvg"; readonly svgMarkup: string },
 ): string {
   switch (action.kind) {
     case "fit":
@@ -674,6 +681,8 @@ export function buildCanvasControlScript(
       return "window.__t3Canvas&&window.__t3Canvas.zoomOut();true;";
     case "setSelected":
       return `window.__t3Canvas&&window.__t3Canvas.setSelected(${JSON.stringify(action.elementId)});true;`;
+    case "updateSvg":
+      return `window.__t3Canvas&&window.__t3Canvas.updateSvg(${JSON.stringify(action.svgMarkup)});true;`;
   }
 }
 

@@ -791,6 +791,7 @@ export function b3DocumentToExcalidrawElements(
 export interface ExcalidrawToB3Options {
   readonly mode?: "edit" | "propose" | undefined;
   readonly authorLabel?: string | undefined;
+  readonly authorKind?: B3CanvasAuthorKind | undefined;
   readonly nowIso?: string | undefined;
   readonly nextProposalId?: (() => string) | undefined;
 }
@@ -904,6 +905,7 @@ export function excalidrawElementsToB3DocumentWithMeta(
 ): ExcalidrawToB3Result {
   const mode = opts?.mode ?? "edit";
   const authorLabel = opts?.authorLabel?.trim() || "You";
+  const defaultAuthorKind: B3CanvasAuthorKind = opts?.authorKind ?? "user";
   const nowIso = opts?.nowIso ?? new Date().toISOString();
   const nextProposalId = opts?.nextProposalId ?? defaultProposalId;
 
@@ -1005,9 +1007,11 @@ export function excalidrawElementsToB3DocumentWithMeta(
         status: candidateStatus,
         authorLabel: prevSticky?.authorLabel ?? b3?.authorLabel ?? authorLabel,
         authorKind:
-          prevSticky?.authorKind === "external" || b3?.authorKind === "external"
+          defaultAuthorKind === "external" ||
+          prevSticky?.authorKind === "external" ||
+          b3?.authorKind === "external"
             ? "external"
-            : (prevSticky?.authorKind ?? b3?.authorKind ?? "user"),
+            : (prevSticky?.authorKind ?? b3?.authorKind ?? defaultAuthorKind),
         x: clampCoordinate(el.x),
         y: clampCoordinate(el.y),
         w: clampDimension(el.width, prevSticky?.w ?? 180),
@@ -1117,7 +1121,10 @@ export function excalidrawElementsToB3DocumentWithMeta(
             ? { linkedAnchorId: draftPrevProposal.linkedAnchorId }
             : {}),
           authorLabel: draftPrevProposal?.authorLabel ?? authorLabel,
-          authorKind: prevNode.proposal?.authorKind === "external" ? "external" : "user",
+          authorKind:
+            defaultAuthorKind === "external" || prevNode.proposal?.authorKind === "external"
+              ? "external"
+              : defaultAuthorKind,
           createdAt: draftPrevProposal?.createdAt ?? nowIso,
         };
       }
@@ -1153,7 +1160,7 @@ export function excalidrawElementsToB3DocumentWithMeta(
             action: "add",
             targetElementId: null,
             authorLabel,
-            authorKind: "user",
+            authorKind: defaultAuthorKind,
             createdAt: nowIso,
           }
         : undefined);
@@ -1231,7 +1238,7 @@ export function excalidrawElementsToB3DocumentWithMeta(
               targetElementId: prevEl.id,
               rationale: "",
               authorLabel,
-              authorKind: "user",
+              authorKind: defaultAuthorKind,
               createdAt: nowIso,
             };
       const sanitized = sanitizeProposalForCanvasSync({
@@ -1319,7 +1326,10 @@ export function excalidrawElementsToB3DocumentWithMeta(
             ? { linkedAnchorId: draftPrevProposal.linkedAnchorId }
             : {}),
           authorLabel: draftPrevProposal?.authorLabel ?? authorLabel,
-          authorKind: prevEdge.proposal?.authorKind === "external" ? "external" : "user",
+          authorKind:
+            defaultAuthorKind === "external" || prevEdge.proposal?.authorKind === "external"
+              ? "external"
+              : defaultAuthorKind,
           createdAt: draftPrevProposal?.createdAt ?? nowIso,
         };
         requiresSurfaceResync = true;
@@ -1352,7 +1362,7 @@ export function excalidrawElementsToB3DocumentWithMeta(
             action: "add",
             targetElementId: null,
             authorLabel,
-            authorKind: "user",
+            authorKind: defaultAuthorKind,
             createdAt: nowIso,
           }
         : undefined);
@@ -1418,7 +1428,7 @@ export function excalidrawElementsToB3DocumentWithMeta(
               targetElementId: prevEl.id,
               rationale: "",
               authorLabel,
-              authorKind: "user",
+              authorKind: defaultAuthorKind,
               createdAt: nowIso,
             };
       const sanitized = sanitizeProposalForCanvasSync({
@@ -1652,6 +1662,7 @@ export function createQuickStickyInDocument(
     readonly color?: B3CanvasStickyColor | undefined;
     readonly attachedToId?: string | null | undefined;
     readonly authorLabel?: string | undefined;
+    readonly authorKind?: B3CanvasAuthorKind | undefined;
   },
 ): { readonly document: B3CanvasDocumentV1; readonly stickyId: string } {
   const stickyId = params?.id ?? `sticky-${randomUUID().slice(0, 8)}`;
@@ -1689,7 +1700,7 @@ export function createQuickStickyInDocument(
     status: "draft",
     // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical authorLabel stored in b3.canvas.v1 sticky JSON.
     authorLabel: params?.authorLabel?.trim() || "You",
-    authorKind: "user",
+    authorKind: params?.authorKind ?? "user",
     x,
     y,
     w: 190,
