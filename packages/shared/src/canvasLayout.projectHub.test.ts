@@ -287,4 +287,63 @@ describe("canvasLayout", () => {
     expect(f1.x + f1.w).toBeGreaterThanOrEqual(sFree.x + sFree.w);
     expect(f1.y + f1.h).toBeGreaterThanOrEqual(aFree.y + aFree.h);
   });
+
+  it("keeps stickies attached to their own frame inside frame bounds across dag_tb and swimlane", () => {
+    const base = makeDagWithSticky();
+    const doc: B3CanvasDocumentV1 = {
+      ...base,
+      elements: {
+        ...base.elements,
+        f1: { id: "f1", type: "frame", title: "Pipeline", x: 100, y: 100, w: 300, h: 220 },
+        f2: { id: "f2", type: "frame", title: "Next", x: 500, y: 100, w: 300, h: 220 },
+        n3: {
+          id: "n3",
+          type: "node",
+          shape: "card",
+          title: "Step 3",
+          frameId: "f2",
+          x: 524,
+          y: 156,
+          w: 220,
+          h: 96,
+        },
+        sFrame: {
+          id: "sFrame",
+          type: "sticky",
+          text: "Attached to own frame",
+          color: "yellow",
+          attachedToId: "f1",
+          frameId: "f1",
+          linkedAnchorId: null,
+          status: "draft",
+          authorLabel: "Ben",
+          authorKind: "user",
+          x: 130,
+          y: 170,
+          w: 140,
+          h: 80,
+        },
+      },
+      zOrder: [...base.zOrder, "f2", "n3", "sFrame"],
+    };
+
+    const afterTb = layoutCanvas(doc, "all", "dag_tb").document;
+    const afterSwimlane = layoutCanvas(afterTb, "all", "swimlane").document;
+
+    for (const laid of [afterTb, afterSwimlane]) {
+      const f1 = laid.elements["f1"]!;
+      const f2 = laid.elements["f2"]!;
+      const sFrame = laid.elements["sFrame"]!;
+      if (f1.type !== "frame" || f2.type !== "frame" || sFrame.type !== "sticky") {
+        throw new Error("Unexpected element types");
+      }
+      expect(sFrame.x).toBeGreaterThanOrEqual(f1.x);
+      expect(sFrame.y).toBeGreaterThanOrEqual(f1.y);
+      expect(sFrame.x + sFrame.w).toBeLessThanOrEqual(f1.x + f1.w);
+      expect(sFrame.y + sFrame.h).toBeLessThanOrEqual(f1.y + f1.h);
+      const framesOverlap =
+        f1.x < f2.x + f2.w && f1.x + f1.w > f2.x && f1.y < f2.y + f2.h && f1.y + f1.h > f2.y;
+      expect(framesOverlap).toBe(false);
+    }
+  });
 });

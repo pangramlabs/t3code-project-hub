@@ -14,11 +14,14 @@ export const CANVAS_SCHEMA_VERSION = 1 as const;
 export const MAX_CANVAS_ELEMENTS = 2_000;
 export const MAX_CANVAS_JSON_BYTES = 2 * 1024 * 1024;
 export const MAX_ELEMENT_TEXT_BYTES = 16 * 1024;
+const MAX_CANVAS_ID_LENGTH = 256;
 export const MAX_FREEHAND_POINTS = 4_000;
 export const MAX_CANVAS_COORDINATE = 1_000_000;
 export const MAX_CANVAS_DIMENSION = 100_000;
 export const DEFAULT_CANVAS_DIFF_MOVE_THRESHOLD_PX = 12;
 export const DEFAULT_CANVAS_INSPECT_BODY_MAX_CHARS = 240;
+
+const CanvasElementId = TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_CANVAS_ID_LENGTH));
 
 const CanvasCoordinate = Schema.Finite.check(
   Schema.isBetween({ minimum: -MAX_CANVAS_COORDINATE, maximum: MAX_CANVAS_COORDINATE }),
@@ -129,9 +132,9 @@ export const B3CanvasProposedPatch = Schema.Struct({
   body: Schema.optional(Schema.NullOr(Schema.String)),
   status: Schema.optional(Schema.NullOr(B3CanvasNodeStatus)),
   fields: Schema.optional(Schema.Record(Schema.String, Schema.NullOr(B3CanvasFieldValue))),
-  frameId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  fromId: Schema.optional(TrimmedNonEmptyString),
-  toId: Schema.optional(TrimmedNonEmptyString),
+  frameId: Schema.optional(Schema.NullOr(CanvasElementId)),
+  fromId: Schema.optional(CanvasElementId),
+  toId: Schema.optional(CanvasElementId),
   label: Schema.optional(Schema.NullOr(Schema.String)),
   lineStyle: Schema.optional(B3CanvasEdgeLineStyle),
   codeRef: Schema.optional(Schema.NullOr(B3CanvasCodeRef)),

@@ -257,7 +257,12 @@ function collectAttachedFrameChildren(
   for (const el of Object.values(elements)) {
     if (el.type === "node" && el.frameId === frameId) {
       boxes.push({ x: el.x, y: el.y, w: el.w, h: el.h });
-    } else if (el.type === "sticky" && el.frameId === frameId && el.attachedToId) {
+    } else if (
+      el.type === "sticky" &&
+      el.frameId === frameId &&
+      el.attachedToId &&
+      el.attachedToId !== frameId
+    ) {
       boxes.push({ x: el.x, y: el.y, w: el.w, h: el.h });
     }
   }
@@ -303,7 +308,7 @@ export function layoutCanvas(
   const stickyOffsets: Array<StickyOffset> = [];
   const unattachedOffsets: Array<UnattachedChildOffset> = [];
   for (const el of Object.values(doc.elements)) {
-    if (el.type === "sticky" && el.attachedToId) {
+    if (el.type === "sticky" && el.attachedToId && el.attachedToId !== el.frameId) {
       const target = doc.elements[el.attachedToId];
       if (target !== undefined && target.type !== "edge") {
         stickyOffsets.push({
@@ -314,7 +319,9 @@ export function layoutCanvas(
         });
       }
     } else if (
-      (el.type === "sticky" && !el.attachedToId && el.frameId) ||
+      (el.type === "sticky" &&
+        (!el.attachedToId || el.attachedToId === el.frameId) &&
+        el.frameId) ||
       (el.type === "annotation" && el.frameId)
     ) {
       const frame = doc.elements[el.frameId];

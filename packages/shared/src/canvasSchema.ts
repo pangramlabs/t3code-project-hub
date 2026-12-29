@@ -123,6 +123,9 @@ function proposedPatchTextBytes(patch: B3CanvasProposalMeta["proposedPatch"]): n
   if (patch.title !== undefined) bytes += utf8ByteLength(patch.title);
   if (typeof patch.body === "string") bytes += utf8ByteLength(patch.body);
   if (typeof patch.label === "string") bytes += utf8ByteLength(patch.label);
+  if (typeof patch.frameId === "string") bytes += utf8ByteLength(patch.frameId);
+  if (patch.fromId !== undefined) bytes += utf8ByteLength(patch.fromId);
+  if (patch.toId !== undefined) bytes += utf8ByteLength(patch.toId);
   if (patch.fields !== undefined) {
     for (const [k, v] of Object.entries(patch.fields)) {
       bytes += utf8ByteLength(k);
@@ -686,25 +689,45 @@ function findNonOverlappingPosition(
   excludeId?: string,
   preferred?: { readonly x: number; readonly y: number },
 ): { readonly x: number; readonly y: number } {
-  const obstacles: Array<Box> = [];
+  const childObstacles: Array<Box> = [];
+  const siblingFrames: Array<Box> = [];
+  const rawFrame = targetFrameId !== null ? elements[targetFrameId] : undefined;
+  const targetFrame = rawFrame !== undefined && rawFrame.type === "frame" ? rawFrame : undefined;
 
   for (const el of Object.values(elements)) {
     if (el.id === excludeId || el.type === "edge") continue;
     if (targetFrameId !== null) {
       if (el.type === "frame") {
-        // Avoid colliding with neighboring frames while staying inside targetFrameId.
         if (el.id !== targetFrameId) {
-          obstacles.push({ x: el.x, y: el.y, w: el.w, h: el.h });
+          siblingFrames.push({ x: el.x, y: el.y, w: el.w, h: el.h });
         }
         continue;
       }
       if (getElementFrameId(el) === targetFrameId) {
-        obstacles.push({ x: el.x, y: el.y, w: el.w, h: el.h });
+        childObstacles.push({ x: el.x, y: el.y, w: el.w, h: el.h });
       }
     } else {
-      obstacles.push({ x: el.x, y: el.y, w: el.w, h: el.h });
+      childObstacles.push({ x: el.x, y: el.y, w: el.w, h: el.h });
     }
   }
+
+  const fits = (candidate: Box, checkSiblings: boolean): boolean => {
+    if (childObstacles.some((box) => boxesOverlap(candidate, box, PLACEMENT_GAP / 2))) {
+      return false;
+    }
+    if (checkSiblings && targetFrame !== undefined && siblingFrames.length > 0) {
+      const grownFrame: Box = {
+        x: targetFrame.x,
+        y: targetFrame.y,
+        w: Math.max(targetFrame.w, candidate.x + candidate.w + FRAME_PADDING_X - targetFrame.x),
+        h: Math.max(targetFrame.h, candidate.y + candidate.h + FRAME_PADDING_Y - targetFrame.y),
+      };
+      if (siblingFrames.some((sib) => boxesOverlap(grownFrame, sib, 0))) {
+        return false;
+      }
+    }
+    return true;
+  };
 
   if (preferred !== undefined) {
     for (let step = 0; step < 32; step += 1) {
@@ -714,7 +737,7 @@ function findNonOverlappingPosition(
         w: width,
         h: height,
       };
-      if (!obstacles.some((box) => boxesOverlap(candidate, box, PLACEMENT_GAP / 2))) {
+      if (fits(candidate, true)) {
         return { x: candidate.x, y: candidate.y };
       }
     }
@@ -724,20 +747,18 @@ function findNonOverlappingPosition(
   let originY = ROOT_ORIGIN_Y;
   let maxRowWidth = 1200;
 
-  if (targetFrameId !== null) {
-    const frame = elements[targetFrameId];
-    if (frame !== undefined && frame.type === "frame") {
-      originX = frame.x + FRAME_PADDING_X;
-      originY = frame.y + FRAME_HEADER_HEIGHT + FRAME_PADDING_Y;
-      // Keep columns inside the target frame's width and grow downward to avoid hitting neighbor frames.
-      maxRowWidth = Math.max(width, frame.w - FRAME_PADDING_X * 2);
-    }
+  if (targetFrame !== undefined) {
+    originX = targetFrame.x + FRAME_PADDING_X;
+    originY = targetFrame.y + FRAME_HEADER_HEIGHT + FRAME_PADDING_Y;
+    // Keep columns inside the target frame's width and grow downward first when clear.
+    maxRowWidth = Math.max(width, targetFrame.w - FRAME_PADDING_X * 2);
   }
 
   const colStep = width + PLACEMENT_GAP;
   const rowStep = height + PLACEMENT_GAP;
   const cols = Math.max(1, Math.floor((maxRowWidth + PLACEMENT_GAP) / colStep));
 
+  // Pass 1: columns within current width, growing downward, ensuring grown frame avoids siblings.
   for (let row = 0; row < 200; row += 1) {
     for (let col = 0; col < cols; col += 1) {
       const candidate: Box = {
@@ -746,13 +767,49 @@ function findNonOverlappingPosition(
         w: width,
         h: height,
       };
-      if (!obstacles.some((box) => boxesOverlap(candidate, box, PLACEMENT_GAP / 2))) {
+      if (fits(candidate, true)) {
         return { x: candidate.x, y: candidate.y };
       }
     }
   }
 
-  const maxBottom = obstacles.reduce((acc, box) => Math.max(acc, box.y + box.h), originY);
+  // Pass 2: if sibling frames block downward growth (e.g. dag_tb), expand rightward into clear columns.
+  if (targetFrame !== undefined) {
+    const existingRows = Math.max(
+      1,
+      Math.floor((targetFrame.h - FRAME_HEADER_HEIGHT - FRAME_PADDING_Y + PLACEMENT_GAP) / rowStep),
+    );
+    for (let col = cols; col < cols + 16; col += 1) {
+      for (let row = 0; row < Math.max(existingRows, 8); row += 1) {
+        const candidate: Box = {
+          x: Math.round(originX + col * colStep),
+          y: Math.round(originY + row * rowStep),
+          w: width,
+          h: height,
+        };
+        if (fits(candidate, true)) {
+          return { x: candidate.x, y: candidate.y };
+        }
+      }
+    }
+  }
+
+  // Pass 3: fallback to nearest slot avoiding child obstacles if siblings surround both below and right.
+  for (let row = 0; row < 200; row += 1) {
+    for (let col = 0; col < cols; col += 1) {
+      const candidate: Box = {
+        x: Math.round(originX + col * colStep),
+        y: Math.round(originY + row * rowStep),
+        w: width,
+        h: height,
+      };
+      if (fits(candidate, false)) {
+        return { x: candidate.x, y: candidate.y };
+      }
+    }
+  }
+
+  const maxBottom = childObstacles.reduce((acc, box) => Math.max(acc, box.y + box.h), originY);
   return { x: Math.round(originX), y: Math.round(maxBottom + PLACEMENT_GAP) };
 }
 
@@ -1477,6 +1534,9 @@ export function extractCanvasSearchableText(doc: B3CanvasDocumentV1): string {
     push(patch.title);
     push(patch.body);
     push(patch.label);
+    push(patch.frameId);
+    push(patch.fromId);
+    push(patch.toId);
     if (patch.fields !== undefined) {
       for (const key of Object.keys(patch.fields).sort()) {
         const val = patch.fields[key];

@@ -171,5 +171,22 @@ describe("projectHub canvas contracts", () => {
         }),
       ),
     ).toBe(true);
+
+    expect(
+      Exit.isFailure(
+        decodeProposalMeta({
+          ...base,
+          proposedPatch: { frameId: "f".repeat(257) },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeProposalMeta({
+          ...base,
+          proposedPatch: { fromId: "a".repeat(257) },
+        }),
+      ),
+    ).toBe(true);
   });
 });

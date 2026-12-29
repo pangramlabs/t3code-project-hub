@@ -398,4 +398,61 @@ describe("canvasSchema", () => {
     expect(inspection.proposals[0]?.rationale?.length).toBe(240);
     expect(inspection.nodes[0]?.proposal?.proposedPatch?.body?.length).toBe(240);
   });
+
+  it("extracts proposedPatch id fields into searchable text and expands rightward when a sibling frame sits below", () => {
+    const base = createCanvasTemplate("blank");
+    const setup = applyCanvasOps(base, [
+      { op: "upsert_frame", id: "f-top", title: "Top", x: 40, y: 40, w: 280, h: 190 },
+      { op: "upsert_frame", id: "f-bot", title: "Bottom", x: 40, y: 260, w: 280, h: 190 },
+      {
+        op: "upsert_node",
+        id: "n-1",
+        title: "First",
+        frameId: "f-top",
+        x: 64,
+        y: 100,
+        w: 220,
+        h: 96,
+      },
+    ]);
+    expect(setup.ok).toBe(true);
+    if (!setup.ok) return;
+
+    const placed = applyCanvasOps(setup.document, [
+      {
+        op: "upsert_node",
+        id: "n-2",
+        title: "Second",
+        frameId: "f-top",
+        proposal: {
+          proposalId: "p-ids",
+          state: "draft",
+          action: "rewire",
+          proposedPatch: {
+            frameId: "frame-secret-marker",
+            fromId: "from-marker",
+            toId: "to-marker",
+          },
+          authorLabel: "Ben",
+          authorKind: "user",
+          createdAt: "2026-12-29T00:00:00.000Z",
+        },
+      },
+    ]);
+    expect(placed.ok).toBe(true);
+    if (!placed.ok) return;
+
+    const fTop = placed.document.elements["f-top"]!;
+    const fBot = placed.document.elements["f-bot"]!;
+    expect(fTop.type === "frame" && fBot.type === "frame").toBe(true);
+    if (fTop.type === "frame" && fBot.type === "frame") {
+      // Top frame grew rightward instead of covering f-bot below.
+      expect(fTop.y + fTop.h).toBeLessThanOrEqual(fBot.y);
+    }
+
+    const searchable = extractCanvasSearchableText(placed.document);
+    expect(searchable).toContain("frame-secret-marker");
+    expect(searchable).toContain("from-marker");
+    expect(searchable).toContain("to-marker");
+  });
 });
