@@ -15,6 +15,7 @@ import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "./ProjectArtifactShareService.ts";
 import * as ProjectArtifactShareSyncService from "./ProjectArtifactShareSyncService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCanvasService from "./ProjectCanvasService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
@@ -120,6 +121,7 @@ const makeServicesLayer = <
 ) => {
   const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(bridgeLayer));
   const core = Layer.mergeAll(
+    ProjectCanvasService.layer,
     ProjectCircuitBreakerService.layer,
     ProjectTimerService.layer,
     ProjectHubTransferService.layer,

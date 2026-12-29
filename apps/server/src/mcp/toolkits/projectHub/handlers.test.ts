@@ -2140,6 +2140,7 @@ it.effect(
         expect((yield* listToolsWith(httpClient, "tok-remote")).toSorted()).toEqual([
           "project_artifact",
           "project_board",
+          "project_canvas",
           "project_hub",
           "project_memory",
         ]);

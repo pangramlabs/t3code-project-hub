@@ -233,6 +233,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   project_hub: tool(["Manage", "Managing", "Managed", "a Project Hub"], "project-update"),
   project_board: tool(["Manage", "Managing", "Managed", "the project board"], "project-update"),
   project_artifact: tool(["Manage", "Managing", "Managed", "project artifacts"], "project-update"),
+  project_canvas: tool(["Edit", "Editing", "Edited", "project canvas"], "project-update"),
   project_memory: tool(["Manage", "Managing", "Managed", "project memory"], "project-update"),
   t3_thread_notify: tool(["Notify", "Notifying", "Notified", "a thread"], "thread-send"),
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),

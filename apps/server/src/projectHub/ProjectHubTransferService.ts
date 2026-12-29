@@ -2348,7 +2348,9 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       }
       if (
         !isValidArtifactCommentAnchor(anchor) ||
-        (anchor.anchorKind === "element" && artifactIds.get(anchor.artifactId) !== "html")
+        (anchor.anchorKind === "element" &&
+          artifactIds.get(anchor.artifactId) !== "html" &&
+          artifactIds.get(anchor.artifactId) !== "canvas")
       ) {
         return yield* new ProjectHubValidationError({
           field: `artifactCommentAnchors[${anchor.id}]`,

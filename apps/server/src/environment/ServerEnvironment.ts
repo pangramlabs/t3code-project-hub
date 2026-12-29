@@ -349,6 +349,7 @@ export const make = Effect.gen(function* () {
       htmlPreviewTheme: true,
       agentFeedback: feedbackHasDestination,
       projectHub: true,
+      projectHubCanvas: true,
       feedbackV2: true,
       projectHubFederation: true,
       projectHubAwaitingInputEvents: true,

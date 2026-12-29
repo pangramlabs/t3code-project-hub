@@ -3999,10 +3999,10 @@ const make = Effect.gen(function* () {
         input.artifactId,
         input.artifactVersion,
       );
-      if (anchorKind === "element" && artifact.kind !== "html") {
+      if (anchorKind === "element" && artifact.kind !== "html" && artifact.kind !== "canvas") {
         return yield* new ProjectHubValidationError({
           field: "anchorKind",
-          reason: "element comments require HTML",
+          reason: "element comments require HTML or canvas",
         });
       }
       let channelId: string | undefined;

@@ -14,6 +14,7 @@ import type {
   ProjectBoardPost,
   ProjectBoardPostKind,
 } from "@t3tools/contracts/projectHub";
+import { validateCanvasDocument } from "@t3tools/shared/canvasSchema";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -356,6 +357,7 @@ export class ProjectArtifactService extends Context.Service<
       postId: string,
     ) => Effect.Effect<ArtifactCommentRoutingContext | null, ProjectHubStorageError>;
     readonly insertCommentAnchorInTx: (input: {
+      readonly id?: string | undefined;
       readonly projectId: ProjectId;
       readonly artifactId: string;
       readonly artifactVersion: number;
@@ -515,10 +517,14 @@ const make = Effect.gen(function* () {
     }
     let preparedContent = input.content;
     if (input.kind === "canvas") {
-      return yield* new ProjectHubValidationError({
-        field: "kind",
-        reason: "Canvas artifacts are not enabled on this server yet",
-      });
+      const validated = validateCanvasDocument(preparedContent);
+      if (!validated.ok) {
+        return yield* new ProjectHubValidationError({
+          field: "content",
+          reason: validated.message,
+        });
+      }
+      preparedContent = encodeJson(validated.document);
     }
     if (input.kind === "html") {
       if (preparedContent.trim().length === 0) {
@@ -1295,7 +1301,7 @@ const make = Effect.gen(function* () {
 
   const insertCommentAnchorInTx: ProjectArtifactService["Service"]["insertCommentAnchorInTx"] =
     Effect.fn("ProjectArtifactService.insertCommentAnchorInTx")(function* (input) {
-      const id = yield* nextUuid();
+      const id = input.id ?? (yield* nextUuid());
       const anchorKind: ProjectArtifactCommentAnchorKind = input.anchorKind ?? "text_range";
       yield* db.sql`
         INSERT INTO hub_artifact_comment_anchors (

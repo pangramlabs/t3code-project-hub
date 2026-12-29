@@ -120,6 +120,7 @@ import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceR
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import * as HtmlRender from "./htmlRender/HtmlRender.ts";
 import * as LaunchNotices from "./mcp/LaunchNotices.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
@@ -895,7 +896,16 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(
       CoordinatorAwarenessPublisher.layer.pipe(Layer.provide(AgentAwarenessRelay.layer)),
     ),
-    Layer.provideMerge(ProjectHubLayer.layer.pipe(Layer.provide(layerSpeechRuntime))),
+    Layer.provideMerge(
+      ProjectHubLayer.layer.pipe(
+        Layer.provide(
+          Layer.merge(
+            layerSpeechRuntime,
+            HtmlRender.layer.pipe(Layer.provide(PreviewBrowser.layer)),
+          ),
+        ),
+      ),
+    ),
     // Memoized: the same ConnectReachability instance CloudLink shares.
     Layer.provide(ConnectReachability.layer),
     Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),

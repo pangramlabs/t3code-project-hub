@@ -209,6 +209,7 @@ import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as ProjectArtifactShareService from "./projectHub/ProjectArtifactShareService.ts";
 import * as ProjectArtifactShareSyncService from "./projectHub/ProjectArtifactShareSyncService.ts";
+import * as ProjectCanvasService from "./projectHub/ProjectCanvasService.ts";
 import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
 import * as ProjectHubSlackService from "./projectHub/slack/ProjectHubSlackService.ts";
 import * as ProjectHubVoiceCallService from "./projectHub/voice/CallService.ts";
@@ -3673,6 +3674,9 @@ export const layerWsRpc = (
         const projectArtifactShareSyncOpt = yield* Effect.serviceOption(
           ProjectArtifactShareSyncService.ProjectArtifactShareSyncService,
         );
+        const projectCanvasOpt = yield* Effect.serviceOption(
+          ProjectCanvasService.ProjectCanvasService,
+        );
         const projectHubSlackOpt = yield* Effect.serviceOption(
           ProjectHubSlackService.ProjectHubSlackService,
         );
@@ -3699,6 +3703,15 @@ export const layerWsRpc = (
           return yield* new ProjectHubRequestError({
             code: "internal",
             message: "Project artifact share sync service is unavailable.",
+          });
+        });
+        const requireProjectCanvas = Effect.fn("WsServer.requireProjectCanvas")(function* () {
+          if (Option.isSome(projectCanvasOpt)) {
+            return projectCanvasOpt.value;
+          }
+          return yield* new ProjectHubRequestError({
+            code: "not_enabled",
+            message: "Project canvas service is unavailable.",
           });
         });
         const requireProjectHubSlack = Effect.fn("WsServer.requireProjectHubSlack")(function* () {
@@ -4600,40 +4613,98 @@ export const layerWsRpc = (
                 svc.moderateComment(input).pipe(Effect.mapError(toProjectHubRequestError)),
               ),
             ),
-          [WS_METHODS.projectHubCanvasPatch]: () =>
-            Effect.fail(
-              new ProjectHubRequestError({
-                code: "not_enabled",
-                message: "Canvas RPC is not implemented yet.",
-              }),
+          [WS_METHODS.projectHubCanvasPatch]: (input) =>
+            requireProjectCanvas().pipe(
+              Effect.flatMap((svc) =>
+                svc
+                  .patch({
+                    projectId: input.projectId,
+                    artifactIdOrSlug: input.artifactId,
+                    ...(input.expectedVersion === undefined
+                      ? {}
+                      : { expectedVersion: input.expectedVersion }),
+                    changeNote: input.changeNote,
+                    ops: input.ops,
+                    ...(input.force === undefined ? {} : { force: input.force }),
+                  })
+                  .pipe(Effect.mapError(toProjectHubRequestError)),
+              ),
             ),
-          [WS_METHODS.projectHubCanvasLayout]: () =>
-            Effect.fail(
-              new ProjectHubRequestError({
-                code: "not_enabled",
-                message: "Canvas RPC is not implemented yet.",
-              }),
+          [WS_METHODS.projectHubCanvasLayout]: (input) =>
+            requireProjectCanvas().pipe(
+              Effect.flatMap((svc) =>
+                svc
+                  .layout({
+                    projectId: input.projectId,
+                    artifactIdOrSlug: input.artifactId,
+                    scope: input.scope,
+                    algorithm: input.algorithm,
+                    ...(input.expectedVersion === undefined
+                      ? {}
+                      : { expectedVersion: input.expectedVersion }),
+                    ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
+                  })
+                  .pipe(Effect.mapError(toProjectHubRequestError)),
+              ),
             ),
-          [WS_METHODS.projectHubCanvasDiff]: () =>
-            Effect.fail(
-              new ProjectHubRequestError({
-                code: "not_enabled",
-                message: "Canvas RPC is not implemented yet.",
-              }),
+          [WS_METHODS.projectHubCanvasDiff]: (input) =>
+            requireProjectCanvas().pipe(
+              Effect.flatMap((svc) =>
+                svc
+                  .diff({
+                    projectId: input.projectId,
+                    artifactIdOrSlug: input.artifactId,
+                    fromVersion: input.fromVersion,
+                    toVersion: input.toVersion,
+                    ...(input.hideGeometryOnly === undefined
+                      ? {}
+                      : { hideGeometryOnly: input.hideGeometryOnly }),
+                    ...(input.moveThresholdPx === undefined
+                      ? {}
+                      : { moveThresholdPx: input.moveThresholdPx }),
+                  })
+                  .pipe(Effect.mapError(toProjectHubRequestError)),
+              ),
             ),
-          [WS_METHODS.projectHubCanvasSubmitProposals]: () =>
-            Effect.fail(
-              new ProjectHubRequestError({
-                code: "not_enabled",
-                message: "Canvas RPC is not implemented yet.",
-              }),
+          [WS_METHODS.projectHubCanvasSubmitProposals]: (input) =>
+            requireProjectCanvas().pipe(
+              Effect.flatMap((svc) =>
+                svc
+                  .submitProposals({
+                    projectId: input.projectId,
+                    artifactIdOrSlug: input.artifactId,
+                    ...(input.stickyIds === undefined ? {} : { stickyIds: input.stickyIds }),
+                    ...(input.proposalIds === undefined ? {} : { proposalIds: input.proposalIds }),
+                    ...(input.note === undefined ? {} : { note: input.note }),
+                    ...(input.expectedVersion === undefined
+                      ? {}
+                      : { expectedVersion: input.expectedVersion }),
+                    authorLabel: "You",
+                    allowExternalPromotion: true,
+                  })
+                  .pipe(Effect.mapError(toProjectHubRequestError)),
+              ),
             ),
-          [WS_METHODS.projectHubCanvasResolveProposal]: () =>
-            Effect.fail(
-              new ProjectHubRequestError({
-                code: "not_enabled",
-                message: "Canvas RPC is not implemented yet.",
-              }),
+          [WS_METHODS.projectHubCanvasResolveProposal]: (input) =>
+            requireProjectCanvas().pipe(
+              Effect.flatMap((svc) =>
+                svc
+                  .resolveProposal({
+                    projectId: input.projectId,
+                    artifactIdOrSlug: input.artifactId,
+                    proposalId: input.proposalId,
+                    decision: input.decision,
+                    ...(input.replyBody === undefined ? {} : { replyBody: input.replyBody }),
+                    ...(input.extraOps === undefined ? {} : { extraOps: input.extraOps }),
+                    ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
+                    ...(input.expectedVersion === undefined
+                      ? {}
+                      : { expectedVersion: input.expectedVersion }),
+                    authorKind: "user",
+                    authorLabel: "You",
+                  })
+                  .pipe(Effect.mapError(toProjectHubRequestError)),
+              ),
             ),
           [WS_METHODS.projectHubBoardCreateChannel]: (input) =>
             projectHub.createChannel(input).pipe(Effect.mapError(toProjectHubRequestError)),

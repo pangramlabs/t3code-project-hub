@@ -59,6 +59,7 @@ import {
   type ArtifactStudioDataPayload,
   type ArtifactStudioJsonDatasetEntry,
 } from "@t3tools/shared/artifactStudio";
+import { extractCanvasSearchableText, validateCanvasDocument } from "@t3tools/shared/canvasSchema";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -730,6 +731,18 @@ function scanPreparedSnapshotForSecrets(input: {
       warnings.push(warning);
     }
   };
+
+  if (input.kind === "canvas") {
+    const validated = validateCanvasDocument(input.scannableText);
+    if (validated.ok) {
+      appendWarnings(
+        scanArtifactContentForSecrets(extractCanvasSearchableText(validated.document)),
+      );
+    } else {
+      appendWarnings(scanArtifactContentForSecrets(input.scannableText));
+    }
+    return warnings;
+  }
 
   appendWarnings(scanArtifactContentForSecrets(input.scannableText));
 

@@ -251,6 +251,7 @@ const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
 const ANTIGRAVITY_PROJECT_HUB_T3_MCP_TOOLS: ReadonlySet<string> = new Set([
   "project_memory",
   "project_artifact",
+  "project_canvas",
   "project_board",
   "project_hub",
 ]);

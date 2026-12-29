@@ -36,6 +36,7 @@ import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectArtifactService from "../../../projectHub/ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "../../../projectHub/ProjectArtifactShareService.ts";
+import * as ProjectCanvasService from "../../../projectHub/ProjectCanvasService.ts";
 import { DREAM_INPUT_PAGE_SIZE } from "../../../projectHub/ProjectDreamService.ts";
 import { type ProjectHubDomainError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
@@ -63,6 +64,7 @@ import {
   readCaller,
   resolveProjectId,
 } from "../../threadAccess.ts";
+import { makeProjectCanvasHandler } from "./canvasHandlers.ts";
 import {
   PROJECT_ARTIFACT_READ_ACTIONS,
   PROJECT_BOARD_READ_ACTIONS,
@@ -1737,6 +1739,7 @@ const makeHandlers = (
     readonly shareServiceOpt: Option.Option<
       ProjectArtifactShareService.ProjectArtifactShareService["Service"]
     >;
+    readonly canvasServiceOpt: Option.Option<ProjectCanvasService.ProjectCanvasService["Service"]>;
     readonly stateOwnershipOpt: Option.Option<StateOwnership.StateOwnership["Service"]>;
   },
 ): McpToolAccess.Handlers<typeof ProjectHubToolkit.tools> => {
@@ -2614,6 +2617,13 @@ const makeHandlers = (
         PROJECT_HUB_WRITE_ACCESS,
       ),
     ),
+
+    project_canvas: makeProjectCanvasHandler({
+      canvasServiceOpt: deps.canvasServiceOpt,
+      resolveCallerProject,
+      mapDomainError,
+      writeAccess: PROJECT_HUB_WRITE_ACCESS,
+    }),
 
     project_board: McpToolAccess.either(
       (input) => isIn(PROJECT_BOARD_READ_ACTIONS, input.action),
@@ -4114,6 +4124,7 @@ export const layer = McpToolAccess.toLayer(
     const shareServiceOpt = yield* Effect.serviceOption(
       ProjectArtifactShareService.ProjectArtifactShareService,
     );
+    const canvasServiceOpt = yield* Effect.serviceOption(ProjectCanvasService.ProjectCanvasService);
     const stateOwnershipOpt = yield* Effect.serviceOption(StateOwnership.StateOwnership);
     return makeHandlers(
       {
@@ -4123,6 +4134,7 @@ export const layer = McpToolAccess.toLayer(
       },
       {
         shareServiceOpt,
+        canvasServiceOpt,
         stateOwnershipOpt,
       },
     );

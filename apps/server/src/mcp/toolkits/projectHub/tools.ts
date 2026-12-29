@@ -60,6 +60,15 @@ import {
   ProjectOutboxStatus,
   ProjectProvisionalHabit,
 } from "@t3tools/contracts/projectHub";
+import {
+  B3CanvasProposalDecision,
+  B3CanvasTemplate,
+  CanvasDiffResult,
+  CanvasInspectionResult,
+  CanvasLayoutAlgorithm,
+  CanvasLayoutScope,
+  CanvasPatchConflict,
+} from "@t3tools/contracts/projectHubCanvas";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
@@ -83,6 +92,7 @@ export const PROJECT_ARTIFACT_READ_ACTIONS = [
   "list_comments",
   "share_status",
 ] as const;
+export const PROJECT_CANVAS_READ_ACTIONS = ["inspect", "render", "diff"] as const;
 export const PROJECT_BOARD_READ_ACTIONS = [
   "channels",
   "read_channel",
@@ -515,9 +525,150 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHubOrBootstrap);
 
+// Flat op shape keeps project_canvas well under McpToolExposure's 8 KB proxy schema cap;
+// canvasHandlers.ts decodes ops/extraOps against the strict canonical CanvasOp union before mutating.
+const McpCanvasOp = Schema.Struct({
+  op: Schema.Literals([
+    "upsert_frame",
+    "upsert_node",
+    "update_fields",
+    "move_to_frame",
+    "connect",
+    "disconnect",
+    "add_sticky",
+    "delete_element",
+    "set_proposal",
+  ]),
+  id: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  body: Schema.optional(Schema.NullOr(Schema.String)),
+  text: Schema.optional(Schema.String),
+  shape: Schema.optional(Schema.Literals(["card", "rect", "rounded", "diamond", "ellipse"])),
+  status: Schema.optional(Schema.NullOr(Schema.String)),
+  fields: Schema.optional(
+    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean])),
+  ),
+  set: Schema.optional(
+    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean])),
+  ),
+  remove: Schema.optional(Schema.Array(Schema.String)),
+  codeRef: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        path: Schema.String,
+        symbol: Schema.optional(Schema.String),
+        line: Schema.optional(Schema.Int),
+      }),
+    ),
+  ),
+  frameId: Schema.optional(Schema.NullOr(Schema.String)),
+  attachedToId: Schema.optional(Schema.NullOr(Schema.String)),
+  linkedAnchorId: Schema.optional(Schema.NullOr(Schema.String)),
+  authorLabel: Schema.optional(Schema.String),
+  authorKind: Schema.optional(Schema.String),
+  fromId: Schema.optional(Schema.String),
+  toId: Schema.optional(Schema.String),
+  label: Schema.optional(Schema.NullOr(Schema.String)),
+  lineStyle: Schema.optional(Schema.Literals(["solid", "dashed", "dotted"])),
+  directed: Schema.optional(Schema.Boolean),
+  waypoints: Schema.optional(Schema.Array(Schema.Tuple([Schema.Number, Schema.Number]))),
+  color: Schema.optional(Schema.NullOr(Schema.String)),
+  tags: Schema.optional(Schema.Array(Schema.String)),
+  x: Schema.optional(Schema.Number),
+  y: Schema.optional(Schema.Number),
+  w: Schema.optional(Schema.Number),
+  h: Schema.optional(Schema.Number),
+  proposal: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))),
+});
+
+const ProjectCanvasTool = Tool.make("project_canvas", {
+  description: [
+    "Project Hub interactive canvas artifacts (b3.canvas.v1).",
+    "Actions: create (slug, title, template?: blank|freeform|experiment_board|dag),",
+    "inspect (artifactIdOrSlug, version?, frameId?, onlyActionable?, includeAnnotations?, fullBody?),",
+    "render (artifactIdOrSlug, frameId?, elementIds?, maxWidthPx? <=1600, theme?),",
+    "patch (artifactIdOrSlug, ops, changeNote?, expectedVersion?),",
+    "layout (artifactIdOrSlug, algorithm: dag_lr|dag_tb|grid|swimlane, scope?: 'all'|{frameId}, expectedVersion?),",
+    "diff (artifactIdOrSlug, fromVersion, toVersion, hideGeometryOnly?),",
+    "resolve_proposal (artifactIdOrSlug, proposalId, decision: accept|reject, replyBody?, extraOps?, expectedVersion?).",
+    HUB_ACCESS,
+  ].join(" "),
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    action: Schema.Literals([
+      ...PROJECT_CANVAS_READ_ACTIONS,
+      "create",
+      "patch",
+      "layout",
+      "resolve_proposal",
+    ]),
+    projectId: Schema.optional(ProjectId),
+    artifactIdOrSlug: Schema.optional(TrimmedNonEmptyString),
+    artifactId: Schema.optional(TrimmedNonEmptyString),
+    slug: Schema.optional(TrimmedNonEmptyString),
+    title: Schema.optional(TrimmedNonEmptyString),
+    template: Schema.optional(B3CanvasTemplate),
+    summary: Schema.optional(Schema.String),
+    tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    pinned: Schema.optional(Schema.Boolean),
+    version: Schema.optional(PositiveInt),
+    frameId: Schema.optional(TrimmedNonEmptyString),
+    onlyActionable: Schema.optional(Schema.Boolean),
+    includeAnnotations: Schema.optional(Schema.Boolean),
+    fullBody: Schema.optional(Schema.Boolean),
+    elementIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    maxWidthPx: Schema.optional(PositiveInt),
+    theme: Schema.optional(Schema.Literals(["dark", "light"])),
+    expectedVersion: Schema.optional(PositiveInt),
+    changeNote: Schema.optional(Schema.String),
+    ops: Schema.optional(Schema.Array(McpCanvasOp)),
+    force: Schema.optional(Schema.Boolean),
+    scope: Schema.optional(CanvasLayoutScope),
+    algorithm: Schema.optional(CanvasLayoutAlgorithm),
+    fromVersion: Schema.optional(PositiveInt),
+    toVersion: Schema.optional(PositiveInt),
+    hideGeometryOnly: Schema.optional(Schema.Boolean),
+    moveThresholdPx: Schema.optional(Schema.Finite),
+    proposalId: Schema.optional(TrimmedNonEmptyString),
+    decision: Schema.optional(B3CanvasProposalDecision),
+    replyBody: Schema.optional(Schema.String),
+    extraOps: Schema.optional(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
+  }),
+  success: Schema.Struct({
+    artifact: Schema.optional(ProjectArtifactMeta),
+    version: Schema.optional(ProjectArtifactVersion),
+    link: Schema.optional(TrimmedNonEmptyString),
+    inspection: Schema.optional(CanvasInspectionResult),
+    imagePath: Schema.optional(TrimmedNonEmptyString),
+    mimeType: Schema.optional(Schema.Literal("image/png")),
+    width: Schema.optional(PositiveInt),
+    height: Schema.optional(PositiveInt),
+    byteSize: Schema.optional(NonNegativeInt),
+    createdIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    updatedIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    deletedIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    conflicts: Schema.optional(Schema.Array(CanvasPatchConflict)),
+    movedIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    artifactId: Schema.optional(TrimmedNonEmptyString),
+    fromVersion: Schema.optional(PositiveInt),
+    toVersion: Schema.optional(PositiveInt),
+    diff: Schema.optional(CanvasDiffResult),
+    proposalId: Schema.optional(TrimmedNonEmptyString),
+    decision: Schema.optional(B3CanvasProposalDecision),
+    resolvedAnchorId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [...sharedDeps],
+})
+  .annotate(Tool.Title, "Project canvas")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
+
 export const ProjectHubToolkit = Toolkit.make(
   ProjectMemoryTool,
   ProjectArtifactTool,
+  ProjectCanvasTool,
   ProjectBoardTool,
   ProjectHubControlTool,
 );

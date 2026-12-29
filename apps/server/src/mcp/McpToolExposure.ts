@@ -97,6 +97,18 @@ const TOOL_SEARCH_KEYWORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   project_memory: ["memory", "memories", "instructions", "facts", "habit", "habits", "hub"],
   project_artifact: ["artifact", "artifacts", "doc", "docs", "spec", "hub"],
+  project_canvas: [
+    "canvas",
+    "diagram",
+    "whiteboard",
+    "dag",
+    "diff",
+    "layout",
+    "sticky",
+    "proposal",
+    "artifact",
+    "hub",
+  ],
   t3_thread_notify: [
     "notify",
     "notification",
