@@ -117,6 +117,25 @@ function utf8ByteLength(text: string): number {
   return utf8Encoder.encode(text).byteLength;
 }
 
+function proposedPatchTextBytes(patch: B3CanvasProposalMeta["proposedPatch"]): number {
+  if (patch === undefined) return 0;
+  let bytes = 0;
+  if (patch.title !== undefined) bytes += utf8ByteLength(patch.title);
+  if (typeof patch.body === "string") bytes += utf8ByteLength(patch.body);
+  if (typeof patch.label === "string") bytes += utf8ByteLength(patch.label);
+  if (patch.fields !== undefined) {
+    for (const [k, v] of Object.entries(patch.fields)) {
+      bytes += utf8ByteLength(k);
+      if (typeof v === "string") bytes += utf8ByteLength(v);
+    }
+  }
+  if (patch.codeRef !== undefined && patch.codeRef !== null) {
+    bytes += utf8ByteLength(patch.codeRef.path);
+    if (patch.codeRef.symbol !== undefined) bytes += utf8ByteLength(patch.codeRef.symbol);
+  }
+  return bytes;
+}
+
 function elementTextBytes(el: B3CanvasElement): number {
   let bytes = 0;
   switch (el.type) {
@@ -140,6 +159,7 @@ function elementTextBytes(el: B3CanvasElement): number {
         if (el.codeRef.symbol !== undefined) bytes += utf8ByteLength(el.codeRef.symbol);
       }
       if (el.proposal?.rationale !== undefined) bytes += utf8ByteLength(el.proposal.rationale);
+      bytes += proposedPatchTextBytes(el.proposal?.proposedPatch);
       return bytes;
     case "sticky":
       bytes += utf8ByteLength(el.text);
@@ -148,6 +168,7 @@ function elementTextBytes(el: B3CanvasElement): number {
     case "edge":
       if (el.label !== undefined) bytes += utf8ByteLength(el.label);
       if (el.proposal?.rationale !== undefined) bytes += utf8ByteLength(el.proposal.rationale);
+      bytes += proposedPatchTextBytes(el.proposal?.proposedPatch);
       return bytes;
     case "annotation":
       if (el.text !== undefined) bytes += utf8ByteLength(el.text);
@@ -235,6 +256,20 @@ export function validateCanvasDocument(raw: unknown): ValidateCanvasDocumentResu
             ok: false,
             code: "forbidden_key",
             message: `Node '${el.id}' contains reserved field key '${fieldKey}'.`,
+          };
+        }
+      }
+    }
+    if (
+      (el.type === "node" || el.type === "edge") &&
+      el.proposal?.proposedPatch?.fields !== undefined
+    ) {
+      for (const fieldKey of Object.keys(el.proposal.proposedPatch.fields)) {
+        if (FORBIDDEN_KEYS.has(fieldKey)) {
+          return {
+            ok: false,
+            code: "forbidden_key",
+            message: `Proposal on '${el.id}' contains reserved field key '${fieldKey}'.`,
           };
         }
       }
@@ -656,7 +691,13 @@ function findNonOverlappingPosition(
   for (const el of Object.values(elements)) {
     if (el.id === excludeId || el.type === "edge") continue;
     if (targetFrameId !== null) {
-      if (el.type === "frame") continue;
+      if (el.type === "frame") {
+        // Avoid colliding with neighboring frames while staying inside targetFrameId.
+        if (el.id !== targetFrameId) {
+          obstacles.push({ x: el.x, y: el.y, w: el.w, h: el.h });
+        }
+        continue;
+      }
       if (getElementFrameId(el) === targetFrameId) {
         obstacles.push({ x: el.x, y: el.y, w: el.w, h: el.h });
       }
@@ -688,7 +729,8 @@ function findNonOverlappingPosition(
     if (frame !== undefined && frame.type === "frame") {
       originX = frame.x + FRAME_PADDING_X;
       originY = frame.y + FRAME_HEADER_HEIGHT + FRAME_PADDING_Y;
-      maxRowWidth = Math.max(frame.w - FRAME_PADDING_X * 2, width * 2 + PLACEMENT_GAP);
+      // Keep columns inside the target frame's width and grow downward to avoid hitting neighbor frames.
+      maxRowWidth = Math.max(width, frame.w - FRAME_PADDING_X * 2);
     }
   }
 
@@ -796,6 +838,89 @@ export function applyCanvasOps(
     }
   };
 
+  // Single removal path for delete_element, disconnect, and cascaded edges so no reference is left dangling.
+  const removeElements = (initialIds: ReadonlyArray<string>) => {
+    const removedSet = new Set<string>(initialIds);
+    for (const candidate of Object.values(elements)) {
+      if (
+        candidate.type === "edge" &&
+        (removedSet.has(candidate.fromId) || removedSet.has(candidate.toId))
+      ) {
+        removedSet.add(candidate.id);
+      }
+    }
+    for (const id of removedSet) {
+      if (Object.hasOwn(elements, id)) {
+        recordDelete(id);
+      }
+    }
+    for (const candidate of Object.values(elements)) {
+      let current: B3CanvasElement = candidate;
+      let changed = false;
+      if (
+        (current.type === "node" || current.type === "sticky" || current.type === "annotation") &&
+        current.frameId !== undefined &&
+        current.frameId !== null &&
+        removedSet.has(current.frameId)
+      ) {
+        current = { ...current, frameId: null };
+        changed = true;
+      }
+      if (
+        current.type === "sticky" &&
+        current.attachedToId !== undefined &&
+        current.attachedToId !== null &&
+        removedSet.has(current.attachedToId)
+      ) {
+        current = { ...current, attachedToId: null };
+        changed = true;
+      }
+      if (
+        (current.type === "node" || current.type === "edge") &&
+        current.proposal?.targetElementId !== undefined &&
+        current.proposal.targetElementId !== null &&
+        removedSet.has(current.proposal.targetElementId)
+      ) {
+        current = {
+          ...current,
+          proposal: { ...current.proposal, targetElementId: null },
+        };
+        changed = true;
+      }
+      if (changed) {
+        elements[current.id] = current;
+        recordUpdate(current.id);
+      }
+    }
+  };
+
+  const syncMovedAttachedStickies = (
+    targetId: string,
+    targetFrameId: string | null,
+    dx: number,
+    dy: number,
+  ) => {
+    if (dx === 0 && dy === 0) return;
+    for (const candidate of Object.values(elements)) {
+      if (candidate.type === "sticky" && candidate.attachedToId === targetId) {
+        const movedSticky: B3CanvasStickyElement = {
+          ...candidate,
+          frameId: targetFrameId,
+          x: candidate.x + dx,
+          y: candidate.y + dy,
+        };
+        elements[candidate.id] = movedSticky;
+        expandFrameToContain(elements, targetFrameId, {
+          x: movedSticky.x,
+          y: movedSticky.y,
+          w: movedSticky.w,
+          h: movedSticky.h,
+        });
+        recordUpdate(candidate.id);
+      }
+    }
+  };
+
   for (let opIndex = 0; opIndex < ops.length; opIndex += 1) {
     const op = ops[opIndex]!;
 
@@ -878,8 +1003,12 @@ export function applyCanvasOps(
         }
         const w = op.w ?? existing?.w ?? DEFAULT_NODE_W;
         const h = op.h ?? existing?.h ?? DEFAULT_NODE_H;
-        let x = op.x ?? existing?.x;
-        let y = op.y ?? existing?.y;
+        const frameChanged =
+          existing !== undefined &&
+          op.frameId !== undefined &&
+          op.frameId !== (existing.frameId ?? null);
+        let x = op.x ?? (frameChanged ? undefined : existing?.x);
+        let y = op.y ?? (frameChanged ? undefined : existing?.y);
         if (x === undefined || y === undefined) {
           const placed = findNonOverlappingPosition(elements, targetFrameId, w, h, id);
           x = x ?? placed.x;
@@ -918,6 +1047,9 @@ export function applyCanvasOps(
           recordCreate(id);
         } else {
           recordUpdate(id);
+          if (frameChanged) {
+            syncMovedAttachedStickies(id, targetFrameId, x - existing.x, y - existing.y);
+          }
         }
         break;
       }
@@ -1030,26 +1162,7 @@ export function applyCanvasOps(
           h: existing.h,
         });
         recordUpdate(op.id);
-
-        // Keep attached stickies snapped to a moved element.
-        for (const candidate of Object.values(elements)) {
-          if (candidate.type === "sticky" && candidate.attachedToId === existing.id) {
-            const movedSticky: B3CanvasStickyElement = {
-              ...candidate,
-              frameId: op.frameId,
-              x: candidate.x + dx,
-              y: candidate.y + dy,
-            };
-            elements[candidate.id] = movedSticky;
-            expandFrameToContain(elements, op.frameId, {
-              x: movedSticky.x,
-              y: movedSticky.y,
-              w: movedSticky.w,
-              h: movedSticky.h,
-            });
-            recordUpdate(candidate.id);
-          }
-        }
+        syncMovedAttachedStickies(existing.id, op.frameId, dx, dy);
         break;
       }
 
@@ -1126,7 +1239,7 @@ export function applyCanvasOps(
               message: `Element '${op.id}' is '${existing.type}', expected 'edge'.`,
             };
           }
-          recordDelete(op.id);
+          removeElements([op.id]);
         } else if (op.fromId !== undefined && op.toId !== undefined) {
           const matching = Object.values(elements).filter(
             (el): el is B3CanvasEdgeElement =>
@@ -1140,9 +1253,7 @@ export function applyCanvasOps(
               message: `No edge connecting '${op.fromId}' -> '${op.toId}' was found.`,
             };
           }
-          for (const edge of matching) {
-            recordDelete(edge.id);
-          }
+          removeElements(matching.map((edge) => edge.id));
         } else {
           return {
             ok: false,
@@ -1206,8 +1317,18 @@ export function applyCanvasOps(
         let y = op.y ?? existing?.y;
         if (x === undefined || y === undefined) {
           const targetBox = attachedTarget !== undefined ? getPositionedBox(attachedTarget) : null;
-          const preferred =
-            targetBox !== null ? { x: targetBox.x + targetBox.w + 16, y: targetBox.y } : undefined;
+          let preferred: { readonly x: number; readonly y: number } | undefined;
+          if (targetBox !== null) {
+            const rightCandidateX = targetBox.x + targetBox.w + 16;
+            const targetFrame = targetFrameId !== null ? elements[targetFrameId] : undefined;
+            const fitsRightInsideFrame =
+              targetFrame === undefined ||
+              targetFrame.type !== "frame" ||
+              rightCandidateX + w + FRAME_PADDING_X <= targetFrame.x + targetFrame.w;
+            preferred = fitsRightInsideFrame
+              ? { x: rightCandidateX, y: targetBox.y }
+              : { x: targetBox.x, y: targetBox.y + targetBox.h + 16 };
+          }
           const placed = findNonOverlappingPosition(elements, targetFrameId, w, h, id, preferred);
           x = x ?? placed.x;
           y = y ?? placed.y;
@@ -1250,43 +1371,7 @@ export function applyCanvasOps(
             message: `Element '${op.id}' not found.`,
           };
         }
-        recordDelete(op.id);
-        // Cascade dangling references so the patched document stays referentially valid.
-        for (const candidate of Object.values(elements)) {
-          if (
-            candidate.type === "edge" &&
-            (candidate.fromId === op.id || candidate.toId === op.id)
-          ) {
-            recordDelete(candidate.id);
-            continue;
-          }
-          if (
-            (candidate.type === "node" ||
-              candidate.type === "sticky" ||
-              candidate.type === "annotation") &&
-            candidate.frameId === op.id
-          ) {
-            elements[candidate.id] = { ...candidate, frameId: null };
-            recordUpdate(candidate.id);
-          }
-          const latest = elements[candidate.id];
-          if (latest !== undefined && latest.type === "sticky" && latest.attachedToId === op.id) {
-            elements[latest.id] = { ...latest, attachedToId: null };
-            recordUpdate(latest.id);
-          }
-          const latestAfter = elements[candidate.id];
-          if (
-            latestAfter !== undefined &&
-            (latestAfter.type === "node" || latestAfter.type === "edge") &&
-            latestAfter.proposal?.targetElementId === op.id
-          ) {
-            elements[latestAfter.id] = {
-              ...latestAfter,
-              proposal: { ...latestAfter.proposal, targetElementId: null },
-            };
-            recordUpdate(latestAfter.id);
-          }
-        }
+        removeElements([op.id]);
         break;
       }
 
@@ -1384,6 +1469,30 @@ export function extractCanvasSearchableText(doc: B3CanvasDocumentV1): string {
     }
   };
 
+  const pushProposal = (proposal: B3CanvasProposalMeta | undefined) => {
+    if (proposal === undefined) return;
+    push(proposal.rationale);
+    const patch = proposal.proposedPatch;
+    if (patch === undefined) return;
+    push(patch.title);
+    push(patch.body);
+    push(patch.label);
+    if (patch.fields !== undefined) {
+      for (const key of Object.keys(patch.fields).sort()) {
+        const val = patch.fields[key];
+        if (typeof val === "string") {
+          push(`${key}: ${val}`);
+        } else if (val !== undefined && val !== null) {
+          push(`${key}: ${String(val)}`);
+        }
+      }
+    }
+    if (patch.codeRef !== undefined && patch.codeRef !== null) {
+      push(patch.codeRef.path);
+      push(patch.codeRef.symbol);
+    }
+  };
+
   for (const el of orderedElements(doc)) {
     switch (el.type) {
       case "frame":
@@ -1409,7 +1518,7 @@ export function extractCanvasSearchableText(doc: B3CanvasDocumentV1): string {
           push(el.codeRef.path);
           push(el.codeRef.symbol);
         }
-        push(el.proposal?.rationale);
+        pushProposal(el.proposal);
         break;
       case "sticky":
         push(el.text);
@@ -1417,7 +1526,7 @@ export function extractCanvasSearchableText(doc: B3CanvasDocumentV1): string {
         break;
       case "edge":
         push(el.label);
-        push(el.proposal?.rationale);
+        pushProposal(el.proposal);
         break;
       case "annotation":
         push(el.text);
@@ -1557,6 +1666,42 @@ export function buildCanvasInspection(
   const annotations: Array<CanvasInspectionAnnotation> = [];
   let truncatedBodies = 0;
 
+  const truncateText = (text: string | undefined): string | undefined => {
+    if (fullBody || text === undefined || text.length <= bodyMaxChars) return text;
+    return `${text.slice(0, Math.max(0, bodyMaxChars - 1))}…`;
+  };
+
+  const boundProposalForInspection = (
+    proposal: B3CanvasProposalMeta | undefined,
+  ): B3CanvasProposalMeta | undefined => {
+    if (proposal === undefined) return undefined;
+    const rationale = truncateText(proposal.rationale);
+    const patch = proposal.proposedPatch;
+    let boundedPatch = patch;
+    if (patch !== undefined && !fullBody) {
+      const nextBody = typeof patch.body === "string" ? truncateText(patch.body) : patch.body;
+      const nextFields =
+        patch.fields !== undefined
+          ? Object.fromEntries(
+              Object.entries(patch.fields).map(([k, v]) => [
+                k,
+                typeof v === "string" ? truncateText(v)! : v,
+              ]),
+            )
+          : undefined;
+      boundedPatch = stripUndefined({
+        ...patch,
+        body: nextBody,
+        fields: nextFields,
+      });
+    }
+    return stripUndefined({
+      ...proposal,
+      rationale,
+      proposedPatch: boundedPatch,
+    });
+  };
+
   for (const el of all) {
     if (!includedIds.has(el.id)) continue;
 
@@ -1581,8 +1726,11 @@ export function buildCanvasInspection(
           bodyTruncated = true;
           truncatedBodies += 1;
         }
+        const boundedProposal = boundProposalForInspection(el.proposal);
         const trustLevel =
-          el.proposal !== undefined ? canvasTrustLevelForAuthor(el.proposal.authorKind) : undefined;
+          boundedProposal !== undefined
+            ? canvasTrustLevelForAuthor(boundedProposal.authorKind)
+            : undefined;
         nodes.push(
           stripUndefined({
             id: el.id,
@@ -1594,33 +1742,39 @@ export function buildCanvasInspection(
             fields: el.fields,
             codeRef: el.codeRef,
             frameId: el.frameId ?? null,
-            proposal: el.proposal,
+            proposal: boundedProposal,
             trustLevel,
           }),
         );
-        if (el.proposal !== undefined && (!onlyActionable || isActionableProposal(el.proposal))) {
+        if (
+          boundedProposal !== undefined &&
+          (!onlyActionable || isActionableProposal(boundedProposal))
+        ) {
           proposals.push(
             stripUndefined({
-              proposalId: el.proposal.proposalId,
+              proposalId: boundedProposal.proposalId,
               elementId: el.id,
               elementType: "node" as const,
-              state: el.proposal.state,
-              action: el.proposal.action,
-              targetElementId: el.proposal.targetElementId ?? null,
-              rationale: el.proposal.rationale,
-              linkedAnchorId: el.proposal.linkedAnchorId ?? null,
-              authorLabel: el.proposal.authorLabel,
-              authorKind: el.proposal.authorKind,
-              trustLevel: canvasTrustLevelForAuthor(el.proposal.authorKind),
-              createdAt: el.proposal.createdAt,
+              state: boundedProposal.state,
+              action: boundedProposal.action,
+              targetElementId: boundedProposal.targetElementId ?? null,
+              rationale: boundedProposal.rationale,
+              linkedAnchorId: boundedProposal.linkedAnchorId ?? null,
+              authorLabel: boundedProposal.authorLabel,
+              authorKind: boundedProposal.authorKind,
+              trustLevel: canvasTrustLevelForAuthor(boundedProposal.authorKind),
+              createdAt: boundedProposal.createdAt,
             }),
           );
         }
         break;
       }
       case "edge": {
+        const boundedProposal = boundProposalForInspection(el.proposal);
         const trustLevel =
-          el.proposal !== undefined ? canvasTrustLevelForAuthor(el.proposal.authorKind) : undefined;
+          boundedProposal !== undefined
+            ? canvasTrustLevelForAuthor(boundedProposal.authorKind)
+            : undefined;
         edges.push(
           stripUndefined({
             id: el.id,
@@ -1629,25 +1783,28 @@ export function buildCanvasInspection(
             label: el.label,
             lineStyle: el.lineStyle,
             directed: el.directed,
-            proposal: el.proposal,
+            proposal: boundedProposal,
             trustLevel,
           }),
         );
-        if (el.proposal !== undefined && (!onlyActionable || isActionableProposal(el.proposal))) {
+        if (
+          boundedProposal !== undefined &&
+          (!onlyActionable || isActionableProposal(boundedProposal))
+        ) {
           proposals.push(
             stripUndefined({
-              proposalId: el.proposal.proposalId,
+              proposalId: boundedProposal.proposalId,
               elementId: el.id,
               elementType: "edge" as const,
-              state: el.proposal.state,
-              action: el.proposal.action,
-              targetElementId: el.proposal.targetElementId ?? null,
-              rationale: el.proposal.rationale,
-              linkedAnchorId: el.proposal.linkedAnchorId ?? null,
-              authorLabel: el.proposal.authorLabel,
-              authorKind: el.proposal.authorKind,
-              trustLevel: canvasTrustLevelForAuthor(el.proposal.authorKind),
-              createdAt: el.proposal.createdAt,
+              state: boundedProposal.state,
+              action: boundedProposal.action,
+              targetElementId: boundedProposal.targetElementId ?? null,
+              rationale: boundedProposal.rationale,
+              linkedAnchorId: boundedProposal.linkedAnchorId ?? null,
+              authorLabel: boundedProposal.authorLabel,
+              authorKind: boundedProposal.authorKind,
+              trustLevel: canvasTrustLevelForAuthor(boundedProposal.authorKind),
+              createdAt: boundedProposal.createdAt,
             }),
           );
         }

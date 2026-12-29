@@ -242,4 +242,160 @@ describe("canvasSchema", () => {
     expect(actionable.nodes.map((n) => n.id)).toEqual(["n1"]);
     expect(actionable.nodes[0]?.body?.length).toBe(400);
   });
+
+  it("keeps auto-placed nodes inside target frame width and grows downward without hitting neighbor frames", () => {
+    const boxesOverlap = (
+      a: { x: number; y: number; w: number; h: number },
+      b: { x: number; y: number; w: number; h: number },
+    ) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    for (const [template, frameId, neighborId] of [
+      ["dag", "frame-ingest", "frame-router"],
+      ["freeform", "frame-goals", "frame-focus"],
+    ] as const) {
+      const base = createCanvasTemplate(template);
+      const res = applyCanvasOps(base, [
+        { op: "upsert_node", id: "added-node", title: "Stacked Child", frameId },
+      ]);
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+
+      const targetFrame = res.document.elements[frameId]!;
+      const neighborFrame = res.document.elements[neighborId]!;
+      const added = res.document.elements["added-node"]!;
+      if (targetFrame.type !== "frame" || neighborFrame.type !== "frame" || added.type !== "node") {
+        throw new Error("Unexpected element types");
+      }
+
+      expect(boxesOverlap(targetFrame, neighborFrame)).toBe(false);
+      expect(boxesOverlap(added, neighborFrame)).toBe(false);
+      for (const el of Object.values(res.document.elements)) {
+        if (el.id === added.id || el.type === "frame" || el.type === "edge") continue;
+        expect(boxesOverlap(added, el)).toBe(false);
+      }
+    }
+  });
+
+  it("clears sticky and proposal references to removed edges on disconnect and cascaded delete_element", () => {
+    const base = createCanvasTemplate("dag");
+    const seeded = applyCanvasOps(base, [
+      {
+        op: "add_sticky",
+        id: "sticky-on-edge",
+        text: "Review edge",
+        attachedToId: "edge-extract-route",
+      },
+      {
+        op: "set_proposal",
+        id: "node-judge",
+        proposal: {
+          proposalId: "p-edge",
+          state: "draft",
+          action: "rewire",
+          targetElementId: "edge-route-judge",
+          authorLabel: "Ben",
+          authorKind: "user",
+          createdAt: "2026-12-29T00:00:00.000Z",
+        },
+      },
+    ]);
+    expect(seeded.ok).toBe(true);
+    if (!seeded.ok) return;
+
+    const afterDisconnect = applyCanvasOps(seeded.document, [
+      { op: "disconnect", id: "edge-extract-route" },
+    ]);
+    expect(afterDisconnect.ok).toBe(true);
+    if (!afterDisconnect.ok) return;
+    const sticky = afterDisconnect.document.elements["sticky-on-edge"]!;
+    expect(sticky.type === "sticky" && sticky.attachedToId).toBeNull();
+
+    // Deleting node-route cascades edge-route-judge and must clear node-judge's proposal targetElementId.
+    const afterCascadeDelete = applyCanvasOps(afterDisconnect.document, [
+      { op: "delete_element", id: "node-route" },
+    ]);
+    expect(afterCascadeDelete.ok).toBe(true);
+    if (!afterCascadeDelete.ok) return;
+    const judge = afterCascadeDelete.document.elements["node-judge"]!;
+    expect(judge.type === "node" && judge.proposal?.targetElementId).toBeNull();
+  });
+
+  it("re-places an existing node and its attached stickies when upsert_node changes frameId without x/y", () => {
+    const base = createCanvasTemplate("freeform");
+    const res = applyCanvasOps(base, [
+      { op: "upsert_node", id: "node-outcome", title: "Moved Objective", frameId: "frame-focus" },
+    ]);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    const targetFrame = res.document.elements["frame-focus"]!;
+    const movedNode = res.document.elements["node-outcome"]!;
+    const attachedSticky = res.document.elements["sticky-prompt"]!;
+    if (
+      targetFrame.type !== "frame" ||
+      movedNode.type !== "node" ||
+      attachedSticky.type !== "sticky"
+    ) {
+      throw new Error("Unexpected element types");
+    }
+
+    expect(movedNode.frameId).toBe("frame-focus");
+    expect(movedNode.x).toBeGreaterThanOrEqual(targetFrame.x);
+    expect(movedNode.x + movedNode.w).toBeLessThanOrEqual(targetFrame.x + targetFrame.w);
+    expect(attachedSticky.frameId).toBe("frame-focus");
+    expect(attachedSticky.x).toBeGreaterThanOrEqual(targetFrame.x);
+  });
+
+  it("bounds proposedPatch text bytes, scans proposedPatch for secrets, and truncates in inspection", () => {
+    const base = createCanvasTemplate("blank");
+    const secret = "ghp_9876543210abcdefghij9876543210";
+    const oversized = applyCanvasOps(base, [
+      {
+        op: "upsert_node",
+        id: "n-big-prop",
+        title: "Node",
+        proposal: {
+          proposalId: "p-big",
+          state: "draft",
+          action: "modify",
+          proposedPatch: { body: "x".repeat(MAX_ELEMENT_TEXT_BYTES + 1) },
+          authorLabel: "Ben",
+          authorKind: "user",
+          createdAt: "2026-12-29T00:00:00.000Z",
+        },
+      },
+    ]);
+    expect(oversized.ok).toBe(false);
+    if (!oversized.ok) expect(oversized.code).toBe("element_text_too_large");
+
+    const withPatch = applyCanvasOps(base, [
+      {
+        op: "upsert_node",
+        id: "n-prop",
+        title: "Node",
+        proposal: {
+          proposalId: "p-1",
+          state: "draft",
+          action: "modify",
+          rationale: "R".repeat(400),
+          proposedPatch: { body: "B".repeat(400), fields: { apiKey: secret } },
+          authorLabel: "Ben",
+          authorKind: "user",
+          createdAt: "2026-12-29T00:00:00.000Z",
+        },
+      },
+    ]);
+    expect(withPatch.ok).toBe(true);
+    if (!withPatch.ok) return;
+
+    const searchable = extractCanvasSearchableText(withPatch.document);
+    expect(searchable).toContain(secret);
+    expect(scanArtifactContentForSecrets(searchable).some((w) => w.ruleId === "github_token")).toBe(
+      true,
+    );
+
+    const inspection = buildCanvasInspection(withPatch.document);
+    expect(inspection.proposals[0]?.rationale?.length).toBe(240);
+    expect(inspection.nodes[0]?.proposal?.proposedPatch?.body?.length).toBe(240);
+  });
 });

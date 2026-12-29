@@ -123,6 +123,10 @@ const NAMED_SAFE_COLORS: Readonly<Record<string, string>> = {
   teal: "#14b8a6",
 };
 
+const MIN_SVG_WIDTH_PX = 64;
+const MAX_SVG_WIDTH_PX = 4_096;
+const MAX_SVG_HEIGHT_PX = 8_192;
+const MAX_VIEWBOX_SPAN = 200_000;
 const XML_CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 export function escapeXml(raw: string): string {
@@ -139,8 +143,8 @@ function sanitizeColor(raw: string | undefined, fallback: string): string {
   if (raw === undefined) return fallback;
   const trimmed = raw.trim();
   if (SAFE_HEX_COLOR.test(trimmed)) return trimmed;
-  const named = NAMED_SAFE_COLORS[trimmed.toLowerCase()];
-  return named ?? fallback;
+  const lower = trimmed.toLowerCase();
+  return Object.hasOwn(NAMED_SAFE_COLORS, lower) ? NAMED_SAFE_COLORS[lower]! : fallback;
 }
 
 function fontStack(fontFamily: B3CanvasDocumentV1["styleDefaults"]["fontFamily"]): string {
@@ -191,6 +195,9 @@ interface Bounds {
 }
 
 function expandBounds(bounds: Bounds, x: number, y: number, w: number, h: number): void {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+    return;
+  }
   if (x < bounds.minX) bounds.minX = x;
   if (y < bounds.minY) bounds.minY = y;
   if (x + w > bounds.maxX) bounds.maxX = x + w;
@@ -458,10 +465,11 @@ function renderEdge(
     [anchor.x2, anchor.y2],
   ];
   const isProposedDelete = edge.proposal?.action === "delete";
+  const hasActiveDiff = !isGhost && diffItem !== undefined && diffItem.bucket !== "unchanged";
   const stroke = isGhost
     ? "#ef4444"
-    : diffItem?.bucket === "reconnected"
-      ? DIFF_HALO_COLORS.reconnected.stroke
+    : hasActiveDiff
+      ? DIFF_HALO_COLORS[diffItem.bucket].stroke
       : isProposedDelete
         ? "#ef4444"
         : edge.proposal !== undefined
@@ -474,14 +482,17 @@ function renderEdge(
       : edge.lineStyle === "dotted"
         ? ' stroke-dasharray="2 4"'
         : "";
-  const strokeWidth = diffItem?.bucket === "reconnected" ? "2.5" : "1.75";
+  const strokeWidth = hasActiveDiff ? "2.5" : "1.75";
   const opacityAttr = isGhost ? ' opacity="0.45"' : dimmed ? ' opacity="0.35"' : "";
+  const groupAttr = isGhost
+    ? `data-removed-edge-id="${escapeXml(edge.id)}"`
+    : `data-id="${escapeXml(edge.id)}"`;
 
   const pointsAttr = points.map(([px, py]) => `${fmt(px)},${fmt(py)}`).join(" ");
   const lastFrom = points[points.length - 2]!;
   const lastTo = points[points.length - 1]!;
   const parts: Array<string> = [
-    `<g data-id="${escapeXml(edge.id)}"${opacityAttr}>`,
+    `<g ${groupAttr}${opacityAttr}>`,
     `<polyline points="${pointsAttr}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}"${dash}/>`,
   ];
 
@@ -489,17 +500,24 @@ function renderEdge(
     parts.push(renderArrowHead(lastFrom[0], lastFrom[1], lastTo[0], lastTo[1], stroke));
   }
 
+  const midIndex = Math.floor(points.length / 2);
+  const pA = points[midIndex - 1]!;
+  const pB = points[midIndex]!;
+  const mx = (pA[0] + pB[0]) / 2;
+  const my = (pA[1] + pB[1]) / 2;
+
   if (edge.label !== undefined && edge.label.length > 0) {
-    const midIndex = Math.floor(points.length / 2);
-    const pA = points[midIndex - 1]!;
-    const pB = points[midIndex]!;
-    const mx = (pA[0] + pB[0]) / 2;
-    const my = (pA[1] + pB[1]) / 2;
     const labelW = Math.min(220, edge.label.length * 6.5 + 16);
     parts.push(
       `<rect x="${fmt(mx - labelW / 2)}" y="${fmt(my - 10)}" width="${fmt(labelW)}" height="20" rx="6" fill="${palette.edgeLabelBg}" stroke="${stroke}" stroke-width="1"/>`,
       `<text x="${fmt(mx)}" y="${fmt(my + 3.5)}" text-anchor="middle" font-size="10.5" fill="${palette.textSecondary}">${escapeXml(edge.label)}</text>`,
     );
+  }
+
+  if (isGhost) {
+    parts.push(renderDiffBadge(mx, my - (edge.label ? 20 : 0), "removed"));
+  } else if (hasActiveDiff) {
+    parts.push(renderDiffBadge(mx, my - (edge.label ? 20 : 0), diffItem.bucket));
   }
 
   parts.push("</g>");
@@ -509,17 +527,30 @@ function renderEdge(
 function renderAnnotation(
   ann: B3CanvasAnnotationElement,
   palette: ThemePalette,
+  diffItem: CanvasDiffItem | undefined,
   dimmed: boolean,
+  isGhost = false,
 ): string {
-  const color = sanitizeColor(ann.color, palette.textSecondary);
+  const color = isGhost ? "#ef4444" : sanitizeColor(ann.color, palette.textSecondary);
   const strokeWidth = fmt(ann.strokeWidth ?? 2);
-  const opacityAttr = dimmed ? ' opacity="0.35"' : "";
-  const parts: Array<string> = [`<g data-id="${escapeXml(ann.id)}"${opacityAttr}>`];
+  const opacityAttr = isGhost ? ' opacity="0.45"' : dimmed ? ' opacity="0.35"' : "";
+  const strokeDash = isGhost ? ' stroke-dasharray="6 4"' : "";
+  const groupAttr = isGhost
+    ? `data-removed-id="${escapeXml(ann.id)}"`
+    : `data-id="${escapeXml(ann.id)}"`;
+  const parts: Array<string> = [`<g ${groupAttr}${opacityAttr}>`];
+
+  if (!isGhost && diffItem !== undefined && diffItem.bucket !== "unchanged") {
+    const halo = DIFF_HALO_COLORS[diffItem.bucket];
+    parts.push(
+      `<rect x="${fmt(ann.x - 4)}" y="${fmt(ann.y - 4)}" width="${fmt(ann.w + 8)}" height="${fmt(ann.h + 8)}" rx="8" fill="none" stroke="${halo.stroke}" stroke-width="2" stroke-dasharray="5 3"/>`,
+    );
+  }
 
   if (ann.subtype === "freehand" && ann.points !== undefined && ann.points.length > 1) {
     const pts = ann.points.map(([px, py]) => `${fmt(ann.x + px)},${fmt(ann.y + py)}`).join(" ");
     parts.push(
-      `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
+      `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${strokeDash}/>`,
     );
   } else if (ann.subtype === "text" && ann.text !== undefined) {
     parts.push(
@@ -527,8 +558,14 @@ function renderAnnotation(
     );
   } else {
     parts.push(
-      `<rect x="${fmt(ann.x)}" y="${fmt(ann.y)}" width="${fmt(ann.w)}" height="${fmt(ann.h)}" rx="6" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`,
+      `<rect x="${fmt(ann.x)}" y="${fmt(ann.y)}" width="${fmt(ann.w)}" height="${fmt(ann.h)}" rx="6" fill="none" stroke="${color}" stroke-width="${strokeWidth}"${strokeDash}/>`,
     );
+  }
+
+  if (isGhost) {
+    parts.push(renderDiffBadge(ann.x + ann.w, ann.y, "removed"));
+  } else if (diffItem !== undefined && diffItem.bucket !== "unchanged") {
+    parts.push(renderDiffBadge(ann.x + ann.w, ann.y, diffItem.bucket));
   }
 
   parts.push("</g>");
@@ -541,7 +578,10 @@ export function renderCanvasToSvg(
 ): string {
   const theme = opts?.theme ?? "dark";
   const palette = theme === "dark" ? DARK_PALETTE : LIGHT_PALETTE;
-  const maxWidthPx = opts?.maxWidthPx ?? 1400;
+  const requestedMaxWidth = opts?.maxWidthPx ?? 1400;
+  const maxWidthPx = Number.isFinite(requestedMaxWidth)
+    ? Math.max(MIN_SVG_WIDTH_PX, Math.min(MAX_SVG_WIDTH_PX, Math.round(requestedMaxWidth)))
+    : 1400;
   const diff = opts?.diff;
 
   const diffById = new Map<string, CanvasDiffItem>();
@@ -578,9 +618,11 @@ export function renderCanvasToSvg(
   }
 
   const removedGhosts: Array<CanvasDiffItem> = [];
+  const ghostLookup: Record<string, B3CanvasElement> = { ...doc.elements };
   if (diff !== undefined) {
     for (const item of diff.items) {
       if (item.bucket !== "removed" || item.before === undefined) continue;
+      ghostLookup[item.id] = item.before;
       if (elementFilter !== undefined && !elementFilter.has(item.id)) continue;
       if (
         frameFilter !== undefined &&
@@ -607,8 +649,13 @@ export function renderCanvasToSvg(
     }
   }
   for (const ghost of removedGhosts) {
-    if (ghost.before !== undefined && ghost.before.type !== "edge") {
+    if (ghost.before === undefined) continue;
+    if (ghost.before.type !== "edge") {
       expandBounds(bounds, ghost.before.x, ghost.before.y, ghost.before.w, ghost.before.h);
+    } else if (ghost.before.waypoints !== undefined) {
+      for (const [wx, wy] of ghost.before.waypoints) {
+        expandBounds(bounds, wx, wy, 1, 1);
+      }
     }
   }
 
@@ -616,12 +663,16 @@ export function renderCanvasToSvg(
   const hasContent = Number.isFinite(bounds.minX) && Number.isFinite(bounds.maxX);
   const vbX = hasContent ? Math.floor(bounds.minX - pad) : 0;
   const vbY = hasContent ? Math.floor(bounds.minY - pad) : 0;
-  const vbW = hasContent ? Math.max(200, Math.ceil(bounds.maxX - bounds.minX + pad * 2)) : 480;
-  const vbH = hasContent ? Math.max(140, Math.ceil(bounds.maxY - bounds.minY + pad * 2)) : 240;
+  const rawVbW = hasContent ? Math.max(200, Math.ceil(bounds.maxX - bounds.minX + pad * 2)) : 480;
+  const rawVbH = hasContent ? Math.max(140, Math.ceil(bounds.maxY - bounds.minY + pad * 2)) : 240;
+  const vbW = Math.min(MAX_VIEWBOX_SPAN, rawVbW);
+  const vbH = Math.min(MAX_VIEWBOX_SPAN, rawVbH);
 
-  const scale = vbW > maxWidthPx ? maxWidthPx / vbW : 1;
-  const outW = Math.round(vbW * scale);
-  const outH = Math.round(vbH * scale);
+  const widthScale = vbW > maxWidthPx ? maxWidthPx / vbW : 1;
+  const heightScale = vbH * widthScale > MAX_SVG_HEIGHT_PX ? MAX_SVG_HEIGHT_PX / vbH : widthScale;
+  const scale = Math.min(widthScale, heightScale);
+  const outW = Math.max(1, Math.min(MAX_SVG_WIDTH_PX, Math.round(vbW * scale)));
+  const outH = Math.max(1, Math.min(MAX_SVG_HEIGHT_PX, Math.round(vbH * scale)));
 
   const ordered: Array<B3CanvasElement> = [];
   for (const id of doc.zOrder) {
@@ -664,17 +715,21 @@ export function renderCanvasToSvg(
       parts.push(renderNode(node, palette, diffById.get(node.id), isDimmed(node.id)));
     }
     for (const ann of annotations) {
-      parts.push(renderAnnotation(ann, palette, isDimmed(ann.id)));
+      parts.push(renderAnnotation(ann, palette, diffById.get(ann.id), isDimmed(ann.id)));
     }
     for (const sticky of stickies) {
       parts.push(renderSticky(sticky, theme, diffById.get(sticky.id), isDimmed(sticky.id)));
     }
 
-    // Cross-frame movement arrows from diff
+    // Cross-frame movement arrows from diff (including elements that were both edited and moved across frames).
     if (diff !== undefined) {
       for (const item of diff.items) {
         if (
-          item.bucket === "frame_changed" &&
+          item.elementType !== "frame" &&
+          item.elementType !== "edge" &&
+          item.bucket !== "added" &&
+          item.bucket !== "removed" &&
+          item.previousFrameId !== item.frameId &&
           item.before !== undefined &&
           item.after !== undefined &&
           item.before.type !== "edge" &&
@@ -692,13 +747,17 @@ export function renderCanvasToSvg(
       }
     }
 
-    // Translucent red dashed ghosts for removed elements
+    // Translucent red dashed ghosts for removed elements (including removed edges and annotations).
     for (const ghost of removedGhosts) {
       const prev = ghost.before!;
       if (prev.type === "node") {
         parts.push(renderNode(prev, palette, ghost, false, true));
       } else if (prev.type === "sticky") {
         parts.push(renderSticky(prev, theme, ghost, false, true));
+      } else if (prev.type === "edge") {
+        parts.push(renderEdge(prev, ghostLookup, palette, ghost, false, true));
+      } else if (prev.type === "annotation") {
+        parts.push(renderAnnotation(prev, palette, ghost, false, true));
       } else if (prev.type === "frame") {
         parts.push(
           `<g data-removed-id="${escapeXml(prev.id)}" opacity="0.45"><rect x="${fmt(prev.x)}" y="${fmt(prev.y)}" width="${fmt(prev.w)}" height="${fmt(prev.h)}" rx="12" fill="none" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${fmt(prev.x + 16)}" y="${fmt(prev.y + 28)}" font-size="14" font-weight="700" fill="#ef4444">${escapeXml(prev.title)}</text>${renderDiffBadge(prev.x + prev.w, prev.y, "removed")}</g>`,

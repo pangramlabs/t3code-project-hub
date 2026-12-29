@@ -115,4 +115,106 @@ describe("canvasSvg", () => {
     expect(svg).toContain("Eval Harness"); // removed ghost rendered at prior coords
     expect(svg).toContain('opacity="0.35"'); // unchanged elements dimmed
   });
+
+  it("renders removed ghost edges, added/reconnected edge & annotation diff highlights, and cross-frame arrows on edited+moved cards", () => {
+    const docA: B3CanvasDocumentV1 = {
+      ...createCanvasTemplate("dag"),
+      elements: {
+        ...createCanvasTemplate("dag").elements,
+        a1: {
+          id: "a1",
+          type: "annotation",
+          subtype: "text",
+          frameId: "frame-ingest",
+          text: "Old note",
+          x: 70,
+          y: 230,
+          w: 120,
+          h: 24,
+        },
+      },
+      zOrder: [...createCanvasTemplate("dag").zOrder, "a1"],
+    };
+
+    const patched = applyCanvasOps(docA, [
+      { op: "disconnect", id: "edge-extract-route" },
+      {
+        op: "connect",
+        id: "edge-added",
+        fromId: "node-extract",
+        toId: "node-judge",
+        label: "fast-path",
+      },
+      { op: "move_to_frame", id: "node-extract", frameId: "frame-router" },
+      { op: "update_fields", id: "node-extract", status: "blocked" },
+    ]);
+    expect(patched.ok).toBe(true);
+    if (!patched.ok) return;
+
+    const docB: B3CanvasDocumentV1 = {
+      ...patched.document,
+      elements: {
+        ...patched.document.elements,
+        a1: {
+          ...(patched.document.elements["a1"] as Extract<
+            B3CanvasDocumentV1["elements"][string],
+            { type: "annotation" }
+          >),
+          text: "Edited note",
+        },
+      },
+    };
+
+    const diff = computeCanvasDiff(docA, docB);
+    expect(diff.items.find((i) => i.id === "node-extract")?.bucket).toBe("content_changed");
+    const svg = renderCanvasToSvg(docB, { diff, theme: "dark" });
+
+    expect(svg).toContain('data-removed-edge-id="edge-extract-route"');
+    expect(svg).toContain('data-id="edge-added"');
+    expect(svg).toContain("#22c55e"); // added edge green highlight
+    expect(svg).toContain('data-diff-move="node-extract"'); // edited + moved card still gets cross-frame arrow
+    expect(svg).toContain('data-id="a1"');
+    expect(svg).toContain("#f59e0b"); // edited annotation amber halo
+  });
+
+  it("ignores prototype keys in sanitizeColor and clamps extreme SVG viewport dimensions", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "freeform",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        n1: {
+          id: "n1",
+          type: "node",
+          shape: "card",
+          title: "Proto color",
+          color: "constructor",
+          x: -500_000,
+          y: -500_000,
+          w: 200,
+          h: 100,
+        },
+        n2: {
+          id: "n2",
+          type: "node",
+          shape: "card",
+          title: "Far corner",
+          color: "__proto__",
+          x: 500_000,
+          y: 500_000,
+          w: 200,
+          h: 100,
+        },
+      },
+      zOrder: ["n1", "n2"],
+    };
+
+    const svg = renderCanvasToSvg(doc, { maxWidthPx: 999_999 });
+    expect(svg).not.toContain("function Object");
+    expect(svg).not.toContain("NaN");
+    const widthMatch = /width="(\d+)"/.exec(svg);
+    const heightMatch = /height="(\d+)"/.exec(svg);
+    expect(Number(widthMatch?.[1])).toBeLessThanOrEqual(4_096);
+    expect(Number(heightMatch?.[1])).toBeLessThanOrEqual(8_192);
+  });
 });

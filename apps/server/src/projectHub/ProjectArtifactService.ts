@@ -514,6 +514,12 @@ const make = Effect.gen(function* () {
       });
     }
     let preparedContent = input.content;
+    if (input.kind === "canvas") {
+      return yield* new ProjectHubValidationError({
+        field: "kind",
+        reason: "Canvas artifacts are not enabled on this server yet",
+      });
+    }
     if (input.kind === "html") {
       if (preparedContent.trim().length === 0) {
         return yield* new ProjectHubValidationError({

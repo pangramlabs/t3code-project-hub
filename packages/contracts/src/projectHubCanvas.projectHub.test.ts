@@ -9,10 +9,13 @@ import { ExecutionEnvironmentCapabilities } from "./environment.ts";
 import { ProjectArtifactKind } from "./projectHub.ts";
 import {
   B3CanvasDocumentV1,
+  B3CanvasProposalMeta,
   CanvasDiffResult,
   CanvasInspectionResult,
   CanvasLayoutAlgorithm,
   CanvasOp,
+  MAX_CANVAS_COORDINATE,
+  MAX_CANVAS_DIMENSION,
   PROJECT_ARTIFACT_CANVAS_MIME_TYPE,
 } from "./projectHubCanvas.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
@@ -21,6 +24,7 @@ const decodeProjectArtifactKind = Schema.decodeUnknownExit(ProjectArtifactKind);
 const decodeShareRole = Schema.decodeUnknownExit(ShareRole);
 const decodeCapabilities = Schema.decodeUnknownExit(ExecutionEnvironmentCapabilities);
 const decodeCanvasDoc = Schema.decodeUnknownExit(B3CanvasDocumentV1);
+const decodeProposalMeta = Schema.decodeUnknownExit(B3CanvasProposalMeta);
 const decodeCanvasOp = Schema.decodeUnknownExit(CanvasOp);
 const decodeLayoutAlgorithm = Schema.decodeUnknownExit(CanvasLayoutAlgorithm);
 
@@ -104,5 +108,68 @@ describe("projectHub canvas contracts", () => {
     }
     expect(CanvasDiffResult).toBeDefined();
     expect(CanvasInspectionResult).toBeDefined();
+  });
+
+  it("rejects out-of-range coordinates and dimensions", () => {
+    const outOfRangeX = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        n1: {
+          id: "n1",
+          type: "node",
+          shape: "card",
+          title: "Far",
+          x: MAX_CANVAS_COORDINATE + 1,
+          y: 0,
+          w: 100,
+          h: 100,
+        },
+      },
+      zOrder: ["n1"],
+    };
+    const outOfRangeW = {
+      ...outOfRangeX,
+      elements: {
+        n1: { ...outOfRangeX.elements.n1, x: 0, w: MAX_CANVAS_DIMENSION + 1 },
+      },
+    };
+    expect(Exit.isFailure(decodeCanvasDoc(outOfRangeX))).toBe(true);
+    expect(Exit.isFailure(decodeCanvasDoc(outOfRangeW))).toBe(true);
+  });
+
+  it("accepts typed flat proposedPatch fields and rejects arbitrary nested objects", () => {
+    const base = {
+      proposalId: "p-1",
+      state: "draft",
+      action: "modify",
+      authorLabel: "Ben",
+      authorKind: "user",
+      createdAt: "2026-12-29T00:00:00.000Z",
+    };
+    expect(
+      Exit.isSuccess(
+        decodeProposalMeta({
+          ...base,
+          proposedPatch: {
+            title: "Updated",
+            status: "passed",
+            fields: { loss: 0.12, note: "ok", oldKey: null },
+          },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      Exit.isFailure(
+        decodeProposalMeta({
+          ...base,
+          proposedPatch: {
+            fields: { nested: { deep: [1, 2, 3] } },
+          },
+        }),
+      ),
+    ).toBe(true);
   });
 });

@@ -15,10 +15,22 @@ export const MAX_CANVAS_ELEMENTS = 2_000;
 export const MAX_CANVAS_JSON_BYTES = 2 * 1024 * 1024;
 export const MAX_ELEMENT_TEXT_BYTES = 16 * 1024;
 export const MAX_FREEHAND_POINTS = 4_000;
+export const MAX_CANVAS_COORDINATE = 1_000_000;
+export const MAX_CANVAS_DIMENSION = 100_000;
 export const DEFAULT_CANVAS_DIFF_MOVE_THRESHOLD_PX = 12;
 export const DEFAULT_CANVAS_INSPECT_BODY_MAX_CHARS = 240;
 
-const PositiveFinite = Schema.Finite.check(Schema.isGreaterThan(0));
+const CanvasCoordinate = Schema.Finite.check(
+  Schema.isBetween({ minimum: -MAX_CANVAS_COORDINATE, maximum: MAX_CANVAS_COORDINATE }),
+);
+const CanvasDimension = Schema.Finite.check(
+  Schema.isGreaterThan(0),
+  Schema.isLessThanOrEqualTo(MAX_CANVAS_DIMENSION),
+);
+const CanvasStrokeWidth = Schema.Finite.check(
+  Schema.isGreaterThan(0),
+  Schema.isLessThanOrEqualTo(100),
+);
 
 export const B3CanvasPreset = Schema.Literals(["freeform", "dag", "experiment_board"]);
 export type B3CanvasPreset = typeof B3CanvasPreset.Type;
@@ -102,7 +114,7 @@ export type B3CanvasProposalDecision = typeof B3CanvasProposalDecision.Type;
 export const B3CanvasFieldValue = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]);
 export type B3CanvasFieldValue = typeof B3CanvasFieldValue.Type;
 
-export const B3CanvasPoint = Schema.Tuple([Schema.Finite, Schema.Finite]);
+export const B3CanvasPoint = Schema.Tuple([CanvasCoordinate, CanvasCoordinate]);
 export type B3CanvasPoint = typeof B3CanvasPoint.Type;
 
 export const B3CanvasCodeRef = Schema.Struct({
@@ -112,13 +124,27 @@ export const B3CanvasCodeRef = Schema.Struct({
 });
 export type B3CanvasCodeRef = typeof B3CanvasCodeRef.Type;
 
+export const B3CanvasProposedPatch = Schema.Struct({
+  title: Schema.optional(Schema.String),
+  body: Schema.optional(Schema.NullOr(Schema.String)),
+  status: Schema.optional(Schema.NullOr(B3CanvasNodeStatus)),
+  fields: Schema.optional(Schema.Record(Schema.String, Schema.NullOr(B3CanvasFieldValue))),
+  frameId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  fromId: Schema.optional(TrimmedNonEmptyString),
+  toId: Schema.optional(TrimmedNonEmptyString),
+  label: Schema.optional(Schema.NullOr(Schema.String)),
+  lineStyle: Schema.optional(B3CanvasEdgeLineStyle),
+  codeRef: Schema.optional(Schema.NullOr(B3CanvasCodeRef)),
+});
+export type B3CanvasProposedPatch = typeof B3CanvasProposedPatch.Type;
+
 export const B3CanvasProposalMeta = Schema.Struct({
   proposalId: TrimmedNonEmptyString,
   state: B3CanvasProposalState,
   action: B3CanvasProposalAction,
   targetElementId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   rationale: Schema.optional(Schema.String),
-  proposedPatch: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  proposedPatch: Schema.optional(B3CanvasProposedPatch),
   linkedAnchorId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   authorLabel: TrimmedNonEmptyString,
   authorKind: B3CanvasAuthorKind,
@@ -130,10 +156,10 @@ export const B3CanvasFrameElement = Schema.Struct({
   id: TrimmedNonEmptyString,
   type: Schema.Literal("frame"),
   title: Schema.String,
-  x: Schema.Finite,
-  y: Schema.Finite,
-  w: PositiveFinite,
-  h: PositiveFinite,
+  x: CanvasCoordinate,
+  y: CanvasCoordinate,
+  w: CanvasDimension,
+  h: CanvasDimension,
   color: Schema.optional(Schema.String),
   tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
@@ -149,10 +175,10 @@ export const B3CanvasNodeElement = Schema.Struct({
   fields: Schema.optional(Schema.Record(Schema.String, B3CanvasFieldValue)),
   codeRef: Schema.optional(B3CanvasCodeRef),
   frameId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  x: Schema.Finite,
-  y: Schema.Finite,
-  w: PositiveFinite,
-  h: PositiveFinite,
+  x: CanvasCoordinate,
+  y: CanvasCoordinate,
+  w: CanvasDimension,
+  h: CanvasDimension,
   color: Schema.optional(Schema.String),
   proposal: Schema.optional(B3CanvasProposalMeta),
 });
@@ -169,10 +195,10 @@ export const B3CanvasStickyElement = Schema.Struct({
   status: B3CanvasStickyStatus,
   authorLabel: TrimmedNonEmptyString,
   authorKind: B3CanvasAuthorKind,
-  x: Schema.Finite,
-  y: Schema.Finite,
-  w: PositiveFinite,
-  h: PositiveFinite,
+  x: CanvasCoordinate,
+  y: CanvasCoordinate,
+  w: CanvasDimension,
+  h: CanvasDimension,
 });
 export type B3CanvasStickyElement = typeof B3CanvasStickyElement.Type;
 
@@ -194,16 +220,16 @@ export const B3CanvasAnnotationElement = Schema.Struct({
   type: Schema.Literal("annotation"),
   subtype: B3CanvasAnnotationSubtype,
   frameId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  x: Schema.Finite,
-  y: Schema.Finite,
-  w: PositiveFinite,
-  h: PositiveFinite,
+  x: CanvasCoordinate,
+  y: CanvasCoordinate,
+  w: CanvasDimension,
+  h: CanvasDimension,
   text: Schema.optional(Schema.String),
   points: Schema.optional(
     Schema.Array(B3CanvasPoint).check(Schema.isMaxLength(MAX_FREEHAND_POINTS)),
   ),
   color: Schema.optional(Schema.String),
-  strokeWidth: Schema.optional(PositiveFinite),
+  strokeWidth: Schema.optional(CanvasStrokeWidth),
 });
 export type B3CanvasAnnotationElement = typeof B3CanvasAnnotationElement.Type;
 
@@ -229,10 +255,10 @@ export const CanvasOpUpsertFrame = Schema.Struct({
   op: Schema.Literal("upsert_frame"),
   id: Schema.optional(TrimmedNonEmptyString),
   title: Schema.String,
-  x: Schema.optional(Schema.Finite),
-  y: Schema.optional(Schema.Finite),
-  w: Schema.optional(PositiveFinite),
-  h: Schema.optional(PositiveFinite),
+  x: Schema.optional(CanvasCoordinate),
+  y: Schema.optional(CanvasCoordinate),
+  w: Schema.optional(CanvasDimension),
+  h: Schema.optional(CanvasDimension),
   color: Schema.optional(Schema.NullOr(Schema.String)),
   tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
@@ -248,10 +274,10 @@ export const CanvasOpUpsertNode = Schema.Struct({
   fields: Schema.optional(Schema.Record(Schema.String, B3CanvasFieldValue)),
   codeRef: Schema.optional(Schema.NullOr(B3CanvasCodeRef)),
   frameId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  x: Schema.optional(Schema.Finite),
-  y: Schema.optional(Schema.Finite),
-  w: Schema.optional(PositiveFinite),
-  h: Schema.optional(PositiveFinite),
+  x: Schema.optional(CanvasCoordinate),
+  y: Schema.optional(CanvasCoordinate),
+  w: Schema.optional(CanvasDimension),
+  h: Schema.optional(CanvasDimension),
   color: Schema.optional(Schema.NullOr(Schema.String)),
   proposal: Schema.optional(Schema.NullOr(B3CanvasProposalMeta)),
 });
@@ -273,8 +299,8 @@ export const CanvasOpMoveToFrame = Schema.Struct({
   op: Schema.Literal("move_to_frame"),
   id: TrimmedNonEmptyString,
   frameId: Schema.NullOr(TrimmedNonEmptyString),
-  x: Schema.optional(Schema.Finite),
-  y: Schema.optional(Schema.Finite),
+  x: Schema.optional(CanvasCoordinate),
+  y: Schema.optional(CanvasCoordinate),
 });
 export type CanvasOpMoveToFrame = typeof CanvasOpMoveToFrame.Type;
 
@@ -310,10 +336,10 @@ export const CanvasOpAddSticky = Schema.Struct({
   status: Schema.optional(B3CanvasStickyStatus),
   authorLabel: Schema.optional(TrimmedNonEmptyString),
   authorKind: Schema.optional(B3CanvasAuthorKind),
-  x: Schema.optional(Schema.Finite),
-  y: Schema.optional(Schema.Finite),
-  w: Schema.optional(PositiveFinite),
-  h: Schema.optional(PositiveFinite),
+  x: Schema.optional(CanvasCoordinate),
+  y: Schema.optional(CanvasCoordinate),
+  w: Schema.optional(CanvasDimension),
+  h: Schema.optional(CanvasDimension),
 });
 export type CanvasOpAddSticky = typeof CanvasOpAddSticky.Type;
 

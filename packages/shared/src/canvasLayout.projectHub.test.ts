@@ -161,4 +161,130 @@ describe("canvasLayout", () => {
     const f2 = document.elements["f2"]!;
     expect(f1.type === "frame" && f2.type === "frame" && f1.x + f1.w < f2.x).toBe(true);
   });
+
+  it("lays out multi-frame dag_lr and dag_tb without overlapping frames while preserving inter-frame flow", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        f1: { id: "f1", type: "frame", title: "Stage 1", x: 500, y: 500, w: 200, h: 150 },
+        f2: { id: "f2", type: "frame", title: "Stage 2", x: 0, y: 0, w: 200, h: 150 },
+        n1a: {
+          id: "n1a",
+          type: "node",
+          shape: "card",
+          title: "1A",
+          frameId: "f1",
+          x: 520,
+          y: 560,
+          w: 180,
+          h: 90,
+        },
+        n1b: {
+          id: "n1b",
+          type: "node",
+          shape: "card",
+          title: "1B",
+          frameId: "f1",
+          x: 520,
+          y: 560,
+          w: 180,
+          h: 90,
+        },
+        n2a: {
+          id: "n2a",
+          type: "node",
+          shape: "card",
+          title: "2A",
+          frameId: "f2",
+          x: 20,
+          y: 60,
+          w: 180,
+          h: 90,
+        },
+        eIntra: {
+          id: "eIntra",
+          type: "edge",
+          fromId: "n1a",
+          toId: "n1b",
+          lineStyle: "solid",
+          directed: true,
+        },
+        eInter: {
+          id: "eInter",
+          type: "edge",
+          fromId: "n1b",
+          toId: "n2a",
+          lineStyle: "solid",
+          directed: true,
+        },
+      },
+      zOrder: ["f1", "f2", "n1a", "n1b", "n2a", "eIntra", "eInter"],
+    };
+
+    const lr = layoutCanvas(doc, "all", "dag_lr").document;
+    const f1Lr = lr.elements["f1"]!;
+    const f2Lr = lr.elements["f2"]!;
+    expect(f1Lr.type === "frame" && f2Lr.type === "frame" && f1Lr.x + f1Lr.w < f2Lr.x).toBe(true);
+
+    const tb = layoutCanvas(doc, "all", "dag_tb").document;
+    const f1Tb = tb.elements["f1"]!;
+    const f2Tb = tb.elements["f2"]!;
+    expect(f1Tb.type === "frame" && f2Tb.type === "frame" && f1Tb.y + f1Tb.h < f2Tb.y).toBe(true);
+  });
+
+  it("translates unattached stickies and annotations inside a moved frame without stranding them", () => {
+    const base = makeDagWithSticky();
+    const doc: B3CanvasDocumentV1 = {
+      ...base,
+      elements: {
+        ...base.elements,
+        f1: { id: "f1", type: "frame", title: "Pipeline", x: 400, y: 300, w: 300, h: 220 },
+        sFree: {
+          id: "sFree",
+          type: "sticky",
+          text: "Unattached note",
+          color: "blue",
+          attachedToId: null,
+          frameId: "f1",
+          linkedAnchorId: null,
+          status: "draft",
+          authorLabel: "Ben",
+          authorKind: "user",
+          x: 440, // +40 from f1.x
+          y: 380, // +80 from f1.y
+          w: 140,
+          h: 80,
+        },
+        aFree: {
+          id: "aFree",
+          type: "annotation",
+          subtype: "text",
+          frameId: "f1",
+          text: "Caption",
+          x: 460, // +60 from f1.x
+          y: 470, // +170 from f1.y
+          w: 100,
+          h: 24,
+        },
+      },
+      zOrder: [...base.zOrder, "sFree", "aFree"],
+    };
+
+    const { document } = layoutCanvas(doc, "all", "swimlane");
+    const f1 = document.elements["f1"]!;
+    const sFree = document.elements["sFree"]!;
+    const aFree = document.elements["aFree"]!;
+    if (f1.type !== "frame" || sFree.type !== "sticky" || aFree.type !== "annotation") {
+      throw new Error("Unexpected element types");
+    }
+
+    expect(sFree.x - f1.x).toBe(40);
+    expect(sFree.y - f1.y).toBe(80);
+    expect(aFree.x - f1.x).toBe(60);
+    expect(aFree.y - f1.y).toBe(170);
+    expect(f1.x + f1.w).toBeGreaterThanOrEqual(sFree.x + sFree.w);
+    expect(f1.y + f1.h).toBeGreaterThanOrEqual(aFree.y + aFree.h);
+  });
 });
