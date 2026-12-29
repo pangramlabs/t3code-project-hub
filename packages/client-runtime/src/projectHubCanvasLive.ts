@@ -90,6 +90,7 @@ export type CanvasLiveSyncMachineState =
       readonly kind: "reconnecting";
       readonly authority: CanvasLiveAuthority;
       readonly attempt: number;
+      readonly hydrated: boolean;
       readonly nextRetryAtMs: number;
       readonly lastError: string;
       readonly peers: ReadonlyArray<CanvasPresenceActor>;
@@ -123,6 +124,7 @@ export type CanvasLiveSyncMachineEvent =
       readonly type: "connection_lost";
       readonly error: string;
       readonly nowMs: number;
+      readonly hydrated?: boolean | undefined;
       readonly baseBackoffMs?: number | undefined;
       readonly maxBackoffMs?: number | undefined;
     }
@@ -154,6 +156,14 @@ function computeCanvasReconnectDelayMs(
   const clampedAttempt = Math.max(1, Math.min(attempt, 16));
   const raw = baseMs * 2 ** (clampedAttempt - 1);
   return Math.min(maxMs, Math.max(baseMs, raw));
+}
+
+export function canEditLiveCanvasState(state: CanvasLiveSyncMachineState): boolean {
+  if (state.kind === "synced_live") return state.canWrite;
+  if (state.kind === "connecting" || state.kind === "reconnecting") {
+    return state.hydrated;
+  }
+  return false;
 }
 
 export function transitionCanvasLiveSyncState(
@@ -212,6 +222,7 @@ export function transitionCanvasLiveSyncState(
           : state.kind === "connecting"
             ? state.attempt + 1
             : 1;
+      const nextHydrated = event.hydrated ?? (state.kind === "synced_live" ? true : state.hydrated);
       const delayMs = computeCanvasReconnectDelayMs(
         nextAttempt,
         event.baseBackoffMs,
@@ -221,6 +232,7 @@ export function transitionCanvasLiveSyncState(
         kind: "reconnecting",
         authority: state.authority,
         attempt: nextAttempt,
+        hydrated: nextHydrated,
         nextRetryAtMs: event.nowMs + delayMs,
         lastError: event.error,
         peers: [],
@@ -829,8 +841,8 @@ export function createCanvasLiveRoomController(
       lastValidDoc = nextDoc;
     } catch (error) {
       const msg = error instanceof Error ? error.message : "invalid_canvas_document";
-      if (!isSyncStep2 && docHydrated) {
-        // Local un-acked edit conflicted with a concurrent peer update (e.g., edge to deleted node).
+      if (docHydrated) {
+        // Local un-acked or offline edit conflicted with concurrent server state (e.g., edge to deleted node).
         rejoinFromServerState("validation_failed", msg);
         return;
       }
@@ -979,6 +991,7 @@ export function createCanvasLiveRoomController(
       type: "connection_lost",
       error: errorMessage,
       nowMs,
+      hydrated: docHydrated,
       baseBackoffMs: reconnectBaseMs,
       maxBackoffMs: reconnectMaxMs,
     });

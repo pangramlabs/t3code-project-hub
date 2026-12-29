@@ -282,7 +282,7 @@ export default function ExcalidrawCanvasSurface({
       ref={containerRef}
       className={
         hideBuiltInUndoRedo
-          ? "relative h-full min-h-0 w-full flex-1 [&_.excalidraw_.undo-redo-buttons]:hidden!"
+          ? "relative h-full min-h-0 w-full flex-1 [&_.excalidraw_.undo-redo-buttons]:hidden! [&_.excalidraw_[data-testid='button-undo']]:hidden! [&_.excalidraw_[data-testid='button-redo']]:hidden!"
           : "relative h-full min-h-0 w-full flex-1"
       }
       onPointerDown={() => {

@@ -690,33 +690,121 @@ describe("R-80 Phase 2C Web Live Co-Editing, Presence & Editor Share Gating", ()
     }
   });
 
-  it("P1-5: hides Excalidraw built-in undo/redo buttons while live history is controlled", async () => {
+  it("P1-5 & P2-B: hides Excalidraw built-in undo/redo buttons on both wide and narrow (520px) canvases while live", async () => {
     const baseDoc = makeCanvasDoc();
     const onUndo = vi.fn(() => true);
     const onRedo = vi.fn(() => true);
 
+    for (const widthClass of ["w-[960px]", "w-[520px]"] as const) {
+      await using _screen = await render(
+        <div className={`flex h-[560px] ${widthClass} flex-col`}>
+          <ExcalidrawCanvasSurface
+            document={baseDoc}
+            externalSyncKey={0}
+            theme="dark"
+            mode="edit"
+            readOnly={false}
+            onDocumentChange={() => {}}
+            onSelectElement={() => {}}
+            onUndoRequest={onUndo}
+            onRedoRequest={onRedo}
+          />
+        </div>,
+      );
+
+      await expect
+        .poll(() => document.querySelector(".excalidraw [data-testid='button-undo']"))
+        .not.toBeNull();
+      for (const el of document.querySelectorAll(
+        ".excalidraw .undo-redo-buttons, .excalidraw [data-testid='button-undo'], .excalidraw [data-testid='button-redo']",
+      )) {
+        expect(getComputedStyle(el).display).toBe("none");
+      }
+    }
+  });
+
+  it("P1-A: keeps ArtifactCanvasEditor surface read-only during unhydrated reconnecting until first sync completes", async () => {
+    using _env = installFakeEnvironment([]);
+    const baseDoc = makeCanvasDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const socket = new BrowserFakeCanvasSocket();
+    let attempt = 0;
+
     await using screen = await render(
-      <div className="flex h-[560px] w-[960px] flex-col">
-        <ExcalidrawCanvasSurface
-          document={baseDoc}
-          externalSyncKey={0}
-          theme="dark"
-          mode="edit"
-          readOnly={false}
-          onDocumentChange={() => {}}
-          onSelectElement={() => {}}
-          onUndoRequest={onUndo}
-          onRedoRequest={onRedo}
-        />
-      </div>,
+      withRegistry(
+        <div className="flex h-[560px] w-[960px] flex-col">
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot="/tmp/repo"
+            loaded={makeLoaded(baseDoc)}
+            versions={[makeLoaded(baseDoc).version]}
+            supportsCanvas={true}
+            supportsCanvasLive={true}
+            commentThreads={[]}
+            resolvedAnchors={new Map()}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={() => {}}
+            activeCommentId={null}
+            onSelectCommentThread={() => {}}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={() => {}}
+            onCancelDraft={() => {}}
+            onSubmitDraft={async () => true}
+            onSubmitDocumentComment={async () => true}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={async () => true}
+            onToggleResolveComment={async () => {}}
+            onArtifactUpdated={() => {}}
+            onRequestReload={() => {}}
+            SurfaceComponent={LiveTestSurface}
+            resolveLiveRoomConnection={async () => {
+              attempt += 1;
+              if (attempt === 1) {
+                return {
+                  ok: false,
+                  terminal: false,
+                  reason: "room_closed",
+                  message: "http_503",
+                };
+              }
+              return {
+                ok: true,
+                authority: "local",
+                url: "wss://hub.test/api/project-hub/canvas-room",
+                canWrite: true,
+                role: "local_owner",
+              };
+            }}
+            createLiveWebSocket={() => socket}
+          />
+        </div>,
+      ),
     );
 
+    // First attempt fails -> enters Reconnecting... while staying strictly readOnly until hydrated.
+    await expect.element(screen.getByTestId("canvas-reconnecting-badge")).toBeVisible();
     await expect
-      .poll(() => document.querySelector(".excalidraw .undo-redo-buttons"))
-      .not.toBeNull();
-    const builtInUndoRedo = document.querySelector(".excalidraw .undo-redo-buttons") as HTMLElement;
-    expect(getComputedStyle(builtInUndoRedo).display).toBe("none");
-    expect(screen).toBeDefined();
+      .element(screen.getByTestId("live-test-surface"))
+      .toHaveAttribute("data-readonly", "true");
+
+    // Once retry opens and completes first sync, surface becomes editable.
+    await expect.poll(() => attempt, { timeout: 3_000 }).toBeGreaterThanOrEqual(2);
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    await expect
+      .element(screen.getByTestId("live-test-surface"))
+      .toHaveAttribute("data-readonly", "false");
+
+    serverYDoc.destroy();
   });
 
   it("P1-6: advancing artifact version from room checkpoint while synced_live does not raise a false conflict banner", async () => {

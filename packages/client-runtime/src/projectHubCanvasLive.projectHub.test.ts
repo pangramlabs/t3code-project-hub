@@ -26,6 +26,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   buildProjectHubCanvasRoomUrl,
   buildRelayCanvasRoomSubprotocols,
+  canEditLiveCanvasState,
   createCanvasLiveRoomController,
   extractShareTokenFromUrl,
   fetchRelayCanvasRoomTicket,
@@ -147,6 +148,7 @@ describe("projectHubCanvasLive", () => {
       kind: "reconnecting",
       authority: "local",
       attempt: 1,
+      hydrated: true,
       nextRetryAtMs: 11_000,
       lastError: "socket drop",
       peers: [],
@@ -1002,6 +1004,185 @@ describe("projectHubCanvasLive", () => {
       encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
     );
     expect(controller.getState().kind).toBe("synced_live");
+
+    controller.stop();
+    serverYDoc.destroy();
+  });
+
+  it("P1-A: keeps unhydrated reconnecting state non-editable until first sync completes", async () => {
+    const baseDoc = makeBaseDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const socket = new FakeCanvasSocket();
+    const timers: Array<() => void> = [];
+    let attempt = 0;
+
+    const controller = createCanvasLiveRoomController({
+      authority: "local",
+      initialDocument: baseDoc,
+      localActorId: "human-ben",
+      localLabel: "Ben",
+      localColor: "#3b82f6",
+      localTrustLevel: "trusted_owner",
+      setTimeoutFn: (fn) => {
+        timers.push(fn);
+        return timers.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeoutFn: () => {},
+      resolveConnection: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            ok: false,
+            terminal: false,
+            reason: "room_closed",
+            message: "http_503",
+          };
+        }
+        return {
+          ok: true,
+          authority: "local",
+          url: "wss://hub.test/api/project-hub/canvas-room",
+          canWrite: true,
+          role: "local_owner",
+        };
+      },
+      createWebSocket: () => socket,
+      onStateChange: () => {},
+      onDocumentSync: () => {},
+    });
+
+    controller.start();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const reconnState = controller.getState();
+    expect(reconnState.kind).toBe("reconnecting");
+    if (reconnState.kind === "reconnecting") {
+      expect(reconnState.hydrated).toBe(false);
+    }
+    expect(canEditLiveCanvasState(reconnState)).toBe(false);
+    expect(controller.applyLocalDocument(baseDoc)).toBe(false);
+
+    // Retry connects and hydrates -> now editable.
+    timers[0]!();
+    await Promise.resolve();
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    expect(controller.getState().kind).toBe("synced_live");
+    expect(canEditLiveCanvasState(controller.getState())).toBe(true);
+
+    controller.stop();
+    serverYDoc.destroy();
+  });
+
+  it("P2-A: rejoins cleanly instead of terminal protocol_mismatch when an offline edge conflicts with a peer's node deletion during sync_step_2", async () => {
+    const baseDoc = makeBaseDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const sockets: Array<FakeCanvasSocket> = [];
+    const timers: Array<() => void> = [];
+    const rejected: Array<{ readonly code: string; readonly message: string }> = [];
+
+    const controller = createCanvasLiveRoomController({
+      authority: "local",
+      initialDocument: baseDoc,
+      localActorId: "human-ben",
+      localLabel: "Ben",
+      localColor: "#3b82f6",
+      localTrustLevel: "trusted_owner",
+      setTimeoutFn: (fn) => {
+        timers.push(fn);
+        return timers.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeoutFn: () => {},
+      resolveConnection: async () => ({
+        ok: true,
+        authority: "local",
+        url: "wss://hub.test/api/project-hub/canvas-room",
+        canWrite: true,
+        role: "local_owner",
+      }),
+      createWebSocket: () => {
+        const ws = new FakeCanvasSocket();
+        sockets.push(ws);
+        return ws;
+      },
+      onStateChange: () => {},
+      onDocumentSync: () => {},
+      onEditRejected: (reason) => rejected.push(reason),
+    });
+
+    controller.start();
+    await Promise.resolve();
+    sockets[0]!.emitOpen();
+    sockets[0]!.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    expect(controller.getState().kind).toBe("synced_live");
+
+    // Connection drops.
+    sockets[0]!.emitClose(1006, "offline");
+    expect(controller.getState().kind).toBe("reconnecting");
+
+    // Offline user draws an edge node-a -> node-b.
+    const withOfflineEdge: B3CanvasDocumentV1 = {
+      ...baseDoc,
+      elements: {
+        ...baseDoc.elements,
+        "edge-offline": {
+          id: "edge-offline",
+          type: "edge",
+          fromId: "node-a",
+          toId: "node-b",
+          lineStyle: "solid",
+          directed: true,
+        },
+      },
+      zOrder: ["node-a", "node-b", "edge-offline"],
+    };
+    expect(controller.applyLocalDocument(withOfflineEdge, baseDoc)).toBe(true);
+
+    // Concurrently on the server, a peer deletes node-b.
+    const withoutNodeB: B3CanvasDocumentV1 = {
+      ...baseDoc,
+      elements: { "node-a": baseDoc.elements["node-a"]! },
+      zOrder: ["node-a"],
+    };
+    const peerDeleteDelta = applyCanvasDocumentDiffCapturingUpdate(
+      serverYDoc,
+      withoutNodeB,
+      "peer:alice",
+    );
+    expect(peerDeleteDelta).not.toBeNull();
+
+    // Reconnect delivers peer's deletion via sync_step_2 -> dangling edge must trigger rejoin, NOT terminal conflict_fallback!
+    timers[0]!();
+    await Promise.resolve();
+    sockets[1]!.emitOpen();
+    sockets[1]!.emitFrame(
+      encodeCanvasRoomFrame({
+        type: "sync_step_2",
+        update: peerDeleteDelta!,
+      }),
+    );
+
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.code).toBe("validation_failed");
+    expect(controller.getState().kind).toBe("connecting");
+
+    // Rejoin socket receives full authoritative server state and returns cleanly to synced_live.
+    await Promise.resolve();
+    expect(sockets).toHaveLength(3);
+    sockets[2]!.emitOpen();
+    sockets[2]!.emitFrame(
+      encodeCanvasRoomFrame({
+        type: "sync_step_2",
+        update: encodeCanvasYDocState(serverYDoc),
+      }),
+    );
+    expect(controller.getState().kind).toBe("synced_live");
+    expect(Object.keys(controller.getDocument().elements)).toEqual(["node-a"]);
 
     controller.stop();
     serverYDoc.destroy();

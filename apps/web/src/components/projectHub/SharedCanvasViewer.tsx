@@ -1,5 +1,6 @@
 import {
   buildRelayCanvasRoomSubprotocols,
+  canEditLiveCanvasState,
   createCanvasLiveRoomController,
   fetchRelayCanvasRoomTicket,
   type CanvasLiveConnectionDescriptor,
@@ -373,12 +374,7 @@ export default function SharedCanvasViewer({
 
   const handleLiveUndo = useStableCallback((): boolean => {
     const controller = controllerRef.current;
-    const current = liveSyncStateRef.current;
-    const writable =
-      (current.kind === "synced_live" && current.canWrite) ||
-      current.kind === "reconnecting" ||
-      (current.kind === "connecting" && current.hydrated);
-    if (!controller || !writable) {
+    if (!controller || !canEditLiveCanvasState(liveSyncStateRef.current)) {
       return false;
     }
     return controller.undo();
@@ -386,12 +382,7 @@ export default function SharedCanvasViewer({
 
   const handleLiveRedo = useStableCallback((): boolean => {
     const controller = controllerRef.current;
-    const current = liveSyncStateRef.current;
-    const writable =
-      (current.kind === "synced_live" && current.canWrite) ||
-      current.kind === "reconnecting" ||
-      (current.kind === "connecting" && current.hydrated);
-    if (!controller || !writable) {
+    if (!controller || !canEditLiveCanvasState(liveSyncStateRef.current)) {
       return false;
     }
     return controller.redo();
@@ -401,14 +392,9 @@ export default function SharedCanvasViewer({
     (nextDoc: B3CanvasDocumentV1, syncToSurface: boolean, baseDoc?: B3CanvasDocumentV1) => {
       setRejectedEditNotice(null);
       const controller = controllerRef.current;
-      const current = liveSyncStateRef.current;
-      const writable =
-        (current.kind === "synced_live" && current.canWrite) ||
-        current.kind === "reconnecting" ||
-        (current.kind === "connecting" && current.hydrated);
       let resolvedDoc = nextDoc;
       let needsResyncFromMerge = false;
-      if (controller && writable) {
+      if (controller && canEditLiveCanvasState(liveSyncStateRef.current)) {
         const effectiveBase = baseDoc ?? activeDocRef.current ?? undefined;
         if (controller.applyLocalDocument(nextDoc, effectiveBase)) {
           resolvedDoc = controller.getDocument();
@@ -427,11 +413,7 @@ export default function SharedCanvasViewer({
     (liveSyncState.kind === "connecting" ||
       liveSyncState.kind === "synced_live" ||
       liveSyncState.kind === "reconnecting");
-  const isLiveSurfaceWritable =
-    isEditorCapable &&
-    ((liveSyncState.kind === "synced_live" && liveSyncState.canWrite) ||
-      liveSyncState.kind === "reconnecting" ||
-      (liveSyncState.kind === "connecting" && liveSyncState.hydrated));
+  const isLiveSurfaceWritable = isEditorCapable && canEditLiveCanvasState(liveSyncState);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Intercepts Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z on the shared editor container for per-actor Y.UndoManager isolation.
   useEffect(() => {

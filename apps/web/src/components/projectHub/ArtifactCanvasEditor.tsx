@@ -1,6 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   buildRelayCanvasRoomSubprotocols,
+  canEditLiveCanvasState,
   createCanvasLiveRoomController,
   extractShareTokenFromUrl,
   fetchRelayCanvasRoomTicket,
@@ -440,12 +441,9 @@ function ArtifactCanvasEditorInner({
         };
   const isLiveRoomHydrated =
     liveSyncState.kind === "synced_live" ||
-    liveSyncState.kind === "reconnecting" ||
-    (liveSyncState.kind === "connecting" && liveSyncState.hydrated);
-  const isLiveHistoryActive =
-    (liveSyncState.kind === "synced_live" && liveSyncState.canWrite) ||
-    liveSyncState.kind === "reconnecting" ||
-    (liveSyncState.kind === "connecting" && liveSyncState.hydrated);
+    ((liveSyncState.kind === "connecting" || liveSyncState.kind === "reconnecting") &&
+      liveSyncState.hydrated);
+  const isLiveHistoryActive = canEditLiveCanvasState(liveSyncState);
 
   // Explicit transition when a different remote version arrives for the same artifactId.
   if (remoteDoc !== null && loaded.version.version !== observedRemoteVersion) {
@@ -509,11 +507,13 @@ function ArtifactCanvasEditorInner({
 
   const isLiveConflictReadOnly =
     liveSyncState.kind === "conflict_fallback" && liveSyncState.downgradedToReadOnly;
-  const isLiveInitialConnecting = liveSyncState.kind === "connecting" && !liveSyncState.hydrated;
+  const isLiveUnhydrated =
+    (liveSyncState.kind === "connecting" || liveSyncState.kind === "reconnecting") &&
+    !liveSyncState.hydrated;
   const isLiveReadOnly =
     (liveSyncState.kind === "synced_live" && !liveSyncState.canWrite) ||
     isLiveConflictReadOnly ||
-    isLiveInitialConnecting;
+    isLiveUnhydrated;
   const canEdit = supportsCanvas && canPublish && isViewingLatest && !isLiveReadOnly;
   const livePeers = liveSyncState.kind === "synced_live" ? liveSyncState.peers : [];
   const ownerDisplayLabel = gt`Owner`;
@@ -764,11 +764,7 @@ function ArtifactCanvasEditorInner({
   ) => {
     setRejectedEditNotice(null);
     const controller = liveControllerRef.current;
-    const currentLive = liveSyncStateRef.current;
-    const liveWritable =
-      (currentLive.kind === "synced_live" && currentLive.canWrite) ||
-      currentLive.kind === "reconnecting" ||
-      (currentLive.kind === "connecting" && currentLive.hydrated);
+    const liveWritable = canEditLiveCanvasState(liveSyncStateRef.current);
     let resolvedDoc = nextDoc;
     let needsResyncFromMerge = false;
     if (controller && liveWritable) {
@@ -796,12 +792,7 @@ function ArtifactCanvasEditorInner({
 
   const handleLiveUndo = useStableCallback((): boolean => {
     const controller = liveControllerRef.current;
-    const currentLive = liveSyncStateRef.current;
-    const liveWritable =
-      (currentLive.kind === "synced_live" && currentLive.canWrite) ||
-      currentLive.kind === "reconnecting" ||
-      (currentLive.kind === "connecting" && currentLive.hydrated);
-    if (!controller || !liveWritable) {
+    if (!controller || !canEditLiveCanvasState(liveSyncStateRef.current)) {
       return false;
     }
     return controller.undo();
@@ -809,12 +800,7 @@ function ArtifactCanvasEditorInner({
 
   const handleLiveRedo = useStableCallback((): boolean => {
     const controller = liveControllerRef.current;
-    const currentLive = liveSyncStateRef.current;
-    const liveWritable =
-      (currentLive.kind === "synced_live" && currentLive.canWrite) ||
-      currentLive.kind === "reconnecting" ||
-      (currentLive.kind === "connecting" && currentLive.hydrated);
-    if (!controller || !liveWritable) {
+    if (!controller || !canEditLiveCanvasState(liveSyncStateRef.current)) {
       return false;
     }
     return controller.redo();
@@ -968,12 +954,7 @@ function ArtifactCanvasEditorInner({
       }
       const key = event.key.toLowerCase();
       if (event.metaKey || event.ctrlKey) {
-        const currentLive = liveSyncStateRef.current;
-        const liveHistoryReady =
-          (currentLive.kind === "synced_live" && currentLive.canWrite) ||
-          currentLive.kind === "reconnecting" ||
-          (currentLive.kind === "connecting" && currentLive.hydrated);
-        if (liveHistoryReady) {
+        if (canEditLiveCanvasState(liveSyncStateRef.current)) {
           if (key === "z" && !event.shiftKey) {
             event.preventDefault();
             event.stopPropagation();
