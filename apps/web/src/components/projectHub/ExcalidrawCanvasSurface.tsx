@@ -191,8 +191,11 @@ export default function ExcalidrawCanvasSurface({
     return () => container.removeEventListener("keydown", handleUndoKey, true);
   }, [handleUndoKey, onRedoRequest, onUndoRequest, readOnly]);
 
-  const initialElements = b3DocumentToExcalidrawElements(document, { theme });
-  const backgroundColor = theme === "dark" ? "#0b0d12" : "#f8fafc";
+  // Excalidraw implements theme="dark" via CSS `filter: invert(93%) hue-rotate(180deg)` on its
+  // canvas, so scene elements and viewBackgroundColor must stay in Excalidraw's light-space palette.
+  const sceneTheme: CanvasThemeMode = "light";
+  const initialElements = b3DocumentToExcalidrawElements(document, { theme: sceneTheme });
+  const backgroundColor = theme === "dark" ? "#ffffff" : "#f8fafc";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes external scene mutations (Inspector edits, Auto-Layout, Quick Sticky, live Yjs peer/agent updates, version switch, theme) into Excalidraw's imperative scene store without looping on local pointer edits.
   useEffect(() => {
@@ -203,7 +206,7 @@ export default function ExcalidrawCanvasSurface({
     }
     appliedSyncRef.current = { key: externalSyncKey, theme };
     latestDocRef.current = document;
-    const nextElements = b3DocumentToExcalidrawElements(document, { theme });
+    const nextElements = b3DocumentToExcalidrawElements(document, { theme: sceneTheme });
     api.updateScene({
       elements: nextElements as never,
       captureUpdate: CaptureUpdateAction.NEVER,
@@ -262,7 +265,7 @@ export default function ExcalidrawCanvasSurface({
       );
       if (requiresSurfaceResync && apiRef.current) {
         latestDocRef.current = nextDoc;
-        const syncedElements = b3DocumentToExcalidrawElements(nextDoc, { theme });
+        const syncedElements = b3DocumentToExcalidrawElements(nextDoc, { theme: sceneTheme });
         apiRef.current.updateScene({
           elements: syncedElements as never,
           captureUpdate: CaptureUpdateAction.NEVER,
