@@ -253,7 +253,9 @@ export const relayArtifactShares = pgTable(
     tagsJson: jsonb("tags_json").notNull().$type<ReadonlyArray<string>>(),
     ownerDisplayName: varchar("owner_display_name", { length: 128 }),
     accessMode: varchar("access_mode", { length: 16 }).notNull().$type<"email_list" | "public">(),
-    defaultRole: varchar("default_role", { length: 16 }).notNull().$type<"viewer" | "commenter">(),
+    defaultRole: varchar("default_role", { length: 16 })
+      .notNull()
+      .$type<"viewer" | "commenter" | "editor">(),
     publishedVersion: integer("published_version").notNull(),
     snapshotSeq: integer("snapshot_seq").notNull(),
     contentSha256: varchar("content_sha256", { length: 64 }).notNull(),
@@ -294,7 +296,7 @@ export const relayArtifactShareGrants = pgTable(
       .references(() => relayArtifactShares.shareId, { onDelete: "cascade" }),
     grantType: varchar("grant_type", { length: 16 }).notNull().$type<"email" | "domain">(),
     principalNormalized: varchar("principal_normalized", { length: 320 }).notNull(),
-    role: varchar("role", { length: 16 }).notNull().$type<"viewer" | "commenter">(),
+    role: varchar("role", { length: 16 }).notNull().$type<"viewer" | "commenter" | "editor">(),
     createdAt: varchar("created_at", { length: 64 }).notNull(),
   },
   (table) => [

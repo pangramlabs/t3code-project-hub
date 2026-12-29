@@ -302,6 +302,18 @@ export function validateShareRoleForArtifact(input: {
   return { ok: true };
 }
 
+export function shareHasEditorAccess(input: {
+  readonly kind: string;
+  readonly accessMode: ShareAccessMode;
+  readonly defaultRole: ShareRole;
+  readonly grants: ReadonlyArray<Pick<ArtifactShareGrant, "role">>;
+}): boolean {
+  if (input.kind !== "canvas" || input.accessMode !== "email_list") {
+    return false;
+  }
+  return input.defaultRole === "editor" || input.grants.some((grant) => grant.role === "editor");
+}
+
 function normalizeShareDomain(raw: string): string | null {
   const cleaned = raw.trim().toLowerCase().replace(/^@/u, "");
   if (cleaned.length === 0 || cleaned.length > 253) return null;

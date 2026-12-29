@@ -10,6 +10,7 @@ import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as CanvasRelayBridge from "./CanvasRelayBridge.ts";
 import * as CanvasRoomService from "./CanvasRoomService.ts";
 import * as CoordinatorAwarenessPublisher from "./CoordinatorAwarenessPublisher.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
@@ -119,10 +120,20 @@ const makeServicesLayer = <
     never,
     never
   > = ProjectArtifactShareService.layerDefaultRelayTransport,
+  canvasRelayTransportLayer: Layer.Layer<
+    CanvasRelayBridge.CanvasRelayTransport,
+    never,
+    never
+  > = CanvasRelayBridge.layerDefaultCanvasRelayTransport.pipe(Layer.provide(NodeCrypto.layer)),
 ) => {
   const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(bridgeLayer));
   const canvasRoomsLayer = CanvasRoomService.layer.pipe(
     Layer.provideMerge(outboxLayer),
+    Layer.provide(NodeCrypto.layer),
+  );
+  const canvasRelayBridgeLayer = CanvasRelayBridge.layer.pipe(
+    Layer.provide(canvasRelayTransportLayer),
+    Layer.provideMerge(canvasRoomsLayer),
     Layer.provide(NodeCrypto.layer),
   );
   const core = Layer.mergeAll(
@@ -138,7 +149,7 @@ const makeServicesLayer = <
       Layer.provide(shareTransportLayer),
       Layer.provide(NodeCrypto.layer),
     ),
-  ).pipe(Layer.provideMerge(canvasRoomsLayer));
+  ).pipe(Layer.provideMerge(canvasRelayBridgeLayer));
 
   const devOpsDeps = Layer.mergeAll(devOpsStageDispatcherLayer, candidateFixVerifierLayer).pipe(
     Layer.provideMerge(core),
@@ -246,6 +257,10 @@ export const startRuntime = Effect.gen(function* () {
   if (Option.isSome(shareSyncOpt)) {
     yield* shareSyncOpt.value.start();
   }
+  const canvasRelayBridgeOpt = yield* Effect.serviceOption(CanvasRelayBridge.CanvasRelayBridge);
+  if (Option.isSome(canvasRelayBridgeOpt)) {
+    yield* canvasRelayBridgeOpt.value.start();
+  }
   const slackMirrorOpt = yield* Effect.serviceOption(SlackOutboundMirror.SlackOutboundMirror);
   if (Option.isSome(slackMirrorOpt)) {
     yield* slackMirrorOpt.value.start();
@@ -267,6 +282,7 @@ export const layerTest = (
   devOpsStageDispatcherLayer?: Layer.Layer<ProjectHubDevOpsLoops.DevOpsStageDispatcher>,
   candidateFixVerifierLayer?: Layer.Layer<ProjectHubDevOpsLoops.CandidateFixVerifier>,
   shareTransportLayer?: Layer.Layer<ProjectArtifactShareService.ArtifactShareRelayTransport>,
+  canvasRelayTransportLayer?: Layer.Layer<CanvasRelayBridge.CanvasRelayTransport>,
 ) =>
   makeServicesLayer(
     makeBridgeCoreLayer(makeFeedersLayer(ProjectHubDb.layerMemory(rootDir))),
@@ -279,4 +295,5 @@ export const layerTest = (
     devOpsStageDispatcherLayer ?? ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher,
     candidateFixVerifierLayer ?? ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
     shareTransportLayer,
+    canvasRelayTransportLayer,
   );

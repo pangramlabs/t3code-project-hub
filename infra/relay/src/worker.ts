@@ -3,6 +3,11 @@ import * as RelayRateLimiter from "./http/RelayRateLimiter.ts";
 import * as RelayShareIdentityAuth from "./auth/ShareIdentityAuth.ts";
 import * as UserAdmission from "./auth/UserAdmission.ts";
 import * as SharedArtifactObjects from "./shares/SharedArtifactObjects.ts";
+import * as CanvasRoomClient from "./shares/CanvasRoomClient.ts";
+import * as CanvasRoomObject from "./shares/CanvasRoomObject.ts";
+import * as Base64 from "effect/encoding/Base64";
+import * as Result from "effect/Result";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as SlackDeliveryQueue from "./slack/SlackDeliveryQueue.ts";
 import * as SlackDeliveryQueueConsumer from "./slack/SlackDeliveryQueueConsumer.ts";
 import * as SlackOAuth from "./slack/SlackOAuth.ts";
@@ -249,6 +254,7 @@ export const layer = Api.make(
       },
     });
     const hookInboxes = yield* HookInboxObject.HookInboxObject;
+    const canvasRooms = yield* CanvasRoomObject.CanvasRoomObject;
     const mobileTelemetryRateLimit = yield* Cloudflare.RateLimit("MOBILE_TELEMETRY_RATE_LIMIT", {
       namespaceId: 1003,
       simple: {
@@ -475,6 +481,139 @@ export const layer = Api.make(
       }),
     });
 
+    const canvasRoomCall =
+      <A>(operation: CanvasRoomClient.CanvasRoomClientError["operation"], shareId: string) =>
+      (effect: Effect.Effect<A, never, Alchemy.RuntimeContext>) =>
+        effect.pipe(
+          Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+          Effect.catchCause((cause) =>
+            Effect.fail(
+              new CanvasRoomClient.CanvasRoomClientError({
+                operation,
+                shareId,
+                cause: Cause.squash(cause),
+              }),
+            ),
+          ),
+        );
+
+    const layerCanvasRoomClient = Layer.succeed(CanvasRoomClient.CanvasRoomClient, {
+      getGrantEpoch: Effect.fn("CanvasRoomClient.getGrantEpoch")(function (shareId) {
+        return canvasRooms
+          .getByName(shareId)
+          .getGrantEpoch()
+          .pipe(canvasRoomCall("getGrantEpoch", shareId));
+      }),
+      getState: Effect.fn("CanvasRoomClient.getState")(function* (shareId) {
+        const rpc = yield* canvasRooms
+          .getByName(shareId)
+          .getState()
+          .pipe(canvasRoomCall("getState", shareId));
+        let yjsState: Uint8Array | null = null;
+        if (rpc.yjsStateBase64 !== null) {
+          const decoded = Base64.decode(rpc.yjsStateBase64);
+          if (Result.isSuccess(decoded)) {
+            yjsState = decoded.success;
+          }
+        }
+        return {
+          shareId: rpc.shareId,
+          initialized: rpc.initialized,
+          revision: rpc.revision,
+          grantEpoch: rpc.grantEpoch,
+          yjsState,
+          canonicalDocumentJson: rpc.canonicalDocumentJson,
+          hasExternalEdits: rpc.hasExternalEdits,
+          terminatedReason: rpc.terminatedReason,
+        };
+      }),
+      seedOrSync: Effect.fn("CanvasRoomClient.seedOrSync")(function* (input) {
+        const rpc = yield* canvasRooms
+          .getByName(input.shareId)
+          .seedOrSync({
+            shareId: input.shareId,
+            ownerUserId: input.ownerUserId,
+            environmentId: input.environmentId,
+            yjsStateBase64: Base64.encode(input.yjsState),
+            baseVersion: input.baseVersion,
+          })
+          .pipe(canvasRoomCall("seedOrSync", input.shareId));
+        if (!rpc.ok) {
+          return yield* new CanvasRoomClient.CanvasRoomValidationClientError({
+            shareId: input.shareId,
+            reason: rpc.errorMessage ?? "Invalid canvas room seed payload.",
+          });
+        }
+        const decoded = Base64.decode(rpc.yjsStateBase64);
+        if (Result.isFailure(decoded)) {
+          return yield* new CanvasRoomClient.CanvasRoomClientError({
+            operation: "seedOrSync",
+            shareId: input.shareId,
+            reason: "Durable Object returned malformed base64 state.",
+            cause: decoded.failure,
+          });
+        }
+        return {
+          shareId: rpc.shareId,
+          revision: rpc.revision,
+          grantEpoch: rpc.grantEpoch,
+          yjsState: decoded.success,
+        };
+      }),
+      enforceAccessUpdate: Effect.fn("CanvasRoomClient.enforceAccessUpdate")(
+        function (shareId, policy) {
+          return canvasRooms
+            .getByName(shareId)
+            .enforceAccessUpdate(policy)
+            .pipe(canvasRoomCall("enforceAccessUpdate", shareId));
+        },
+      ),
+      terminate: Effect.fn("CanvasRoomClient.terminate")(function (shareId, reason) {
+        return canvasRooms
+          .getByName(shareId)
+          .terminate(reason)
+          .pipe(canvasRoomCall("terminate", shareId));
+      }),
+      upgradeWebSocket: Effect.fn("CanvasRoomClient.upgradeWebSocket")(function* (input) {
+        const headerPayload = CanvasRoomObject.encodeCanvasRoomDoConnectHeader(input.connect);
+        const rawUrl =
+          input.request.source instanceof Request
+            ? input.request.source.url
+            : `${relayPublicOrigin}${input.request.url}`;
+        const doHeaders = new Headers();
+        doHeaders.set("upgrade", "websocket");
+        doHeaders.set("connection", "Upgrade");
+        doHeaders.set(CanvasRoomObject.CANVAS_ROOM_DO_PEER_HEADER, headerPayload);
+        if (input.selectedSubprotocol) {
+          doHeaders.set(
+            CanvasRoomObject.CANVAS_ROOM_DO_SUBPROTOCOL_HEADER,
+            input.selectedSubprotocol,
+          );
+        }
+        const doRequest = HttpServerRequest.fromWeb(
+          new Request(rawUrl, {
+            method: "GET",
+            headers: doHeaders,
+          }),
+        );
+        return yield* canvasRooms
+          .getByName(input.shareId)
+          .fetch(doRequest)
+          .pipe(
+            Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+            Effect.catchCause((cause) =>
+              Effect.fail(
+                new CanvasRoomClient.CanvasRoomClientError({
+                  operation: "upgradeWebSocket",
+                  shareId: input.shareId,
+                  cause: Cause.squash(cause),
+                }),
+              ),
+            ),
+          );
+      }),
+    });
+
     const userAdmissionCache = UserAdmission.makeDecisionCache();
     const shareIdentityCache = RelayShareIdentityAuth.makeShareIdentityCache();
     const layerSharedArtifactObjects = SharedArtifactObjects.layerCloudflareR2(
@@ -550,6 +689,7 @@ export const layer = Api.make(
       Layer.provideMerge(
         Layer.mergeAll(
           layerHookInbox,
+          layerCanvasRoomClient,
           SlackDeliveryQueue.layerCloudflareQueues(slackDeliveryQueueSender, alchemyRuntimeContext),
           UserAdmission.layerWithCache(userAdmissionCache),
           RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
@@ -879,6 +1019,9 @@ export const layer = Api.make(
         Layer.provideMerge(Cloudflare.R2.ReadWriteBucketBinding),
         Layer.provideMerge(Cloudflare.Email.SendBinding),
         Layer.provideMerge(HookInboxObject.layer),
+        Layer.provideMerge(
+          CanvasRoomObject.layer.pipe(Layer.provide(Cloudflare.R2.ReadWriteBucketBinding)),
+        ),
         // Disable the duplicate runtime span; ours applies route/header/token redaction and rejects sender traceparent.
         Layer.provideMerge(
           Alchemy.Telemetry.layer(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(() => true)),

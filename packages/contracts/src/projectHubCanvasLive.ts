@@ -4,6 +4,9 @@ import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { B3CanvasTrustLevel } from "./projectHubCanvas.ts";
 
 export const CANVAS_ROOM_WS_PATH = "/api/project-hub/canvas-room" as const;
+export const CANVAS_ROOM_WS_SUBPROTOCOL = "t3-canvas-v1" as const;
+export const CANVAS_ROOM_TICKET_SUBPROTOCOL_PREFIX = "t3-ticket." as const;
+export const CANVAS_BRIDGE_PROOF_HEADER = "x-t3-canvas-bridge-proof" as const;
 
 export const MAX_YJS_FRAME_BYTES = 256 * 1024;
 export const MAX_YJS_CHUNK_BYTES = 192 * 1024;
@@ -11,9 +14,19 @@ export const MAX_YJS_SYNC_CHUNKS = 32;
 export const CANVAS_ROOM_MAX_WS_PAYLOAD_BYTES = MAX_YJS_FRAME_BYTES + 4_096;
 export const MAX_YJS_DOC_BYTES = 4 * 1024 * 1024;
 export const MAX_CANVAS_ROOM_PEERS = 32;
+export const MAX_RELAY_CANVAS_EXTERNAL_PEERS = 25;
 export const CANVAS_IDLE_CHECKPOINT_MS = 120_000;
 export const CANVAS_YJS_STATE_PERSIST_DEBOUNCE_MS = 5_000;
 export const CANVAS_AGENT_PRESENCE_TTL_MS = 8_000;
+
+export const CanvasRelaySocketRole = Schema.Literals([
+  "hub_bridge",
+  "owner",
+  "editor",
+  "commenter",
+  "viewer",
+]);
+export type CanvasRelaySocketRole = typeof CanvasRelaySocketRole.Type;
 
 export const CANVAS_ROOM_CLOSE_CODES = {
   NORMAL: 1000,

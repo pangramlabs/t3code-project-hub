@@ -1,5 +1,6 @@
 import { sql as drizzleSql } from "drizzle-orm";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Signature from "effect/crypto/Signature";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -8,9 +9,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
+import * as Base64 from "effect/encoding/Base64";
 import * as Headers from "effect/http/Headers";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
@@ -20,6 +23,11 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpTraceContext from "effect/http/HttpTraceContext";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiError from "effect/http-api/HttpApiError";
+import {
+  CANVAS_BRIDGE_PROOF_HEADER,
+  CANVAS_ROOM_TICKET_SUBPROTOCOL_PREFIX,
+  CANVAS_ROOM_WS_SUBPROTOCOL,
+} from "@t3tools/contracts/projectHubCanvasLive";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
@@ -61,6 +69,9 @@ import {
   RelayPublicShareCommentCreateRequest,
   RelayPublicShareCommentModerateRequest,
   RelayPublicShareCommentResolveRequest,
+  RelayServerCanvasRoomPullStateRequest,
+  RelayServerCanvasRoomSeedRequest,
+  RelayCanvasBridgeProofPayload,
   RelayServerShareCommentModerateRequest,
   RelayServerShareCommentReplyRequest,
   RelayServerShareCommentResolveRequest,
@@ -85,6 +96,7 @@ import {
 } from "@t3tools/contracts/relay";
 import {
   normalizeRelayIssuer,
+  RELAY_CANVAS_BRIDGE_PROOF_TYP,
   RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
   verifyRelayJwt,
 } from "@t3tools/shared/relayJwt";
@@ -115,6 +127,7 @@ import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublis
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import * as ArtifactShares from "../shares/ArtifactShares.ts";
+import * as CanvasRoomClient from "../shares/CanvasRoomClient.ts";
 import { withSpanAttributes } from "../observability.ts";
 import { isRelayHookPath, redactRelayHookUrl } from "../hooks/HookForwarder.ts";
 import { isSlackOAuthPath, redactRelaySlackOAuthUrl } from "../slack/SlackOAuth.ts";
@@ -392,6 +405,12 @@ const decodeServerShareCommentResolveBody = Schema.decodeUnknownEffect(
 const decodeServerShareCommentModerateBody = Schema.decodeUnknownEffect(
   Schema.fromJsonString(RelayServerShareCommentModerateRequest),
 );
+const decodeServerCanvasRoomSeedBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayServerCanvasRoomSeedRequest),
+);
+const decodeServerCanvasRoomPullStateBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayServerCanvasRoomPullStateRequest),
+);
 
 const readCappedShareBodyBytes = (
   request: HttpServerRequest.HttpServerRequest,
@@ -578,6 +597,8 @@ const layerWebhookHeaderRedaction = Layer.effect(
     /secret/i,
     /key/i,
     /auth/i,
+    /^sec-websocket-protocol$/i,
+    /^x-t3-canvas-bridge-proof$/i,
   ]),
 );
 
@@ -2521,14 +2542,159 @@ export const layerServerApi = HttpApiBuilder.group(
               caller: principal,
               ownerUserId,
               shareId: params.shareId,
-              commentId: params.commentId,
               action: payload.action,
+              commentId: params.commentId,
             });
           },
           mapErrorTags({
             ...shareServerErrorTags,
             ...shareBodyErrorTags("body_too_large"),
             ArtifactShareCommentNotFoundError: mapShareCommentNotFoundError,
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handleRaw(
+        "seedArtifactShareCanvasRoom",
+        Effect.fn("relay.api.server.seedArtifactShareCanvasRoom")(
+          function* ({ params, request }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            const canvasRoomsOpt = yield* Effect.serviceOption(CanvasRoomClient.CanvasRoomClient);
+            if (sharesOpt._tag === "None" || canvasRoomsOpt._tag === "None") {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareUnavailableError({
+                code: "share_unavailable",
+                reason: "canvas_room_unavailable",
+                traceId,
+              });
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* requireAllowedRelayUser(userAdmission, ownerUserId).pipe(
+              Effect.tapError(appendAdmissionUnavailableRetryAfter),
+            );
+            yield* enforceRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`, true);
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_SNAPSHOT_HTTP_BODY_BYTES,
+              decodeServerCanvasRoomSeedBody,
+            );
+            yield* verifyCanvasBridgeProof({
+              proof: payload.proof,
+              environmentId: principal.environmentId,
+              environmentPublicKey: principal.environmentPublicKey,
+              shareId: params.shareId,
+              action: "seed",
+            });
+            const authorized = yield* sharesOpt.value.authorizeCanvasBridgeForServer({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              requireEditorEnabled: true,
+            });
+            const decodedYjs = Base64.decode(payload.yjsStateBase64);
+            if (Result.isFailure(decodedYjs)) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareValidationError({
+                code: "share_invalid",
+                reason: "Invalid base64 Yjs canvas state.",
+                traceId,
+              });
+            }
+            const seeded = yield* canvasRoomsOpt.value.seedOrSync({
+              shareId: authorized.shareId,
+              ownerUserId: authorized.ownerUserId,
+              environmentId: authorized.environmentId,
+              yjsState: decodedYjs.success,
+              baseVersion: payload.baseVersion,
+            });
+            yield* appendRelayCredentialResponseHeaders;
+            return {
+              shareId: seeded.shareId,
+              revision: seeded.revision,
+              grantEpoch: seeded.grantEpoch,
+              yjsStateBase64: Base64.encode(seeded.yjsState),
+            };
+          },
+          mapErrorTags({
+            ...shareServerErrorTags,
+            ...shareBodyErrorTags("snapshot_too_large"),
+            ArtifactShareValidationError: mapShareValidationError,
+            CanvasRoomValidationClientError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            CanvasRoomClientError: (_error, traceId) =>
+              new RelayShareUnavailableError({
+                code: "share_unavailable",
+                reason: "canvas_room_unavailable",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handleRaw(
+        "pullArtifactShareCanvasRoomState",
+        Effect.fn("relay.api.server.pullArtifactShareCanvasRoomState")(
+          function* ({ params, request }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            const canvasRoomsOpt = yield* Effect.serviceOption(CanvasRoomClient.CanvasRoomClient);
+            if (sharesOpt._tag === "None" || canvasRoomsOpt._tag === "None") {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareUnavailableError({
+                code: "share_unavailable",
+                reason: "canvas_room_unavailable",
+                traceId,
+              });
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* enforceRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`, true);
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_CONFIG_HTTP_BODY_BYTES,
+              decodeServerCanvasRoomPullStateBody,
+            );
+            yield* verifyCanvasBridgeProof({
+              proof: payload.proof,
+              environmentId: principal.environmentId,
+              environmentPublicKey: principal.environmentPublicKey,
+              shareId: params.shareId,
+              action: "pull_state",
+            });
+            const authorized = yield* sharesOpt.value.authorizeCanvasBridgeForServer({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              requireEditorEnabled: false,
+            });
+            const state = yield* canvasRoomsOpt.value.getState(authorized.shareId);
+            yield* appendRelayCredentialResponseHeaders;
+            return {
+              shareId: authorized.shareId,
+              initialized: state.initialized,
+              revision: state.revision,
+              grantEpoch: state.grantEpoch,
+              yjsStateBase64: state.yjsState ? Base64.encode(state.yjsState) : null,
+              canonicalDocumentJson: state.canonicalDocumentJson,
+              hasExternalEdits: state.hasExternalEdits,
+            };
+          },
+          mapErrorTags({
+            ...shareServerErrorTags,
+            ...shareBodyErrorTags("body_too_large"),
+            ArtifactShareValidationError: mapShareValidationError,
+            CanvasRoomClientError: (_error, traceId) =>
+              new RelayShareUnavailableError({
+                code: "share_unavailable",
+                reason: "canvas_room_unavailable",
+                traceId,
+              }),
           }),
           mapRelayCommonApiErrors("not_authorized"),
         ),
@@ -2558,6 +2724,8 @@ export const layerArtifactSharesApi = HttpApiBuilder.group(
     const config = yield* RelayConfiguration.RelayConfiguration;
     const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     const shares = yield* ArtifactShares.ArtifactShares;
+    const relayTokensOpt = yield* Effect.serviceOption(RelayTokens.RelayTokens);
+    const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
 
     return handlers
       .handle(
@@ -2920,7 +3088,400 @@ export const layerArtifactSharesApi = HttpApiBuilder.group(
             ArtifactShareCommentNotFoundError: mapShareCommentNotFoundError,
           }),
         ),
+      )
+      .handle(
+        "issueSharedCanvasRoomTicket",
+        Effect.fn("relay.api.shares.issueCanvasRoomTicket")(
+          function* ({ params }) {
+            const clientIp = yield* clientIpKey;
+            yield* enforceRateLimit(rateLimiter, "share_view", `share-view:${clientIp}`, true);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const viewerUserId = yield* extractOptionalShareViewerUserId(
+              identityProvider,
+              config,
+              request.headers.authorization,
+            );
+            if (viewerUserId === null) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareSignInRequiredError({
+                error: "sign_in_required",
+                traceId,
+              });
+            }
+            if (Option.isNone(relayTokensOpt) || Option.isNone(randomOpt)) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareUnavailableError({
+                code: "share_unavailable",
+                reason: "canvas_room_unavailable",
+                traceId,
+              });
+            }
+            const token = Redacted.value(params.token);
+            const authorized = yield* shares.authorizeCanvasRoomForViewer({
+              token,
+              viewerUserId,
+            });
+            const now = yield* DateTime.now;
+            const issuedAtEpochSeconds = Math.floor(now.epochMilliseconds / 1_000);
+            const expiresAtEpochSeconds =
+              issuedAtEpochSeconds + RelayTokens.RELAY_CANVAS_ROOM_TICKET_TTL_SECONDS;
+            const jti = yield* randomOpt.value.uuidV4();
+            const ticket = yield* relayTokensOpt.value
+              .issueCanvasRoomTicket({
+                shareId: authorized.shareId,
+                role: authorized.effectiveRole,
+                actorId: authorized.actorId,
+                actorLabel: authorized.actorLabel,
+                email: authorized.email,
+                verifiedEmails: authorized.verifiedEmails,
+                verifiedDomains: authorized.verifiedDomains,
+                grantEpoch: authorized.grantEpoch,
+                jti,
+                issuedAtEpochSeconds,
+                expiresAtEpochSeconds,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ArtifactShares.ArtifactSharePersistenceError({
+                      operation: "canvasRoom.signTicket",
+                      cause,
+                    }),
+                ),
+              );
+            const wsOrigin = normalizeRelayIssuer(config.relayIssuer).replace(/^http/i, "ws");
+            yield* appendRelayCredentialResponseHeaders;
+            return {
+              shareId: authorized.shareId,
+              ticket,
+              wsUrl: `${wsOrigin}/v1/shares/${encodeURIComponent(token)}/canvas-room/ws`,
+              role: authorized.effectiveRole,
+              grantEpoch: authorized.grantEpoch,
+              expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expiresAtEpochSeconds * 1_000)),
+            };
+          },
+          mapErrorTags({
+            ...shareViewerErrorTags,
+            ArtifactShareValidationError: mapShareValidationError,
+          }),
+        ),
       );
+  }),
+);
+
+const verifyCanvasBridgeProof = Effect.fn("relay.api.verifyCanvasBridgeProof")(function* (input: {
+  readonly proof: string;
+  readonly environmentId: string;
+  readonly environmentPublicKey: string;
+  readonly shareId: string;
+  readonly action: "ws_connect" | "seed" | "pull_state";
+}) {
+  const config = yield* RelayConfiguration.RelayConfiguration;
+  const signature = yield* Signature.Signature;
+  const verified = yield* verifyRelayJwt(RelayCanvasBridgeProofPayload, {
+    publicKey: input.environmentPublicKey,
+    token: input.proof,
+    typ: RELAY_CANVAS_BRIDGE_PROOF_TYP,
+    issuer: `t3-env:${input.environmentId}`,
+    audience: normalizeRelayIssuer(config.relayIssuer),
+    maxTokenAge: "5 minutes",
+  }).pipe(
+    Effect.provideService(Signature.Signature, signature),
+    Effect.tapError((cause) =>
+      Effect.logDebug("Canvas bridge proof verification failed", { cause }),
+    ),
+    Effect.mapError(() => new HttpApiError.Unauthorized({})),
+  );
+  if (
+    verified.environmentId !== input.environmentId ||
+    verified.sub !== input.environmentId ||
+    verified.shareId !== input.shareId ||
+    verified.action !== input.action
+  ) {
+    return yield* new HttpApiError.Unauthorized({});
+  }
+  return verified;
+});
+
+function extractCanvasWsTicketAndProtocol(request: HttpServerRequest.HttpServerRequest): {
+  readonly ticket: string | null;
+  readonly selectedSubprotocol: string | undefined;
+} {
+  const rawProto = request.headers["sec-websocket-protocol"] ?? "";
+  const protocols = rawProto
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const selectedSubprotocol = protocols.includes(CANVAS_ROOM_WS_SUBPROTOCOL)
+    ? CANVAS_ROOM_WS_SUBPROTOCOL
+    : undefined;
+
+  const authHeader = request.headers.authorization;
+  if (authHeader) {
+    const match = /^Bearer +(.+)$/iu.exec(authHeader.trim());
+    if (match?.[1]) {
+      return { ticket: match[1].trim(), selectedSubprotocol };
+    }
+  }
+  for (const proto of protocols) {
+    if (proto.startsWith(CANVAS_ROOM_TICKET_SUBPROTOCOL_PREFIX)) {
+      const candidate = proto.slice(CANVAS_ROOM_TICKET_SUBPROTOCOL_PREFIX.length).trim();
+      if (candidate.length > 0) {
+        return { ticket: candidate, selectedSubprotocol };
+      }
+    }
+  }
+  return { ticket: null, selectedSubprotocol };
+}
+
+export class CanvasRoomWsHandlers extends Context.Service<
+  CanvasRoomWsHandlers,
+  {
+    readonly handleExternalWs: (
+      request: HttpServerRequest.HttpServerRequest,
+      routeParams: Readonly<Record<string, string | undefined>>,
+    ) => Effect.Effect<HttpServerResponse.HttpServerResponse>;
+    readonly handleBridgeWs: (
+      request: HttpServerRequest.HttpServerRequest,
+      routeParams: Readonly<Record<string, string | undefined>>,
+    ) => Effect.Effect<HttpServerResponse.HttpServerResponse>;
+  }
+>()("t3code-relay/http/Api/CanvasRoomWsHandlers") {}
+
+export const layerCanvasRoomWsHandlers = Layer.effect(
+  CanvasRoomWsHandlers,
+  Effect.gen(function* () {
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
+    const config = yield* RelayConfiguration.RelayConfiguration;
+    const signature = yield* Signature.Signature;
+    const shares = yield* ArtifactShares.ArtifactShares;
+    const canvasRoomsOpt = yield* Effect.serviceOption(CanvasRoomClient.CanvasRoomClient);
+    const relayTokens = yield* RelayTokens.RelayTokens;
+    const credentials = yield* EnvironmentCredentials.EnvironmentCredentials;
+    const userAdmission = yield* UserAdmission.UserAdmission;
+
+    const handleExternalWs = Effect.fn("relay.api.shares.canvasRoomWs")(function* (
+      request: HttpServerRequest.HttpServerRequest,
+      routeParams: Readonly<Record<string, string | undefined>>,
+    ) {
+      if (request.headers.upgrade?.toLowerCase() !== "websocket") {
+        return HttpServerResponse.empty({ status: 426 });
+      }
+      const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+      const allowedResult = yield* rateLimiter
+        .allowShareView(`share-view:${clientIp}`)
+        .pipe(Effect.result);
+      if (allowedResult._tag === "Failure") {
+        return HttpServerResponse.jsonUnsafe(
+          { code: "share_unavailable" },
+          { status: 503, headers: { "cache-control": "no-store" } },
+        );
+      }
+      if (!allowedResult.success) {
+        return HttpServerResponse.jsonUnsafe(
+          { code: "rate_limited" },
+          { status: 429, headers: { "cache-control": "no-store" } },
+        );
+      }
+
+      if (canvasRoomsOpt._tag === "None") {
+        return HttpServerResponse.empty({ status: 503 });
+      }
+
+      const { ticket, selectedSubprotocol } = extractCanvasWsTicketAndProtocol(request);
+      if (ticket === null) {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+
+      const claims = yield* relayTokens.verifyCanvasRoomTicket({ token: ticket });
+      if (claims === null) {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+      const nowSec = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+      if (nowSec - claims.iat > RelayTokens.RELAY_CANVAS_ROOM_TICKET_UPGRADE_WINDOW_SECONDS) {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+
+      const rawToken = routeParams.token;
+      if (!rawToken) {
+        return HttpServerResponse.empty({ status: 400 });
+      }
+      const shareIdResult = yield* shares.resolveActiveShareIdByToken(rawToken).pipe(Effect.result);
+      if (shareIdResult._tag === "Failure") {
+        return HttpServerResponse.empty({ status: 404 });
+      }
+      if (shareIdResult.success !== claims.shareId) {
+        return HttpServerResponse.empty({ status: 403 });
+      }
+
+      return yield* canvasRoomsOpt.value
+        .upgradeWebSocket({
+          shareId: claims.shareId,
+          request,
+          connect: {
+            shareId: claims.shareId,
+            peerId: `peer:${claims.jti}`,
+            role: claims.role,
+            actorId: claims.actorId,
+            actorLabel: claims.actorLabel,
+            email: claims.email,
+            verifiedEmails: claims.verifiedEmails,
+            verifiedDomains: claims.verifiedDomains,
+            grantEpoch: claims.grantEpoch,
+            jti: claims.jti,
+            expMs: claims.exp * 1_000,
+          },
+          selectedSubprotocol,
+        })
+        .pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 503 })));
+    });
+
+    const handleBridgeWs = Effect.fn("relay.api.server.canvasRoomBridgeWs")(function* (
+      request: HttpServerRequest.HttpServerRequest,
+      routeParams: Readonly<Record<string, string | undefined>>,
+    ) {
+      if (request.headers.upgrade?.toLowerCase() !== "websocket") {
+        return HttpServerResponse.empty({ status: 426 });
+      }
+      const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+      const allowed = yield* rateLimiter.allowAuth(`env-auth:${clientIp}`);
+      if (!allowed) {
+        return HttpServerResponse.empty({ status: 429 });
+      }
+
+      if (canvasRoomsOpt._tag === "None") {
+        return HttpServerResponse.empty({ status: 503 });
+      }
+
+      const authHeader = request.headers.authorization;
+      const bearerMatch = authHeader ? /^Bearer +(.+)$/iu.exec(authHeader.trim()) : null;
+      if (!bearerMatch?.[1]) {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+      const principalOpt = yield* credentials
+        .authenticate(bearerMatch[1].trim())
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(principalOpt)) {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+      const principal = principalOpt.value;
+      const environmentId = routeParams.environmentId ?? "";
+      const shareId = routeParams.shareId ?? "";
+      if (principal.environmentId !== environmentId || shareId.length === 0) {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+
+      const proofHeader = request.headers[CANVAS_BRIDGE_PROOF_HEADER];
+      if (!proofHeader) {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+      const proofResult = yield* verifyCanvasBridgeProof({
+        proof: proofHeader,
+        environmentId: principal.environmentId,
+        environmentPublicKey: principal.environmentPublicKey,
+        shareId,
+        action: "ws_connect",
+      }).pipe(
+        Effect.provideService(RelayConfiguration.RelayConfiguration, config),
+        Effect.provideService(Signature.Signature, signature),
+        Effect.result,
+      );
+      if (proofResult._tag === "Failure") {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+      const proof = proofResult.success;
+
+      const ownerResult = yield* shares.resolveOwnerUserId(principal).pipe(Effect.result);
+      if (ownerResult._tag === "Failure") {
+        return HttpServerResponse.empty({ status: 401 });
+      }
+      const ownerUserId = ownerResult.success;
+      const admission = yield* userAdmission.check(ownerUserId);
+      if (admission !== "allowed") {
+        return HttpServerResponse.empty({ status: admission === "unavailable" ? 503 : 403 });
+      }
+
+      const authBridgeResult = yield* shares
+        .authorizeCanvasBridgeForServer({
+          caller: principal,
+          ownerUserId,
+          shareId,
+          requireEditorEnabled: true,
+        })
+        .pipe(Effect.result);
+      if (authBridgeResult._tag === "Failure") {
+        const tag = authBridgeResult.failure._tag;
+        return HttpServerResponse.empty({
+          status:
+            tag === "ArtifactShareNotFoundError"
+              ? 404
+              : tag === "ArtifactShareForbiddenError"
+                ? 403
+                : 400,
+        });
+      }
+
+      const rawProto = request.headers["sec-websocket-protocol"] ?? "";
+      const offeredProtocols = rawProto
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+      const selectedSubprotocol = offeredProtocols.includes(CANVAS_ROOM_WS_SUBPROTOCOL)
+        ? CANVAS_ROOM_WS_SUBPROTOCOL
+        : undefined;
+
+      return yield* canvasRoomsOpt.value
+        .upgradeWebSocket({
+          shareId,
+          request,
+          connect: {
+            shareId,
+            peerId: `hub:${principal.environmentId}`,
+            role: "hub_bridge",
+            actorId: `env:${principal.environmentId}`,
+            actorLabel: "Hub Bridge",
+            email: null,
+            verifiedEmails: [],
+            verifiedDomains: [],
+            grantEpoch: 0,
+            jti: proof.jti,
+            expMs: proof.exp * 1_000,
+          },
+          selectedSubprotocol,
+        })
+        .pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 503 })));
+    });
+
+    return CanvasRoomWsHandlers.of({
+      handleExternalWs,
+      handleBridgeWs,
+    });
+  }),
+);
+
+export const layerCanvasRoomWsRoutes = Layer.unwrap(
+  Effect.gen(function* () {
+    const handlers = yield* CanvasRoomWsHandlers;
+    return Layer.mergeAll(
+      HttpRouter.add(
+        "GET",
+        "/v1/shares/:token/canvas-room/ws",
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const routeParams = yield* HttpRouter.params;
+          return yield* handlers.handleExternalWs(request, routeParams);
+        }),
+      ),
+      HttpRouter.add(
+        "GET",
+        "/v1/environments/:environmentId/shares/:shareId/canvas-room/ws",
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const routeParams = yield* HttpRouter.params;
+          return yield* handlers.handleBridgeWs(request, routeParams);
+        }),
+      ),
+    );
   }),
 );
 

@@ -6414,11 +6414,11 @@ it.effect(
         let tokenSeq = 0;
         let snapshotSeq = 0;
         let relayAccessMode: "email_list" | "public" = "email_list";
-        let relayDefaultRole: "viewer" | "commenter" = "viewer";
+        let relayDefaultRole: "viewer" | "commenter" | "editor" = "viewer";
         let relayGrants: Array<{
           grantType: "email" | "domain";
           principal: string;
-          role: "viewer" | "commenter";
+          role: "viewer" | "commenter" | "editor";
         }> = [];
         const publishCalls: Array<{ readonly accessMode: string; readonly grantsCount: number }> =
           [];

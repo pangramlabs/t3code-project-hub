@@ -1,4 +1,5 @@
 import {
+  RelayCanvasRoomTicketPayload,
   RelayDpopAccessTokenScope,
   RelayEnvironmentConnectScope,
   RelayEnvironmentStatusScope,
@@ -9,7 +10,11 @@ import {
   type RelayEnvironmentLinkChallengeRequest,
 } from "@t3tools/contracts/relay";
 import { encodeOAuthScope, parseAllowedOAuthScope } from "@t3tools/shared/oauthScope";
-import { normalizeRelayIssuer, RelayJwtError } from "@t3tools/shared/relayJwt";
+import {
+  normalizeRelayIssuer,
+  RELAY_CANVAS_ROOM_TICKET_TYP,
+  RelayJwtError,
+} from "@t3tools/shared/relayJwt";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,6 +27,9 @@ const LINK_CHALLENGE_TYP = "t3-link-challenge+jwt";
 const ACCESS_TOKEN_TYP = "t3-relay-dpop-access+jwt";
 const LINK_CHALLENGE_KIND = "environment_link_challenge";
 export const RELAY_DPOP_ACCESS_TOKEN_TTL = "30 minutes";
+export const RELAY_CANVAS_ROOM_TICKET_TTL = "15 minutes";
+export const RELAY_CANVAS_ROOM_TICKET_TTL_SECONDS = 15 * 60;
+export const RELAY_CANVAS_ROOM_TICKET_UPGRADE_WINDOW_SECONDS = 120;
 
 const LinkChallengeClaims = Schema.Struct({
   kind: Schema.Literal(LINK_CHALLENGE_KIND),
@@ -102,6 +110,22 @@ export class RelayTokens extends Context.Service<
     readonly verifyDpopAccessToken: (input: {
       readonly token: string;
     }) => Effect.Effect<RelayDpopAccessTokenClaims | null>;
+    readonly issueCanvasRoomTicket: (input: {
+      readonly shareId: string;
+      readonly role: RelayCanvasRoomTicketPayload["role"];
+      readonly actorId: string;
+      readonly actorLabel: string;
+      readonly email: string | null;
+      readonly verifiedEmails: ReadonlyArray<string>;
+      readonly verifiedDomains: ReadonlyArray<string>;
+      readonly grantEpoch: number;
+      readonly jti: string;
+      readonly issuedAtEpochSeconds: number;
+      readonly expiresAtEpochSeconds: number;
+    }) => Effect.Effect<string, RelayJwtError>;
+    readonly verifyCanvasRoomTicket: (input: {
+      readonly token: string;
+    }) => Effect.Effect<RelayCanvasRoomTicketPayload | null>;
   }
 >()("t3code-relay/auth/RelayTokens") {}
 
@@ -202,12 +226,60 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  const issueCanvasRoomTicket: RelayTokens["Service"]["issueCanvasRoomTicket"] = Effect.fn(
+    "relay.tokens.issue_canvas_room_ticket",
+  )(function* (input) {
+    return yield* mint.sign({
+      typ: RELAY_CANVAS_ROOM_TICKET_TYP,
+      payload: {
+        iss: issuer,
+        aud: issuer,
+        sub: input.actorId,
+        jti: input.jti,
+        iat: input.issuedAtEpochSeconds,
+        exp: input.expiresAtEpochSeconds,
+        shareId: input.shareId,
+        role: input.role,
+        actorId: input.actorId,
+        actorLabel: input.actorLabel,
+        email: input.email,
+        verifiedEmails: [...input.verifiedEmails],
+        verifiedDomains: [...input.verifiedDomains],
+        grantEpoch: input.grantEpoch,
+      },
+    });
+  });
+
+  const verifyCanvasRoomTicket: RelayTokens["Service"]["verifyCanvasRoomTicket"] = Effect.fn(
+    "relay.tokens.verify_canvas_room_ticket",
+  )((input) =>
+    mint
+      .verify(RelayCanvasRoomTicketPayload, {
+        token: input.token,
+        typ: RELAY_CANVAS_ROOM_TICKET_TYP,
+        issuer,
+        audience: issuer,
+        maxTokenAge: RELAY_CANVAS_ROOM_TICKET_TTL,
+      })
+      .pipe(
+        Effect.tapError((error) =>
+          Effect.annotateCurrentSpan(
+            "relay.tokens.canvas_ticket_failure",
+            RelayJwtError.diagnosticCode(error),
+          ),
+        ),
+        Effect.orElseSucceed(() => null),
+      ),
+  );
+
   return RelayTokens.of({
     resolveDpopAccessTokenScopes,
     issueLinkChallenge,
     verifyLinkChallenge,
     issueDpopAccessToken,
     verifyDpopAccessToken,
+    issueCanvasRoomTicket,
+    verifyCanvasRoomTicket,
   });
 });
 

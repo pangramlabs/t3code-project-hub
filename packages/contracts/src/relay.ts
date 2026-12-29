@@ -20,6 +20,7 @@ import {
 } from "./baseSchemas.ts";
 import {
   ActiveShareAccessMode,
+  ArtifactShareGrant,
   MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH,
   MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH,
   MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH,
@@ -28,7 +29,7 @@ import {
   ShareCommentAnchorKind,
   ShareCommentModerationAction,
   ShareCommentOrigin,
-  ShareGrantType,
+  ShareRole,
   ShareableArtifactKind,
   ShareEffectiveRole,
   ShareReportReason,
@@ -1742,12 +1743,8 @@ export class RelayShareUnavailableError extends Schema.TaggedError<RelayShareUna
 export const RelayShareContentEncoding = Schema.Literals(["utf8", "base64"]);
 export type RelayShareContentEncoding = typeof RelayShareContentEncoding.Type;
 
-const RelayShareRole = Schema.Literals(["viewer", "commenter"]);
-const RelayArtifactShareGrant = Schema.Struct({
-  grantType: ShareGrantType,
-  principal: TrimmedNonEmptyString.check(Schema.isMaxLength(320)),
-  role: RelayShareRole,
-});
+const RelayShareRole = ShareRole;
+const RelayArtifactShareGrant = ArtifactShareGrant;
 
 export const RelayServerSharePublishRequest = Schema.Struct({
   sourceProjectHash: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
@@ -2031,6 +2028,73 @@ export const RelayShareSyncHintRequest = Schema.Struct({
   proof: TrimmedNonEmptyString,
 });
 export type RelayShareSyncHintRequest = typeof RelayShareSyncHintRequest.Type;
+
+export const RelayCanvasRoomTicketPayload = Schema.Struct({
+  ...RelaySignedJwtRegisteredClaims,
+  shareId: TrimmedNonEmptyString,
+  role: ShareEffectiveRole,
+  actorId: TrimmedNonEmptyString,
+  actorLabel: TrimmedNonEmptyString,
+  email: Schema.NullOr(Schema.String),
+  verifiedEmails: Schema.Array(Schema.String),
+  verifiedDomains: Schema.Array(Schema.String),
+  grantEpoch: NonNegativeInt,
+});
+export type RelayCanvasRoomTicketPayload = typeof RelayCanvasRoomTicketPayload.Type;
+
+export const RelayCanvasRoomTicketResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  ticket: TrimmedNonEmptyString,
+  wsUrl: TrimmedNonEmptyString,
+  role: ShareEffectiveRole,
+  grantEpoch: NonNegativeInt,
+  expiresAt: IsoDateTime,
+});
+export type RelayCanvasRoomTicketResponse = typeof RelayCanvasRoomTicketResponse.Type;
+
+export const RelayCanvasBridgeAction = Schema.Literals(["ws_connect", "seed", "pull_state"]);
+export type RelayCanvasBridgeAction = typeof RelayCanvasBridgeAction.Type;
+
+export const RelayCanvasBridgeProofPayload = Schema.Struct({
+  ...RelaySignedJwtRegisteredClaims,
+  environmentId: EnvironmentId,
+  shareId: TrimmedNonEmptyString,
+  action: RelayCanvasBridgeAction,
+});
+export type RelayCanvasBridgeProofPayload = typeof RelayCanvasBridgeProofPayload.Type;
+
+export const RelayServerCanvasRoomSeedRequest = Schema.Struct({
+  proof: TrimmedNonEmptyString,
+  yjsStateBase64: Schema.String,
+  baseVersion: PositiveInt,
+});
+export type RelayServerCanvasRoomSeedRequest = typeof RelayServerCanvasRoomSeedRequest.Type;
+
+export const RelayServerCanvasRoomSeedResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  revision: NonNegativeInt,
+  grantEpoch: NonNegativeInt,
+  yjsStateBase64: Schema.String,
+});
+export type RelayServerCanvasRoomSeedResponse = typeof RelayServerCanvasRoomSeedResponse.Type;
+
+export const RelayServerCanvasRoomPullStateRequest = Schema.Struct({
+  proof: TrimmedNonEmptyString,
+});
+export type RelayServerCanvasRoomPullStateRequest =
+  typeof RelayServerCanvasRoomPullStateRequest.Type;
+
+export const RelayServerCanvasRoomPullStateResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  initialized: Schema.Boolean,
+  revision: NonNegativeInt,
+  grantEpoch: NonNegativeInt,
+  yjsStateBase64: Schema.NullOr(Schema.String),
+  canonicalDocumentJson: Schema.NullOr(Schema.String),
+  hasExternalEdits: Schema.Boolean,
+});
+export type RelayServerCanvasRoomPullStateResponse =
+  typeof RelayServerCanvasRoomPullStateResponse.Type;
 
 export const MAX_RELAY_SLACK_HOME_CHANNELS = 50;
 export const MAX_RELAY_SLACK_SHARED_CHANNELS = 50;
@@ -2591,6 +2655,38 @@ const RelayServerGroup = HttpApiGroup.make("server")
         error: RelayServerShareErrors,
       },
     ).annotate(OpenApi.Summary, "Hide, unhide, or delete a shared artifact comment from Hub"),
+    HttpApiEndpoint.post(
+      "seedArtifactShareCanvasRoom",
+      "/v1/environments/:environmentId/shares/:shareId/canvas-room/seed",
+      {
+        params: Schema.Struct({
+          environmentId: EnvironmentId,
+          shareId: TrimmedNonEmptyString,
+        }),
+        payload: RelayServerCanvasRoomSeedRequest,
+        success: RelayServerCanvasRoomSeedResponse,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(
+      OpenApi.Summary,
+      "Seed or synchronize canonical Yjs state into a shared canvas Durable Object room",
+    ),
+    HttpApiEndpoint.post(
+      "pullArtifactShareCanvasRoomState",
+      "/v1/environments/:environmentId/shares/:shareId/canvas-room/pull-state",
+      {
+        params: Schema.Struct({
+          environmentId: EnvironmentId,
+          shareId: TrimmedNonEmptyString,
+        }),
+        payload: RelayServerCanvasRoomPullStateRequest,
+        success: RelayServerCanvasRoomPullStateResponse,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(
+      OpenApi.Summary,
+      "Pull the final Yjs state from a shared canvas Durable Object room before authority handback",
+    ),
   )
   .annotate(OpenApi.Description, "Environment-authenticated activity publication.")
   .middleware(RelayEnvironmentAuth);
@@ -2813,6 +2909,14 @@ const RelayArtifactSharesGroup = HttpApiGroup.make("artifactShares")
       success: RelayOkResponse,
       error: RelayPublicShareErrors,
     }).annotate(OpenApi.Summary, "Delete your own comment or moderate a comment as the owner"),
+    HttpApiEndpoint.post("issueSharedCanvasRoomTicket", "/v1/shares/:token/canvas-room/ticket", {
+      params: RelayArtifactShareTokenParams,
+      success: RelayCanvasRoomTicketResponse,
+      error: RelayPublicShareErrors,
+    }).annotate(
+      OpenApi.Summary,
+      "Mint a short-lived signed WebSocket room ticket for a shared live canvas",
+    ),
   )
   .annotate(OpenApi.Description, "Public and email-allowlisted shared artifact viewer endpoints.");
 

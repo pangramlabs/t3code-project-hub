@@ -42,6 +42,7 @@ import {
   relaySlackOAuthStates,
 } from "../persistence/schema.ts";
 import { acquireArtifactShareOwnerLock, r2PrefixForOwner } from "../shares/ArtifactShares.ts";
+import * as CanvasRoomClient from "../shares/CanvasRoomClient.ts";
 import * as SharedArtifactObjects from "../shares/SharedArtifactObjects.ts";
 import { deleteOrphanSlackWorkspace } from "../slack/SlackOAuth.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
@@ -119,6 +120,7 @@ const make = Effect.gen(function* () {
   const sharedArtifactObjects = yield* Effect.serviceOption(
     SharedArtifactObjects.SharedArtifactObjects,
   );
+  const canvasRoomClientOpt = yield* Effect.serviceOption(CanvasRoomClient.CanvasRoomClient);
   // unlinkEnvironmentRecord reads these from context; capture them once for the service.
   const unlinkContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof unlinkEnvironmentRecord>>>();
@@ -221,12 +223,23 @@ const make = Effect.gen(function* () {
             return yield* db
               .select({
                 shareId: relayArtifactShares.shareId,
+                kind: relayArtifactShares.kind,
               })
               .from(relayArtifactShares)
               .where(eq(relayArtifactShares.ownerUserId, userId));
           }),
         )
         .pipe(Effect.mapError(fail("purge-shared-artifacts")));
+      if (canvasRoomClientOpt._tag === "Some") {
+        yield* Effect.forEach(
+          shareRows.filter((row) => row.kind === "canvas"),
+          (row) =>
+            canvasRoomClientOpt.value
+              .terminate(row.shareId, "account_deleted")
+              .pipe(Effect.mapError(fail("purge-shared-artifacts"))),
+          { discard: true },
+        );
+      }
       yield* sharedArtifactObjects.value
         .deletePrefix(r2PrefixForOwner(userId))
         .pipe(Effect.mapError(fail("purge-shared-artifacts")));

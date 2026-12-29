@@ -42,11 +42,11 @@ const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
   let tokenSeq = 0;
   let snapshotSeq = 0;
   let currentAccessMode: "email_list" | "public" = "email_list";
-  let currentDefaultRole: "viewer" | "commenter" = "viewer";
+  let currentDefaultRole: "viewer" | "commenter" | "editor" = "viewer";
   let currentGrants: Array<{
     grantType: "email" | "domain";
     principal: string;
-    role: "viewer" | "commenter";
+    role: "viewer" | "commenter" | "editor";
   }> = [];
   return Layer.succeed(ProjectArtifactShareService.ArtifactShareRelayTransport, {
     isConnected: () => Effect.succeed(true),

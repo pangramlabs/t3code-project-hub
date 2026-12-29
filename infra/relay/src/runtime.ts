@@ -163,6 +163,7 @@ export const layerRelayRuntime = Layer.mergeAll(
 
 export const layerRelayHttpApp = Layer.mergeAll(
   layerRelayApi,
+  RelayHttpApi.layerCanvasRoomWsHandlers,
   SlackOAuth.layerPublicApi,
   SlackApiProxy.layerServerApi,
   SlackWebhookIngest.layerApi.pipe(Layer.provide(SlackWebhookIngest.layer)),
@@ -183,6 +184,7 @@ export const makeRelayRoutes = <E, R>(layerApp: Layer.Layer<RelayHttpAppProvides
       HttpApiBuilder.layer(RelayApi, { openapiPath: "/openapi.json" }).pipe(
         Layer.provide(layerApp),
       ),
+      RelayHttpApi.layerCanvasRoomWsRoutes.pipe(Layer.provide(layerApp)),
       DocsPage.layer,
       RelayHttpApi.layerDocsRedirectRoute,
     ).pipe(Layer.provide([Etag.layerWeak, layerHttpPlatformNotSupported, RelayHttpApi.layerCors])),

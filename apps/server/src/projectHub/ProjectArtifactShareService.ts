@@ -7,6 +7,7 @@ import {
   isShareableImageMimeType,
   normalizeShareGrant,
   scanArtifactContentForSecrets,
+  shareHasEditorAccess,
   validateShareRoleForArtifact,
   type ActiveShareAccessMode,
   type ArtifactShareSecretWarning,
@@ -80,6 +81,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../environment/StateOwnership.ts";
 import { matchesImageSignature } from "../guest/guestAttachments.ts";
 import { makeRelayEnvironmentClient } from "../relay/relayEnvironmentClient.ts";
+import * as CanvasRelayBridge from "./CanvasRelayBridge.ts";
+import * as CanvasRoomService from "./CanvasRoomService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -544,11 +547,6 @@ function decodeShareRow(row: ShareRow): ArtifactShareSummary {
   };
 }
 
-type RelaySupportedShareRole = "viewer" | "commenter";
-type RelaySupportedShareGrant = Omit<ArtifactShareGrant, "role"> & {
-  readonly role: RelaySupportedShareRole;
-};
-
 function validateShareRolesForTarget(input: {
   readonly kind: string;
   readonly accessMode: ActiveShareAccessMode;
@@ -556,8 +554,8 @@ function validateShareRolesForTarget(input: {
   readonly grants: ReadonlyArray<ArtifactShareGrant>;
 }): Effect.Effect<
   {
-    readonly defaultRole: RelaySupportedShareRole;
-    readonly grants: ReadonlyArray<RelaySupportedShareGrant>;
+    readonly defaultRole: ShareRole;
+    readonly grants: ReadonlyArray<ArtifactShareGrant>;
   },
   ProjectHubValidationError
 > {
@@ -589,36 +587,9 @@ function validateShareRolesForTarget(input: {
       );
     }
   }
-  // Fail closed on editor shares until relay live room transport is wired.
-  if (input.defaultRole === "editor") {
-    return Effect.fail(
-      new ProjectHubValidationError({
-        field: "defaultRole",
-        reason:
-          "External 'editor' sharing is not yet enabled on the relay room transport; use 'viewer' or 'commenter'.",
-      }),
-    );
-  }
-  const relayGrants: Array<RelaySupportedShareGrant> = [];
-  for (const grant of input.grants) {
-    if (grant.role === "editor") {
-      return Effect.fail(
-        new ProjectHubValidationError({
-          field: "grants",
-          reason:
-            "External 'editor' sharing is not yet enabled on the relay room transport; use 'viewer' or 'commenter'.",
-        }),
-      );
-    }
-    relayGrants.push({
-      grantType: grant.grantType,
-      principal: grant.principal,
-      role: grant.role,
-    });
-  }
   return Effect.succeed({
     defaultRole: input.defaultRole,
-    grants: relayGrants,
+    grants: [...input.grants],
   });
 }
 
@@ -897,6 +868,26 @@ const make = Effect.gen(function* () {
   const relay = yield* ArtifactShareRelayTransport;
   const digest = yield* Digest.Digest;
   const stateOwnershipOpt = yield* Effect.serviceOption(StateOwnership.StateOwnership);
+  const canvasRoomsOpt = yield* Effect.serviceOption(CanvasRoomService.CanvasRoomService);
+  const canvasRelayBridgeOpt = yield* Effect.serviceOption(CanvasRelayBridge.CanvasRelayBridge);
+
+  const mapCanvasDomainError = (error: unknown): ProjectArtifactShareServiceError => {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "_tag" in error &&
+      (error._tag === "ProjectHubNotEnabledError" ||
+        error._tag === "ProjectHubNotFoundError" ||
+        error._tag === "ProjectHubValidationError" ||
+        error._tag === "ProjectHubStorageError")
+    ) {
+      return error as ProjectArtifactShareServiceError;
+    }
+    return new ProjectHubValidationError({
+      field: "share",
+      reason: error instanceof Error ? error.message : String(error),
+    });
+  };
 
   const requireNonCopiedState = (operation: string) =>
     Option.isSome(stateOwnershipOpt) && stateOwnershipOpt.value.copiedFrom !== null
@@ -1235,7 +1226,7 @@ const make = Effect.gen(function* () {
     yield* requireNonCopiedState("publish a shared artifact");
     yield* requireActiveHub(input.projectId);
     const grants = yield* validateAndNormalizeGrants(input.grants);
-    const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
+    let loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
       maxBytes: MAX_SHARE_READ_BYTES,
     });
     const validatedRoles = yield* validateShareRolesForTarget({
@@ -1244,6 +1235,18 @@ const make = Effect.gen(function* () {
       defaultRole: input.defaultRole,
       grants,
     });
+    const wantsEditor = shareHasEditorAccess({
+      kind: loaded.artifact.kind,
+      accessMode: input.accessMode,
+      defaultRole: validatedRoles.defaultRole,
+      grants: validatedRoles.grants,
+    });
+    if (wantsEditor && (Option.isNone(canvasRoomsOpt) || Option.isNone(canvasRelayBridgeOpt))) {
+      return yield* new ProjectHubValidationError({
+        field: "grants",
+        reason: "Canvas live relay bridge is unavailable on this server.",
+      });
+    }
     if (
       input.expectedArtifactVersion !== undefined &&
       loaded.artifact.currentVersion !== input.expectedArtifactVersion
@@ -1253,6 +1256,19 @@ const make = Effect.gen(function* () {
         reason: `Artifact updated to v${loaded.artifact.currentVersion} (expected v${input.expectedArtifactVersion}). Reload and review the latest version before sharing.`,
       });
     }
+
+    let preparedHandoff: { readonly yjsState: Uint8Array; readonly currentVersion: number } | null =
+      null;
+    if (wantsEditor && Option.isSome(canvasRoomsOpt)) {
+      // Flush local edits before secret scanning so secrets in uncheckpointed live edits are caught.
+      yield* canvasRoomsOpt.value
+        .flushCheckpoint(input.projectId, loaded.artifact.id)
+        .pipe(Effect.mapError(mapCanvasDomainError));
+      loaded = yield* artifacts.read(input.projectId, loaded.artifact.id, undefined, {
+        maxBytes: MAX_SHARE_READ_BYTES,
+      });
+    }
+
     const frozenStudioPayload =
       input.freezeStudioDatasets === true
         ? yield* buildFrozenStudioSharePayload(input.projectId, loaded)
@@ -1278,6 +1294,15 @@ const make = Effect.gen(function* () {
           warnings: [...warnings],
         };
       }
+    }
+
+    if (wantsEditor && Option.isSome(canvasRoomsOpt)) {
+      preparedHandoff = yield* canvasRoomsOpt.value
+        .prepareLocalToRelayHandoff({
+          projectId: input.projectId,
+          artifactId: loaded.artifact.id,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
     }
 
     const environmentId = yield* relay.getEnvironmentId();
@@ -1372,6 +1397,19 @@ const make = Effect.gen(function* () {
       ),
     );
 
+    if (wantsEditor && preparedHandoff !== null && Option.isSome(canvasRelayBridgeOpt)) {
+      yield* canvasRelayBridgeOpt.value
+        .promoteToRelay({
+          projectId: input.projectId,
+          artifactId: loaded.artifact.id,
+          shareId: published.shareId,
+          environmentId,
+          yjsState: preparedHandoff.yjsState,
+          baseVersion: preparedHandoff.currentVersion,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+    }
+
     const summary: ArtifactShareSummary = {
       shareId: published.shareId,
       artifactId: loaded.artifact.id,
@@ -1423,6 +1461,29 @@ const make = Effect.gen(function* () {
       defaultRole: nextDefaultRole,
       grants: nextGrants,
     });
+    const hadEditor = shareHasEditorAccess({
+      kind: resolvedArtifact.artifact.kind,
+      accessMode: existing.accessMode,
+      defaultRole: existing.defaultRole,
+      grants: existing.grants,
+    });
+    const willHaveEditor = shareHasEditorAccess({
+      kind: resolvedArtifact.artifact.kind,
+      accessMode: nextAccessMode,
+      defaultRole: validatedRoles.defaultRole,
+      grants: validatedRoles.grants,
+    });
+    const promotingToEditor = !hadEditor && willHaveEditor;
+    const demotingFromEditor = hadEditor && !willHaveEditor;
+    if (
+      (promotingToEditor || demotingFromEditor) &&
+      (Option.isNone(canvasRoomsOpt) || Option.isNone(canvasRelayBridgeOpt))
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "grants",
+        reason: "Canvas live relay bridge is unavailable on this server.",
+      });
+    }
     const nextShowOwnerName = input.showOwnerName ?? existing.showOwnerName;
     const nextNotifyMode = input.notifyMode ?? existing.notifyMode;
     const ownerDisplayName =
@@ -1442,6 +1503,65 @@ const make = Effect.gen(function* () {
       input.grants !== undefined ||
       input.showOwnerName !== undefined ||
       input.ownerDisplayName !== undefined;
+
+    let preparedPromotion: {
+      readonly yjsState: Uint8Array;
+      readonly currentVersion: number;
+    } | null = null;
+    if (promotingToEditor && Option.isSome(canvasRoomsOpt)) {
+      yield* canvasRoomsOpt.value
+        .flushCheckpoint(input.projectId, existing.artifactId)
+        .pipe(Effect.mapError(mapCanvasDomainError));
+      const latestForScan = yield* artifacts.read(input.projectId, existing.artifactId, undefined, {
+        maxBytes: MAX_SHARE_READ_BYTES,
+      });
+      const preparedForScan = yield* prepareScrubbedSnapshot({
+        kind: latestForScan.artifact.kind,
+        mimeType: latestForScan.artifact.mimeType,
+        rawContent: latestForScan.content,
+      });
+      const warnings = scanPreparedSnapshotForSecrets({
+        kind: preparedForScan.kind,
+        scannableText: preparedForScan.scannableText,
+        frozenStudioPayload: null,
+      });
+      if (warnings.length > 0) {
+        const snapshotSha256 = yield* computeSnapshotSha256(preparedForScan.bytes);
+        if (input.acknowledgedSnapshotSha256 !== snapshotSha256) {
+          return {
+            status: "secret_warning" as const,
+            snapshotSha256,
+            warnings: [...warnings],
+          };
+        }
+      }
+      preparedPromotion = yield* canvasRoomsOpt.value
+        .prepareLocalToRelayHandoff({
+          projectId: input.projectId,
+          artifactId: existing.artifactId,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+    }
+
+    if (demotingFromEditor && Option.isSome(canvasRelayBridgeOpt)) {
+      yield* canvasRelayBridgeOpt.value.stopBridge(existing.artifactId, "editor_disabled");
+    }
+
+    const restartBridgeOnDemoteFailure = <A, E>(effect: Effect.Effect<A, E>) =>
+      demotingFromEditor && Option.isSome(canvasRelayBridgeOpt)
+        ? effect.pipe(
+            Effect.onError(() =>
+              canvasRelayBridgeOpt.value
+                .ensureBridgeConnected({
+                  projectId: input.projectId,
+                  artifactId: existing.artifactId,
+                  shareId: existing.shareId,
+                  environmentId,
+                })
+                .pipe(Effect.ignore),
+            ),
+          )
+        : effect;
 
     let finalAccessMode = nextAccessMode;
     let finalDefaultRole = nextDefaultRole;
@@ -1503,7 +1623,7 @@ const make = Effect.gen(function* () {
             ? { showOwnerName: nextShowOwnerName, ownerDisplayName }
             : {}),
         })
-        .pipe(Effect.mapError(mapRelayTransportError));
+        .pipe(Effect.mapError(mapRelayTransportError), restartBridgeOnDemoteFailure);
       nextPublishedVersion = snapResult.publishedVersion;
       nextSnapshotSeq = snapResult.snapshotSeq;
       finalAccessMode = snapResult.accessMode;
@@ -1519,13 +1639,47 @@ const make = Effect.gen(function* () {
           showOwnerName: nextShowOwnerName,
           ownerDisplayName,
         })
-        .pipe(Effect.mapError(mapRelayTransportError));
+        .pipe(Effect.mapError(mapRelayTransportError), restartBridgeOnDemoteFailure);
       finalAccessMode = configResult.accessMode;
       finalDefaultRole = configResult.defaultRole;
       finalGrants = configResult.grants;
       updatedAt = configResult.updatedAt;
     } else if (input.notifyMode !== undefined) {
       updatedAt = yield* nowIso;
+    }
+
+    if (promotingToEditor && preparedPromotion !== null && Option.isSome(canvasRelayBridgeOpt)) {
+      yield* canvasRelayBridgeOpt.value
+        .promoteToRelay({
+          projectId: input.projectId,
+          artifactId: existing.artifactId,
+          shareId: existing.shareId,
+          environmentId,
+          yjsState: preparedPromotion.yjsState,
+          baseVersion: preparedPromotion.currentVersion,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+    }
+
+    if (
+      demotingFromEditor &&
+      Option.isSome(canvasRelayBridgeOpt) &&
+      Option.isSome(canvasRoomsOpt)
+    ) {
+      const finalRelayYjsState = yield* canvasRelayBridgeOpt.value
+        .pullFinalRelayState({
+          environmentId,
+          shareId: existing.shareId,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      yield* canvasRoomsOpt.value
+        .commitLocalAuthority({
+          projectId: input.projectId,
+          artifactId: existing.artifactId,
+          shareId: existing.shareId,
+          finalRelayYjsState,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
     }
 
     const now = yield* nowIso;
@@ -1627,7 +1781,28 @@ const make = Effect.gen(function* () {
     }
 
     const environmentId = yield* relay.getEnvironmentId();
-    yield* relay.revoke(environmentId, existingRow.share_id).pipe(
+    const roomAuthority = Option.isSome(canvasRoomsOpt)
+      ? yield* canvasRoomsOpt.value
+          .getRoomAuthority(existingRow.artifact_id)
+          .pipe(Effect.orElseSucceed(() => null))
+      : null;
+    const isRelayOwnedCanvas =
+      roomAuthority !== null &&
+      roomAuthority.authority === "relay" &&
+      roomAuthority.relayShareId === existingRow.share_id;
+
+    let finalRelayYjsState: Uint8Array | null = null;
+    if (isRelayOwnedCanvas && Option.isSome(canvasRelayBridgeOpt)) {
+      yield* canvasRelayBridgeOpt.value.stopBridge(existingRow.artifact_id, "revoked");
+      finalRelayYjsState = yield* canvasRelayBridgeOpt.value
+        .pullFinalRelayState({
+          environmentId,
+          shareId: existingRow.share_id,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+    }
+
+    const revokeExit = yield* relay.revoke(environmentId, existingRow.share_id).pipe(
       // Only remove the local binding on confirmed revoke or genuine 404 (share no longer exists).
       // 403 (owner_mismatch after relinking to another account) and 503 (purge failed) keep it intact.
       Effect.catch((error) =>
@@ -1635,7 +1810,31 @@ const make = Effect.gen(function* () {
           ? Effect.succeed({ ok: true })
           : Effect.fail(mapRelayTransportError(error)),
       ),
+      Effect.result,
     );
+
+    if (revokeExit._tag === "Failure") {
+      if (isRelayOwnedCanvas && Option.isSome(canvasRelayBridgeOpt)) {
+        yield* canvasRelayBridgeOpt.value.ensureBridgeConnected({
+          projectId: input.projectId,
+          artifactId: existingRow.artifact_id,
+          shareId: existingRow.share_id,
+          environmentId,
+        });
+      }
+      return yield* revokeExit.failure;
+    }
+
+    if (isRelayOwnedCanvas && Option.isSome(canvasRoomsOpt)) {
+      yield* canvasRoomsOpt.value
+        .commitLocalAuthority({
+          projectId: input.projectId,
+          artifactId: existingRow.artifact_id,
+          shareId: existingRow.share_id,
+          finalRelayYjsState,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+    }
 
     yield* db.sql`
       DELETE FROM hub_artifact_shares

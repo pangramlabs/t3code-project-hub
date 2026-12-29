@@ -373,6 +373,31 @@ function tryEncodeStateDiff(
   }
 }
 
+export interface CanvasRoomAuthorityInfo {
+  readonly authority: CanvasRoomAuthority;
+  readonly relayShareId: string | null;
+  readonly lastCheckpointVersion: number;
+}
+
+export interface CanvasRelayForwarder {
+  readonly onRelayAuthorityCommittedVersion: (input: {
+    readonly projectId: ProjectId;
+    readonly artifactId: string;
+    readonly shareId: string;
+    readonly delta: Uint8Array;
+    readonly meta: ProjectArtifactService.CanvasPublishSyncMeta;
+  }) => Effect.Effect<void>;
+}
+
+export interface CanvasRelayInboundApplyResult {
+  readonly applied: boolean;
+  readonly normalized: boolean;
+  readonly normalizedUpdate: Uint8Array | null;
+  readonly checkpointedVersion: number | null;
+  readonly errorCode?: CanvasRoomErrorCode | undefined;
+  readonly errorMessage?: string | undefined;
+}
+
 export class CanvasRoomService extends Context.Service<
   CanvasRoomService,
   {
@@ -400,7 +425,62 @@ export class CanvasRoomService extends Context.Service<
       ProjectHubDomainError
     >;
     readonly getRoomInfo: (artifactId: string) => Effect.Effect<CanvasRoomSnapshotInfo | null>;
+    readonly getRoomAuthority: (
+      artifactId: string,
+    ) => Effect.Effect<CanvasRoomAuthorityInfo | null, ProjectHubStorageError>;
     readonly closeRoom: (artifactId: string, reason: string) => Effect.Effect<void>;
+    readonly registerRelayForwarder: (
+      forwarder: CanvasRelayForwarder,
+    ) => Effect.Effect<void, never, Scope.Scope>;
+    readonly prepareLocalToRelayHandoff: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+    }) => Effect.Effect<
+      {
+        readonly yjsState: Uint8Array;
+        readonly currentVersion: number;
+      },
+      ProjectHubDomainError
+    >;
+    readonly commitRelayAuthority: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly yjsState: Uint8Array;
+      readonly checkpointVersion: number;
+    }) => Effect.Effect<void, ProjectHubDomainError>;
+    readonly loadRelayBridgeYjsState: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+    }) => Effect.Effect<
+      {
+        readonly yjsState: Uint8Array;
+        readonly stateVector: Uint8Array;
+        readonly lastCheckpointVersion: number;
+      } | null,
+      ProjectHubDomainError
+    >;
+    readonly computeRelayBridgeDiff: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly remoteStateVector: Uint8Array;
+    }) => Effect.Effect<Uint8Array | null, ProjectHubDomainError>;
+    readonly applyRelayInboundUpdate: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly updateBytes: Uint8Array;
+      readonly mode: "incremental" | "full_state";
+      readonly checkpointNow?: boolean | undefined;
+    }) => Effect.Effect<CanvasRelayInboundApplyResult, ProjectHubDomainError>;
+    readonly commitLocalAuthority: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly finalRelayYjsState: Uint8Array | null;
+    }) => Effect.Effect<{ readonly version: number }, ProjectHubDomainError>;
   }
 >()("t3/projectHub/CanvasRoomService") {}
 
@@ -424,6 +504,7 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
   const rateLimitPerSecond = options.rateLimitPerSecond ?? DEFAULT_RATE_LIMIT_PER_SECOND;
 
   const rooms = new Map<string, ActiveCanvasRoom>();
+  let relayForwarder: CanvasRelayForwarder | null = null;
   // Single per-artifact coordination lock shared by room hydration, live peer updates, checkpoints,
   // ProjectCanvasService mutations, direct canvas publishes, and archive transitions.
   const artifactLocks = new Map<string, { readonly sem: Semaphore.Semaphore; active: number }>();
@@ -1358,6 +1439,101 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     return yield* flushPersistedRowIfDirtyLocked(projectId, artifactId, options);
   });
 
+  const upsertRoomAuthorityRowLocked = Effect.fn("CanvasRoomService.upsertRoomAuthorityRow")(
+    function* (input: {
+      readonly artifactId: string;
+      readonly projectId: ProjectId;
+      readonly authority: CanvasRoomAuthority;
+      readonly relayShareId: string | null;
+      readonly yjsState: Uint8Array;
+      readonly lastCheckpointVersion: number;
+    }) {
+      const updatedAt = yield* nowIso;
+      yield* db.sql`
+        INSERT INTO hub_canvas_rooms (
+          artifact_id,
+          project_id,
+          room_authority,
+          relay_share_id,
+          yjs_state,
+          last_checkpoint_version,
+          updated_at
+        ) VALUES (
+          ${input.artifactId},
+          ${input.projectId},
+          ${input.authority},
+          ${input.relayShareId},
+          ${input.yjsState},
+          ${input.lastCheckpointVersion},
+          ${updatedAt}
+        )
+        ON CONFLICT(artifact_id) DO UPDATE SET
+          room_authority = excluded.room_authority,
+          relay_share_id = excluded.relay_share_id,
+          yjs_state = excluded.yjs_state,
+          last_checkpoint_version = excluded.last_checkpoint_version,
+          updated_at = excluded.updated_at
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "canvasRoom.upsertAuthorityRow",
+              cause,
+            }),
+        ),
+      );
+    },
+  );
+
+  const syncCommittedVersionToRelayRowLocked = Effect.fn(
+    "CanvasRoomService.syncCommittedVersionToRelayRow",
+  )(function* (
+    projectId: ProjectId,
+    published: ProjectArtifactContent,
+    meta: ProjectArtifactService.CanvasPublishSyncMeta,
+  ) {
+    if (published.artifact.kind !== "canvas") return null;
+    const row = yield* loadRoomRow(published.artifact.id);
+    if (
+      row === null ||
+      row.project_id !== projectId ||
+      row.room_authority !== "relay" ||
+      row.relay_share_id === null
+    ) {
+      return null;
+    }
+    const validated = validateCanvasDocument(published.content);
+    if (!validated.ok) return null;
+
+    const ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
+    return yield* Effect.gen(function* () {
+      const origin = meta.origin ?? (meta.actorId ? `agent:${meta.actorId}` : "server:publish");
+      const delta = applyCanvasDocumentDiffCapturingUpdate(ydoc, validated.document, origin);
+      const nextYjsState = encodeCanvasYDocState(ydoc);
+      yield* upsertRoomAuthorityRowLocked({
+        artifactId: published.artifact.id,
+        projectId,
+        authority: "relay",
+        relayShareId: row.relay_share_id!,
+        yjsState: nextYjsState,
+        lastCheckpointVersion: Math.max(
+          Number(row.last_checkpoint_version),
+          published.version.version,
+        ),
+      });
+      if (delta === null || delta.byteLength === 0) {
+        return null;
+      }
+      return {
+        projectId,
+        artifactId: published.artifact.id,
+        shareId: row.relay_share_id!,
+        delta,
+        meta,
+      };
+    }).pipe(Effect.ensuring(Effect.sync(() => ydoc.destroy())));
+  });
+
   const withArtifactRoomLock: CanvasRoomService["Service"]["withArtifactRoomLock"] = Effect.fn(
     "CanvasRoomService.withArtifactRoomLock",
   )(function* <A, E>(
@@ -1366,23 +1542,46 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     fn: (tx: CanvasRoomLockedTx) => Effect.Effect<A, E>,
   ) {
     const deliveries: Array<OutboundDelivery> = [];
+    const relayForwards: Array<{
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly delta: Uint8Array;
+      readonly meta: ProjectArtifactService.CanvasPublishSyncMeta;
+    }> = [];
     const result = yield* withArtifactLock(
       artifactId,
       Effect.gen(function* () {
         const tx: CanvasRoomLockedTx = {
           flushCheckpointLocked: () =>
             flushActiveOrPersistedLocked(projectId, artifactId, deliveries),
-          applyCommittedVersionLocked: (published, meta = {}) =>
-            Effect.suspend(() => {
+          applyCommittedVersionLocked: Effect.fn("CanvasRoomService.applyCommittedVersionLocked")(
+            function* (published, meta = {}) {
               const room = rooms.get(artifactId);
-              if (room === undefined || room.projectId !== projectId) return Effect.void;
-              return applyCommittedVersionToRoomLocked(room, published, meta, deliveries);
-            }),
+              if (room !== undefined && room.projectId === projectId) {
+                yield* applyCommittedVersionToRoomLocked(room, published, meta, deliveries);
+                return;
+              }
+              const forwarded = yield* syncCommittedVersionToRelayRowLocked(
+                projectId,
+                published,
+                meta,
+              ).pipe(Effect.orElseSucceed(() => null));
+              if (forwarded !== null) {
+                relayForwards.push(forwarded);
+              }
+            },
+          ),
         };
         return yield* fn(tx);
       }),
     );
     yield* deliverOutsideLock(deliveries);
+    if (relayForwarder !== null && relayForwards.length > 0) {
+      for (const item of relayForwards) {
+        yield* relayForwarder.onRelayAuthorityCommittedVersion(item).pipe(Effect.ignore);
+      }
+    }
     return result;
   });
 
@@ -1398,6 +1597,13 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     runPublish: () => Effect.Effect<ProjectArtifactContent, E>,
   ) {
     const deliveries: Array<OutboundDelivery> = [];
+    let relayForward: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly delta: Uint8Array;
+      readonly meta: ProjectArtifactService.CanvasPublishSyncMeta;
+    } | null = null;
     const published = yield* withArtifactLock(
       input.artifactId,
       Effect.gen(function* () {
@@ -1423,11 +1629,20 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
           activeRoom.state !== "closing"
         ) {
           yield* applyCommittedVersionToRoomLocked(activeRoom, committed, input.meta, deliveries);
+        } else {
+          relayForward = yield* syncCommittedVersionToRelayRowLocked(
+            input.projectId,
+            committed,
+            input.meta,
+          ).pipe(Effect.orElseSucceed(() => null));
         }
         return committed;
       }),
     );
     yield* deliverOutsideLock(deliveries);
+    if (relayForwarder !== null && relayForward !== null) {
+      yield* relayForwarder.onRelayAuthorityCommittedVersion(relayForward).pipe(Effect.ignore);
+    }
     return published;
   });
 
@@ -1976,13 +2191,378 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     ),
   );
 
+  const getRoomAuthority: CanvasRoomService["Service"]["getRoomAuthority"] = Effect.fn(
+    "CanvasRoomService.getRoomAuthority",
+  )(function* (artifactId) {
+    const row = yield* loadRoomRow(artifactId);
+    if (row === null) return null;
+    return {
+      authority: row.room_authority === "relay" ? "relay" : "local",
+      relayShareId: row.relay_share_id,
+      lastCheckpointVersion: Number(row.last_checkpoint_version),
+    };
+  });
+
+  const registerRelayForwarder: CanvasRoomService["Service"]["registerRelayForwarder"] = (
+    forwarder,
+  ) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        relayForwarder = forwarder;
+      }),
+      () =>
+        Effect.sync(() => {
+          if (relayForwarder === forwarder) {
+            relayForwarder = null;
+          }
+        }),
+    ).pipe(Effect.asVoid);
+
+  const prepareLocalToRelayHandoff: CanvasRoomService["Service"]["prepareLocalToRelayHandoff"] =
+    Effect.fn("CanvasRoomService.prepareLocalToRelayHandoff")(function* (input) {
+      const deliveries: Array<OutboundDelivery> = [];
+      const prepared = yield* withArtifactLock(
+        input.artifactId,
+        Effect.gen(function* () {
+          yield* flushActiveOrPersistedLocked(input.projectId, input.artifactId, deliveries);
+          const active = rooms.get(input.artifactId);
+          if (active !== undefined && active.projectId === input.projectId) {
+            yield* destroyRoomLocked(active, deliveries, {
+              reason: "authority_transferred_to_relay",
+              checkpointIfSessionDirty: true,
+            });
+          }
+
+          const loaded = yield* artifacts.read(input.projectId, input.artifactId);
+          if (loaded.artifact.kind !== "canvas") {
+            return yield* new ProjectHubValidationError({
+              field: "artifactId",
+              reason: `Artifact '${loaded.artifact.slug}' has kind '${loaded.artifact.kind}', expected 'canvas'.`,
+            });
+          }
+          const validated = validateCanvasDocument(loaded.content);
+          if (!validated.ok) {
+            return yield* new ProjectHubValidationError({
+              field: "content",
+              reason: validated.message,
+            });
+          }
+
+          const existingRow = yield* loadRoomRow(loaded.artifact.id);
+          let yjsState: Uint8Array;
+          if (existingRow !== null) {
+            const restored = yield* restoreRoomYDocOrFail(
+              toUint8Array(existingRow.yjs_state),
+              maxDocBytes,
+            );
+            try {
+              applyCanvasDocumentDiffCapturingUpdate(
+                restored,
+                validated.document,
+                "server:handoff-prepare",
+              );
+              yjsState = encodeCanvasYDocState(restored);
+            } finally {
+              restored.destroy();
+            }
+          } else {
+            const fresh = createCanvasYDoc(validated.document, "server:handoff-prepare");
+            try {
+              yjsState = encodeCanvasYDocState(fresh);
+            } finally {
+              fresh.destroy();
+            }
+          }
+
+          return {
+            yjsState,
+            currentVersion: loaded.version.version,
+          };
+        }),
+      );
+      yield* deliverOutsideLock(deliveries);
+      return prepared;
+    });
+
+  const commitRelayAuthority: CanvasRoomService["Service"]["commitRelayAuthority"] = Effect.fn(
+    "CanvasRoomService.commitRelayAuthority",
+  )(function* (input) {
+    const deliveries: Array<OutboundDelivery> = [];
+    yield* withArtifactLock(
+      input.artifactId,
+      Effect.gen(function* () {
+        const active = rooms.get(input.artifactId);
+        if (active !== undefined && active.projectId === input.projectId) {
+          yield* destroyRoomLocked(active, deliveries, {
+            reason: "authority_transferred_to_relay",
+            checkpointIfSessionDirty: false,
+          });
+        }
+        // Validate Yjs state before committing authority row.
+        const checkDoc = yield* restoreRoomYDocOrFail(input.yjsState, maxDocBytes);
+        const canonicalState = encodeCanvasYDocState(checkDoc);
+        checkDoc.destroy();
+        yield* upsertRoomAuthorityRowLocked({
+          artifactId: input.artifactId,
+          projectId: input.projectId,
+          authority: "relay",
+          relayShareId: input.shareId,
+          yjsState: canonicalState,
+          lastCheckpointVersion: input.checkpointVersion,
+        });
+      }),
+    );
+    yield* deliverOutsideLock(deliveries);
+  });
+
+  const loadRelayBridgeYjsState: CanvasRoomService["Service"]["loadRelayBridgeYjsState"] =
+    Effect.fn("CanvasRoomService.loadRelayBridgeYjsState")(function* (input) {
+      return yield* withArtifactLock(
+        input.artifactId,
+        Effect.gen(function* () {
+          const row = yield* loadRoomRow(input.artifactId);
+          if (
+            row === null ||
+            row.project_id !== input.projectId ||
+            row.room_authority !== "relay" ||
+            row.relay_share_id !== input.shareId
+          ) {
+            return null;
+          }
+          const ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
+          try {
+            return {
+              yjsState: encodeCanvasYDocState(ydoc),
+              stateVector: encodeCanvasYDocStateVector(ydoc),
+              lastCheckpointVersion: Number(row.last_checkpoint_version),
+            };
+          } finally {
+            ydoc.destroy();
+          }
+        }),
+      );
+    });
+
+  const computeRelayBridgeDiff: CanvasRoomService["Service"]["computeRelayBridgeDiff"] = Effect.fn(
+    "CanvasRoomService.computeRelayBridgeDiff",
+  )(function* (input) {
+    return yield* withArtifactLock(
+      input.artifactId,
+      Effect.gen(function* () {
+        const row = yield* loadRoomRow(input.artifactId);
+        if (
+          row === null ||
+          row.project_id !== input.projectId ||
+          row.room_authority !== "relay" ||
+          row.relay_share_id !== input.shareId
+        ) {
+          return null;
+        }
+        const ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
+        try {
+          return tryEncodeStateDiff(ydoc, input.remoteStateVector);
+        } finally {
+          ydoc.destroy();
+        }
+      }),
+    );
+  });
+
+  const applyRelayInboundUpdate: CanvasRoomService["Service"]["applyRelayInboundUpdate"] =
+    Effect.fn("CanvasRoomService.applyRelayInboundUpdate")(function* (input) {
+      return yield* withArtifactLock(
+        input.artifactId,
+        Effect.gen(function* () {
+          const row = yield* loadRoomRow(input.artifactId);
+          if (
+            row === null ||
+            row.project_id !== input.projectId ||
+            row.room_authority !== "relay" ||
+            row.relay_share_id !== input.shareId
+          ) {
+            return {
+              applied: false,
+              normalized: false,
+              normalizedUpdate: null,
+              checkpointedVersion: null,
+              errorCode: "room_closed" as const,
+              errorMessage: "Canvas room is no longer owned by this Relay share.",
+            };
+          }
+
+          const ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
+          return yield* Effect.gen(function* () {
+            // Decision 3A defense-in-depth: ALL Relay -> Hub updates are validated as untrusted_external.
+            const staged = stageAndValidateCanvasYjsUpdate(ydoc, input.updateBytes, {
+              actorTrustLevel: "untrusted_external",
+              maxDocBytes,
+              mode: input.mode,
+            });
+            if (!staged.ok) {
+              return {
+                applied: false,
+                normalized: false,
+                normalizedUpdate: null,
+                checkpointedVersion: null,
+                errorCode: staged.code,
+                errorMessage: staged.message,
+              };
+            }
+
+            applyVerifiedCanvasYjsUpdate(ydoc, staged.appliedUpdate, "relay:external");
+            let checkpointVersion = Number(row.last_checkpoint_version);
+            let checkpointedVersion: number | null = null;
+
+            if (input.checkpointNow !== false) {
+              const currentLoaded = yield* artifacts.read(input.projectId, input.artifactId);
+              if (
+                currentLoaded.artifact.archivedAt === null &&
+                currentLoaded.artifact.kind === "canvas"
+              ) {
+                const canonicalDoc = readCanvasFromYDoc(ydoc);
+                const serialized = encodeJson(canonicalDoc);
+                if (serialized !== currentLoaded.content) {
+                  // Direct artifact publish with skipRoomSync: true — NEVER calls board.post or wakes Coordinator.
+                  const published = yield* artifacts.publish({
+                    projectId: input.projectId,
+                    slug: currentLoaded.artifact.slug,
+                    title: currentLoaded.artifact.title,
+                    kind: "canvas",
+                    mimeType: currentLoaded.artifact.mimeType,
+                    summary: currentLoaded.artifact.summary,
+                    tags: currentLoaded.artifact.tags,
+                    pinned: currentLoaded.artifact.pinned,
+                    content: serialized,
+                    changeNote: "Auto-checkpoint (external canvas edit)",
+                    expectedVersion: currentLoaded.version.version,
+                    canvasPublishMeta: {
+                      origin: "relay:external",
+                      skipRoomSync: true,
+                    },
+                  });
+                  checkpointVersion = published.version.version;
+                  checkpointedVersion = published.version.version;
+                } else {
+                  checkpointVersion = currentLoaded.version.version;
+                }
+              }
+            }
+
+            yield* upsertRoomAuthorityRowLocked({
+              artifactId: input.artifactId,
+              projectId: input.projectId,
+              authority: "relay",
+              relayShareId: input.shareId,
+              yjsState: encodeCanvasYDocState(ydoc),
+              lastCheckpointVersion: checkpointVersion,
+            });
+
+            return {
+              applied: true,
+              normalized: staged.normalized,
+              normalizedUpdate: staged.normalized ? staged.appliedUpdate : null,
+              checkpointedVersion,
+            };
+          }).pipe(Effect.ensuring(Effect.sync(() => ydoc.destroy())));
+        }),
+      );
+    });
+
+  const commitLocalAuthority: CanvasRoomService["Service"]["commitLocalAuthority"] = Effect.fn(
+    "CanvasRoomService.commitLocalAuthority",
+  )(function* (input) {
+    return yield* withArtifactLock(
+      input.artifactId,
+      Effect.gen(function* () {
+        const currentLoaded = yield* artifacts.read(input.projectId, input.artifactId);
+        if (currentLoaded.artifact.kind !== "canvas") {
+          return yield* new ProjectHubValidationError({
+            field: "artifactId",
+            reason: `Artifact '${currentLoaded.artifact.slug}' is not a canvas.`,
+          });
+        }
+        const validatedLatest = validateCanvasDocument(currentLoaded.content);
+        if (!validatedLatest.ok) {
+          return yield* new ProjectHubValidationError({
+            field: "content",
+            reason: validatedLatest.message,
+          });
+        }
+
+        const existingRow = yield* loadRoomRow(input.artifactId);
+        const ydoc =
+          existingRow !== null
+            ? yield* restoreRoomYDocOrFail(toUint8Array(existingRow.yjs_state), maxDocBytes)
+            : createCanvasYDoc(validatedLatest.document, "server:demote-base");
+
+        return yield* Effect.gen(function* () {
+          let latestVersion = currentLoaded.version.version;
+
+          if (input.finalRelayYjsState !== null && input.finalRelayYjsState.byteLength > 0) {
+            const staged = stageAndValidateCanvasYjsUpdate(ydoc, input.finalRelayYjsState, {
+              actorTrustLevel: "untrusted_external",
+              maxDocBytes,
+              mode: "full_state",
+            });
+            if (staged.ok) {
+              applyVerifiedCanvasYjsUpdate(ydoc, staged.appliedUpdate, "relay:demote-final");
+            }
+          }
+
+          if (currentLoaded.artifact.archivedAt === null) {
+            const canonicalDoc = readCanvasFromYDoc(ydoc);
+            const serialized = encodeJson(canonicalDoc);
+            if (serialized !== currentLoaded.content) {
+              const published = yield* artifacts.publish({
+                projectId: input.projectId,
+                slug: currentLoaded.artifact.slug,
+                title: currentLoaded.artifact.title,
+                kind: "canvas",
+                mimeType: currentLoaded.artifact.mimeType,
+                summary: currentLoaded.artifact.summary,
+                tags: currentLoaded.artifact.tags,
+                pinned: currentLoaded.artifact.pinned,
+                content: serialized,
+                changeNote: "Auto-checkpoint (external canvas edit)",
+                expectedVersion: currentLoaded.version.version,
+                canvasPublishMeta: {
+                  origin: "relay:demote-final",
+                  skipRoomSync: true,
+                },
+              });
+              latestVersion = published.version.version;
+            }
+          }
+
+          yield* upsertRoomAuthorityRowLocked({
+            artifactId: input.artifactId,
+            projectId: input.projectId,
+            authority: "local",
+            relayShareId: null,
+            yjsState: encodeCanvasYDocState(ydoc),
+            lastCheckpointVersion: latestVersion,
+          });
+          return { version: latestVersion };
+        }).pipe(Effect.ensuring(Effect.sync(() => ydoc.destroy())));
+      }),
+    );
+  });
+
   return CanvasRoomService.of({
     authorizeJoin,
     handleSocket,
     withArtifactRoomLock,
     flushCheckpoint,
     getRoomInfo,
+    getRoomAuthority,
     closeRoom,
+    registerRelayForwarder,
+    prepareLocalToRelayHandoff,
+    commitRelayAuthority,
+    loadRelayBridgeYjsState,
+    computeRelayBridgeDiff,
+    applyRelayInboundUpdate,
+    commitLocalAuthority,
   });
 });
 
