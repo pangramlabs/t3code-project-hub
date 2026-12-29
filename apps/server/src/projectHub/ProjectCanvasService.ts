@@ -514,7 +514,7 @@ const make = Effect.gen(function* () {
       Option.isSome(canvasRoomsOpt)
     ) {
       const liveDoc = yield* canvasRoomsOpt.value
-        .readLiveDocument(projectId, loaded.artifact.id)
+        .readLiveDocument(projectId, loaded.artifact.id, loaded.version.version)
         .pipe(Effect.orElseSucceed(() => null));
       if (liveDoc !== null) {
         return {

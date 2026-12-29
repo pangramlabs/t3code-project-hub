@@ -1306,6 +1306,11 @@ const make = Effect.gen(function* () {
       prevAuthority.relayShareId !== null;
     const promotingToEditor = !wasRelayOwned && wantsEditor;
     const demotingFromEditor = wasRelayOwned && !wantsEditor;
+    const resumingFromHandback =
+      prevAuthority !== null &&
+      prevAuthority.authority === "handing_back" &&
+      prevAuthority.relayShareId !== null &&
+      wantsEditor;
 
     if (
       (wantsEditor || wasRelayOwned) &&
@@ -1314,6 +1319,12 @@ const make = Effect.gen(function* () {
       return yield* new ProjectHubValidationError({
         field: "grants",
         reason: "Canvas live relay bridge is unavailable on this server.",
+      });
+    }
+    if (promotingToEditor && loaded.artifact.archivedAt !== null) {
+      return yield* new ProjectHubValidationError({
+        field: "artifactId",
+        reason: "Unarchive this canvas before enabling live external editing.",
       });
     }
     if (
@@ -1444,6 +1455,10 @@ const make = Effect.gen(function* () {
     let finalDefaultRole = published.defaultRole;
     let finalGrants = published.grants;
     let finalUpdatedAt = published.updatedAt;
+    const hostedAppOrigin = yield* relay.getHostedAppOrigin();
+    const shareUrl = `${hostedAppOrigin}/s/${published.shareToken}`;
+    const notifyMode: ShareNotifyMode = input.notifyMode ?? "digest";
+    const showOwnerNameInt = input.showOwnerName ? 1 : 0;
 
     if (
       promotingToEditor &&
@@ -1467,20 +1482,8 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(mapCanvasDomainError), Effect.onError(cleanupFailedPromotion));
 
-      const activated = yield* relay
-        .updateConfig(environmentId, published.shareId, {
-          accessMode: input.accessMode,
-          defaultRole: validatedRoles.defaultRole,
-          grants: [...validatedRoles.grants],
-          showOwnerName: input.showOwnerName,
-          ownerDisplayName,
-        })
-        .pipe(Effect.mapError(mapRelayTransportError), Effect.onError(cleanupFailedPromotion));
-
-      finalDefaultRole = activated.defaultRole;
-      finalGrants = activated.grants;
-      finalUpdatedAt = activated.updatedAt;
-
+      // Persist durable relay authority + share binding BEFORE calling the fallible editor
+      // activation RPC so an uncertain 503/timeout never rolls back to local (zero split-brain).
       yield* canvasRoomsOpt.value
         .commitRelayAuthority({
           projectId: input.projectId,
@@ -1491,6 +1494,111 @@ const make = Effect.gen(function* () {
           checkpointVersion: preparedHandoff.currentVersion,
         })
         .pipe(Effect.mapError(mapCanvasDomainError), Effect.onError(cleanupFailedPromotion));
+
+      const preActivationNow = yield* nowIso;
+      yield* db.sql`
+        INSERT INTO hub_artifact_shares (
+          artifact_id,
+          project_id,
+          share_id,
+          share_url,
+          access_mode,
+          default_role,
+          grants_json,
+          published_version,
+          snapshot_seq,
+          last_comment_sync_seq,
+          last_synced_at,
+          notify_mode,
+          show_owner_name,
+          created_at,
+          updated_at
+        ) VALUES (
+          ${loaded.artifact.id},
+          ${input.projectId},
+          ${published.shareId},
+          ${shareUrl},
+          ${published.accessMode},
+          ${published.defaultRole},
+          ${encodeGrantsJson([...published.grants])},
+          ${published.publishedVersion},
+          ${published.snapshotSeq},
+          0,
+          ${preActivationNow},
+          ${notifyMode},
+          ${showOwnerNameInt},
+          ${published.createdAt},
+          ${published.updatedAt}
+        )
+        ON CONFLICT(artifact_id) DO UPDATE SET
+          share_id = excluded.share_id,
+          share_url = excluded.share_url,
+          access_mode = excluded.access_mode,
+          default_role = excluded.default_role,
+          grants_json = excluded.grants_json,
+          published_version = excluded.published_version,
+          snapshot_seq = excluded.snapshot_seq,
+          last_synced_at = excluded.last_synced_at,
+          notify_mode = excluded.notify_mode,
+          show_owner_name = excluded.show_owner_name,
+          updated_at = excluded.updated_at
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "artifactShare.upsertPreActivation",
+              cause,
+            }),
+        ),
+      );
+
+      // Do NOT roll back authority on activation error: Relay may have committed editor grants.
+      const activated = yield* relay
+        .updateConfig(environmentId, published.shareId, {
+          accessMode: input.accessMode,
+          defaultRole: validatedRoles.defaultRole,
+          grants: [...validatedRoles.grants],
+          showOwnerName: input.showOwnerName,
+          ownerDisplayName,
+        })
+        .pipe(Effect.mapError(mapRelayTransportError));
+
+      finalDefaultRole = activated.defaultRole;
+      finalGrants = activated.grants;
+      finalUpdatedAt = activated.updatedAt;
+    } else if (
+      resumingFromHandback &&
+      Option.isSome(canvasRelayBridgeOpt) &&
+      Option.isSome(canvasRoomsOpt)
+    ) {
+      const handbackState = yield* canvasRoomsOpt.value
+        .loadRelayBridgeYjsState({
+          projectId: input.projectId,
+          artifactId: loaded.artifact.id,
+          shareId: published.shareId,
+          allowHandingBack: true,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+      if (handbackState !== null) {
+        const reseeded = yield* canvasRelayBridgeOpt.value
+          .seedRelayRoom({
+            environmentId,
+            shareId: published.shareId,
+            yjsState: handbackState.yjsState,
+            baseVersion: handbackState.lastCheckpointVersion,
+          })
+          .pipe(Effect.mapError(mapCanvasDomainError));
+        yield* canvasRoomsOpt.value
+          .commitRelayAuthority({
+            projectId: input.projectId,
+            artifactId: loaded.artifact.id,
+            shareId: published.shareId,
+            localSeedYjsState: handbackState.yjsState,
+            returnedRelayYjsState: reseeded.yjsState,
+            checkpointVersion: handbackState.lastCheckpointVersion,
+          })
+          .pipe(Effect.mapError(mapCanvasDomainError));
+      }
     } else if (demotingFromEditor && prevAuthority?.relayShareId && Option.isSome(canvasRoomsOpt)) {
       yield* canvasRoomsOpt.value
         .commitLocalAuthority({
@@ -1501,10 +1609,6 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(mapCanvasDomainError));
     }
 
-    const hostedAppOrigin = yield* relay.getHostedAppOrigin();
-    const shareUrl = `${hostedAppOrigin}/s/${published.shareToken}`;
-    const notifyMode: ShareNotifyMode = input.notifyMode ?? "digest";
-    const showOwnerNameInt = input.showOwnerName ? 1 : 0;
     const grantsJson = encodeGrantsJson([...finalGrants]);
     const now = yield* nowIso;
 
@@ -1654,13 +1758,24 @@ const make = Effect.gen(function* () {
     });
     const promotingToEditor = !wasRelayOwned && willHaveEditor;
     const demotingFromEditor = wasRelayOwned && !willHaveEditor;
+    const resumingFromHandback =
+      prevAuthority !== null &&
+      prevAuthority.authority === "handing_back" &&
+      prevAuthority.relayShareId === existing.shareId &&
+      willHaveEditor;
     if (
-      (promotingToEditor || demotingFromEditor) &&
+      (promotingToEditor || demotingFromEditor || resumingFromHandback) &&
       (Option.isNone(canvasRoomsOpt) || Option.isNone(canvasRelayBridgeOpt))
     ) {
       return yield* new ProjectHubValidationError({
         field: "grants",
         reason: "Canvas live relay bridge is unavailable on this server.",
+      });
+    }
+    if (promotingToEditor && resolvedArtifact.artifact.archivedAt !== null) {
+      return yield* new ProjectHubValidationError({
+        field: "artifactId",
+        reason: "Unarchive this canvas before enabling live external editing.",
       });
     }
     const nextShowOwnerName = input.showOwnerName ?? existing.showOwnerName;
@@ -1799,21 +1914,8 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(mapCanvasDomainError), Effect.onError(abortPromotionIfActive));
 
-      const configResult = yield* relay
-        .updateConfig(environmentId, existing.shareId, {
-          accessMode: nextAccessMode,
-          defaultRole: validatedRoles.defaultRole,
-          grants: [...validatedRoles.grants],
-          showOwnerName: nextShowOwnerName,
-          ownerDisplayName,
-        })
-        .pipe(Effect.mapError(mapRelayTransportError), Effect.onError(abortPromotionIfActive));
-
-      finalAccessMode = configResult.accessMode;
-      finalDefaultRole = configResult.defaultRole;
-      finalGrants = configResult.grants;
-      updatedAt = configResult.updatedAt;
-
+      // Commit durable relay authority BEFORE calling the fallible editor activation RPC so an
+      // uncertain 503/timeout never rolls back to local while Relay may have activated editor grants.
       yield* canvasRoomsOpt.value
         .commitRelayAuthority({
           projectId: input.projectId,
@@ -1824,6 +1926,21 @@ const make = Effect.gen(function* () {
           checkpointVersion: preparedPromotion.currentVersion,
         })
         .pipe(Effect.mapError(mapCanvasDomainError), Effect.onError(abortPromotionIfActive));
+
+      const configResult = yield* relay
+        .updateConfig(environmentId, existing.shareId, {
+          accessMode: nextAccessMode,
+          defaultRole: validatedRoles.defaultRole,
+          grants: [...validatedRoles.grants],
+          showOwnerName: nextShowOwnerName,
+          ownerDisplayName,
+        })
+        .pipe(Effect.mapError(mapRelayTransportError));
+
+      finalAccessMode = configResult.accessMode;
+      finalDefaultRole = configResult.defaultRole;
+      finalGrants = configResult.grants;
+      updatedAt = configResult.updatedAt;
     } else if (input.republishSnapshot === true) {
       const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
         maxBytes: MAX_SHARE_READ_BYTES,
@@ -1907,6 +2024,48 @@ const make = Effect.gen(function* () {
       updatedAt = yield* nowIso;
     }
 
+    if (
+      resumingFromHandback &&
+      Option.isSome(canvasRelayBridgeOpt) &&
+      Option.isSome(canvasRoomsOpt)
+    ) {
+      // Canceled demotion (e.g., viewer republish returned secret_warning after freezing the DO):
+      // re-seed/unfreeze the DO from the captured handback Yjs state and restore relay authority.
+      const handbackState = yield* canvasRoomsOpt.value
+        .loadRelayBridgeYjsState({
+          projectId: input.projectId,
+          artifactId: existing.artifactId,
+          shareId: existing.shareId,
+          allowHandingBack: true,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+      if (handbackState === null) {
+        return yield* new ProjectHubValidationError({
+          field: "share",
+          reason:
+            "Canvas handback state is unavailable; complete demotion or revoke this share before re-enabling editing.",
+        });
+      }
+      const reseeded = yield* canvasRelayBridgeOpt.value
+        .seedRelayRoom({
+          environmentId,
+          shareId: existing.shareId,
+          yjsState: handbackState.yjsState,
+          baseVersion: handbackState.lastCheckpointVersion,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+      yield* canvasRoomsOpt.value
+        .commitRelayAuthority({
+          projectId: input.projectId,
+          artifactId: existing.artifactId,
+          shareId: existing.shareId,
+          localSeedYjsState: handbackState.yjsState,
+          returnedRelayYjsState: reseeded.yjsState,
+          checkpointVersion: handbackState.lastCheckpointVersion,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+    }
+
     if (demotingFromEditor && Option.isSome(canvasRoomsOpt)) {
       yield* canvasRoomsOpt.value
         .commitLocalAuthority({
@@ -1942,7 +2101,7 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    if (promotingToEditor && Option.isSome(canvasRelayBridgeOpt)) {
+    if (willHaveEditor && Option.isSome(canvasRelayBridgeOpt)) {
       yield* canvasRelayBridgeOpt.value.ensureBridgeConnected({
         projectId: input.projectId,
         artifactId: existing.artifactId,

@@ -42,6 +42,7 @@ import * as CanvasRoomService from "./CanvasRoomService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "./ProjectArtifactShareService.ts";
 import * as ProjectCanvasService from "./ProjectCanvasService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import { ProjectHubCoordinatorDispatcher } from "./ProjectHubRuntime.ts";
 import { ProjectHubService } from "./ProjectHubService.ts";
@@ -94,9 +95,12 @@ function makeInMemoryRelayCanvasHarness() {
   let failNextConnect = false;
   let failNextSeed = false;
   let failNextPull = false;
+  let commitThenFailNextUpdateConfig = false;
   let onSeedEnterHook: (() => Effect.Effect<void>) | null = null;
   let hostileSeedMutator: ((doc: B3CanvasDocumentV1) => B3CanvasDocumentV1) | null = null;
   let currentBridgeQueue: Queue.Queue<CanvasRelayBridge.CanvasBridgeSocketEvent> | null = null;
+  let currentBridgeTerminal: Deferred.Deferred<CanvasRelayBridge.CanvasBridgeSocketEvent> | null =
+    null;
   const receivedAwareness: Array<CanvasPresenceActor> = [];
   let connectedDeferred: Deferred.Deferred<void> | null = null;
   let pongDeferred: Deferred.Deferred<void> | null = null;
@@ -145,10 +149,18 @@ function makeInMemoryRelayCanvasHarness() {
           };
         }),
       updateConfig: (_envId, shareId, payload) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           currentAccessMode = payload.accessMode;
           currentDefaultRole = payload.defaultRole;
           currentGrants = [...payload.grants];
+          if (commitThenFailNextUpdateConfig) {
+            commitThenFailNextUpdateConfig = false;
+            return yield* new ProjectArtifactShareService.ArtifactShareRelayError({
+              operation: "updateConfig",
+              status: 503,
+              message: "Simulated uncertain 503 after Relay committed editor grants",
+            });
+          }
           return {
             shareId,
             accessMode: payload.accessMode,
@@ -273,7 +285,9 @@ function makeInMemoryRelayCanvasHarness() {
           });
         }
         const events = yield* Queue.unbounded<CanvasRelayBridge.CanvasBridgeSocketEvent>();
+        const terminalEvent = yield* Deferred.make<CanvasRelayBridge.CanvasBridgeSocketEvent>();
         currentBridgeQueue = events;
+        currentBridgeTerminal = terminalEvent;
 
         // Immediately send Relay's SYNC_STEP_1 and SYNC_STEP_2 on open (matching CanvasRoomObject).
         if (roomYDoc !== null) {
@@ -330,9 +344,11 @@ function makeInMemoryRelayCanvasHarness() {
             Effect.sync(() => {
               if (currentBridgeQueue === events) {
                 currentBridgeQueue = null;
+                currentBridgeTerminal = null;
               }
             }),
           events,
+          terminalEvent,
         } satisfies CanvasRelayBridge.CanvasBridgeSocketHandle;
       }),
   });
@@ -415,6 +431,22 @@ function makeInMemoryRelayCanvasHarness() {
     setFailNextPull: (v: boolean) => {
       failNextPull = v;
     },
+    setCommitThenFailNextUpdateConfig: (v: boolean) => {
+      commitThenFailNextUpdateConfig = v;
+    },
+    triggerCurrentBridgeOverflow: () =>
+      Effect.sync(() => {
+        if (currentBridgeTerminal !== null) {
+          Deferred.doneUnsafe(
+            currentBridgeTerminal,
+            Exit.succeed({
+              _tag: "close",
+              code: CanvasRelayBridge.BRIDGE_QUEUE_OVERFLOW_CLOSE_CODE,
+              reason: "Bridge queue overflow",
+            }),
+          );
+        }
+      }),
     setOnSeedEnterHook: (hook: (() => Effect.Effect<void>) | null) => {
       onSeedEnterHook = hook;
     },
@@ -1163,6 +1195,276 @@ describe("CanvasRelayBridge & Single-Authority Handoff", () => {
               grants: [{ grantType: "email", principal: "alice@pangram.com", role: "viewer" }],
               showOwnerName: true,
             });
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("local");
+            expect(wakeCount).toBe(0);
+          }).pipe(Effect.provide(makeTestHubLayer(root, harness, () => (wakeCount += 1))));
+        } finally {
+          harness.destroy();
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "P1-A, P1-D, P1-E, P2-F & P2-H: prevents split-brain on uncertain activation across restart, blocks archived promotion, avoids stale MCP inspect after handback, recovers canceled demotion cleanly, and exits bridge loop on queue overflow",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bridge-r2-" });
+        const harness = makeInMemoryRelayCanvasHarness();
+        let wakeCount = 0;
+
+        try {
+          yield* Effect.gen(function* () {
+            const hub = yield* ProjectHubService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+            const shares = yield* ProjectArtifactShareService.ProjectArtifactShareService;
+            const rooms = yield* CanvasRoomService.CanvasRoomService;
+            const bridge = yield* CanvasRelayBridge.CanvasRelayBridge;
+            const canvasService = yield* ProjectCanvasService.ProjectCanvasService;
+
+            yield* hub.enable({ projectId, goal: "R2 security invariants" });
+
+            // P1-D: Archived canvas cannot be promoted to externally editable!
+            const archivedCanvas = yield* hub.publishArtifact({
+              projectId,
+              slug: "archived-board",
+              title: "Archived Board",
+              kind: "canvas",
+              content: JSON.stringify(makeBaseCanvas("Archived")),
+              sourceThreadId: ThreadId.make("author"),
+            });
+            yield* artifacts.archive(projectId, archivedCanvas.artifact.id, true);
+            const archivedPromoteExit = yield* shares
+              .publishShare({
+                projectId,
+                artifactId: archivedCanvas.artifact.id,
+                accessMode: "email_list",
+                defaultRole: "viewer",
+                grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+                showOwnerName: true,
+              })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(archivedPromoteExit)).toBe(true);
+            expect(harness.getSeedCalls()).toBe(0);
+
+            // Create active canvas for P1-E, P2-F, P2-H, and P1-A checks
+            const created = yield* hub.publishArtifact({
+              projectId,
+              slug: "r2-board",
+              title: "R2 Board",
+              kind: "canvas",
+              content: JSON.stringify(makeBaseCanvas("Start")),
+              sourceThreadId: ThreadId.make("author"),
+            });
+
+            // P1-E: Promote, revoke back to local, then publish v2 locally with no active room ->
+            // MCP inspect MUST return v2 ("Local after handback"), NOT stale v1 ("Start")!
+            const c1 = yield* harness.awaitNextConnect();
+            yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+              showOwnerName: true,
+            });
+            yield* Deferred.await(c1).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+            yield* shares.revokeShare({ projectId, artifactId: created.artifact.id });
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("local");
+
+            yield* artifacts.publish({
+              projectId,
+              slug: "r2-board",
+              title: "R2 Board",
+              kind: "canvas",
+              content: JSON.stringify(makeBaseCanvas("Local after handback")),
+              changeNote: "Local edit after handback",
+            });
+            const postHandbackInspect = yield* canvasService.inspect({
+              projectId,
+              artifactIdOrSlug: created.artifact.id,
+            });
+            expect(postHandbackInspect.version.version).toBe(2);
+            expect(postHandbackInspect.inspection.nodes[0]?.title).toBe("Local after handback");
+
+            // P2-F: Canceled demotion (secret_warning on viewer republish after freeze) followed
+            // by keeping editor grants cleanly unfreezes DO, restores relay authority & Live bridge!
+            const c2 = yield* harness.awaitNextConnect();
+            yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+              showOwnerName: true,
+            });
+            yield* Deferred.await(c2).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+
+            yield* harness.applyExternalEditOnRelay(
+              (doc) => ({
+                ...doc,
+                elements: {
+                  ...doc.elements,
+                  "node-secret": {
+                    id: "node-secret",
+                    type: "node",
+                    shape: "card",
+                    title: `Secret token: ${fakeGithubToken}`,
+                    x: 80,
+                    y: 260,
+                    w: 220,
+                    h: 90,
+                  },
+                },
+                zOrder: [...doc.zOrder, "node-secret"],
+              }),
+              false,
+            );
+
+            const warnResult = yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "viewer" }],
+              showOwnerName: true,
+            });
+            expect(warnResult.status).toBe("secret_warning");
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe(
+              "handing_back",
+            );
+
+            // Cancel demotion by retaining editor grants via updateShare
+            const c3 = yield* harness.awaitNextConnect();
+            const resumed = yield* shares.updateShare({
+              projectId,
+              artifactId: created.artifact.id,
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+            });
+            expect(resumed.status).toBe("updated");
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("relay");
+            yield* Deferred.await(c3).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+            expect((yield* bridge.getBridgeState(created.artifact.id))._tag).toBe("Live");
+
+            // P2-H: Queue overflow uses client-valid close code (4000, not 1011) and triggers
+            // deterministic consumer exit + bridge reconnect!
+            const boundedEvents = yield* Queue.bounded<CanvasRelayBridge.CanvasBridgeSocketEvent>(
+              CanvasRelayBridge.BRIDGE_EVENT_QUEUE_CAPACITY,
+            );
+            const term = yield* Deferred.make<CanvasRelayBridge.CanvasBridgeSocketEvent>();
+            let closedCode: number | null = null;
+            for (let i = 0; i < CanvasRelayBridge.BRIDGE_EVENT_QUEUE_CAPACITY; i += 1) {
+              expect(
+                CanvasRelayBridge.offerBridgeSocketEvent({
+                  events: boundedEvents,
+                  terminalEvent: term,
+                  event: { _tag: "message", data: new Uint8Array([1]) },
+                  closeSocket: (code) => {
+                    closedCode = code;
+                  },
+                }),
+              ).toBe(true);
+            }
+            expect(
+              CanvasRelayBridge.offerBridgeSocketEvent({
+                events: boundedEvents,
+                terminalEvent: term,
+                event: { _tag: "message", data: new Uint8Array([2]) },
+                closeSocket: (code) => {
+                  closedCode = code;
+                },
+              }),
+            ).toBe(false);
+            expect(closedCode).toBe(CanvasRelayBridge.BRIDGE_QUEUE_OVERFLOW_CLOSE_CODE);
+            expect(closedCode).not.toBe(1011);
+            const resolvedTerm = yield* Deferred.await(term).pipe(
+              Effect.timeout(Duration.seconds(1)),
+            );
+            expect(resolvedTerm._tag).toBe("close");
+
+            // Trigger overflow signal on live bridge and confirm it exits and reconnects!
+            const cOverflowReconnect = yield* harness.awaitNextConnect();
+            yield* harness.triggerCurrentBridgeOverflow();
+            yield* Deferred.await(cOverflowReconnect).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+            expect((yield* bridge.getBridgeState(created.artifact.id))._tag).toBe("Live");
+
+            // Revoke back to local, publish a clean viewer-only share, then test P1-A uncertain activation!
+            yield* shares.revokeShare({ projectId, artifactId: created.artifact.id });
+            yield* artifacts.publish({
+              projectId,
+              slug: "r2-board",
+              title: "R2 Board",
+              kind: "canvas",
+              content: JSON.stringify(makeBaseCanvas("Clean before P1-A")),
+              changeNote: "Remove test secret before P1-A check",
+            });
+            const viewerPub = yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "viewer" }],
+              showOwnerName: true,
+            });
+            expect(viewerPub.status).toBe("published");
+
+            // P1-A: Relay commits editor grants then fails with uncertain 503 -> Hub MUST NOT
+            // roll back authority to local or accept local publishes (zero split-brain)!
+            harness.setCommitThenFailNextUpdateConfig(true);
+            const uncertainActivateExit = yield* shares
+              .updateShare({
+                projectId,
+                artifactId: created.artifact.id,
+                grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+              })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(uncertainActivateExit)).toBe(true);
+            if (Exit.isFailure(uncertainActivateExit)) {
+              expect(String(uncertainActivateExit.cause)).toContain("Simulated uncertain 503");
+            }
+            const authAfterUncertain = yield* rooms.getRoomAuthority(created.artifact.id);
+            expect(authAfterUncertain?.authority).toBe("relay");
+            expect(authAfterUncertain?.relayShareId).not.toBeNull();
+
+            const splitBrainJoinExit = yield* rooms
+              .authorizeJoin({ projectId, artifactId: created.artifact.id })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(splitBrainJoinExit)).toBe(true);
+
+            // Simulate Hub restart: verify SQLite durably persisted room_authority='relay' +
+            // relay_share_id, and a brand-new CanvasRoomService (empty in-memory Maps) still
+            // sees relay authority and fences local joins fail-closed!
+            const db = yield* ProjectHubDb.ProjectHubDb;
+            const persistedRows = yield* db.sql<{
+              readonly room_authority: string;
+              readonly relay_share_id: string | null;
+            }>`
+              SELECT room_authority, relay_share_id
+              FROM hub_canvas_rooms
+              WHERE artifact_id = ${created.artifact.id}
+            `;
+            expect(persistedRows[0]?.room_authority).toBe("relay");
+            expect(persistedRows[0]?.relay_share_id).toBe(authAfterUncertain?.relayShareId);
+
+            yield* Effect.gen(function* () {
+              const freshRooms = yield* CanvasRoomService.CanvasRoomService;
+              const authAfterRestart = yield* freshRooms.getRoomAuthority(created.artifact.id);
+              expect(authAfterRestart?.authority).toBe("relay");
+              expect(authAfterRestart?.relayShareId).toBe(authAfterUncertain?.relayShareId);
+              const joinAfterRestartExit = yield* freshRooms
+                .authorizeJoin({ projectId, artifactId: created.artifact.id })
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(joinAfterRestartExit)).toBe(true);
+            }).pipe(
+              Effect.provide(CanvasRoomService.layer.pipe(Layer.provide(NodeCryptoLayer.layer))),
+            );
+
+            // Cleanly revoke -> freezes & pulls Relay and restores local authority!
+            yield* shares.revokeShare({ projectId, artifactId: created.artifact.id });
             expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("local");
             expect(wakeCount).toBe(0);
           }).pipe(Effect.provide(makeTestHubLayer(root, harness, () => (wakeCount += 1))));

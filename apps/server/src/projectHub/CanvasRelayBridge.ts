@@ -49,7 +49,9 @@ const DEFAULT_RECONNECT_BASE_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
 const DEFAULT_PROOF_TTL_SECONDS = 60;
 const DEFAULT_BRIDGE_IDLE_CHECKPOINT_MS = 30_000;
-const BRIDGE_EVENT_QUEUE_CAPACITY = 256;
+export const BRIDGE_EVENT_QUEUE_CAPACITY = 256;
+// Client-valid RFC 6455 close code (Undici rejects server-only codes like 1011 in client close()).
+export const BRIDGE_QUEUE_OVERFLOW_CLOSE_CODE = 4000;
 const AGENT_PRESENCE_COLOR = "#8b5cf6";
 
 export type CanvasBridgeConnectionState =
@@ -74,6 +76,35 @@ export interface CanvasBridgeSocketHandle {
   readonly send: (data: Uint8Array) => Effect.Effect<void>;
   readonly close: (code?: number, reason?: string) => Effect.Effect<void>;
   readonly events: Queue.Dequeue<CanvasBridgeSocketEvent>;
+  readonly terminalEvent?: Deferred.Deferred<CanvasBridgeSocketEvent> | undefined;
+}
+
+export function offerBridgeSocketEvent(input: {
+  readonly events: Queue.Queue<CanvasBridgeSocketEvent>;
+  readonly terminalEvent: Deferred.Deferred<CanvasBridgeSocketEvent>;
+  readonly event: CanvasBridgeSocketEvent;
+  readonly closeSocket: (code: number, reason: string) => void;
+}): boolean {
+  const offered = Queue.offerUnsafe(input.events, input.event);
+  if (!offered) {
+    const terminal: CanvasBridgeSocketEvent =
+      input.event._tag === "message"
+        ? {
+            _tag: "close",
+            code: BRIDGE_QUEUE_OVERFLOW_CLOSE_CODE,
+            reason: "Bridge queue overflow",
+          }
+        : input.event;
+    // Guarantee the consumer loop exits to reconnect even when the bounded queue is full.
+    Deferred.doneUnsafe(input.terminalEvent, Exit.succeed(terminal));
+    try {
+      input.closeSocket(BRIDGE_QUEUE_OVERFLOW_CLOSE_CODE, "Bridge queue overflow");
+    } catch {
+      // ignore already-closed socket
+    }
+    return false;
+  }
+  return true;
 }
 
 export class CanvasRelayTransportError extends Schema.TaggedError<CanvasRelayTransportError>()(
@@ -385,6 +416,7 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
         const wsUrl = `${wsOrigin}/v1/environments/${encodeURIComponent(input.environmentId)}/shares/${encodeURIComponent(input.shareId)}/canvas-room/ws`;
 
         const events = yield* Queue.bounded<CanvasBridgeSocketEvent>(BRIDGE_EVENT_QUEUE_CAPACITY);
+        const terminalEvent = yield* Deferred.make<CanvasBridgeSocketEvent>();
         const opened = yield* Deferred.make<void, CanvasRelayTransportError>();
         const { WebSocket: UndiciWebSocket } = loadUndici();
 
@@ -398,14 +430,14 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
         rawSocket.binaryType = "arraybuffer";
 
         const offerOrBackpressureClose = (event: CanvasBridgeSocketEvent) => {
-          const offered = Queue.offerUnsafe(events, event);
-          if (!offered) {
-            try {
-              rawSocket.close(1011, "Bridge queue overflow");
-            } catch {
-              // ignore already-closed socket
-            }
-          }
+          offerBridgeSocketEvent({
+            events,
+            terminalEvent,
+            event,
+            closeSocket: (code, reason) => {
+              rawSocket.close(code, reason);
+            },
+          });
         };
 
         rawSocket.onopen = () => {
@@ -466,6 +498,7 @@ export const layerDefaultCanvasRelayTransport = Layer.effect(
               rawSocket.close(code, reason);
             }),
           events,
+          terminalEvent,
         } satisfies CanvasBridgeSocketHandle;
       }),
     });
@@ -620,7 +653,13 @@ const make = Effect.fn("CanvasRelayBridge.make")(function* (
           bridges.get(entry.artifactId) === entry &&
           !isEntryStopped(entry)
         ) {
-          const event = yield* Queue.take(socket.events);
+          const event =
+            socket.terminalEvent !== undefined
+              ? yield* Effect.raceFirst(
+                  Queue.take(socket.events),
+                  Deferred.await(socket.terminalEvent),
+                )
+              : yield* Queue.take(socket.events);
           if (event._tag === "close") {
             if (event.code === CANVAS_ROOM_CLOSE_CODES.REVOKED) {
               stopReason = event.reason || "revoked";

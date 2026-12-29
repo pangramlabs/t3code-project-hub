@@ -3347,8 +3347,16 @@ export const layerCanvasRoomWsHandlers = Layer.effect(
       if (!rawToken) {
         return HttpServerResponse.empty({ status: 400 });
       }
-      const shareIdResult = yield* shares.resolveActiveShareIdByToken(rawToken).pipe(Effect.result);
+      const shareIdResult = yield* shares
+        .resolveActiveShareIdByToken(rawToken, claims.actorId)
+        .pipe(Effect.result);
       if (shareIdResult._tag === "Failure") {
+        if (shareIdResult.failure._tag === "ArtifactShareAccessDeniedError") {
+          return HttpServerResponse.empty({ status: 403 });
+        }
+        if (shareIdResult.failure._tag === "ArtifactSharePersistenceError") {
+          return HttpServerResponse.empty({ status: 503 });
+        }
         return HttpServerResponse.empty({ status: 404 });
       }
       if (shareIdResult.success !== claims.shareId) {

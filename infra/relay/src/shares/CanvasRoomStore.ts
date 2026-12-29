@@ -290,6 +290,19 @@ export const migrate = Effect.gen(function* () {
     CREATE INDEX IF NOT EXISTS idx_canvas_room_used_jtis_exp
       ON canvas_room_used_jtis (expires_at_ms)
   `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS canvas_room_enforced_policy (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      policy_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS canvas_room_revoked_actors (
+      actor_id TEXT PRIMARY KEY,
+      revoked_at TEXT NOT NULL
+    )
+  `;
 });
 
 export interface CanvasRoomEngine {
@@ -327,6 +340,9 @@ export interface CanvasRoomEngine {
   readonly terminate: (reason: string) => Effect.Effect<void>;
   readonly handleAlarm: () => Effect.Effect<void>;
 }
+
+const encodeJsonString = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 const PERMANENT_TERMINATION_REASONS = new Set([
   "revoked",
@@ -786,11 +802,15 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
 
       if (existing === null || existing.ydoc === null || existing.row.terminated_reason !== null) {
         const nextEpoch = existing !== null ? Number(existing.row.grant_epoch) + 1 : 1;
+        // Keep revision strictly monotonic across disable/freeze/re-seed so an in-flight R2
+        // checkpoint from an earlier generation can never clear dirty_r2 for a newer seed.
+        const nextRevision = existing !== null ? Number(existing.row.revision) + 1 : 1;
         const encoded = encodeCanvasYDocState(validatedDoc);
         if (hydratedDoc !== null) {
           hydratedDoc.destroy();
         }
         hydratedDoc = validatedDoc;
+        yield* sql`DELETE FROM canvas_room_enforced_policy`.pipe(Effect.orDie);
         yield* sql`
           INSERT INTO canvas_room_state (
             id,
@@ -812,7 +832,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
             ${seedInput.ownerUserId},
             ${seedInput.environmentId},
             ${nextEpoch},
-            1,
+            ${nextRevision},
             ${seedInput.baseVersion},
             ${r2Key},
             ${encoded},
@@ -826,7 +846,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
             owner_user_id = excluded.owner_user_id,
             environment_id = excluded.environment_id,
             grant_epoch = excluded.grant_epoch,
-            revision = 1,
+            revision = excluded.revision,
             base_version = excluded.base_version,
             r2_checkpoint_key = excluded.r2_checkpoint_key,
             yjs_state = excluded.yjs_state,
@@ -841,7 +861,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
           owner_user_id: seedInput.ownerUserId,
           environment_id: seedInput.environmentId,
           grant_epoch: nextEpoch,
-          revision: 1,
+          revision: nextRevision,
           base_version: seedInput.baseVersion,
           r2_checkpoint_key: r2Key,
           yjs_state: encoded,
@@ -853,7 +873,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         yield* host.scheduleAlarm(nowMs + r2CheckpointIdleMs);
         return {
           shareId: seedInput.shareId,
-          revision: 1,
+          revision: nextRevision,
           grantEpoch: nextEpoch,
           yjsState: encoded,
         };
@@ -906,8 +926,33 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
       return { ok: false, status: 401, reason: "Canvas room session ticket expired." };
     }
     const currentEpoch = Number(hydrated.row.grant_epoch);
-    if (req.role !== "hub_bridge" && req.grantEpoch !== currentEpoch) {
-      return { ok: false, status: 403, reason: "Canvas room access grant has changed." };
+    if (req.role !== "hub_bridge") {
+      if (req.grantEpoch !== currentEpoch) {
+        return { ok: false, status: 403, reason: "Canvas room access grant has changed." };
+      }
+      const revokedActorRows = yield* sql<{ readonly actor_id: string }>`
+        SELECT actor_id FROM canvas_room_revoked_actors WHERE actor_id = ${req.actorId} LIMIT 1
+      `.pipe(Effect.orDie);
+      if (revokedActorRows.length > 0) {
+        return { ok: false, status: 403, reason: "Account access has been revoked." };
+      }
+      const policyRows = yield* sql<{ readonly policy_json: string }>`
+        SELECT policy_json FROM canvas_room_enforced_policy WHERE id = 1 LIMIT 1
+      `.pipe(Effect.orDie);
+      const enforcedPolicyRow = policyRows[0];
+      if (enforcedPolicyRow !== undefined) {
+        const decodedPolicy = yield* decodeJsonString(enforcedPolicyRow.policy_json).pipe(
+          Effect.map((value) => value as CanvasRoomAccessPolicy),
+          Effect.orElseSucceed(() => null),
+        );
+        if (decodedPolicy === null || !shareHasEditorAccess(decodedPolicy)) {
+          return { ok: false, status: 403, reason: "Live editing is disabled for this canvas." };
+        }
+        const allowedRole = evaluateCanvasPolicyRoleForAttachment(decodedPolicy, req);
+        if (allowedRole === null || allowedRole !== req.role) {
+          return { ok: false, status: 403, reason: "Canvas room access grant has changed." };
+        }
+      }
     }
 
     const existingSockets = yield* host.getWebSockets();
@@ -1305,6 +1350,14 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
     const nextEpoch = row !== null ? Number(row.grant_epoch) + 1 : 2;
 
     const editorEnabled = shareHasEditorAccess(policy);
+    const policyJson = yield* encodeJsonString(policy).pipe(Effect.orDie);
+    yield* sql`
+      INSERT INTO canvas_room_enforced_policy (id, policy_json, updated_at)
+      VALUES (1, ${policyJson}, ${updatedAt})
+      ON CONFLICT(id) DO UPDATE SET
+        policy_json = excluded.policy_json,
+        updated_at = excluded.updated_at
+    `.pipe(Effect.orDie);
     if (row !== null) {
       if (!editorEnabled && policy.reason !== "token_rotated") {
         // Clear DO state when editor access is disabled so future re-promotion starts from Hub's
@@ -1443,6 +1496,16 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
 
   const evictActor: CanvasRoomEngine["evictActor"] = Effect.fn("CanvasRoomEngine.evictActor")(
     function* (actorId, reason) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const updatedAt = isoFromMs(nowMs);
+      // Persist actor revocation and bump grant_epoch UNCONDITIONALLY (even when 0 sockets are
+      // connected) so already-minted unused signed tickets can never upgrade after deletion.
+      yield* sql`
+        INSERT INTO canvas_room_revoked_actors (actor_id, revoked_at)
+        VALUES (${actorId}, ${updatedAt})
+        ON CONFLICT(actor_id) DO UPDATE SET revoked_at = excluded.revoked_at
+      `.pipe(Effect.orDie);
+
       const sockets = yield* host.getWebSockets();
       let evicted = 0;
       for (const socket of sockets) {
@@ -1461,28 +1524,27 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         );
         evicted += 1;
       }
-      if (evicted > 0) {
-        const nowMs = yield* Clock.currentTimeMillis;
-        const updatedAt = isoFromMs(nowMs);
-        const row = yield* readStateRow;
-        if (row !== null) {
-          const nextEpoch = Number(row.grant_epoch) + 1;
-          yield* sql`
-            UPDATE canvas_room_state
-            SET grant_epoch = ${nextEpoch}, updated_at = ${updatedAt}
-            WHERE id = 1
-          `.pipe(Effect.orDie);
-          if (hydratedRow !== null) {
-            hydratedRow = { ...hydratedRow, grant_epoch: nextEpoch, updated_at: updatedAt };
-          }
-          const remaining = yield* host.getWebSockets();
-          for (const socket of remaining) {
-            const att = socket.deserializeAttachment();
-            if (att !== null && att.role !== "hub_bridge" && att.actorId !== actorId) {
-              socket.serializeAttachment({ ...att, grantEpoch: nextEpoch });
-            }
+
+      const row = yield* readStateRow;
+      if (row !== null) {
+        const nextEpoch = Number(row.grant_epoch) + 1;
+        yield* sql`
+          UPDATE canvas_room_state
+          SET grant_epoch = ${nextEpoch}, updated_at = ${updatedAt}
+          WHERE id = 1
+        `.pipe(Effect.orDie);
+        if (hydratedRow !== null) {
+          hydratedRow = { ...hydratedRow, grant_epoch: nextEpoch, updated_at: updatedAt };
+        }
+        const remaining = yield* host.getWebSockets();
+        for (const socket of remaining) {
+          const att = socket.deserializeAttachment();
+          if (att !== null && att.role !== "hub_bridge" && att.actorId !== actorId) {
+            socket.serializeAttachment({ ...att, grantEpoch: nextEpoch });
           }
         }
+      }
+      if (evicted > 0) {
         yield* broadcastAwareness();
       }
       return evicted;
@@ -1524,6 +1586,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         };
       }
       yield* sql`DELETE FROM canvas_room_used_jtis`.pipe(Effect.orDie);
+      yield* sql`DELETE FROM canvas_room_enforced_policy`.pipe(Effect.orDie);
       yield* host.deleteAlarm();
 
       const sockets = yield* host.getWebSockets();

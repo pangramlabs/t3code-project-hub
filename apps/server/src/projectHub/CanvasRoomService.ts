@@ -431,6 +431,7 @@ export class CanvasRoomService extends Context.Service<
     readonly readLiveDocument: (
       projectId: ProjectId,
       artifactId: string,
+      expectedCurrentVersion?: number | undefined,
     ) => Effect.Effect<B3CanvasDocumentV1 | null, ProjectHubDomainError>;
     readonly closeRoom: (artifactId: string, reason: string) => Effect.Effect<void>;
     readonly registerRelayForwarder: (
@@ -481,6 +482,7 @@ export class CanvasRoomService extends Context.Service<
       readonly projectId: ProjectId;
       readonly artifactId: string;
       readonly shareId: string;
+      readonly allowHandingBack?: boolean | undefined;
     }) => Effect.Effect<
       {
         readonly yjsState: Uint8Array;
@@ -2303,7 +2305,7 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
 
   const readLiveDocument: CanvasRoomService["Service"]["readLiveDocument"] = Effect.fn(
     "CanvasRoomService.readLiveDocument",
-  )(function* (projectId, artifactId) {
+  )(function* (projectId, artifactId, expectedCurrentVersion) {
     return yield* withArtifactLock(
       artifactId,
       Effect.gen(function* () {
@@ -2315,6 +2317,17 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
         }
         const row = yield* loadRoomRow(artifactId);
         if (row === null || row.project_id !== projectId) return null;
+        const auth = effectiveAuthority(artifactId, row);
+        // Dormant local rows can lag newer local commits published while no room was active;
+        // only serve persisted rows for active Relay rooms or when up to date with currentVersion.
+        if (
+          auth !== "relay" &&
+          auth !== "handing_back" &&
+          expectedCurrentVersion !== undefined &&
+          Number(row.last_checkpoint_version) < expectedCurrentVersion
+        ) {
+          return null;
+        }
         const ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
         try {
           const candidate = readCanvasFromYDoc(ydoc);
@@ -2377,6 +2390,13 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
             return yield* new ProjectHubValidationError({
               field: "artifactId",
               reason: `Artifact '${loaded.artifact.slug}' has kind '${loaded.artifact.kind}', expected 'canvas'.`,
+            });
+          }
+          if (loaded.artifact.archivedAt !== null) {
+            return yield* new ProjectHubConflictError({
+              entity: "ProjectArtifact",
+              id: loaded.artifact.id,
+              reason: "Unarchive this canvas before enabling live external editing.",
             });
           }
           if (
@@ -2469,7 +2489,10 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
         const currentAuth = effectiveAuthority(input.artifactId, existingRow);
         if (
           currentAuth !== "promoting" &&
-          !(currentAuth === "relay" && existingRow?.relay_share_id === input.shareId)
+          !(
+            (currentAuth === "relay" || currentAuth === "handing_back") &&
+            existingRow?.relay_share_id === input.shareId
+          )
         ) {
           return yield* new ProjectHubConflictError({
             entity: "CanvasRoom",
@@ -2699,10 +2722,13 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
         input.artifactId,
         Effect.gen(function* () {
           const row = yield* loadRoomRow(input.artifactId);
+          const auth = effectiveAuthority(input.artifactId, row);
+          const allowedAuth =
+            auth === "relay" || (input.allowHandingBack === true && auth === "handing_back");
           if (
             row === null ||
             row.project_id !== input.projectId ||
-            effectiveAuthority(input.artifactId, row) !== "relay" ||
+            !allowedAuth ||
             row.relay_share_id !== input.shareId
           ) {
             return null;
