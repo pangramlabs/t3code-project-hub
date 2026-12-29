@@ -12,11 +12,13 @@ import {
   CanvasChunkReassembler,
   applyCanvasDocumentDiffCapturingUpdate,
   applyCanvasDocumentDiffToYDoc,
+  applyThreeWayCanvasPatchCapturingUpdate,
   applyVerifiedCanvasYjsUpdate,
   createActorUndoManager,
   createCanvasYDoc,
   createEmptyCanvasYDoc,
   decodeCanvasRoomFrame,
+  decodeCanvasYDocFromState,
   encodeCanvasRoomFrame,
   encodeCanvasSyncPayloadFrames,
   encodeCanvasYDocState,
@@ -598,5 +600,104 @@ describe("canvasYjs CRDT codec", () => {
       }
     }
     expect(finalBytes).toEqual(payload);
+  });
+
+  it("three-way reconciliation preserves live deletions and committed zOrder reorders", () => {
+    const base: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "freeform",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        A: { id: "A", type: "node", shape: "card", title: "A0", x: 0, y: 0, w: 120, h: 80 },
+        B: { id: "B", type: "node", shape: "card", title: "B0", x: 200, y: 0, w: 120, h: 80 },
+      },
+      zOrder: ["A", "B"],
+    };
+
+    // Case A: Peer deletes B while newer commit only changes A -> B must stay deleted.
+    const ydocDelete = createCanvasYDoc(base, "init");
+    applyCanvasDocumentDiffToYDoc(
+      ydocDelete,
+      { ...base, elements: { A: base.elements.A! }, zOrder: ["A"] },
+      "peer:delete-b",
+    );
+    const newerEditA: B3CanvasDocumentV1 = {
+      ...base,
+      elements: {
+        ...base.elements,
+        A: { ...(base.elements.A as B3CanvasNodeElement), title: "A1" },
+      },
+    };
+    applyThreeWayCanvasPatchCapturingUpdate(ydocDelete, base, newerEditA, "server:reconcile");
+    const afterDeleteReconcile = readCanvasFromYDoc(ydocDelete);
+    expect(Object.keys(afterDeleteReconcile.elements)).toEqual(["A"]);
+    expect((afterDeleteReconcile.elements.A as B3CanvasNodeElement).title).toBe("A1");
+    ydocDelete.destroy();
+
+    // Case B: Newer commit reverses zOrder [A, B] -> [B, A] while peer edits A's title and adds C.
+    const ydocReorder = createCanvasYDoc(base, "init");
+    const peerDoc: B3CanvasDocumentV1 = {
+      ...base,
+      elements: {
+        ...base.elements,
+        A: { ...(base.elements.A as B3CanvasNodeElement), title: "A-peer" },
+        C: { id: "C", type: "node", shape: "card", title: "C-live", x: 400, y: 0, w: 120, h: 80 },
+      },
+      zOrder: ["A", "B", "C"],
+    };
+    applyCanvasDocumentDiffToYDoc(ydocReorder, peerDoc, "peer:edit");
+    const newerReordered: B3CanvasDocumentV1 = {
+      ...base,
+      zOrder: ["B", "A"],
+    };
+    applyThreeWayCanvasPatchCapturingUpdate(ydocReorder, base, newerReordered, "server:reconcile");
+    const afterReorderReconcile = readCanvasFromYDoc(ydocReorder);
+    expect(afterReorderReconcile.zOrder).toEqual(["B", "A", "C"]);
+    expect((afterReorderReconcile.elements.A as B3CanvasNodeElement).title).toBe("A-peer");
+    ydocReorder.destroy();
+  });
+
+  it("restores valid large persisted Y.Doc states exceeding incremental 65536-struct cap", () => {
+    const elements: Record<string, B3CanvasNodeElement> = {};
+    const zOrder: Array<string> = [];
+    for (let i = 0; i < 1_800; i += 1) {
+      const id = `n-${i}`;
+      zOrder.push(id);
+      const fields: Record<string, string | number> = {};
+      for (let f = 0; f < 26; f += 1) {
+        fields[`k${f}`] = f;
+      }
+      elements[id] = {
+        id,
+        type: "node",
+        shape: "card",
+        title: `N${i}`,
+        body: `Body ${i}`,
+        status: "planned",
+        x: i * 10,
+        y: 0,
+        w: 100,
+        h: 60,
+        fields,
+      };
+    }
+    const largeDoc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "freeform",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements,
+      zOrder,
+    };
+    const ydoc = createCanvasYDoc(largeDoc, "init");
+    const persisted = encodeCanvasYDocState(ydoc);
+    expect(persisted.byteLength).toBeGreaterThan(256 * 1024);
+
+    // Incremental validator rejects >65,536 structs, while full-state restore accepts it cleanly.
+    expect(validateYjsUpdateStructure(persisted).ok).toBe(false);
+    const restored = decodeCanvasYDocFromState(persisted);
+    expect(Object.keys(readCanvasFromYDoc(restored).elements)).toHaveLength(1_800);
+
+    ydoc.destroy();
+    restored.destroy();
   });
 });

@@ -994,11 +994,7 @@ const make = Effect.gen(function* () {
       content: input.content,
     });
     const coordinator = canvasPublishCoordinator;
-    if (
-      input.kind === "canvas" &&
-      input.canvasPublishMeta?.skipRoomSync !== true &&
-      coordinator !== null
-    ) {
+    if (input.canvasPublishMeta?.skipRoomSync !== true && coordinator !== null) {
       const existingRows = yield* db.sql<{ readonly id: string; readonly kind: string }>`
         SELECT id, kind FROM hub_artifacts
         WHERE project_id = ${input.projectId} AND slug = ${validated.slug}

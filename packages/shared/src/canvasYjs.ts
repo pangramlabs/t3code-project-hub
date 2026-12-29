@@ -34,6 +34,14 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor",
 const MAX_YJS_UPDATE_CLIENTS = 4_096;
 const MAX_YJS_UPDATE_STRUCTS = 65_536;
 const MAX_YJS_UPDATE_DELETES = 65_536;
+const MAX_YJS_FULL_STATE_CLIENTS = 32_768;
+const MAX_YJS_FULL_STATE_STRUCTS = 1_048_576;
+const MAX_YJS_FULL_STATE_DELETES = 1_048_576;
+const FULL_STATE_STRUCTURE_LIMITS = {
+  maxClients: MAX_YJS_FULL_STATE_CLIENTS,
+  maxTotalStructs: MAX_YJS_FULL_STATE_STRUCTS,
+  maxTotalDeletes: MAX_YJS_FULL_STATE_DELETES,
+} as const;
 const MAX_LIB0_ANY_DEPTH = 32;
 const YJS_BIT6 = 32;
 const YJS_BIT7 = 64;
@@ -173,7 +181,7 @@ function skipVarBytesChecked(dec: decoding.Decoder): void {
   skipBytesChecked(dec, len);
 }
 
-function skipLib0AnyChecked(dec: decoding.Decoder, depth: number): void {
+function skipLib0AnyChecked(dec: decoding.Decoder, depth: number, maxItems: number): void {
   if (depth > MAX_LIB0_ANY_DEPTH) {
     throw new Error("Yjs value nesting exceeds maximum depth.");
   }
@@ -201,23 +209,23 @@ function skipLib0AnyChecked(dec: decoding.Decoder, depth: number): void {
     case 118: {
       // object<string, any>
       const len = decoding.readVarUint(dec);
-      if (len > remainingBytes(dec) || len > MAX_YJS_UPDATE_STRUCTS) {
+      if (len > remainingBytes(dec) || len > maxItems) {
         throw new Error(`Yjs object length ${len} exceeds bounds.`);
       }
       for (let i = 0; i < len; i += 1) {
         skipVarBytesChecked(dec);
-        skipLib0AnyChecked(dec, depth + 1);
+        skipLib0AnyChecked(dec, depth + 1, maxItems);
       }
       return;
     }
     case 117: {
       // array<any>
       const len = decoding.readVarUint(dec);
-      if (len > remainingBytes(dec) || len > MAX_YJS_UPDATE_STRUCTS) {
+      if (len > remainingBytes(dec) || len > maxItems) {
         throw new Error(`Yjs array length ${len} exceeds bounds.`);
       }
       for (let i = 0; i < len; i += 1) {
-        skipLib0AnyChecked(dec, depth + 1);
+        skipLib0AnyChecked(dec, depth + 1, maxItems);
       }
       return;
     }
@@ -348,7 +356,7 @@ export function validateYjsUpdateStructure(
               return { ok: false, message: `Yjs ContentAny count (${len}) exceeds bounds.` };
             }
             for (let j = 0; j < len; j += 1) {
-              skipLib0AnyChecked(dec, 0);
+              skipLib0AnyChecked(dec, 0, maxTotalStructs);
             }
             break;
           }
@@ -859,6 +867,10 @@ export function applyThreeWayCanvasPatchCapturingUpdate(
         }
 
         if (!(existing instanceof Y.Map)) {
+          // Preserve live deletion when the committed version left this element unchanged from base.
+          if (deepEqual(baseEl, newerEl)) {
+            continue;
+          }
           const elMap = new Y.Map<unknown>();
           elementsMap.set(id, elMap);
           syncElementMap(elMap, newerEl);
@@ -919,17 +931,21 @@ export function applyThreeWayCanvasPatchCapturingUpdate(
         }
       }
 
-      // Reconcile zOrder with live elements + newly added committed elements.
+      // Reconcile zOrder: apply committed reorders when newerDoc changed order vs base,
+      // while preserving live additions and omitting live deletions.
       const currentOrder = zOrderArray.toArray();
       const desiredOrder: Array<string> = [];
       const seen = new Set<string>();
-      for (const id of currentOrder) {
+      const committedOrderChanged = !deepEqual(baseDoc.zOrder, newerDoc.zOrder);
+      const primaryOrder = committedOrderChanged ? newerDoc.zOrder : currentOrder;
+      const secondaryOrder = committedOrderChanged ? currentOrder : newerDoc.zOrder;
+      for (const id of primaryOrder) {
         if (!seen.has(id) && elementsMap.has(id)) {
           seen.add(id);
           desiredOrder.push(id);
         }
       }
-      for (const id of newerDoc.zOrder) {
+      for (const id of secondaryOrder) {
         if (!seen.has(id) && elementsMap.has(id)) {
           seen.add(id);
           desiredOrder.push(id);
@@ -1241,7 +1257,7 @@ export function decodeCanvasYDocFromState(
     );
   }
   if (state.byteLength > 0) {
-    const structCheck = validateYjsUpdateStructure(state);
+    const structCheck = validateYjsUpdateStructure(state, FULL_STATE_STRUCTURE_LIMITS);
     if (!structCheck.ok) {
       throw new Error(structCheck.message);
     }
@@ -1267,10 +1283,21 @@ export function stageAndValidateCanvasYjsUpdate(
   options: {
     readonly actorTrustLevel: B3CanvasTrustLevel;
     readonly maxDocBytes?: number;
+    readonly mode?: "incremental" | "full_state";
   },
 ): StageCanvasYjsUpdateResult {
   const maxDocBytes = options.maxDocBytes ?? MAX_YJS_DOC_BYTES;
-  const structCheck = validateYjsUpdateStructure(update);
+  if (update.byteLength > maxDocBytes) {
+    return {
+      ok: false,
+      code: "doc_too_large",
+      message: `Canvas Yjs update (${update.byteLength} bytes) exceeds maximum of ${maxDocBytes} bytes.`,
+    };
+  }
+  const structCheck = validateYjsUpdateStructure(
+    update,
+    options.mode === "full_state" ? FULL_STATE_STRUCTURE_LIMITS : undefined,
+  );
   if (!structCheck.ok) {
     return {
       ok: false,
@@ -1318,6 +1345,14 @@ export function stageAndValidateCanvasYjsUpdate(
         message: `Canvas CRDT state (${stagedState.byteLength} bytes) exceeds maximum of ${maxDocBytes} bytes.`,
       };
     }
+    const stagedStructure = validateYjsUpdateStructure(stagedState, FULL_STATE_STRUCTURE_LIMITS);
+    if (!stagedStructure.ok) {
+      return {
+        ok: false,
+        code: "doc_too_large",
+        message: stagedStructure.message,
+      };
+    }
 
     let previousDoc: B3CanvasDocumentV1;
     try {
@@ -1357,12 +1392,21 @@ export function stageAndValidateCanvasYjsUpdate(
     if (provenance.normalized) {
       applyCanvasDocumentDiffToYDoc(stagedDoc, provenance.document, "server:normalize");
       appliedUpdate = Y.encodeStateAsUpdate(stagedDoc, baseStateVector);
-      finalStateBytes = Y.encodeStateAsUpdate(stagedDoc).byteLength;
+      const finalState = Y.encodeStateAsUpdate(stagedDoc);
+      finalStateBytes = finalState.byteLength;
       if (finalStateBytes > maxDocBytes) {
         return {
           ok: false,
           code: "doc_too_large",
           message: `Canvas CRDT state (${finalStateBytes} bytes) exceeds maximum of ${maxDocBytes} bytes.`,
+        };
+      }
+      const finalStructure = validateYjsUpdateStructure(finalState, FULL_STATE_STRUCTURE_LIMITS);
+      if (!finalStructure.ok) {
+        return {
+          ok: false,
+          code: "doc_too_large",
+          message: finalStructure.message,
         };
       }
     }

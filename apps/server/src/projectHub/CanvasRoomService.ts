@@ -24,8 +24,8 @@ import {
 } from "@t3tools/contracts/projectHubCanvasLive";
 import { validateCanvasDocument } from "@t3tools/shared/canvasSchema";
 import {
+  CanvasChunkReassembler,
   applyCanvasDocumentDiffCapturingUpdate,
-  applyCanvasDocumentDiffToYDoc,
   applyThreeWayCanvasPatchCapturingUpdate,
   applyVerifiedCanvasYjsUpdate,
   createCanvasYDoc,
@@ -255,15 +255,14 @@ function stripCanvasRoomExtensions(
   }
 }
 
-function applyCanvasRoomReceiverMaxPayload(
-  incoming: { readonly socket?: unknown } | null,
+function applyCanvasRoomReceiverMaxPayloadToRawSocket(
+  rawSocket: unknown,
   maxPayloadBytes: number,
-): void {
-  if (incoming === null) return;
-  const rawSocket = incoming.socket as unknown as Record<symbol, unknown> | undefined;
-  if (rawSocket === undefined) return;
-  for (const sym of Object.getOwnPropertySymbols(rawSocket)) {
-    const candidate = rawSocket[sym];
+): boolean {
+  if (typeof rawSocket !== "object" || rawSocket === null) return false;
+  const rec = rawSocket as Record<symbol, unknown>;
+  for (const sym of Object.getOwnPropertySymbols(rec)) {
+    const candidate = rec[sym];
     if (typeof candidate !== "object" || candidate === null || !("_receiver" in candidate)) {
       continue;
     }
@@ -279,9 +278,41 @@ function applyCanvasRoomReceiverMaxPayload(
       ) {
         wsObj.close?.(CANVAS_ROOM_CLOSE_CODES.MESSAGE_TOO_BIG, "Max payload size exceeded");
       }
+      return true;
     }
+  }
+  return false;
+}
+
+/**
+ * Hooks the raw net.Socket before Effect's lazy `ws.handleUpgrade` attaches `socketOnData`,
+ * so `ws._receiver._maxPayload` is tightened before a single WebSocket frame is parsed.
+ */
+function attachCanvasRoomReceiverMaxPayloadHook(
+  incoming: { readonly socket?: unknown } | null,
+  maxPayloadBytes: number,
+): void {
+  const rawSocket = incoming?.socket;
+  if (typeof rawSocket !== "object" || rawSocket === null) return;
+  if (applyCanvasRoomReceiverMaxPayloadToRawSocket(rawSocket, maxPayloadBytes)) {
     return;
   }
+  const emitter = rawSocket as {
+    on?: (event: string, listener: (...args: ReadonlyArray<unknown>) => void) => void;
+    off?: (event: string, listener: (...args: ReadonlyArray<unknown>) => void) => void;
+    once?: (event: string, listener: (...args: ReadonlyArray<unknown>) => void) => void;
+  };
+  if (typeof emitter.on !== "function" || typeof emitter.off !== "function") return;
+  const onNewListener = (event: unknown) => {
+    if (event !== "data") return;
+    if (applyCanvasRoomReceiverMaxPayloadToRawSocket(rawSocket, maxPayloadBytes)) {
+      emitter.off?.("newListener", onNewListener);
+    }
+  };
+  emitter.on("newListener", onNewListener);
+  emitter.once?.("close", () => {
+    emitter.off?.("newListener", onNewListener);
+  });
 }
 
 function encodeFrameOrNull(frame: CanvasRoomFrame, maxFrameBytes: number): Uint8Array | null {
@@ -311,17 +342,24 @@ function encodeSyncFramesOrNull(
   }
 }
 
-function tryRestoreRoomYDoc(
-  bytes: Uint8Array,
-  maxDocBytes: number,
-): ReturnType<typeof createCanvasYDoc> | null {
-  try {
-    const candidate = decodeCanvasYDocFromState(bytes, maxDocBytes);
-    readCanvasFromYDoc(candidate);
-    return candidate;
-  } catch {
-    return null;
-  }
+function restoreRoomYDocOrFail(bytes: Uint8Array, maxDocBytes: number) {
+  return Effect.try({
+    try: () => {
+      const candidate = decodeCanvasYDocFromState(bytes, maxDocBytes);
+      try {
+        readCanvasFromYDoc(candidate);
+      } catch (error) {
+        candidate.destroy();
+        throw error;
+      }
+      return candidate;
+    },
+    catch: (cause) =>
+      new ProjectHubStorageError({
+        operation: "canvasRoom.restoreYjsState",
+        cause,
+      }),
+  });
 }
 
 function tryEncodeStateDiff(
@@ -557,10 +595,14 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     }
   });
 
-  const persistYjsStateLocked = Effect.fn("CanvasRoomService.persistYjsState")(function* (
-    room: ActiveCanvasRoom,
-  ) {
-    const yjsState = encodeCanvasYDocState(room.ydoc);
+  const persistRawYjsRowLocked = Effect.fn("CanvasRoomService.persistRawYjsRow")(function* (input: {
+    readonly artifactId: string;
+    readonly projectId: ProjectId;
+    readonly authority: CanvasRoomAuthority;
+    readonly ydoc: ReturnType<typeof createCanvasYDoc>;
+    readonly lastCheckpointVersion: number;
+  }) {
+    const yjsState = encodeCanvasYDocState(input.ydoc);
     const updatedAt = yield* nowIso;
     yield* db.sql`
       INSERT INTO hub_canvas_rooms (
@@ -572,12 +614,12 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
         last_checkpoint_version,
         updated_at
       ) VALUES (
-        ${room.artifactId},
-        ${room.projectId},
-        ${room.authority},
+        ${input.artifactId},
+        ${input.projectId},
+        ${input.authority},
         ${null},
         ${yjsState},
-        ${room.lastCheckpointVersion},
+        ${input.lastCheckpointVersion},
         ${updatedAt}
       )
       ON CONFLICT(artifact_id) DO UPDATE SET
@@ -593,7 +635,52 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
           }),
       ),
     );
+  });
+
+  const deleteRoomRowLocked = Effect.fn("CanvasRoomService.deleteRoomRow")(function* (
+    artifactId: string,
+  ) {
+    yield* db.sql`
+      DELETE FROM hub_canvas_rooms
+      WHERE artifact_id = ${artifactId}
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "canvasRoom.deleteRow",
+            cause,
+          }),
+      ),
+    );
+  });
+
+  const persistYjsStateLocked = Effect.fn("CanvasRoomService.persistYjsState")(function* (
+    room: ActiveCanvasRoom,
+  ) {
+    yield* persistRawYjsRowLocked({
+      artifactId: room.artifactId,
+      projectId: room.projectId,
+      authority: room.authority,
+      ydoc: room.ydoc,
+      lastCheckpointVersion: room.lastCheckpointVersion,
+    });
     room.yjsPersistDirty = false;
+  });
+
+  const loadValidatedBaseDocLocked = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    artifactId: string,
+    version: number,
+  ) {
+    const baseLoaded = yield* artifacts.read(projectId, artifactId, version);
+    const validatedBase = validateCanvasDocument(baseLoaded.content);
+    if (!validatedBase.ok) {
+      return yield* new ProjectHubValidationError({
+        field: "content",
+        reason: `Base canvas version ${version} is invalid: ${validatedBase.message}`,
+      });
+    }
+    return validatedBase.document;
   });
 
   const checkpointRoomLocked = Effect.fn("CanvasRoomService.checkpointRoom")(function* (
@@ -623,7 +710,7 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
           return { checkpointed: false, version: null };
         }
 
-        // Fence against newer committed versions: 3-way merge newer snapshot into Y.Doc so pending peer edits survive.
+        // Fence against newer committed versions: 3-way merge newer snapshot into Y.Doc (fail closed if base missing).
         if (currentLoaded.version.version > room.lastCheckpointVersion) {
           const validatedLatest = validateCanvasDocument(currentLoaded.content);
           if (!validatedLatest.ok) {
@@ -632,25 +719,17 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
               reason: validatedLatest.message,
             });
           }
-          const baseLoadedOpt = yield* artifacts
-            .read(room.projectId, room.artifactId, room.lastCheckpointVersion)
-            .pipe(Effect.option);
-          const validatedBase = Option.isSome(baseLoadedOpt)
-            ? validateCanvasDocument(baseLoadedOpt.value.content)
-            : null;
-          const mergeDelta =
-            validatedBase !== null && validatedBase.ok
-              ? applyThreeWayCanvasPatchCapturingUpdate(
-                  room.ydoc,
-                  validatedBase.document,
-                  validatedLatest.document,
-                  "server:checkpoint-reconcile",
-                )
-              : applyCanvasDocumentDiffCapturingUpdate(
-                  room.ydoc,
-                  validatedLatest.document,
-                  "server:checkpoint-reconcile",
-                );
+          const baseDoc = yield* loadValidatedBaseDocLocked(
+            room.projectId,
+            room.artifactId,
+            room.lastCheckpointVersion,
+          );
+          const mergeDelta = applyThreeWayCanvasPatchCapturingUpdate(
+            room.ydoc,
+            baseDoc,
+            validatedLatest.document,
+            "server:checkpoint-reconcile",
+          );
           room.lastCheckpointVersion = currentLoaded.version.version;
           room.yjsPersistDirty = true;
           if (
@@ -973,21 +1052,24 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     let needsPersist = false;
 
     if (row !== null) {
-      const restored = tryRestoreRoomYDoc(toUint8Array(row.yjs_state), maxDocBytes);
-      if (restored === null) {
-        ydoc = createCanvasYDoc(latestDoc, "server:hydrate");
+      ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
+      const storedVersion = Number(row.last_checkpoint_version);
+      if (storedVersion < loaded.artifact.currentVersion) {
+        const baseDoc = yield* loadValidatedBaseDocLocked(
+          projectId,
+          loaded.artifact.id,
+          storedVersion,
+        ).pipe(Effect.onError(() => Effect.sync(() => ydoc.destroy())));
+        applyThreeWayCanvasPatchCapturingUpdate(ydoc, baseDoc, latestDoc, "server:hydrate");
+        const reconciledJson = encodeJson(readCanvasFromYDoc(ydoc));
+        if (reconciledJson !== encodeJson(latestDoc)) {
+          dirtyState = "restored_unflushed";
+        }
         needsPersist = true;
       } else {
-        ydoc = restored;
-        const storedVersion = Number(row.last_checkpoint_version);
-        if (storedVersion < loaded.artifact.currentVersion) {
-          applyCanvasDocumentDiffToYDoc(ydoc, latestDoc, "server:hydrate");
-          needsPersist = true;
-        } else {
-          const currentInYdoc = encodeJson(readCanvasFromYDoc(ydoc));
-          if (currentInYdoc !== encodeJson(latestDoc)) {
-            dirtyState = "restored_unflushed";
-          }
+        const currentInYdoc = encodeJson(readCanvasFromYDoc(ydoc));
+        if (currentInYdoc !== encodeJson(latestDoc)) {
+          dirtyState = "restored_unflushed";
         }
       }
     } else {
@@ -1015,7 +1097,9 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     };
 
     if (needsPersist) {
-      yield* persistYjsStateLocked(room);
+      yield* persistYjsStateLocked(room).pipe(
+        Effect.onError(() => Effect.sync(() => ydoc.destroy())),
+      );
     }
 
     rooms.set(room.artifactId, room);
@@ -1098,6 +1182,142 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     }
   });
 
+  const flushPersistedRowIfDirtyLocked = Effect.fn("CanvasRoomService.flushPersistedRow")(
+    function* (projectId: ProjectId, artifactId: string) {
+      const row = yield* loadRoomRow(artifactId);
+      if (row === null || row.project_id !== projectId || row.room_authority !== "local") {
+        return { checkpointed: false, version: null };
+      }
+
+      const initialLoaded = yield* artifacts.read(projectId, artifactId);
+      if (initialLoaded.artifact.archivedAt !== null || initialLoaded.artifact.kind !== "canvas") {
+        return { checkpointed: false, version: null };
+      }
+
+      const ydoc = yield* restoreRoomYDocOrFail(toUint8Array(row.yjs_state), maxDocBytes);
+      return yield* Effect.gen(function* () {
+        let baseVersion = Number(row.last_checkpoint_version);
+
+        for (let attempt = 0; attempt < MAX_CHECKPOINT_RETRIES; attempt += 1) {
+          const currentLoaded =
+            attempt === 0 ? initialLoaded : yield* artifacts.read(projectId, artifactId);
+          if (
+            currentLoaded.artifact.archivedAt !== null ||
+            currentLoaded.artifact.kind !== "canvas"
+          ) {
+            return { checkpointed: false, version: null };
+          }
+          const validatedLatest = validateCanvasDocument(currentLoaded.content);
+          if (!validatedLatest.ok) {
+            return yield* new ProjectHubValidationError({
+              field: "content",
+              reason: validatedLatest.message,
+            });
+          }
+
+          if (baseVersion < currentLoaded.version.version) {
+            const baseDoc = yield* loadValidatedBaseDocLocked(projectId, artifactId, baseVersion);
+            if (attempt === 0) {
+              const restoredJson = encodeJson(readCanvasFromYDoc(ydoc));
+              if (restoredJson === encodeJson(baseDoc)) {
+                return { checkpointed: false, version: currentLoaded.version.version };
+              }
+            }
+            applyThreeWayCanvasPatchCapturingUpdate(
+              ydoc,
+              baseDoc,
+              validatedLatest.document,
+              "server:flush-reconcile",
+            );
+            baseVersion = currentLoaded.version.version;
+          }
+
+          const canonicalDoc = yield* Effect.try({
+            try: () => readCanvasFromYDoc(ydoc),
+            catch: (error) =>
+              new ProjectHubValidationError({
+                field: "yjs_state",
+                reason: error instanceof Error ? error.message : String(error),
+              }),
+          });
+          const serialized = encodeJson(canonicalDoc);
+          if (serialized === encodeJson(validatedLatest.document)) {
+            if (baseVersion !== Number(row.last_checkpoint_version)) {
+              yield* persistRawYjsRowLocked({
+                artifactId,
+                projectId,
+                authority: "local",
+                ydoc,
+                lastCheckpointVersion: baseVersion,
+              });
+            }
+            return { checkpointed: false, version: currentLoaded.version.version };
+          }
+
+          const publishResult = yield* artifacts
+            .publish({
+              projectId,
+              slug: currentLoaded.artifact.slug,
+              title: currentLoaded.artifact.title,
+              kind: "canvas",
+              mimeType: currentLoaded.artifact.mimeType,
+              summary: currentLoaded.artifact.summary,
+              tags: currentLoaded.artifact.tags,
+              pinned: currentLoaded.artifact.pinned,
+              content: serialized,
+              changeNote: AUTO_CHECKPOINT_CHANGE_NOTE,
+              expectedVersion: baseVersion,
+              canvasPublishMeta: {
+                origin: "room:checkpoint",
+                skipRoomSync: true,
+              },
+            })
+            .pipe(Effect.result);
+
+          if (publishResult._tag === "Success") {
+            yield* persistRawYjsRowLocked({
+              artifactId,
+              projectId,
+              authority: "local",
+              ydoc,
+              lastCheckpointVersion: publishResult.success.version.version,
+            });
+            return { checkpointed: true, version: publishResult.success.version.version };
+          }
+
+          if (
+            publishResult.failure._tag === "ProjectHubConflictError" &&
+            attempt + 1 < MAX_CHECKPOINT_RETRIES
+          ) {
+            continue;
+          }
+          return yield* publishResult.failure;
+        }
+
+        return yield* new ProjectHubConflictError({
+          entity: "ProjectArtifact",
+          id: artifactId,
+          reason: "Persisted canvas checkpoint conflicted repeatedly with concurrent commits.",
+        });
+      }).pipe(Effect.ensuring(Effect.sync(() => ydoc.destroy())));
+    },
+  );
+
+  const flushActiveOrPersistedLocked = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    artifactId: string,
+    deliveries?: Array<OutboundDelivery>,
+  ) {
+    const room = rooms.get(artifactId);
+    if (room !== undefined && room.projectId === projectId) {
+      if (room.state === "closing") {
+        return { checkpointed: false, version: room.lastCheckpointVersion };
+      }
+      return yield* checkpointRoomLocked(room, deliveries);
+    }
+    return yield* flushPersistedRowIfDirtyLocked(projectId, artifactId);
+  });
+
   const withArtifactRoomLock: CanvasRoomService["Service"]["withArtifactRoomLock"] = Effect.fn(
     "CanvasRoomService.withArtifactRoomLock",
   )(function* <A, E>(
@@ -1111,19 +1331,7 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
       Effect.gen(function* () {
         const tx: CanvasRoomLockedTx = {
           flushCheckpointLocked: () =>
-            Effect.suspend(() => {
-              const room = rooms.get(artifactId);
-              if (room === undefined || room.projectId !== projectId) {
-                return Effect.succeed({ checkpointed: false, version: null });
-              }
-              if (room.state === "closing") {
-                return Effect.succeed({
-                  checkpointed: false,
-                  version: room.lastCheckpointVersion,
-                });
-              }
-              return checkpointRoomLocked(room, deliveries);
-            }),
+            flushActiveOrPersistedLocked(projectId, artifactId, deliveries),
           applyCommittedVersionLocked: (published, meta = {}) =>
             Effect.suspend(() => {
               const room = rooms.get(artifactId);
@@ -1153,15 +1361,21 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     const published = yield* withArtifactLock(
       input.artifactId,
       Effect.gen(function* () {
-        const room = rooms.get(input.artifactId);
-        if (room !== undefined && room.projectId === input.projectId && room.state !== "closing") {
-          if (room.dirtyState !== "clean") {
-            yield* checkpointRoomLocked(room, deliveries);
-          }
-        }
+        yield* flushActiveOrPersistedLocked(input.projectId, input.artifactId, deliveries);
         const committed = yield* runPublish();
         const activeRoom = rooms.get(input.artifactId);
-        if (
+        if (committed.artifact.kind !== "canvas") {
+          if (activeRoom !== undefined && activeRoom.projectId === input.projectId) {
+            activeRoom.state = "closing";
+            yield* cancelRoomTimers(activeRoom);
+            closeRoomPeersLocked(activeRoom, deliveries, "artifact_kind_changed");
+            if (rooms.get(activeRoom.artifactId) === activeRoom) {
+              rooms.delete(activeRoom.artifactId);
+            }
+            activeRoom.ydoc.destroy();
+          }
+          yield* deleteRoomRowLocked(input.artifactId).pipe(Effect.ignore);
+        } else if (
           activeRoom !== undefined &&
           activeRoom.projectId === input.projectId &&
           activeRoom.state !== "closing"
@@ -1190,17 +1404,20 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
       Effect.gen(function* () {
         const room = rooms.get(input.artifactId);
         if (room !== undefined && room.projectId === input.projectId) {
-          room.state = "closing";
-          yield* cancelRoomTimers(room);
-          closeRoomPeersLocked(room, deliveries, "artifact_archived");
-          // Always persist accepted live edits to hub_canvas_rooms BEFORE marking archived_at.
+          // Persist accepted edits BEFORE mutating room state or closing peers so a failure
+          // leaves the active room usable and never stranded in "closing".
           if (room.dirtyState !== "clean" || room.yjsPersistDirty) {
             yield* persistYjsStateLocked(room);
           }
+          const archiveResult = yield* runArchive();
+          room.state = "closing";
+          yield* cancelRoomTimers(room);
+          closeRoomPeersLocked(room, deliveries, "artifact_archived");
           if (rooms.get(room.artifactId) === room) {
             rooms.delete(room.artifactId);
           }
           room.ydoc.destroy();
+          return archiveResult;
         }
         return yield* runArchive();
       }),
@@ -1233,16 +1450,7 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     const deliveries: Array<OutboundDelivery> = [];
     const result = yield* withArtifactLock(
       artifactId,
-      Effect.suspend(() => {
-        const room = rooms.get(artifactId);
-        if (room === undefined || room.projectId !== projectId) {
-          return Effect.succeed({ checkpointed: false, version: null });
-        }
-        if (room.state === "closing") {
-          return Effect.succeed({ checkpointed: false, version: room.lastCheckpointVersion });
-        }
-        return checkpointRoomLocked(room, deliveries);
-      }),
+      flushActiveOrPersistedLocked(projectId, artifactId, deliveries),
     );
     yield* deliverOutsideLock(deliveries);
     return result;
@@ -1395,10 +1603,13 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
     }
     const room = joinOutcome;
 
+    const incomingChunkReassembler = new CanvasChunkReassembler(maxDocBytes);
+
     // Ensure peer removal + conditional last-peer-leave checkpoint runs on any exit path.
     yield* Scope.addFinalizer(
       socketScope,
       Effect.gen(function* () {
+        incomingChunkReassembler.reset();
         const leaveDeliveries: Array<OutboundDelivery> = [];
         yield* withArtifactLock(
           room.artifactId,
@@ -1449,6 +1660,54 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
       ]);
     });
 
+    const applyPeerUpdate = Effect.fnUntraced(function* (
+      updateBytes: Uint8Array,
+      mode: "incremental" | "full_state",
+    ) {
+      if (updateBytes.byteLength === 0) return;
+
+      const updateDeliveries: Array<OutboundDelivery> = [];
+      yield* withArtifactLock(
+        room.artifactId,
+        Effect.gen(function* () {
+          if (peer.closed || room.state === "closing") return;
+          const staged = stageAndValidateCanvasYjsUpdate(room.ydoc, updateBytes, {
+            actorTrustLevel: peer.trustLevel,
+            maxDocBytes,
+            mode,
+          });
+          if (!staged.ok) {
+            const fatal = staged.code === "doc_too_large";
+            if (fatal) peer.closed = true;
+            updateDeliveries.push({
+              peer,
+              chunks: makeErrorChunks(
+                staged.code,
+                staged.message,
+                fatal,
+                fatal ? CANVAS_ROOM_CLOSE_CODES.QUOTA_EXCEEDED : undefined,
+              ),
+            });
+            return;
+          }
+          applyVerifiedCanvasYjsUpdate(room.ydoc, staged.appliedUpdate, peer.origin);
+          room.dirtyState = "dirty_from_session";
+          room.yjsPersistDirty = true;
+
+          queueSyncPayloadToPeers(
+            room,
+            staged.appliedUpdate,
+            "update",
+            updateDeliveries,
+            staged.normalized ? undefined : peer.peerId,
+          );
+          yield* schedulePersistDebounceLocked(room);
+          yield* scheduleIdleCheckpointLocked(room);
+        }),
+      );
+      yield* deliverOutsideLock(updateDeliveries);
+    });
+
     // Per-frame handler (shares handleSocket span).
     const processRawFrame = Effect.fnUntraced(function* (raw: string | Uint8Array) {
       if (peer.closed) return;
@@ -1492,8 +1751,27 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
         case "pong":
         case "error":
         case "room_closed":
-        case "sync_step_2_chunk":
           return;
+        case "sync_step_2_chunk": {
+          if (!peer.canWrite) {
+            yield* sendSingleError("read_only", "Read-only session cannot modify canvas.", false);
+            return;
+          }
+          const reassembled = incomingChunkReassembler.push(frame);
+          if (reassembled.status === "incomplete") return;
+          if (reassembled.status === "error") {
+            const isTooLarge = reassembled.message.includes("exceeds");
+            yield* sendSingleError(
+              isTooLarge ? "doc_too_large" : "invalid_frame",
+              reassembled.message,
+              isTooLarge,
+              isTooLarge ? CANVAS_ROOM_CLOSE_CODES.QUOTA_EXCEEDED : undefined,
+            );
+            return;
+          }
+          yield* applyPeerUpdate(reassembled.update, "full_state");
+          return;
+        }
         case "sync_step_1": {
           const replyDeliveries: Array<OutboundDelivery> = [];
           yield* withArtifactLock(
@@ -1537,47 +1815,10 @@ const make = Effect.fn("CanvasRoomService.make")(function* (
             yield* sendSingleError("read_only", "Read-only session cannot modify canvas.", false);
             return;
           }
-          if (frame.update.byteLength === 0) return;
-
-          const updateDeliveries: Array<OutboundDelivery> = [];
-          yield* withArtifactLock(
-            room.artifactId,
-            Effect.gen(function* () {
-              if (peer.closed || room.state === "closing") return;
-              const staged = stageAndValidateCanvasYjsUpdate(room.ydoc, frame.update, {
-                actorTrustLevel: peer.trustLevel,
-                maxDocBytes,
-              });
-              if (!staged.ok) {
-                const fatal = staged.code === "doc_too_large";
-                if (fatal) peer.closed = true;
-                updateDeliveries.push({
-                  peer,
-                  chunks: makeErrorChunks(
-                    staged.code,
-                    staged.message,
-                    fatal,
-                    fatal ? CANVAS_ROOM_CLOSE_CODES.QUOTA_EXCEEDED : undefined,
-                  ),
-                });
-                return;
-              }
-              applyVerifiedCanvasYjsUpdate(room.ydoc, staged.appliedUpdate, peer.origin);
-              room.dirtyState = "dirty_from_session";
-              room.yjsPersistDirty = true;
-
-              queueSyncPayloadToPeers(
-                room,
-                staged.appliedUpdate,
-                "update",
-                updateDeliveries,
-                staged.normalized ? undefined : peer.peerId,
-              );
-              yield* schedulePersistDebounceLocked(room);
-              yield* scheduleIdleCheckpointLocked(room);
-            }),
+          yield* applyPeerUpdate(
+            frame.update,
+            frame.type === "sync_step_2" ? "full_state" : "incremental",
           );
-          yield* deliverOutsideLock(updateDeliveries);
           return;
         }
         case "awareness": {
@@ -1768,10 +2009,10 @@ export const canvasRoomRouteLayer = Layer.unwrap(
           }
         }
 
-        // Disable permessage-deflate negotiation before upgrading, then enforce per-socket maxPayload.
+        // Disable permessage-deflate negotiation and hook ws receiver maxPayload BEFORE lazy upgrade runs.
         const incoming = stripCanvasRoomExtensions(request);
+        attachCanvasRoomReceiverMaxPayloadHook(incoming, CANVAS_ROOM_MAX_WS_PAYLOAD_BYTES);
         const socket = yield* request.upgrade;
-        applyCanvasRoomReceiverMaxPayload(incoming, CANVAS_ROOM_MAX_WS_PAYLOAD_BYTES);
 
         const sessionInvalidated = Option.isSome(sessionsOpt)
           ? sessionsOpt.value

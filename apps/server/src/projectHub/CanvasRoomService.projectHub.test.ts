@@ -1,3 +1,7 @@
+// Raw Node HTTP server is used to test production upgrade-guard + perMessageDeflate interaction.
+// oxlint-disable-next-line effecttsgo/node-builtin-import
+import * as NodeHttp from "node:http";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -18,6 +22,7 @@ import {
   createEmptyCanvasYDoc,
   decodeCanvasRoomFrame,
   encodeCanvasRoomFrame,
+  encodeCanvasSyncPayloadFrames,
   readCanvasFromYDoc,
   type CanvasRoomFrame,
 } from "@t3tools/shared/canvasYjs";
@@ -387,23 +392,33 @@ describe("CanvasRoomService", () => {
           docA.destroy();
           docB.destroy();
 
-          // Transport-level P1.7 guard: permessage-deflate is not negotiated and >maxPayload closes with 1009.
+          // Transport-level P1.5/P1.7 guard: permessage-deflate is not negotiated and >maxPayload closes
+          // with 1009 at the WS receiver BEFORE the frame reaches application decoding (no frame_too_large).
           const oversizedPeer = await openWs(
             `${wsBase}?${query}&wsTicket=${encodeURIComponent(ownerTicket)}&label=Big`,
           );
+          await oversizedPeer.waitFor((f) => f.type === "sync_step_2");
           expect(oversizedPeer.ws.extensions).toBe("");
           const closeCode = await new Promise<number>((resolve) => {
             oversizedPeer.ws.onclose = (ev) => resolve(ev.code);
             oversizedPeer.ws.send(new Uint8Array(CANVAS_ROOM_MAX_WS_PAYLOAD_BYTES + 1024));
           });
           expect(closeCode).toBe(CANVAS_ROOM_CLOSE_CODES.MESSAGE_TOO_BIG);
+          expect(oversizedPeer.frames.filter((f) => f.type === "error")).toEqual([]);
         });
       }).pipe(
         Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
             makeCanvasRoomTestLayer(),
-            NodeHttpServer.layerTest,
+            NodeHttpServer.layer(
+              () => CanvasRoomService.enforceCanvasRoomUpgradeGuards(NodeHttp.createServer()),
+              {
+                host: "127.0.0.1",
+                port: 0,
+                websocket: { perMessageDeflate: true },
+              },
+            ),
             FetchHttpClient.layer,
           ),
         ),
@@ -1183,5 +1198,310 @@ describe("CanvasRoomService", () => {
         yield* Fiber.join(healthyFiber);
         clientDoc.destroy();
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "flushes evicted persisted edits before MCP patch runs after archive/unarchive (P1-1)",
+    () =>
+      Effect.gen(function* () {
+        const published = yield* seedCanvasArtifact();
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const rooms = yield* CanvasRoomService.CanvasRoomService;
+        const canvas = yield* ProjectCanvasService.ProjectCanvasService;
+
+        const writerPeer = yield* makeMemorySocket();
+        const writerFiber = yield* rooms
+          .handleSocket(writerPeer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2 = yield* writerPeer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const clientDoc = createEmptyCanvasYDoc();
+        if (sync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+        }
+
+        const base = readCanvasFromYDoc(clientDoc);
+        const edited: B3CanvasDocumentV1 = {
+          ...base,
+          elements: {
+            ...base.elements,
+            "node-1": {
+              ...(base.elements["node-1"] as B3CanvasNodeElement),
+              title: "Survives Archive",
+            },
+          },
+        };
+        const delta = applyCanvasDocumentDiffCapturingUpdate(clientDoc, edited, "ben")!;
+        yield* writerPeer.sendFrame({ type: "update", update: delta });
+        yield* writerPeer.sendFrame({ type: "ping" });
+        yield* writerPeer.nextFrameWhere((f) => f.type === "pong");
+
+        // Archive (evicts room, persists yjs_state) -> unarchive -> MCP patch BEFORE any peer reconnects.
+        yield* artifacts.archive(PROJ_ID, published.artifact.id, true);
+        yield* writerPeer.nextFrameWhere((f) => f.type === "room_closed");
+        yield* writerPeer.closeEof();
+        yield* Fiber.join(writerFiber);
+
+        yield* artifacts.archive(PROJ_ID, published.artifact.id, false);
+        yield* canvas.patch({
+          projectId: PROJ_ID,
+          artifactIdOrSlug: published.artifact.id,
+          ops: [{ op: "update_fields", id: "node-1", set: { owner: "agent" } }],
+          changeNote: "Add owner field",
+        });
+
+        // Reconnecting peer must observe BOTH "Survives Archive" and the agent's owner field.
+        const peer2 = yield* makeMemorySocket();
+        const fiber2 = yield* rooms
+          .handleSocket(peer2.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben-2",
+            canWrite: false,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2After = yield* peer2.nextFrameWhere((f) => f.type === "sync_step_2");
+        const rejoinedDoc = createEmptyCanvasYDoc();
+        if (sync2After.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(rejoinedDoc, sync2After.update, "sync");
+        }
+        const node1 = readCanvasFromYDoc(rejoinedDoc).elements["node-1"] as B3CanvasNodeElement;
+        expect(node1.title).toBe("Survives Archive");
+        expect(node1.fields?.owner).toBe("agent");
+
+        yield* peer2.closeEof();
+        yield* Fiber.join(fiber2);
+        clientDoc.destroy();
+        rejoinedDoc.destroy();
+      }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
+
+  it.effect(
+    "fails closed on corrupt persisted hub_canvas_rooms state without overwriting the row (P1-3)",
+    () =>
+      Effect.gen(function* () {
+        const published = yield* seedCanvasArtifact();
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const rooms = yield* CanvasRoomService.CanvasRoomService;
+
+        const corruptBytes = new Uint8Array([0xff, 0x01, 0x02, 0x03]);
+        yield* db.sql`
+          INSERT INTO hub_canvas_rooms (
+            artifact_id, project_id, room_authority, relay_share_id, yjs_state, last_checkpoint_version, updated_at
+          ) VALUES (
+            ${published.artifact.id}, ${PROJ_ID}, 'local', ${null}, ${corruptBytes}, 1, '2026-12-29T00:00:00.000Z'
+          )
+        `;
+
+        const peer = yield* makeMemorySocket();
+        const joinResult = yield* rooms
+          .handleSocket(peer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.result);
+        expect(joinResult._tag).toBe("Failure");
+        if (joinResult._tag === "Failure") {
+          expect(joinResult.failure._tag).toBe("ProjectHubStorageError");
+        }
+
+        // Row must remain intact rather than silently overwritten with the older snapshot.
+        const rows = yield* db.sql<{ readonly yjs_state: Uint8Array | Buffer }>`
+          SELECT yjs_state FROM hub_canvas_rooms WHERE artifact_id = ${published.artifact.id}
+        `;
+        expect(new Uint8Array(rows[0]!.yjs_state)).toEqual(corruptBytes);
+      }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
+
+  it.effect(
+    "reassembles and applies incoming client sync_step_2_chunk frames for >256 KiB updates (P1-4)",
+    () =>
+      Effect.gen(function* () {
+        const published = yield* seedCanvasArtifact();
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const rooms = yield* CanvasRoomService.CanvasRoomService;
+
+        const peer = yield* makeMemorySocket();
+        const fiber = yield* rooms
+          .handleSocket(peer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2 = yield* peer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const clientDoc = createEmptyCanvasYDoc();
+        if (sync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+        }
+
+        // Add 20 large nodes (~290 KiB total update) and send as bounded sync_step_2_chunk frames.
+        const base = readCanvasFromYDoc(clientDoc);
+        const nextElements: Record<string, B3CanvasNodeElement> = {
+          ...(base.elements as Record<string, B3CanvasNodeElement>),
+        };
+        const nextOrder = [...base.zOrder];
+        for (let i = 0; i < 20; i += 1) {
+          const id = `chunk-node-${i}`;
+          nextOrder.push(id);
+          nextElements[id] = {
+            id,
+            type: "node",
+            shape: "card",
+            title: `Chunk Node ${i}`,
+            body: `payload-${i}: `.padEnd(14_500, String(i % 10)),
+            x: i * 280,
+            y: 200,
+            w: 240,
+            h: 140,
+          };
+        }
+        const bigDelta = applyCanvasDocumentDiffCapturingUpdate(
+          clientDoc,
+          { ...base, elements: nextElements, zOrder: nextOrder },
+          "ben:chunked",
+        )!;
+        expect(bigDelta.byteLength).toBeGreaterThan(MAX_YJS_FRAME_BYTES);
+
+        const rawChunks = encodeCanvasSyncPayloadFrames(bigDelta, {
+          kind: "sync_step_2",
+          transferId: 42,
+        });
+        expect(rawChunks.length).toBeGreaterThan(1);
+        for (const raw of rawChunks) {
+          yield* peer.sendRaw(raw);
+        }
+        yield* peer.sendFrame({ type: "ping" });
+        yield* peer.nextFrameWhere((f) => f.type === "pong");
+
+        yield* peer.closeEof();
+        yield* Fiber.join(fiber);
+
+        const after = yield* artifacts.read(PROJ_ID, published.artifact.id);
+        expect(after.version.version).toBe(2);
+        expect(Object.keys(JSON.parse(after.content).elements)).toHaveLength(21);
+        clientDoc.destroy();
+      }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
+
+  it.effect(
+    "keeps active room usable if archive persistence fails (P2-6) and coordinates kind transitions (P2-7)",
+    () =>
+      Effect.gen(function* () {
+        const published = yield* seedCanvasArtifact();
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const rooms = yield* CanvasRoomService.CanvasRoomService;
+
+        const peer = yield* makeMemorySocket();
+        const fiber = yield* rooms
+          .handleSocket(peer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2 = yield* peer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const clientDoc = createEmptyCanvasYDoc();
+        if (sync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+        }
+
+        const base = readCanvasFromYDoc(clientDoc);
+        const edited: B3CanvasDocumentV1 = {
+          ...base,
+          elements: {
+            ...base.elements,
+            "node-1": {
+              ...(base.elements["node-1"] as B3CanvasNodeElement),
+              title: "Dirty Before Fail",
+            },
+          },
+        };
+        const delta = applyCanvasDocumentDiffCapturingUpdate(clientDoc, edited, "ben")!;
+        yield* peer.sendFrame({ type: "update", update: delta });
+        yield* peer.sendFrame({ type: "ping" });
+        yield* peer.nextFrameWhere((f) => f.type === "pong");
+
+        // P2-6: Force hub_canvas_rooms UPDATE to fail during archive -> room stays active & joinable.
+        yield* db.sql`
+          CREATE TRIGGER fail_canvas_room_update
+          BEFORE UPDATE ON hub_canvas_rooms
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated disk failure');
+          END
+        `;
+        const archiveFail = yield* artifacts
+          .archive(PROJ_ID, published.artifact.id, true)
+          .pipe(Effect.result);
+        expect(archiveFail._tag).toBe("Failure");
+
+        const infoAfterFail = yield* rooms.getRoomInfo(published.artifact.id);
+        expect(infoAfterFail?.state).toBe("active");
+        const joinCheck = yield* rooms
+          .authorizeJoin({ projectId: PROJ_ID, artifactId: published.artifact.id })
+          .pipe(Effect.result);
+        expect(joinCheck._tag).toBe("Success");
+        yield* db.sql`DROP TRIGGER fail_canvas_room_update`;
+
+        // P2-7: Publishing markdown over a dirty canvas slug with expectedVersion: 1 flushes v2 and conflicts.
+        const staleKindChange = yield* artifacts
+          .publish({
+            projectId: PROJ_ID,
+            slug: published.artifact.slug,
+            title: "Converted to Markdown",
+            kind: "markdown",
+            content: "# Replaced",
+            changeNote: "Convert to markdown",
+            expectedVersion: 1,
+          })
+          .pipe(Effect.result);
+        expect(staleKindChange._tag).toBe("Failure");
+        if (staleKindChange._tag === "Failure") {
+          expect(staleKindChange.failure._tag).toBe("ProjectHubConflictError");
+        }
+        // Dirty edits were flushed cleanly to v2 before the conflict check.
+        const flushedV2 = yield* artifacts.read(PROJ_ID, published.artifact.id);
+        expect(flushedV2.version.version).toBe(2);
+        expect(JSON.parse(flushedV2.content).elements["node-1"].title).toBe("Dirty Before Fail");
+
+        // Publishing markdown with current expectedVersion: 2 succeeds and closes the active canvas room cleanly.
+        const converted = yield* artifacts.publish({
+          projectId: PROJ_ID,
+          slug: published.artifact.slug,
+          title: "Converted to Markdown",
+          kind: "markdown",
+          content: "# Replaced",
+          changeNote: "Convert to markdown",
+          expectedVersion: 2,
+        });
+        expect(converted.artifact.kind).toBe("markdown");
+        const closedFrame = yield* peer.nextFrameWhere((f) => f.type === "room_closed");
+        expect(closedFrame.type).toBe("room_closed");
+        if (closedFrame.type === "room_closed") {
+          expect(closedFrame.payload.reason).toBe("artifact_kind_changed");
+        }
+        expect(yield* rooms.getRoomInfo(published.artifact.id)).toBeNull();
+        const remainingRoomRows = yield* db.sql`
+          SELECT artifact_id FROM hub_canvas_rooms WHERE artifact_id = ${published.artifact.id}
+        `;
+        expect(remainingRoomRows).toHaveLength(0);
+
+        yield* peer.closeEof();
+        yield* Fiber.join(fiber);
+        clientDoc.destroy();
+      }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
   );
 });
