@@ -23,7 +23,15 @@ import {
 } from "@t3tools/shared/artifactStudio";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Image, Modal, Pressable, ScrollView, View } from "react-native";
+import {
+  Image,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
@@ -959,7 +967,7 @@ export function ProjectHubArtifactsTab(props: {
           canCreateComment &&
           (isLoadedForSelection || hasLoadedCanvasForArtifact) ? (
             <HtmlDocumentComment
-              key={loaded.version.id}
+              key={isCanvas ? loaded.artifact.id : loaded.version.id}
               environmentId={environmentId}
               projectId={projectId}
               loaded={loaded}
@@ -1475,6 +1483,7 @@ export function ProjectHubArtifactsTab(props: {
             projectId={projectId}
             loaded={loaded}
             latestVersion={latestKnownVersion ?? undefined}
+            followingLatest={selectedVersion === null}
             versions={versions}
             comments={commentThreads}
             activeShare={selectedShare}
@@ -1751,7 +1760,10 @@ export function ProjectHubArtifactsTab(props: {
           animationType="slide"
           onRequestClose={() => setCanvasDrawerPanel(null)}
         >
-          <View className="flex-1 justify-end bg-black/60">
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+            className="flex-1 justify-end bg-black/60"
+          >
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Close panel`}
@@ -1850,7 +1862,7 @@ export function ProjectHubArtifactsTab(props: {
                   : renderArtifactComments()}
               </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {selectedMeta ? (
@@ -1948,6 +1960,7 @@ export function ProjectHubArtifactsTab(props: {
                 projectId={projectId}
                 loaded={loaded}
                 latestVersion={latestKnownVersion ?? undefined}
+                followingLatest={selectedVersion === null}
                 versions={versions}
                 comments={commentThreads}
                 activeShare={selectedShare}

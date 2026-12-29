@@ -129,6 +129,7 @@ vi.mock("react-native", () => {
   );
   return {
     Image,
+    KeyboardAvoidingView: View,
     Modal,
     Platform: { OS: "ios" },
     Pressable,

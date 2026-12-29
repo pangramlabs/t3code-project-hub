@@ -52,6 +52,7 @@ export interface ProjectHubCanvasInspectorSheetProps {
   readonly element: B3CanvasElement | null;
   readonly isRemovedGhost?: boolean | undefined;
   readonly isHistoricalVersion?: boolean | undefined;
+  readonly writeDisabled?: boolean | undefined;
   readonly activeShare?: ArtifactShareSummary | null | undefined;
   readonly supportsCanvas: boolean;
   readonly canPatch: boolean;
@@ -123,6 +124,7 @@ function ProjectHubCanvasInspectorSheetInner(
 
   const isRemovedGhost = props.isRemovedGhost === true;
   const isHistoricalVersion = props.isHistoricalVersion === true;
+  const isWriteDisabled = props.writeDisabled === true;
   const isReadOnlySnapshot = isRemovedGhost || isHistoricalVersion;
   const title = describeCanvasElementTitle(props.document, element);
   const elementComments = matchCommentsForCanvasElement(element, props.comments);
@@ -166,7 +168,7 @@ function ProjectHubCanvasInspectorSheetInner(
 
   const handleDropSticky = async () => {
     const trimmed = stickyText.trim();
-    if (!trimmed || droppingSticky || !canDropStickyHere) return;
+    if (!trimmed || droppingSticky || isWriteDisabled || !canDropStickyHere) return;
     setDroppingSticky(true);
     const targetFrameId = targetFrameIdForStickyAttachment(element);
     const result = await patchCanvas({
@@ -204,7 +206,7 @@ function ProjectHubCanvasInspectorSheetInner(
   };
 
   const handleSubmitSingleItem = async () => {
-    if (submittingElement) return;
+    if (submittingElement || isWriteDisabled) return;
     const stickyIds = canSendThisSticky && element.type === "sticky" ? [element.id] : [];
     const proposalIds = canSendThisProposal && proposal !== null ? [proposal.proposalId] : [];
     if (stickyIds.length === 0 && proposalIds.length === 0) return;
@@ -232,7 +234,13 @@ function ProjectHubCanvasInspectorSheetInner(
   };
 
   const handleResolveProposal = async (decision: B3CanvasProposalDecision) => {
-    if (proposal === null || resolvingDecision !== null || !canResolveThisProposal) return;
+    if (
+      proposal === null ||
+      resolvingDecision !== null ||
+      isWriteDisabled ||
+      !canResolveThisProposal
+    )
+      return;
     setResolvingDecision(decision);
     const result = await resolveProposal({
       environmentId: props.environmentId,
@@ -455,7 +463,7 @@ function ProjectHubCanvasInspectorSheetInner(
                       icon="arrow.up.circle"
                       tone="primary"
                       size="compact"
-                      disabled={submittingElement}
+                      disabled={submittingElement || isWriteDisabled}
                       onPress={() => void handleSubmitSingleItem()}
                     />
                   </View>
@@ -566,7 +574,7 @@ function ProjectHubCanvasInspectorSheetInner(
                       icon="arrow.up.circle"
                       tone="primary"
                       size="compact"
-                      disabled={submittingElement}
+                      disabled={submittingElement || isWriteDisabled}
                       onPress={() => void handleSubmitSingleItem()}
                     />
                   </View>
@@ -578,7 +586,7 @@ function ProjectHubCanvasInspectorSheetInner(
                       icon="checkmark.circle"
                       tone="primary"
                       size="compact"
-                      disabled={resolvingDecision !== null}
+                      disabled={resolvingDecision !== null || isWriteDisabled}
                       onPress={() => void handleResolveProposal("accept")}
                     />
                     <Button
@@ -586,7 +594,7 @@ function ProjectHubCanvasInspectorSheetInner(
                       icon="xmark.circle"
                       tone="danger"
                       size="compact"
-                      disabled={resolvingDecision !== null}
+                      disabled={resolvingDecision !== null || isWriteDisabled}
                       onPress={() => void handleResolveProposal("reject")}
                     />
                   </View>
@@ -658,7 +666,7 @@ function ProjectHubCanvasInspectorSheetInner(
                     icon="plus"
                     tone="primary"
                     size="compact"
-                    disabled={droppingSticky || stickyText.trim().length === 0}
+                    disabled={droppingSticky || isWriteDisabled || stickyText.trim().length === 0}
                     onPress={() => void handleDropSticky()}
                   />
                 </View>

@@ -245,7 +245,9 @@ const mockState = vi.hoisted(() => ({
   diffCalls: [] as Array<Record<string, unknown>>,
   replyCalls: [] as Array<Record<string, unknown>>,
   readCalls: [] as Array<Record<string, unknown>>,
-  tabReadResolver: null as ((version?: number) => ProjectArtifactContent) | null,
+  tabReadResolver: null as
+    | ((version?: number) => ProjectArtifactContent | Promise<ProjectArtifactContent>)
+    | null,
   tabVersions: [] as ReadonlyArray<ProjectArtifactVersion>,
   tabComments: [] as ReadonlyArray<ProjectArtifactCommentThread>,
   dialogAlert: vi.fn(),
@@ -493,7 +495,9 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
       const input = payload?.input ?? {};
       mockState.readCalls.push(input);
       const version = typeof input.version === "number" ? input.version : undefined;
-      const value = mockState.tabReadResolver ? mockState.tabReadResolver(version) : LOADED_V2;
+      const value = mockState.tabReadResolver
+        ? await mockState.tabReadResolver(version)
+        : LOADED_V2;
       return { _tag: "Success" as const, value };
     }
     if (command?.__kind === "history") {
@@ -1255,4 +1259,158 @@ it("Nit 1 & Nit 2: forwards publishToShare + Hidden badge on shared threads and 
     body: "Thanks, looking into this!",
     publishToShare: true,
   });
+});
+
+it("P2-A: keeps sticky input mounted without flashing read-only while following an in-flight latest version fetch", async () => {
+  resetMocks();
+  const v3Content = makeCanvasVersionContent(3, {
+    ...CANVAS_V2,
+    elements: {
+      ...CANVAS_V2.elements,
+      "node-run": {
+        id: "node-run",
+        type: "node",
+        shape: "card",
+        title: "Nemotron v3",
+        frameId: "frame-runs",
+        x: 60,
+        y: 100,
+        w: 240,
+        h: 120,
+      },
+    },
+  });
+  let resolveV3Read: ((value: ProjectArtifactContent) => void) | null = null;
+  mockState.tabReadResolver = (ver) => {
+    if (ver === 3) {
+      return new Promise<ProjectArtifactContent>((resolve) => {
+        resolveV3Read = resolve;
+      });
+    }
+    return LOADED_V2;
+  };
+  mockState.tabVersions = [v3Content.version, ...VERSIONS];
+  mockState.tabComments = [];
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  await act(async () => {
+    root.render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeCanvasSnapshot(2, 1)}
+        requestedArtifactId="art-canvas-1"
+        requestedArtifactNonce={1}
+        onOpenThread={vi.fn()}
+      />,
+    );
+  });
+
+  act(() => {
+    mockState.lastWebViewOnMessage?.({
+      nativeEvent: { data: JSON.stringify({ type: "select", elementId: "node-run" }) },
+    });
+  });
+  const stickyInputBefore = container.querySelector(
+    'input[aria-label="Sticky note text"]',
+  ) as HTMLInputElement;
+  expect(stickyInputBefore).not.toBeNull();
+  await setInputValue(stickyInputBefore, "Typing while v3 loads");
+
+  // Push v3 snapshot while v3 read remains pending
+  await act(async () => {
+    root.render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeCanvasSnapshot(3, 2)}
+        requestedArtifactId="art-canvas-1"
+        requestedArtifactNonce={1}
+        onOpenThread={vi.fn()}
+      />,
+    );
+  });
+
+  expect(resolveV3Read).not.toBeNull();
+  // No read-only historical bar flash, and the SAME input node remains mounted with text intact
+  expect(container.querySelector('[data-testid="canvas-historical-bar"]')).toBeNull();
+  const stickyInputInFlight = container.querySelector(
+    'input[aria-label="Sticky note text"]',
+  ) as HTMLInputElement;
+  expect(stickyInputInFlight).toBe(stickyInputBefore);
+  expect(stickyInputInFlight.value).toBe("Typing while v3 loads");
+  // Submit button is disabled while refreshing latest so stale expectedVersion cannot be sent
+  expect(findButton(container, "Drop Sticky Note").disabled).toBe(true);
+  expect(findButton(container, "Send to Coordinator").disabled).toBe(true);
+
+  await act(async () => {
+    resolveV3Read!(v3Content);
+  });
+  expect(findButton(container, "Drop Sticky Note").disabled).toBe(false);
+});
+
+it("P2-B: preserves half-typed document comment in Canvas Comments sheet across background version bump", async () => {
+  resetMocks();
+  const v3Content = makeCanvasVersionContent(3, CANVAS_V2);
+  mockState.tabReadResolver = (ver) => (ver === 3 ? v3Content : LOADED_V2);
+  mockState.tabVersions = [v3Content.version, ...VERSIONS];
+  mockState.tabComments = [];
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  await act(async () => {
+    root.render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeCanvasSnapshot(2, 1)}
+        requestedArtifactId="art-canvas-1"
+        requestedArtifactNonce={1}
+        onOpenThread={vi.fn()}
+      />,
+    );
+  });
+
+  await act(async () => {
+    findButton(container, "Comments").click();
+  });
+  const docInputBefore = container.querySelector(
+    'input[aria-label="Comment on artifact"]',
+  ) as HTMLInputElement;
+  expect(docInputBefore).not.toBeNull();
+  await setInputValue(docInputBefore, "Half-typed document comment");
+
+  await act(async () => {
+    root.render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeCanvasSnapshot(3, 2)}
+        requestedArtifactId="art-canvas-1"
+        requestedArtifactNonce={1}
+        onOpenThread={vi.fn()}
+      />,
+    );
+  });
+
+  const docInputAfter = container.querySelector(
+    'input[aria-label="Comment on artifact"]',
+  ) as HTMLInputElement;
+  expect(docInputAfter).toBe(docInputBefore);
+  expect(docInputAfter.value).toBe("Half-typed document comment");
 });

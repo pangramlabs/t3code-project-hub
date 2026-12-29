@@ -50,6 +50,7 @@ export interface ProjectHubCanvasViewerProps {
   readonly projectId: ProjectId;
   readonly loaded: ProjectArtifactContent;
   readonly latestVersion?: number | undefined;
+  readonly followingLatest?: boolean | undefined;
   readonly versions: ReadonlyArray<ProjectArtifactVersion>;
   readonly comments: ReadonlyArray<ProjectArtifactCommentThread>;
   readonly activeShare?: ArtifactShareSummary | null | undefined;
@@ -110,7 +111,10 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
     props.latestVersion ?? props.loaded.artifact.currentVersion,
     props.loaded.artifact.currentVersion,
   );
-  const isHistoricalVersion = props.loaded.version.version < effectiveLatestVersion;
+  const isBehindLatest = props.loaded.version.version < effectiveLatestVersion;
+  const isFollowingLatest = props.followingLatest === true;
+  const isHistoricalVersion = !isFollowingLatest && isBehindLatest;
+  const isRefreshingLatest = isFollowingLatest && isBehindLatest;
 
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
   const supportsCanvas = isProjectHubCanvasSupportedByConfig(serverConfig);
@@ -229,6 +233,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
   const handleSubmitOwnerDraftBatch = async () => {
     if (
       isHistoricalVersion ||
+      isRefreshingLatest ||
       draftSummary === null ||
       draftSummary.ownerDraftCount === 0 ||
       submittingBatch ||
@@ -555,7 +560,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
                       icon="arrow.up.circle"
                       tone="primary"
                       size="compact"
-                      disabled={submittingBatch}
+                      disabled={submittingBatch || isRefreshingLatest}
                       onPress={() => void handleSubmitOwnerDraftBatch()}
                     />
                   ) : null}
@@ -588,6 +593,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
         element={inspectedElement}
         isRemovedGhost={selection?.kind === "removed"}
         isHistoricalVersion={isHistoricalVersion}
+        writeDisabled={isRefreshingLatest}
         activeShare={props.activeShare}
         supportsCanvas={supportsCanvas}
         canPatch={canPatch}
