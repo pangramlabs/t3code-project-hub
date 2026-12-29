@@ -185,10 +185,30 @@ export interface CanvasPublishedEvent {
   readonly meta: CanvasPublishSyncMeta;
 }
 
-export interface CanvasArchivedEvent {
-  readonly projectId: ProjectId;
-  readonly artifactId: string;
-}
+export type CanvasPublishCoordinator = <E>(
+  input: {
+    readonly projectId: ProjectId;
+    readonly artifactId: string;
+    readonly expectedVersion?: number | undefined;
+    readonly meta: CanvasPublishSyncMeta;
+  },
+  runPublish: () => Effect.Effect<ProjectArtifactContent, E>,
+) => Effect.Effect<
+  ProjectArtifactContent,
+  | E
+  | ProjectHubConflictError
+  | ProjectHubStorageError
+  | ProjectHubValidationError
+  | ProjectHubNotFoundError
+>;
+
+export type CanvasArchiveCoordinator = <A, E>(
+  input: {
+    readonly projectId: ProjectId;
+    readonly artifactId: string;
+  },
+  runArchive: () => Effect.Effect<A, E>,
+) => Effect.Effect<A, E | ProjectHubStorageError>;
 
 // Pre-v26 servers treat every non-document row as a nonempty text range on rollback.
 export function storedCommentAnchorKind(kind: ProjectArtifactCommentAnchorKind) {
@@ -337,11 +357,11 @@ export class ProjectArtifactService extends Context.Service<
       ProjectArtifactContent,
       ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
     >;
-    readonly registerCanvasPublishListener: (
-      listener: (event: CanvasPublishedEvent) => Effect.Effect<void>,
+    readonly registerCanvasPublishCoordinator: (
+      coordinator: CanvasPublishCoordinator,
     ) => Effect.Effect<void, never, Scope.Scope>;
-    readonly registerCanvasArchiveListener: (
-      listener: (event: CanvasArchivedEvent) => Effect.Effect<void>,
+    readonly registerCanvasArchiveCoordinator: (
+      coordinator: CanvasArchiveCoordinator,
     ) => Effect.Effect<void, never, Scope.Scope>;
     readonly pin: (
       projectId: ProjectId,
@@ -436,30 +456,34 @@ const make = Effect.gen(function* () {
   const htmlRenderOpt = yield* Effect.serviceOption(HtmlRender.HtmlRender);
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
-  const canvasPublishListeners = new Set<(event: CanvasPublishedEvent) => Effect.Effect<void>>();
-  const canvasArchiveListeners = new Set<(event: CanvasArchivedEvent) => Effect.Effect<void>>();
+  let canvasPublishCoordinator: CanvasPublishCoordinator | null = null;
+  let canvasArchiveCoordinator: CanvasArchiveCoordinator | null = null;
 
-  const registerCanvasPublishListener: ProjectArtifactService["Service"]["registerCanvasPublishListener"] =
-    (listener) =>
+  const registerCanvasPublishCoordinator: ProjectArtifactService["Service"]["registerCanvasPublishCoordinator"] =
+    (coordinator) =>
       Effect.acquireRelease(
         Effect.sync(() => {
-          canvasPublishListeners.add(listener);
+          canvasPublishCoordinator = coordinator;
         }),
         () =>
           Effect.sync(() => {
-            canvasPublishListeners.delete(listener);
+            if (canvasPublishCoordinator === coordinator) {
+              canvasPublishCoordinator = null;
+            }
           }),
       );
 
-  const registerCanvasArchiveListener: ProjectArtifactService["Service"]["registerCanvasArchiveListener"] =
-    (listener) =>
+  const registerCanvasArchiveCoordinator: ProjectArtifactService["Service"]["registerCanvasArchiveCoordinator"] =
+    (coordinator) =>
       Effect.acquireRelease(
         Effect.sync(() => {
-          canvasArchiveListeners.add(listener);
+          canvasArchiveCoordinator = coordinator;
         }),
         () =>
           Effect.sync(() => {
-            canvasArchiveListeners.delete(listener);
+            if (canvasArchiveCoordinator === coordinator) {
+              canvasArchiveCoordinator = null;
+            }
           }),
       );
 
@@ -637,16 +661,12 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const publish: ProjectArtifactService["Service"]["publish"] = Effect.fn(
-    "ProjectArtifactService.publish",
-  )(function* (input) {
-    const validated = yield* validatePublishInput({
-      slug: input.slug,
-      title: input.title,
-      kind: input.kind,
-      ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
-      content: input.content,
-    });
+  const executePublish = Effect.fn("ProjectArtifactService.executePublish")(function* (
+    input: Parameters<ProjectArtifactService["Service"]["publish"]>[0],
+    validated: Effect.Success<
+      ReturnType<ProjectArtifactService["Service"]["validatePublishInput"]>
+    >,
+  ) {
     const { slug, preparedContent, byteSize, mimeType } = validated;
     const now = yield* nowIso;
     const candidateArtifactId = yield* nextUuid();
@@ -960,21 +980,55 @@ const make = Effect.gen(function* () {
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
 
+    return txResult.published;
+  });
+
+  const publish: ProjectArtifactService["Service"]["publish"] = Effect.fn(
+    "ProjectArtifactService.publish",
+  )(function* (input) {
+    const validated = yield* validatePublishInput({
+      slug: input.slug,
+      title: input.title,
+      kind: input.kind,
+      ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
+      content: input.content,
+    });
+    const coordinator = canvasPublishCoordinator;
     if (
-      txResult.published.artifact.kind === "canvas" &&
+      input.kind === "canvas" &&
       input.canvasPublishMeta?.skipRoomSync !== true &&
-      canvasPublishListeners.size > 0
+      coordinator !== null
     ) {
-      const event: CanvasPublishedEvent = {
-        published: txResult.published,
-        meta: input.canvasPublishMeta ?? {},
-      };
-      for (const listener of Array.from(canvasPublishListeners)) {
-        yield* listener(event).pipe(Effect.ignore);
+      const existingRows = yield* db.sql<{ readonly id: string; readonly kind: string }>`
+        SELECT id, kind FROM hub_artifacts
+        WHERE project_id = ${input.projectId} AND slug = ${validated.slug}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "artifact.publish.lookupCanvas", cause }),
+        ),
+      );
+      const existing = existingRows[0];
+      if (existing !== undefined && existing.kind === "canvas") {
+        return yield* coordinator(
+          {
+            projectId: input.projectId,
+            artifactId: existing.id,
+            ...(input.expectedVersion === undefined
+              ? {}
+              : { expectedVersion: input.expectedVersion }),
+            meta: input.canvasPublishMeta ?? {},
+          },
+          () => executePublish(input, validated),
+        ).pipe(
+          Effect.catchTags({
+            ProjectHubNotFoundError: () => executePublish(input, validated),
+          }),
+        );
       }
     }
-
-    return txResult.published;
+    return yield* executePublish(input, validated);
   });
 
   const pin: ProjectArtifactService["Service"]["pin"] = Effect.fn("ProjectArtifactService.pin")(
@@ -1012,63 +1066,104 @@ const make = Effect.gen(function* () {
   )(function* (projectId, artifactId, archived, options) {
     const now = yield* nowIso;
     const matchBySlug = options?.matchBySlug === true;
-    const txResult = yield* db.sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const byIdRows = yield* db.sql<ArtifactRow>`
-            SELECT * FROM hub_artifacts
-            WHERE project_id = ${projectId} AND id = ${artifactId}
-            LIMIT 1
-          `;
-          let existing = byIdRows[0];
-          if (existing === undefined && matchBySlug) {
-            const bySlugRows = yield* db.sql<ArtifactRow>`
+
+    const runArchiveTx = () =>
+      db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const byIdRows = yield* db.sql<ArtifactRow>`
               SELECT * FROM hub_artifacts
-              WHERE project_id = ${projectId} AND slug = ${artifactId}
+              WHERE project_id = ${projectId} AND id = ${artifactId}
               LIMIT 1
             `;
-            existing = bySlugRows[0];
-          }
-          if (existing === undefined) {
-            return yield* new ProjectHubNotFoundError({
-              entity: "ProjectArtifact",
-              id: artifactId,
-            });
-          }
-          const alreadyArchived = existing.archived_at !== null;
-          if (alreadyArchived === archived) {
-            return { row: existing, mutated: false as const };
-          }
-          const updatedRows = yield* db.sql<ArtifactRow>`
-            UPDATE hub_artifacts
-            SET archived_at = ${archived ? now : null}, updated_at = ${now}
-            WHERE project_id = ${projectId} AND id = ${existing.id}
-            RETURNING *
-          `;
-          const updated = updatedRows[0];
-          if (updated === undefined) {
-            return yield* new ProjectHubNotFoundError({
-              entity: "ProjectArtifact",
-              id: artifactId,
-            });
-          }
-          return { row: updated, mutated: true as const };
-        }),
-      )
-      .pipe(
-        Effect.catchTags({
-          SqlError: (cause) =>
-            Effect.fail(new ProjectHubStorageError({ operation: "artifact.archive", cause })),
-        }),
+            let existing = byIdRows[0];
+            if (existing === undefined && matchBySlug) {
+              const bySlugRows = yield* db.sql<ArtifactRow>`
+                SELECT * FROM hub_artifacts
+                WHERE project_id = ${projectId} AND slug = ${artifactId}
+                LIMIT 1
+              `;
+              existing = bySlugRows[0];
+            }
+            if (existing === undefined) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectArtifact",
+                id: artifactId,
+              });
+            }
+            const alreadyArchived = existing.archived_at !== null;
+            if (alreadyArchived === archived) {
+              return { row: existing, mutated: false as const };
+            }
+            const updatedRows = yield* db.sql<ArtifactRow>`
+              UPDATE hub_artifacts
+              SET archived_at = ${archived ? now : null}, updated_at = ${now}
+              WHERE project_id = ${projectId} AND id = ${existing.id}
+              RETURNING *
+            `;
+            const updated = updatedRows[0];
+            if (updated === undefined) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectArtifact",
+                id: artifactId,
+              });
+            }
+            return { row: updated, mutated: true as const };
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            SqlError: (cause) =>
+              Effect.fail(new ProjectHubStorageError({ operation: "artifact.archive", cause })),
+          }),
+        );
+
+    let txResult: { readonly row: ArtifactRow; readonly mutated: boolean };
+    const archiveCoordinator = canvasArchiveCoordinator;
+    if (archived && archiveCoordinator !== null) {
+      const targetRows = yield* db.sql<{
+        readonly id: string;
+        readonly kind: string;
+        readonly archived_at: string | null;
+      }>`
+        SELECT id, kind, archived_at FROM hub_artifacts
+        WHERE project_id = ${projectId} AND id = ${artifactId}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "artifact.archive.lookupCanvas", cause }),
+        ),
       );
+      let target = targetRows[0];
+      if (target === undefined && matchBySlug) {
+        const slugRows = yield* db.sql<{
+          readonly id: string;
+          readonly kind: string;
+          readonly archived_at: string | null;
+        }>`
+          SELECT id, kind, archived_at FROM hub_artifacts
+          WHERE project_id = ${projectId} AND slug = ${artifactId}
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.archive.lookupCanvasSlug", cause }),
+          ),
+        );
+        target = slugRows[0];
+      }
+      if (target !== undefined && target.kind === "canvas" && target.archived_at === null) {
+        txResult = yield* archiveCoordinator({ projectId, artifactId: target.id }, runArchiveTx);
+      } else {
+        txResult = yield* runArchiveTx();
+      }
+    } else {
+      txResult = yield* runArchiveTx();
+    }
+
     if (txResult.mutated) {
       yield* configService.notifyChange({ projectId, area: "artifacts" });
-      if (archived && txResult.row.kind === "canvas" && canvasArchiveListeners.size > 0) {
-        const event: CanvasArchivedEvent = { projectId, artifactId: txResult.row.id };
-        for (const listener of Array.from(canvasArchiveListeners)) {
-          yield* listener(event).pipe(Effect.ignore);
-        }
-      }
     }
     return decodeArtifact(txResult.row);
   });
@@ -1586,8 +1681,8 @@ const make = Effect.gen(function* () {
     read,
     validatePublishInput,
     publish,
-    registerCanvasPublishListener,
-    registerCanvasArchiveListener,
+    registerCanvasPublishCoordinator,
+    registerCanvasArchiveCoordinator,
     pin,
     archive,
     history,

@@ -4,10 +4,12 @@ import type {
   B3CanvasStickyElement,
 } from "@t3tools/contracts/projectHubCanvas";
 import { MAX_YJS_FRAME_BYTES } from "@t3tools/contracts/projectHubCanvasLive";
+import * as encoding from "lib0/encoding";
 import { describe, expect, it } from "vite-plus/test";
 import * as Y from "yjs";
 
 import {
+  CanvasChunkReassembler,
   applyCanvasDocumentDiffCapturingUpdate,
   applyCanvasDocumentDiffToYDoc,
   applyVerifiedCanvasYjsUpdate,
@@ -16,11 +18,13 @@ import {
   createEmptyCanvasYDoc,
   decodeCanvasRoomFrame,
   encodeCanvasRoomFrame,
+  encodeCanvasSyncPayloadFrames,
   encodeCanvasYDocState,
   hydrateYDocFromCanvas,
   readCanvasFromYDoc,
   stageAndValidateCanvasYjsUpdate,
   validateCanvasYjsUpdateProvenance,
+  validateYjsUpdateStructure,
 } from "./canvasYjs.ts";
 
 function makeBaseCanvas(): B3CanvasDocumentV1 {
@@ -340,5 +344,259 @@ describe("canvasYjs CRDT codec", () => {
     if (!trailingRes.ok) {
       expect(trailingRes.reason).toBe("trailing_bytes");
     }
+  });
+
+  it("merges concurrent first-time node.fields edits on a node that originally had no fields", () => {
+    const base: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "experiment_board",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-blank": {
+          id: "node-blank",
+          type: "node",
+          shape: "card",
+          title: "Fresh Card",
+          x: 20,
+          y: 20,
+          w: 220,
+          h: 100,
+        },
+      },
+      zOrder: ["node-blank"],
+    };
+
+    const docA = createCanvasYDoc(base, "init");
+    const docB = createEmptyCanvasYDoc();
+    applyVerifiedCanvasYjsUpdate(docB, encodeCanvasYDocState(docA), "sync");
+
+    const deltaA = applyCanvasDocumentDiffCapturingUpdate(
+      docA,
+      {
+        ...base,
+        elements: {
+          "node-blank": {
+            ...(base.elements["node-blank"] as B3CanvasNodeElement),
+            fields: { a: 1 },
+          },
+        },
+      },
+      "peer:a",
+    )!;
+    const deltaB = applyCanvasDocumentDiffCapturingUpdate(
+      docB,
+      {
+        ...base,
+        elements: {
+          "node-blank": {
+            ...(base.elements["node-blank"] as B3CanvasNodeElement),
+            fields: { b: 2 },
+          },
+        },
+      },
+      "peer:b",
+    )!;
+
+    applyVerifiedCanvasYjsUpdate(docA, deltaB, "remote:b");
+    applyVerifiedCanvasYjsUpdate(docB, deltaA, "remote:a");
+
+    expect((readCanvasFromYDoc(docA).elements["node-blank"] as B3CanvasNodeElement).fields).toEqual(
+      { a: 1, b: 2 },
+    );
+    expect(readCanvasFromYDoc(docA)).toEqual(readCanvasFromYDoc(docB));
+    docA.destroy();
+    docB.destroy();
+  });
+
+  it("blocks external deletion and carrier-content tampering on submitted and trusted proposals", () => {
+    const baseWithSubmitted: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-prop": {
+          id: "node-prop",
+          type: "node",
+          shape: "card",
+          title: "Approved Proposal Carrier",
+          body: "Original safe body",
+          x: 40,
+          y: 40,
+          w: 240,
+          h: 120,
+          proposal: {
+            proposalId: "prop-submitted",
+            state: "submitted",
+            action: "add",
+            rationale: "Add cache stage",
+            linkedAnchorId: "anchor-1",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T18:00:00.000Z",
+          },
+        },
+        "node-draft": {
+          id: "node-draft",
+          type: "node",
+          shape: "card",
+          title: "Draft Proposal Carrier",
+          x: 320,
+          y: 40,
+          w: 240,
+          h: 120,
+          proposal: {
+            proposalId: "prop-draft",
+            state: "draft",
+            action: "add",
+            rationale: "Owner draft",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T18:00:00.000Z",
+          },
+        },
+      },
+      zOrder: ["node-prop", "node-draft"],
+    };
+
+    // Deleting a submitted proposal must fail closed for external peers.
+    const deletedSubmitted: B3CanvasDocumentV1 = {
+      ...baseWithSubmitted,
+      elements: { "node-draft": baseWithSubmitted.elements["node-draft"]! },
+      zOrder: ["node-draft"],
+    };
+    expect(
+      validateCanvasYjsUpdateProvenance(baseWithSubmitted, deletedSubmitted, {
+        actorTrustLevel: "untrusted_external",
+      }).ok,
+    ).toBe(false);
+
+    // Mutating carrier title/body on a submitted proposal while keeping proposal metadata unchanged must fail closed.
+    const tamperedSubmittedCarrier: B3CanvasDocumentV1 = {
+      ...baseWithSubmitted,
+      elements: {
+        ...baseWithSubmitted.elements,
+        "node-prop": {
+          ...(baseWithSubmitted.elements["node-prop"] as B3CanvasNodeElement),
+          title: "Prompt injected carrier title",
+        },
+      },
+    };
+    expect(
+      validateCanvasYjsUpdateProvenance(baseWithSubmitted, tamperedSubmittedCarrier, {
+        actorTrustLevel: "untrusted_external",
+      }).ok,
+    ).toBe(false);
+
+    // Mutating carrier title on an owner draft proposal must downgrade authorKind to "external".
+    const tamperedDraftCarrier: B3CanvasDocumentV1 = {
+      ...baseWithSubmitted,
+      elements: {
+        ...baseWithSubmitted.elements,
+        "node-draft": {
+          ...(baseWithSubmitted.elements["node-draft"] as B3CanvasNodeElement),
+          title: "External tampered title",
+        },
+      },
+    };
+    const draftRes = validateCanvasYjsUpdateProvenance(baseWithSubmitted, tamperedDraftCarrier, {
+      actorTrustLevel: "untrusted_external",
+    });
+    expect(draftRes.ok).toBe(true);
+    if (draftRes.ok) {
+      expect(draftRes.normalized).toBe(true);
+      const updated = draftRes.document.elements["node-draft"] as B3CanvasNodeElement;
+      expect(updated.proposal?.authorKind).toBe("external");
+      expect(updated.proposal?.state).toBe("draft");
+    }
+  });
+
+  it("rejects out-of-order Yjs updates that leave unresolved pendingStructs", () => {
+    const base = makeBaseCanvas();
+    const serverDoc = createCanvasYDoc(base, "init");
+    const peerDoc = createEmptyCanvasYDoc();
+    applyVerifiedCanvasYjsUpdate(peerDoc, encodeCanvasYDocState(serverDoc), "sync");
+
+    // Create two sequential updates on peerDoc; send ONLY the second (missing causal dependency on the first).
+    const firstDoc: B3CanvasDocumentV1 = {
+      ...base,
+      elements: {
+        ...base.elements,
+        "node-1": {
+          ...(base.elements["node-1"] as B3CanvasNodeElement),
+          title: "Step 1",
+        },
+      },
+    };
+    applyCanvasDocumentDiffCapturingUpdate(peerDoc, firstDoc, "peer:1");
+    const secondDoc: B3CanvasDocumentV1 = {
+      ...firstDoc,
+      elements: {
+        ...firstDoc.elements,
+        "node-1": {
+          ...(firstDoc.elements["node-1"] as B3CanvasNodeElement),
+          title: "Step 2",
+        },
+      },
+    };
+    const outOfOrderUpdate = applyCanvasDocumentDiffCapturingUpdate(peerDoc, secondDoc, "peer:2")!;
+
+    const staged = stageAndValidateCanvasYjsUpdate(serverDoc, outOfOrderUpdate, {
+      actorTrustLevel: "untrusted_external",
+    });
+    expect(staged.ok).toBe(false);
+    if (!staged.ok) {
+      expect(staged.code).toBe("pending_dependencies_resync_required");
+    }
+
+    serverDoc.destroy();
+    peerDoc.destroy();
+  });
+
+  it("rejects crafted Yjs updates declaring impossible struct counts before Yjs allocation", () => {
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, 1); // 1 client
+    encoding.writeVarUint(enc, 50_000_000); // impossible numberOfStructs in a 10-byte buffer
+    encoding.writeVarUint(enc, 1); // client id
+    encoding.writeVarUint(enc, 0); // clock
+    const malicious = encoding.toUint8Array(enc);
+
+    const preflight = validateYjsUpdateStructure(malicious);
+    expect(preflight.ok).toBe(false);
+
+    const liveDoc = createCanvasYDoc(makeBaseCanvas(), "init");
+    const staged = stageAndValidateCanvasYjsUpdate(liveDoc, malicious, {
+      actorTrustLevel: "trusted_owner",
+    });
+    expect(staged.ok).toBe(false);
+    if (!staged.ok) {
+      expect(staged.code).toBe("invalid_frame");
+    }
+    liveDoc.destroy();
+  });
+
+  it("chunks and reassembles large >256 KiB sync payloads cleanly within per-frame limits", () => {
+    const payload = new Uint8Array(300 * 1024);
+    for (let i = 0; i < payload.length; i += 1) {
+      payload[i] = i % 251;
+    }
+    const frames = encodeCanvasSyncPayloadFrames(payload, {
+      kind: "sync_step_2",
+      transferId: 7,
+    });
+    expect(frames.length).toBeGreaterThan(1);
+    const reassembler = new CanvasChunkReassembler();
+    let finalBytes: Uint8Array | null = null;
+    for (const raw of frames) {
+      expect(raw.byteLength).toBeLessThanOrEqual(MAX_YJS_FRAME_BYTES);
+      const decoded = decodeCanvasRoomFrame(raw);
+      expect(decoded.ok).toBe(true);
+      if (decoded.ok && decoded.frame.type === "sync_step_2_chunk") {
+        const res = reassembler.push(decoded.frame);
+        if (res.status === "complete") {
+          finalBytes = res.update;
+        }
+      }
+    }
+    expect(finalBytes).toEqual(payload);
   });
 });

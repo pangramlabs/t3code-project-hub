@@ -437,10 +437,21 @@ const make = Effect.gen(function* () {
   const canvasRoomsOpt = yield* Effect.serviceOption(CanvasRoomService.CanvasRoomService);
   const nextUuid = yield* makeUuidGenerator;
 
-  const flushActiveRoom = (projectId: ProjectId, artifactId: string) =>
+  const withCanvasRoomTx = <A>(
+    projectId: ProjectId,
+    artifactId: string,
+    fn: (tx: CanvasRoomService.CanvasRoomLockedTx) => Effect.Effect<A, ProjectHubDomainError>,
+  ): Effect.Effect<A, ProjectHubDomainError> =>
     Option.isSome(canvasRoomsOpt)
-      ? canvasRoomsOpt.value.flushCheckpoint(projectId, artifactId).pipe(Effect.asVoid)
-      : Effect.void;
+      ? canvasRoomsOpt.value.withArtifactRoomLock(projectId, artifactId, fn)
+      : withArtifactLock(
+          projectId,
+          artifactId,
+          fn({
+            flushCheckpointLocked: () => Effect.succeed({ checkpointed: false, version: null }),
+            applyCommittedVersionLocked: () => Effect.void,
+          }),
+        );
 
   // Serialize read-modify-write mutations per canvas artifact to prevent expectedVersion races.
   const artifactLocks = new Map<string, { readonly sem: Semaphore.Semaphore; active: number }>();
@@ -653,11 +664,9 @@ const make = Effect.gen(function* () {
         });
       }
       const resolved = yield* loadCanvasArtifact(input.projectId, input.artifactIdOrSlug);
-      return yield* withArtifactLock(
-        input.projectId,
-        resolved.artifact.id,
+      return yield* withCanvasRoomTx(input.projectId, resolved.artifact.id, (tx) =>
         Effect.gen(function* () {
-          yield* flushActiveRoom(input.projectId, resolved.artifact.id);
+          yield* tx.flushCheckpointLocked();
           const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
           yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -669,6 +678,14 @@ const make = Effect.gen(function* () {
             });
           }
 
+          const syncMeta: ProjectArtifactService.CanvasPublishSyncMeta = {
+            origin: input.actorThreadId ? `agent:${input.actorThreadId}` : "agent:patch",
+            actorKind: "agent",
+            actorId: input.actorThreadId ?? "agent:coordinator",
+            actorLabel: "Coordinator",
+            selectedElementId: applied.updatedIds[0] ?? applied.createdIds[0] ?? null,
+            statusLabel: changeNote.slice(0, 128),
+          };
           const published = yield* artifacts.publish({
             projectId: input.projectId,
             slug: current.artifact.slug,
@@ -685,15 +702,9 @@ const make = Effect.gen(function* () {
               input.actorThreadId !== undefined
                 ? input.actorThreadId
                 : current.artifact.sourceThreadId,
-            canvasPublishMeta: {
-              origin: input.actorThreadId ? `agent:${input.actorThreadId}` : "agent:patch",
-              actorKind: "agent",
-              actorId: input.actorThreadId ?? "agent:coordinator",
-              actorLabel: "Coordinator",
-              selectedElementId: applied.updatedIds[0] ?? applied.createdIds[0] ?? null,
-              statusLabel: changeNote.slice(0, 128),
-            },
+            canvasPublishMeta: { ...syncMeta, skipRoomSync: true },
           });
+          yield* tx.applyCommittedVersionLocked(published, syncMeta);
 
           return {
             artifact: published.artifact,
@@ -712,11 +723,9 @@ const make = Effect.gen(function* () {
     "ProjectCanvasService.layout",
   )(function* (input) {
     const resolved = yield* loadCanvasArtifact(input.projectId, input.artifactIdOrSlug);
-    return yield* withArtifactLock(
-      input.projectId,
-      resolved.artifact.id,
+    return yield* withCanvasRoomTx(input.projectId, resolved.artifact.id, (tx) =>
       Effect.gen(function* () {
-        yield* flushActiveRoom(input.projectId, resolved.artifact.id);
+        yield* tx.flushCheckpointLocked();
         const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
         yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -742,6 +751,14 @@ const make = Effect.gen(function* () {
         }
 
         const changeNote = input.changeNote?.trim() || `Auto-layout (${input.algorithm})`;
+        const syncMeta: ProjectArtifactService.CanvasPublishSyncMeta = {
+          origin: input.actorThreadId ? `agent:${input.actorThreadId}` : "agent:layout",
+          actorKind: "agent",
+          actorId: input.actorThreadId ?? "agent:coordinator",
+          actorLabel: "Coordinator",
+          selectedElementId: laidOut.movedIds[0] ?? null,
+          statusLabel: changeNote.slice(0, 128),
+        };
         const published = yield* artifacts.publish({
           projectId: input.projectId,
           slug: current.artifact.slug,
@@ -759,15 +776,9 @@ const make = Effect.gen(function* () {
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
-          canvasPublishMeta: {
-            origin: input.actorThreadId ? `agent:${input.actorThreadId}` : "agent:layout",
-            actorKind: "agent",
-            actorId: input.actorThreadId ?? "agent:coordinator",
-            actorLabel: "Coordinator",
-            selectedElementId: laidOut.movedIds[0] ?? null,
-            statusLabel: changeNote.slice(0, 128),
-          },
+          canvasPublishMeta: { ...syncMeta, skipRoomSync: true },
         });
+        yield* tx.applyCommittedVersionLocked(published, syncMeta);
 
         return {
           artifact: published.artifact,
@@ -821,11 +832,9 @@ const make = Effect.gen(function* () {
     const authorLabel = input.authorLabel?.trim() || "You";
     const note = input.note?.trim() || undefined;
 
-    return yield* withArtifactLock(
-      input.projectId,
-      resolved.artifact.id,
+    return yield* withCanvasRoomTx(input.projectId, resolved.artifact.id, (tx) =>
       Effect.gen(function* () {
-        yield* flushActiveRoom(input.projectId, resolved.artifact.id);
+        yield* tx.flushCheckpointLocked();
         const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
         yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -1052,6 +1061,12 @@ const make = Effect.gen(function* () {
         const inboxEventId = yield* nextUuid();
         const firstRecord = pendingAnchors[0]!;
 
+        const submitSyncMeta: ProjectArtifactService.CanvasPublishSyncMeta = {
+          origin: input.actorThreadId ? `user:${input.actorThreadId}` : "server:submitProposals",
+          actorKind: "human",
+          actorId: input.actorThreadId ?? null,
+          actorLabel: authorLabel,
+        };
         const published = yield* artifacts.publish({
           projectId: input.projectId,
           slug: current.artifact.slug,
@@ -1069,12 +1084,7 @@ const make = Effect.gen(function* () {
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
-          canvasPublishMeta: {
-            origin: input.actorThreadId ? `user:${input.actorThreadId}` : "server:submitProposals",
-            actorKind: "human",
-            actorId: input.actorThreadId ?? null,
-            actorLabel: authorLabel,
-          },
+          canvasPublishMeta: { ...submitSyncMeta, skipRoomSync: true },
           // Shares the enclosing ProjectCanvasService.submitProposals span; commits version, anchors, posts, and batched inbox row atomically.
           onInTransaction: Effect.fnUntraced(function* (publishedArtifact) {
             for (const record of pendingAnchors) {
@@ -1228,6 +1238,7 @@ const make = Effect.gen(function* () {
         });
 
         // Signal Coordinator wake and board refresh only after the durable transaction commits.
+        yield* tx.applyCommittedVersionLocked(published, submitSyncMeta);
         yield* inbox.notifyEnqueued(input.projectId, CANVAS_PROPOSAL_INBOX_PRIORITY);
         yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
 
@@ -1250,11 +1261,9 @@ const make = Effect.gen(function* () {
     const authorLabel = input.authorLabel?.trim() || "Coordinator";
     const replyBody = input.replyBody?.trim() || "";
 
-    return yield* withArtifactLock(
-      input.projectId,
-      resolved.artifact.id,
+    return yield* withCanvasRoomTx(input.projectId, resolved.artifact.id, (tx) =>
       Effect.gen(function* () {
-        yield* flushActiveRoom(input.projectId, resolved.artifact.id);
+        yield* tx.flushCheckpointLocked();
         const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
         yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -1374,6 +1383,14 @@ const make = Effect.gen(function* () {
           `Proposal ${input.proposalId} ${input.decision === "accept" ? "accepted" : "rejected"}`;
         let resolvedAnchorInTx: string | null = null;
 
+        const resolveSyncMeta: ProjectArtifactService.CanvasPublishSyncMeta = {
+          origin: input.actorThreadId ? `agent:${input.actorThreadId}` : `agent:${authorKind}`,
+          actorKind: authorKind === "user" ? "human" : "agent",
+          actorId: input.actorThreadId ?? `agent:${authorKind}`,
+          actorLabel: authorLabel,
+          selectedElementId: matchedElement.id,
+          statusLabel: changeNote.slice(0, 128),
+        };
         const published = yield* artifacts.publish({
           projectId: input.projectId,
           slug: current.artifact.slug,
@@ -1391,14 +1408,7 @@ const make = Effect.gen(function* () {
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
-          canvasPublishMeta: {
-            origin: input.actorThreadId ? `agent:${input.actorThreadId}` : `agent:${authorKind}`,
-            actorKind: authorKind === "user" ? "human" : "agent",
-            actorId: input.actorThreadId ?? `agent:${authorKind}`,
-            actorLabel: authorLabel,
-            selectedElementId: matchedElement.id,
-            statusLabel: changeNote.slice(0, 128),
-          },
+          canvasPublishMeta: { ...resolveSyncMeta, skipRoomSync: true },
           // Shares the enclosing ProjectCanvasService.resolveProposal span; rechecks anchor visibility and commits version, non-routing reply, and anchor resolution atomically.
           onInTransaction: Effect.fnUntraced(function* (publishedArtifact) {
             if (ownedAnchor === null) return;
@@ -1498,6 +1508,7 @@ const make = Effect.gen(function* () {
           }),
         });
 
+        yield* tx.applyCommittedVersionLocked(published, resolveSyncMeta);
         if (resolvedAnchorInTx !== null) {
           yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
         }

@@ -128,13 +128,9 @@ it.effect("applies migration 032_CanvasRooms and enforces room_authority + artif
     `;
 
     const badAuthority = yield* db.sql`
-      INSERT INTO hub_canvas_rooms (
-        artifact_id, project_id, room_authority, relay_share_id, yjs_state,
-        last_checkpoint_version, updated_at
-      ) VALUES (
-        'art-canvas-2', ${projectId}, 'invalid', ${null}, ${stateBytes}, 1,
-        '2026-12-29T18:00:00.000Z'
-      )
+      UPDATE hub_canvas_rooms
+      SET room_authority = 'invalid'
+      WHERE artifact_id = 'art-canvas-1'
     `.pipe(Effect.result);
     expect(badAuthority._tag).toBe("Failure");
 

@@ -7,10 +7,12 @@ import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { B3CanvasDocumentV1, B3CanvasNodeElement } from "@t3tools/contracts/projectHubCanvas";
 import {
   CANVAS_ROOM_CLOSE_CODES,
+  CANVAS_ROOM_MAX_WS_PAYLOAD_BYTES,
   CANVAS_ROOM_WS_PATH,
   MAX_YJS_FRAME_BYTES,
 } from "@t3tools/contracts/projectHubCanvasLive";
 import {
+  CanvasChunkReassembler,
   applyCanvasDocumentDiffCapturingUpdate,
   applyVerifiedCanvasYjsUpdate,
   createEmptyCanvasYDoc,
@@ -20,14 +22,17 @@ import {
   type CanvasRoomFrame,
 } from "@t3tools/shared/canvasYjs";
 import type * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as NetAddress from "effect/net/NetAddress";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
+import * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -381,6 +386,17 @@ describe("CanvasRoomService", () => {
           peerB.ws.close();
           docA.destroy();
           docB.destroy();
+
+          // Transport-level P1.7 guard: permessage-deflate is not negotiated and >maxPayload closes with 1009.
+          const oversizedPeer = await openWs(
+            `${wsBase}?${query}&wsTicket=${encodeURIComponent(ownerTicket)}&label=Big`,
+          );
+          expect(oversizedPeer.ws.extensions).toBe("");
+          const closeCode = await new Promise<number>((resolve) => {
+            oversizedPeer.ws.onclose = (ev) => resolve(ev.code);
+            oversizedPeer.ws.send(new Uint8Array(CANVAS_ROOM_MAX_WS_PAYLOAD_BYTES + 1024));
+          });
+          expect(closeCode).toBe(CANVAS_ROOM_CLOSE_CODES.MESSAGE_TOO_BIG);
         });
       }).pipe(
         Effect.scoped,
@@ -721,5 +737,451 @@ describe("CanvasRoomService", () => {
       Effect.scoped,
       Effect.provide(makeCanvasRoomTestLayer({ rateLimitBurst: 3, rateLimitPerSecond: 1 })),
     ),
+  );
+
+  it.effect("preserves dirty live edits when direct ProjectArtifactService.publish runs", () =>
+    Effect.gen(function* () {
+      const published = yield* seedCanvasArtifact();
+      const rooms = yield* CanvasRoomService.CanvasRoomService;
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      const peer = yield* makeMemorySocket();
+
+      const fiber = yield* rooms
+        .handleSocket(peer.socket, {
+          projectId: PROJ_ID,
+          artifactId: published.artifact.id,
+          label: "Ben",
+          canWrite: true,
+        })
+        .pipe(Effect.scoped, Effect.forkScoped);
+
+      const sync2 = yield* peer.nextFrameWhere((f) => f.type === "sync_step_2");
+      const clientDoc = createEmptyCanvasYDoc();
+      if (sync2.type === "sync_step_2") {
+        applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+      }
+
+      const base = readCanvasFromYDoc(clientDoc);
+      const edited: B3CanvasDocumentV1 = {
+        ...base,
+        elements: {
+          ...base.elements,
+          "node-1": {
+            ...(base.elements["node-1"] as B3CanvasNodeElement),
+            body: "Unsaved peer edit",
+          },
+        },
+      };
+      const delta = applyCanvasDocumentDiffCapturingUpdate(clientDoc, edited, "ben")!;
+      yield* peer.sendFrame({ type: "update", update: delta });
+      yield* peer.sendFrame({ type: "ping" });
+      yield* peer.nextFrameWhere((f) => f.type === "pong");
+
+      // Caller expecting stale v1 must conflict after live edit flushes to v2.
+      const staleAttempt = yield* artifacts
+        .publish({
+          projectId: PROJ_ID,
+          slug: published.artifact.slug,
+          title: published.artifact.title,
+          kind: "canvas",
+          content: JSON.stringify(makeInitialCanvas()),
+          changeNote: "Stale overwrite attempt",
+          expectedVersion: 1,
+        })
+        .pipe(Effect.result);
+      expect(staleAttempt._tag).toBe("Failure");
+      if (staleAttempt._tag === "Failure") {
+        expect(staleAttempt.failure._tag).toBe("ProjectHubConflictError");
+      }
+
+      const history = yield* artifacts.history(PROJ_ID, published.artifact.id);
+      expect(history.map((v) => v.version)).toEqual([2, 1]);
+      expect(
+        JSON.parse((yield* artifacts.read(PROJ_ID, published.artifact.id, 2)).content).elements[
+          "node-1"
+        ].body,
+      ).toBe("Unsaved peer edit");
+
+      yield* peer.closeEof();
+      yield* Fiber.join(fiber);
+      clientDoc.destroy();
+    }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
+
+  it.effect(
+    "fences checkpoints against lastCheckpointVersion and 3-way merges out-of-band commits",
+    () =>
+      Effect.gen(function* () {
+        const published = yield* seedCanvasArtifact();
+        const rooms = yield* CanvasRoomService.CanvasRoomService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const peer = yield* makeMemorySocket();
+
+        const fiber = yield* rooms
+          .handleSocket(peer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2 = yield* peer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const clientDoc = createEmptyCanvasYDoc();
+        if (sync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+        }
+
+        // Peer edits node-1.body in the live room (lastCheckpointVersion is still 1).
+        const base = readCanvasFromYDoc(clientDoc);
+        const peerEdited: B3CanvasDocumentV1 = {
+          ...base,
+          elements: {
+            ...base.elements,
+            "node-1": {
+              ...(base.elements["node-1"] as B3CanvasNodeElement),
+              body: "Live peer body",
+            },
+          },
+        };
+        const delta = applyCanvasDocumentDiffCapturingUpdate(clientDoc, peerEdited, "ben")!;
+        yield* peer.sendFrame({ type: "update", update: delta });
+        yield* peer.sendFrame({ type: "ping" });
+        yield* peer.nextFrameWhere((f) => f.type === "pong");
+
+        // Simulate an out-of-band v2 commit that updated node-1.title without syncing the room.
+        const outOfBandV2: B3CanvasDocumentV1 = {
+          ...makeInitialCanvas(),
+          elements: {
+            "node-1": {
+              ...(makeInitialCanvas().elements["node-1"] as B3CanvasNodeElement),
+              title: "Out-of-band v2 title",
+            },
+          },
+        };
+        yield* artifacts.publish({
+          projectId: PROJ_ID,
+          slug: published.artifact.slug,
+          title: published.artifact.title,
+          kind: "canvas",
+          content: JSON.stringify(outOfBandV2),
+          changeNote: "Out-of-band v2",
+          canvasPublishMeta: { skipRoomSync: true },
+        });
+
+        // Flushing checkpoint must fence against v1, 3-way merge v2, and publish v3 with BOTH changes.
+        const flushed = yield* rooms.flushCheckpoint(PROJ_ID, published.artifact.id);
+        expect(flushed).toEqual({ checkpointed: true, version: 3 });
+
+        const v3Doc = JSON.parse(
+          (yield* artifacts.read(PROJ_ID, published.artifact.id, 3)).content,
+        ) as B3CanvasDocumentV1;
+        const mergedNode = v3Doc.elements["node-1"] as B3CanvasNodeElement;
+        expect(mergedNode.title).toBe("Out-of-band v2 title");
+        expect(mergedNode.body).toBe("Live peer body");
+
+        yield* peer.closeEof();
+        yield* Fiber.join(fiber);
+        clientDoc.destroy();
+      }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
+
+  it.effect(
+    "persists live edits on archive so unarchive recovers them, and read-only disconnect does not checkpoint",
+    () =>
+      Effect.gen(function* () {
+        const published = yield* seedCanvasArtifact();
+        const rooms = yield* CanvasRoomService.CanvasRoomService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const writerPeer = yield* makeMemorySocket();
+
+        const writerFiber = yield* rooms
+          .handleSocket(writerPeer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Ben",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2 = yield* writerPeer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const clientDoc = createEmptyCanvasYDoc();
+        if (sync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+        }
+
+        const base = readCanvasFromYDoc(clientDoc);
+        const edited: B3CanvasDocumentV1 = {
+          ...base,
+          elements: {
+            ...base.elements,
+            "node-1": {
+              ...(base.elements["node-1"] as B3CanvasNodeElement),
+              title: "Survives Archive",
+            },
+          },
+        };
+        const delta = applyCanvasDocumentDiffCapturingUpdate(clientDoc, edited, "ben")!;
+        yield* writerPeer.sendFrame({ type: "update", update: delta });
+        yield* writerPeer.sendFrame({ type: "ping" });
+        yield* writerPeer.nextFrameWhere((f) => f.type === "pong");
+
+        // Archive immediately while room has uncheckpointed edits.
+        yield* artifacts.archive(PROJ_ID, published.artifact.id, true);
+        const closedFrame = yield* writerPeer.nextFrameWhere((f) => f.type === "room_closed");
+        expect(closedFrame.type).toBe("room_closed");
+        yield* writerPeer.closeEof();
+        yield* Fiber.join(writerFiber);
+
+        // Unarchive and connect a READ-ONLY observer -> sees recovered edit, disconnecting does NOT create v2.
+        yield* artifacts.archive(PROJ_ID, published.artifact.id, false);
+        const roPeer = yield* makeMemorySocket();
+        const roFiber = yield* rooms
+          .handleSocket(roPeer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Observer",
+            canWrite: false,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const roSync2 = yield* roPeer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const recoveredDoc = createEmptyCanvasYDoc();
+        if (roSync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(recoveredDoc, roSync2.update, "sync");
+        }
+        expect(
+          (readCanvasFromYDoc(recoveredDoc).elements["node-1"] as B3CanvasNodeElement).title,
+        ).toBe("Survives Archive");
+
+        yield* roPeer.closeEof();
+        yield* Fiber.join(roFiber);
+
+        // P2.1 invariant: read-only disconnect must NOT advance hub_artifact_versions past v1.
+        expect((yield* artifacts.read(PROJ_ID, published.artifact.id)).version.version).toBe(1);
+
+        clientDoc.destroy();
+        recoveredDoc.destroy();
+      }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
+
+  it.effect("syncs valid canvases larger than 256 KiB via bounded chunked sync frames", () =>
+    Effect.gen(function* () {
+      const configs = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      const rooms = yield* CanvasRoomService.CanvasRoomService;
+      yield* configs.upsert({ projectId: PROJ_ID, enabled: true, goal: "Large canvas sync" });
+
+      // Build a valid ~290 KiB canvas (20 nodes x ~14.5 KiB body each, all within MAX_ELEMENT_TEXT_BYTES).
+      const elements: Record<string, B3CanvasNodeElement> = {};
+      const zOrder: Array<string> = [];
+      for (let i = 0; i < 20; i += 1) {
+        const id = `big-node-${i}`;
+        zOrder.push(id);
+        elements[id] = {
+          id,
+          type: "node",
+          shape: "card",
+          title: `Large Node ${i}`,
+          body: `section-${i}: `.padEnd(14_500, String(i % 10)),
+          x: i * 300,
+          y: 40,
+          w: 260,
+          h: 160,
+        };
+      }
+      const largeCanvas: B3CanvasDocumentV1 = {
+        schemaVersion: 1,
+        preset: "freeform",
+        styleDefaults: { roughness: 0, fontFamily: "sans" },
+        elements,
+        zOrder,
+      };
+      const published = yield* artifacts.publish({
+        projectId: PROJ_ID,
+        slug: "large-board",
+        title: "Large Board",
+        kind: "canvas",
+        content: JSON.stringify(largeCanvas),
+        changeNote: "Large initial canvas",
+      });
+
+      const peer = yield* makeMemorySocket();
+      const fiber = yield* rooms
+        .handleSocket(peer.socket, {
+          projectId: PROJ_ID,
+          artifactId: published.artifact.id,
+          label: "Ben",
+          canWrite: true,
+        })
+        .pipe(Effect.scoped, Effect.forkScoped);
+
+      const reassembler = new CanvasChunkReassembler();
+      let chunkCount = 0;
+      let reassembled: Uint8Array | null = null;
+      while (reassembled === null) {
+        const frame = yield* peer.nextFrame();
+        if (frame.type === "sync_step_2_chunk") {
+          chunkCount += 1;
+          const res = reassembler.push(frame);
+          expect(res.status).not.toBe("error");
+          if (res.status === "complete") {
+            reassembled = res.update;
+          }
+        }
+      }
+      expect(chunkCount).toBeGreaterThan(1);
+
+      const syncedDoc = createEmptyCanvasYDoc();
+      applyVerifiedCanvasYjsUpdate(syncedDoc, reassembled, "sync");
+      expect(Object.keys(readCanvasFromYDoc(syncedDoc).elements)).toHaveLength(20);
+
+      yield* peer.closeEof();
+      yield* Fiber.join(fiber);
+      syncedDoc.destroy();
+    }).pipe(Effect.scoped, Effect.provide(makeCanvasRoomTestLayer())),
+  );
+
+  it.effect(
+    "does not let a stalled recipient peer block room broadcasts or healthy peers, and flushes on shutdown",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const dbLayer = ProjectHubDb.layerMemory(dir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const coreLayer = Layer.mergeAll(
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+        ).pipe(Layer.provideMerge(feedersLayer), Layer.provide(NodeCrypto.layer));
+
+        const baseCtx = yield* Layer.build(coreLayer);
+        const roomScope = yield* Scope.make();
+        const roomCtx = yield* Layer.buildWithScope(
+          CanvasRoomService.layerWithOptions({ peerWriteTimeoutMs: 500 }).pipe(
+            Layer.provide(NodeCrypto.layer),
+          ),
+          roomScope,
+        ).pipe(Effect.provide(baseCtx));
+
+        const configs = yield* Effect.serviceOption(
+          ProjectHubConfigService.ProjectHubConfigService,
+        ).pipe(Effect.provide(baseCtx));
+        const artifactsOpt = yield* Effect.serviceOption(
+          ProjectArtifactService.ProjectArtifactService,
+        ).pipe(Effect.provide(baseCtx));
+        const roomsOpt = yield* Effect.serviceOption(CanvasRoomService.CanvasRoomService).pipe(
+          Effect.provide(roomCtx),
+        );
+        if (configs._tag !== "Some" || artifactsOpt._tag !== "Some" || roomsOpt._tag !== "Some") {
+          throw new Error("Missing test services");
+        }
+        const artifacts = artifactsOpt.value;
+        const rooms = roomsOpt.value;
+
+        yield* configs.value.upsert({ projectId: PROJ_ID, enabled: true, goal: "Stall+shutdown" });
+        const published = yield* artifacts.publish({
+          projectId: PROJ_ID,
+          slug: "stall-board",
+          title: "Stall Board",
+          kind: "canvas",
+          content: JSON.stringify(makeInitialCanvas()),
+          changeNote: "Initial",
+        });
+
+        // Slow peer accepts initial handshake writes, then stalls forever on subsequent writes.
+        const slowIncoming = yield* Queue.unbounded<string | Uint8Array, Cause.Done>();
+        const slowStallGate = yield* Deferred.make<void>();
+        let slowWrites = 0;
+        const slowSocket = Socket.make({
+          reader: Effect.succeed({
+            pull: Queue.take(slowIncoming).pipe(
+              Effect.map((item) => [item] as const),
+              Effect.mapError(
+                () =>
+                  // oxlint-disable-next-line t3code/require-error-cause -- synthetic Queue.Done maps to WebSocket close 1006 in memory socket test
+                  new Socket.SocketError({
+                    reason: new Socket.SocketCloseError({ code: 1006 }),
+                  }),
+              ),
+            ),
+            upgrade: () => Effect.void,
+          }),
+          writer: Effect.succeed({
+            write: () =>
+              Effect.suspend(() => {
+                slowWrites += 1;
+                return slowWrites <= 3 ? Effect.void : Deferred.await(slowStallGate);
+              }),
+            writeAll: () => Effect.void,
+          }),
+        });
+
+        const healthyPeer = yield* makeMemorySocket();
+        const slowFiber = yield* rooms
+          .handleSocket(slowSocket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Slow",
+            canWrite: false,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const healthyFiber = yield* rooms
+          .handleSocket(healthyPeer.socket, {
+            projectId: PROJ_ID,
+            artifactId: published.artifact.id,
+            label: "Healthy",
+            canWrite: true,
+          })
+          .pipe(Effect.scoped, Effect.forkScoped);
+
+        const sync2 = yield* healthyPeer.nextFrameWhere((f) => f.type === "sync_step_2");
+        const clientDoc = createEmptyCanvasYDoc();
+        if (sync2.type === "sync_step_2") {
+          applyVerifiedCanvasYjsUpdate(clientDoc, sync2.update, "init");
+        }
+
+        // Healthy peer sends an update -> triggers stalled write on slowPeer, which times out and disconnects.
+        const base = readCanvasFromYDoc(clientDoc);
+        const edited: B3CanvasDocumentV1 = {
+          ...base,
+          elements: {
+            ...base.elements,
+            "node-1": {
+              ...(base.elements["node-1"] as B3CanvasNodeElement),
+              title: "Flushed On Shutdown",
+            },
+          },
+        };
+        const delta = applyCanvasDocumentDiffCapturingUpdate(clientDoc, edited, "healthy")!;
+        yield* healthyPeer.sendFrame({ type: "update", update: delta });
+
+        // Advance TestClock past peerWriteTimeoutMs (500ms) -> slowPeer is evicted without blocking healthyPeer!
+        yield* TestClock.adjust(Duration.millis(600));
+        yield* Fiber.join(slowFiber);
+
+        yield* healthyPeer.sendFrame({ type: "ping" });
+        yield* healthyPeer.nextFrameWhere((f) => f.type === "pong");
+
+        // P2.4: closing the CanvasRoomService Scope while healthyPeer is still connected flushes v2 & sends room_closed!
+        yield* Scope.close(roomScope, Exit.void);
+        const closed = yield* healthyPeer.nextFrameWhere((f) => f.type === "room_closed");
+        expect(closed.type).toBe("room_closed");
+        const afterShutdown = yield* artifacts.read(PROJ_ID, published.artifact.id);
+        expect(afterShutdown.version.version).toBe(2);
+        expect(JSON.parse(afterShutdown.content).elements["node-1"].title).toBe(
+          "Flushed On Shutdown",
+        );
+
+        yield* healthyPeer.closeEof();
+        yield* Fiber.join(healthyFiber);
+        clientDoc.destroy();
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

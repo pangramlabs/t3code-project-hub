@@ -446,11 +446,13 @@ const layerHttpServer = Layer.unwrap(
     let httpServer: NodeHttp.Server | undefined;
     const layerListen = NodeHttpServer.layer(
       () => {
-        const server = rejectRequestsUntilServing(
-          exemptLongUploadsFromRequestTimeout(
-            keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+        const server = CanvasRoomService.enforceCanvasRoomUpgradeGuards(
+          rejectRequestsUntilServing(
+            exemptLongUploadsFromRequestTimeout(
+              keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+            ),
+            () => Ref.getUnsafe(migrationProgress.current),
           ),
-          () => Ref.getUnsafe(migrationProgress.current),
         );
         if (config.privateNetworkOnly) {
           runSync(closeNonPrivateNetworkConnections(server));

@@ -6,6 +6,9 @@ import { B3CanvasTrustLevel } from "./projectHubCanvas.ts";
 export const CANVAS_ROOM_WS_PATH = "/api/project-hub/canvas-room" as const;
 
 export const MAX_YJS_FRAME_BYTES = 256 * 1024;
+export const MAX_YJS_CHUNK_BYTES = 192 * 1024;
+export const MAX_YJS_SYNC_CHUNKS = 32;
+export const CANVAS_ROOM_MAX_WS_PAYLOAD_BYTES = MAX_YJS_FRAME_BYTES + 4_096;
 export const MAX_YJS_DOC_BYTES = 4 * 1024 * 1024;
 export const MAX_CANVAS_ROOM_PEERS = 32;
 export const CANVAS_IDLE_CHECKPOINT_MS = 120_000;
@@ -31,6 +34,7 @@ export const CANVAS_ROOM_MSG = {
   PONG: 5,
   ERROR: 6,
   ROOM_CLOSED: 7,
+  SYNC_STEP_2_CHUNK: 8,
 } as const;
 export type CanvasRoomMessageTag = (typeof CANVAS_ROOM_MSG)[keyof typeof CANVAS_ROOM_MSG];
 
@@ -89,6 +93,7 @@ export const CanvasRoomErrorCode = Schema.Literals([
   "doc_too_large",
   "validation_failed",
   "provenance_violation",
+  "pending_dependencies_resync_required",
   "room_full",
   "room_closed",
   "revoked",

@@ -13,8 +13,10 @@ import {
   CanvasPresenceSnapshot,
   CanvasRoomClosedPayload,
   CanvasRoomErrorPayload,
+  MAX_YJS_CHUNK_BYTES,
   MAX_YJS_DOC_BYTES,
   MAX_YJS_FRAME_BYTES,
+  MAX_YJS_SYNC_CHUNKS,
 } from "@t3tools/contracts/projectHubCanvasLive";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
@@ -28,6 +30,15 @@ const META_MAP_NAME = "meta";
 const ELEMENTS_MAP_NAME = "elements";
 const Z_ORDER_ARRAY_NAME = "zOrder";
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+const MAX_YJS_UPDATE_CLIENTS = 4_096;
+const MAX_YJS_UPDATE_STRUCTS = 65_536;
+const MAX_YJS_UPDATE_DELETES = 65_536;
+const MAX_LIB0_ANY_DEPTH = 32;
+const YJS_BIT6 = 32;
+const YJS_BIT7 = 64;
+const YJS_BIT8 = 128;
+const YJS_BITS5 = 31;
 
 const decodePresenceSnapshot = Schema.decodeUnknownExit(
   Schema.fromJsonString(CanvasPresenceSnapshot),
@@ -43,6 +54,13 @@ const encodeClosedPayload = Schema.encodeSync(Schema.fromJsonString(CanvasRoomCl
 export type CanvasRoomFrame =
   | { readonly type: "sync_step_1"; readonly stateVector: Uint8Array }
   | { readonly type: "sync_step_2"; readonly update: Uint8Array }
+  | {
+      readonly type: "sync_step_2_chunk";
+      readonly transferId: number;
+      readonly chunkIndex: number;
+      readonly totalChunks: number;
+      readonly data: Uint8Array;
+    }
   | { readonly type: "update"; readonly update: Uint8Array }
   | { readonly type: "awareness"; readonly snapshot: CanvasPresenceSnapshot }
   | { readonly type: "ping" }
@@ -81,7 +99,8 @@ export type StageCanvasYjsUpdateErrorCode =
   | "invalid_frame"
   | "doc_too_large"
   | "validation_failed"
-  | "provenance_violation";
+  | "provenance_violation"
+  | "pending_dependencies_resync_required";
 
 export type StageCanvasYjsUpdateResult =
   | {
@@ -96,6 +115,10 @@ export type StageCanvasYjsUpdateResult =
       readonly code: StageCanvasYjsUpdateErrorCode;
       readonly message: string;
     };
+
+export type YjsStructureValidationResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string };
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -134,6 +157,287 @@ function cloneJsonValue<T>(value: T): T {
   return out as T;
 }
 
+function remainingBytes(dec: decoding.Decoder): number {
+  return dec.arr.byteLength - dec.pos;
+}
+
+function skipBytesChecked(dec: decoding.Decoder, count: number): void {
+  if (!Number.isSafeInteger(count) || count < 0 || count > remainingBytes(dec)) {
+    throw new Error("Truncated Yjs binary payload.");
+  }
+  dec.pos += count;
+}
+
+function skipVarBytesChecked(dec: decoding.Decoder): void {
+  const len = decoding.readVarUint(dec);
+  skipBytesChecked(dec, len);
+}
+
+function skipLib0AnyChecked(dec: decoding.Decoder, depth: number): void {
+  if (depth > MAX_LIB0_ANY_DEPTH) {
+    throw new Error("Yjs value nesting exceeds maximum depth.");
+  }
+  const tag = decoding.readUint8(dec);
+  switch (tag) {
+    case 127: // undefined
+    case 126: // null
+    case 121: // false
+    case 120: // true
+      return;
+    case 125: // varInt
+      decoding.readVarInt(dec);
+      return;
+    case 124: // float32
+      skipBytesChecked(dec, 4);
+      return;
+    case 123: // float64
+    case 122: // bigInt64
+      skipBytesChecked(dec, 8);
+      return;
+    case 119: // string
+    case 116: // Uint8Array
+      skipVarBytesChecked(dec);
+      return;
+    case 118: {
+      // object<string, any>
+      const len = decoding.readVarUint(dec);
+      if (len > remainingBytes(dec) || len > MAX_YJS_UPDATE_STRUCTS) {
+        throw new Error(`Yjs object length ${len} exceeds bounds.`);
+      }
+      for (let i = 0; i < len; i += 1) {
+        skipVarBytesChecked(dec);
+        skipLib0AnyChecked(dec, depth + 1);
+      }
+      return;
+    }
+    case 117: {
+      // array<any>
+      const len = decoding.readVarUint(dec);
+      if (len > remainingBytes(dec) || len > MAX_YJS_UPDATE_STRUCTS) {
+        throw new Error(`Yjs array length ${len} exceeds bounds.`);
+      }
+      for (let i = 0; i < len; i += 1) {
+        skipLib0AnyChecked(dec, depth + 1);
+      }
+      return;
+    }
+    default:
+      throw new Error(`Unsupported lib0 value tag ${tag}.`);
+  }
+}
+
+/**
+ * Walks a Yjs v1 binary update using lib0 before Y.applyUpdate runs, rejecting
+ * impossible struct/client/delete counts before Yjs allocates arrays.
+ */
+export function validateYjsUpdateStructure(
+  update: Uint8Array,
+  options?: {
+    readonly maxClients?: number;
+    readonly maxTotalStructs?: number;
+    readonly maxTotalDeletes?: number;
+  },
+): YjsStructureValidationResult {
+  if (update.byteLength === 0) {
+    return { ok: false, message: "Yjs update must not be empty." };
+  }
+  const maxClients = options?.maxClients ?? MAX_YJS_UPDATE_CLIENTS;
+  const maxTotalStructs = options?.maxTotalStructs ?? MAX_YJS_UPDATE_STRUCTS;
+  const maxTotalDeletes = options?.maxTotalDeletes ?? MAX_YJS_UPDATE_DELETES;
+
+  const dec = decoding.createDecoder(update);
+  try {
+    const numStateUpdates = decoding.readVarUint(dec);
+    if (numStateUpdates > maxClients || numStateUpdates > remainingBytes(dec)) {
+      return {
+        ok: false,
+        message: `Yjs update client count (${numStateUpdates}) exceeds structural bounds.`,
+      };
+    }
+
+    let totalStructs = 0;
+    for (let c = 0; c < numStateUpdates; c += 1) {
+      const numStructs = decoding.readVarUint(dec);
+      if (numStructs > remainingBytes(dec)) {
+        return {
+          ok: false,
+          message: `Yjs update struct count (${numStructs}) exceeds remaining payload bytes.`,
+        };
+      }
+      totalStructs += numStructs;
+      if (totalStructs > maxTotalStructs) {
+        return {
+          ok: false,
+          message: `Yjs update total struct count (${totalStructs}) exceeds limit (${maxTotalStructs}).`,
+        };
+      }
+
+      decoding.readVarUint(dec); // client
+      decoding.readVarUint(dec); // clock
+
+      for (let s = 0; s < numStructs; s += 1) {
+        const info = decoding.readUint8(dec);
+        const contentRef = info & YJS_BITS5;
+        if (contentRef === 0 || contentRef === 10) {
+          decoding.readVarUint(dec); // GC or Skip len
+          continue;
+        }
+        const cantCopyParentInfo = (info & (YJS_BIT7 | YJS_BIT8)) === 0;
+        if ((info & YJS_BIT8) !== 0) {
+          decoding.readVarUint(dec);
+          decoding.readVarUint(dec);
+        }
+        if ((info & YJS_BIT7) !== 0) {
+          decoding.readVarUint(dec);
+          decoding.readVarUint(dec);
+        }
+        if (cantCopyParentInfo) {
+          const parentInfo = decoding.readVarUint(dec);
+          if (parentInfo === 1) {
+            skipVarBytesChecked(dec);
+          } else if (parentInfo === 0) {
+            decoding.readVarUint(dec);
+            decoding.readVarUint(dec);
+          } else {
+            return {
+              ok: false,
+              message: `Invalid Yjs parentInfo flag (${parentInfo}).`,
+            };
+          }
+        }
+        if (cantCopyParentInfo && (info & YJS_BIT6) !== 0) {
+          skipVarBytesChecked(dec); // parentSub
+        }
+
+        switch (contentRef) {
+          case 1: // Deleted
+            decoding.readVarUint(dec);
+            break;
+          case 2: {
+            // JSON
+            const len = decoding.readVarUint(dec);
+            if (len > remainingBytes(dec) || len > maxTotalStructs) {
+              return { ok: false, message: `Yjs ContentJSON count (${len}) exceeds bounds.` };
+            }
+            for (let j = 0; j < len; j += 1) skipVarBytesChecked(dec);
+            break;
+          }
+          case 3: // Binary
+          case 4: // String
+          case 5: // Embed (JSON string)
+            skipVarBytesChecked(dec);
+            break;
+          case 6: // Format (key + json string)
+            skipVarBytesChecked(dec);
+            skipVarBytesChecked(dec);
+            break;
+          case 7: {
+            const typeRef = decoding.readVarUint(dec);
+            if (typeRef > 6) {
+              return { ok: false, message: `Invalid Yjs typeRef (${typeRef}).` };
+            }
+            if (typeRef === 3 || typeRef === 5) {
+              skipVarBytesChecked(dec); // YXmlElement nodeName / YXmlHook hookName
+            }
+            break;
+          }
+          case 8: {
+            // Any
+            const len = decoding.readVarUint(dec);
+            if (len > remainingBytes(dec) || len > maxTotalStructs) {
+              return { ok: false, message: `Yjs ContentAny count (${len}) exceeds bounds.` };
+            }
+            for (let j = 0; j < len; j += 1) {
+              skipLib0AnyChecked(dec, 0);
+            }
+            break;
+          }
+          case 9:
+            return {
+              ok: false,
+              message: "Embedded Yjs subdocs are not permitted on canvas rooms.",
+            };
+          default:
+            return { ok: false, message: `Invalid Yjs contentRef (${contentRef}).` };
+        }
+      }
+    }
+
+    // DeleteSet
+    const numDeleteClients = decoding.readVarUint(dec);
+    if (numDeleteClients > maxClients || numDeleteClients > remainingBytes(dec)) {
+      return {
+        ok: false,
+        message: `Yjs delete set client count (${numDeleteClients}) exceeds structural bounds.`,
+      };
+    }
+    let totalDeletes = 0;
+    for (let c = 0; c < numDeleteClients; c += 1) {
+      decoding.readVarUint(dec); // client
+      const numDeletes = decoding.readVarUint(dec);
+      if (numDeletes > remainingBytes(dec)) {
+        return {
+          ok: false,
+          message: `Yjs delete set count (${numDeletes}) exceeds remaining payload bytes.`,
+        };
+      }
+      totalDeletes += numDeletes;
+      if (totalDeletes > maxTotalDeletes) {
+        return {
+          ok: false,
+          message: `Yjs delete set total entries (${totalDeletes}) exceeds limit (${maxTotalDeletes}).`,
+        };
+      }
+      for (let d = 0; d < numDeletes; d += 1) {
+        decoding.readVarUint(dec); // clock
+        decoding.readVarUint(dec); // len
+      }
+    }
+
+    if (decoding.hasContent(dec)) {
+      return { ok: false, message: "Yjs update contains unexpected trailing bytes." };
+    }
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      message: `Malformed Yjs update structure: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+function validateYjsStateVectorStructure(
+  stateVector: Uint8Array,
+  maxClients: number = MAX_YJS_UPDATE_CLIENTS,
+): YjsStructureValidationResult {
+  if (stateVector.byteLength === 0) {
+    return { ok: false, message: "Yjs state vector must not be empty." };
+  }
+  const dec = decoding.createDecoder(stateVector);
+  try {
+    const numClients = decoding.readVarUint(dec);
+    if (numClients > maxClients || numClients * 2 > remainingBytes(dec)) {
+      return {
+        ok: false,
+        message: `Yjs state vector client count (${numClients}) exceeds structural bounds.`,
+      };
+    }
+    for (let i = 0; i < numClients; i += 1) {
+      decoding.readVarUint(dec);
+      decoding.readVarUint(dec);
+    }
+    if (decoding.hasContent(dec)) {
+      return { ok: false, message: "Yjs state vector contains unexpected trailing bytes." };
+    }
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      message: `Malformed Yjs state vector: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
 function readNodeFieldsMap(raw: unknown): Record<string, B3CanvasFieldValue> | undefined {
   if (raw === undefined) return undefined;
   const out: Record<string, B3CanvasFieldValue> = {};
@@ -144,7 +448,7 @@ function readNodeFieldsMap(raw: unknown): Record<string, B3CanvasFieldValue> | u
       }
       out[key] = value as B3CanvasFieldValue;
     });
-    return out;
+    return Object.keys(out).length === 0 ? undefined : out;
   }
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
     for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -155,7 +459,7 @@ function readNodeFieldsMap(raw: unknown): Record<string, B3CanvasFieldValue> | u
         out[key] = value as B3CanvasFieldValue;
       }
     }
-    return out;
+    return Object.keys(out).length === 0 ? undefined : out;
   }
   throw new Error("Node 'fields' entry must be a Y.Map or object.");
 }
@@ -164,32 +468,26 @@ function syncNodeFieldsMap(
   elMap: Y.Map<unknown>,
   nextFields: Readonly<Record<string, B3CanvasFieldValue>> | undefined,
 ): boolean {
-  const existing = elMap.get("fields");
-  if (nextFields === undefined) {
-    if (elMap.has("fields")) {
-      elMap.delete("fields");
-      return true;
-    }
-    return false;
-  }
-
   let mutated = false;
+  const existing = elMap.get("fields");
   let fieldsMap: Y.Map<unknown>;
   if (existing instanceof Y.Map) {
     fieldsMap = existing;
   } else {
+    // Always pre-initialize the nested fields Y.Map on nodes so concurrent first-time key writes merge.
     fieldsMap = new Y.Map<unknown>();
     elMap.set("fields", fieldsMap);
     mutated = true;
   }
 
+  const target = nextFields ?? {};
   for (const existingKey of Array.from(fieldsMap.keys())) {
-    if (!Object.hasOwn(nextFields, existingKey)) {
+    if (!Object.hasOwn(target, existingKey)) {
       fieldsMap.delete(existingKey);
       mutated = true;
     }
   }
-  for (const [key, value] of Object.entries(nextFields)) {
+  for (const [key, value] of Object.entries(target)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!Object.is(fieldsMap.get(key), value)) {
       fieldsMap.set(key, value);
@@ -208,6 +506,9 @@ function syncElementMap(elMap: Y.Map<unknown>, nextEl: B3CanvasElement): boolean
       desiredKeys.add(key);
     }
   }
+  if (nextEl.type === "node") {
+    desiredKeys.add("fields");
+  }
 
   for (const existingKey of Array.from(elMap.keys())) {
     if (!desiredKeys.has(existingKey)) {
@@ -216,14 +517,15 @@ function syncElementMap(elMap: Y.Map<unknown>, nextEl: B3CanvasElement): boolean
     }
   }
 
+  if (nextEl.type === "node") {
+    if (syncNodeFieldsMap(elMap, nextEl.fields)) {
+      mutated = true;
+    }
+  }
+
   for (const [key, value] of Object.entries(nextRecord)) {
     if (value === undefined || FORBIDDEN_KEYS.has(key)) continue;
-    if (nextEl.type === "node" && key === "fields") {
-      if (syncNodeFieldsMap(elMap, nextEl.fields)) {
-        mutated = true;
-      }
-      continue;
-    }
+    if (nextEl.type === "node" && key === "fields") continue;
     const current = elMap.get(key);
     if (!deepEqual(current, value)) {
       elMap.set(key, cloneJsonValue(value));
@@ -244,7 +546,10 @@ function readElementFromYMap(key: string, raw: unknown): Record<string, unknown>
       throw new Error(`Canvas element '${key}' contains reserved key '${fieldKey}'.`);
     }
     if (fieldKey === "fields") {
-      out.fields = readNodeFieldsMap(value);
+      const parsedFields = readNodeFieldsMap(value);
+      if (parsedFields !== undefined) {
+        out.fields = parsedFields;
+      }
       return;
     }
     if (value instanceof Y.Text) {
@@ -488,6 +793,159 @@ export function applyCanvasDocumentDiffCapturingUpdate(
   return captured.length === 1 ? captured[0]! : Y.mergeUpdates(captured);
 }
 
+/**
+ * Applies only the fields/elements that changed between `baseDoc` and `newerDoc` into `ydoc`,
+ * preserving pending CRDT edits on untouched fields/elements during checkpoint conflict reconciliation.
+ */
+export function applyThreeWayCanvasPatchCapturingUpdate(
+  ydoc: Y.Doc,
+  baseDoc: B3CanvasDocumentV1,
+  newerDoc: B3CanvasDocumentV1,
+  origin: string,
+): Uint8Array | null {
+  const captured: Array<Uint8Array> = [];
+  const onUpdate = (update: Uint8Array) => {
+    captured.push(update);
+  };
+  ydoc.on("update", onUpdate);
+  let mutated = false;
+  try {
+    ydoc.transact(() => {
+      const metaMap = ydoc.getMap<unknown>(META_MAP_NAME);
+      const elementsMap = ydoc.getMap<Y.Map<unknown>>(ELEMENTS_MAP_NAME);
+      const zOrderArray = ydoc.getArray<string>(Z_ORDER_ARRAY_NAME);
+
+      if (baseDoc.preset !== newerDoc.preset && metaMap.get("preset") !== newerDoc.preset) {
+        metaMap.set("preset", newerDoc.preset);
+        mutated = true;
+      }
+      if (
+        baseDoc.styleDefaults.roughness !== newerDoc.styleDefaults.roughness &&
+        metaMap.get("styleRoughness") !== newerDoc.styleDefaults.roughness
+      ) {
+        metaMap.set("styleRoughness", newerDoc.styleDefaults.roughness);
+        mutated = true;
+      }
+      if (
+        baseDoc.styleDefaults.fontFamily !== newerDoc.styleDefaults.fontFamily &&
+        metaMap.get("styleFontFamily") !== newerDoc.styleDefaults.fontFamily
+      ) {
+        metaMap.set("styleFontFamily", newerDoc.styleDefaults.fontFamily);
+        mutated = true;
+      }
+
+      for (const baseId of Object.keys(baseDoc.elements)) {
+        if (!Object.hasOwn(newerDoc.elements, baseId) && elementsMap.has(baseId)) {
+          elementsMap.delete(baseId);
+          mutated = true;
+        }
+      }
+
+      for (const [id, newerEl] of Object.entries(newerDoc.elements)) {
+        if (FORBIDDEN_KEYS.has(id)) continue;
+        const baseEl = Object.hasOwn(baseDoc.elements, id) ? baseDoc.elements[id] : undefined;
+        const existing = elementsMap.get(id);
+
+        if (baseEl === undefined || baseEl.type !== newerEl.type) {
+          if (existing instanceof Y.Map) {
+            if (syncElementMap(existing, newerEl)) mutated = true;
+          } else {
+            const elMap = new Y.Map<unknown>();
+            elementsMap.set(id, elMap);
+            syncElementMap(elMap, newerEl);
+            mutated = true;
+          }
+          continue;
+        }
+
+        if (!(existing instanceof Y.Map)) {
+          const elMap = new Y.Map<unknown>();
+          elementsMap.set(id, elMap);
+          syncElementMap(elMap, newerEl);
+          mutated = true;
+          continue;
+        }
+
+        const baseRec = baseEl as unknown as Record<string, unknown>;
+        const newerRec = newerEl as unknown as Record<string, unknown>;
+        const keys = new Set<string>([...Object.keys(baseRec), ...Object.keys(newerRec)]);
+        for (const key of keys) {
+          if (FORBIDDEN_KEYS.has(key)) continue;
+          if (newerEl.type === "node" && key === "fields") {
+            const baseFields = (baseEl as B3CanvasNodeElement).fields ?? {};
+            const newerFields = newerEl.fields ?? {};
+            const existingFields = existing.get("fields");
+            let fieldsMap: Y.Map<unknown>;
+            if (existingFields instanceof Y.Map) {
+              fieldsMap = existingFields;
+            } else {
+              fieldsMap = new Y.Map<unknown>();
+              existing.set("fields", fieldsMap);
+              mutated = true;
+            }
+            const fieldKeys = new Set<string>([
+              ...Object.keys(baseFields),
+              ...Object.keys(newerFields),
+            ]);
+            for (const fk of fieldKeys) {
+              if (FORBIDDEN_KEYS.has(fk)) continue;
+              const bv = Object.hasOwn(baseFields, fk) ? baseFields[fk] : undefined;
+              const nv = Object.hasOwn(newerFields, fk) ? newerFields[fk] : undefined;
+              if (Object.is(bv, nv)) continue;
+              if (nv === undefined) {
+                if (fieldsMap.has(fk)) {
+                  fieldsMap.delete(fk);
+                  mutated = true;
+                }
+              } else if (!Object.is(fieldsMap.get(fk), nv)) {
+                fieldsMap.set(fk, nv);
+                mutated = true;
+              }
+            }
+            continue;
+          }
+          const bv = baseRec[key];
+          const nv = newerRec[key];
+          if (deepEqual(bv, nv)) continue;
+          if (nv === undefined) {
+            if (existing.has(key)) {
+              existing.delete(key);
+              mutated = true;
+            }
+          } else if (!deepEqual(existing.get(key), nv)) {
+            existing.set(key, cloneJsonValue(nv));
+            mutated = true;
+          }
+        }
+      }
+
+      // Reconcile zOrder with live elements + newly added committed elements.
+      const currentOrder = zOrderArray.toArray();
+      const desiredOrder: Array<string> = [];
+      const seen = new Set<string>();
+      for (const id of currentOrder) {
+        if (!seen.has(id) && elementsMap.has(id)) {
+          seen.add(id);
+          desiredOrder.push(id);
+        }
+      }
+      for (const id of newerDoc.zOrder) {
+        if (!seen.has(id) && elementsMap.has(id)) {
+          seen.add(id);
+          desiredOrder.push(id);
+        }
+      }
+      if (syncZOrderArray(zOrderArray, desiredOrder)) {
+        mutated = true;
+      }
+    }, origin);
+  } finally {
+    ydoc.off("update", onUpdate);
+  }
+  if (!mutated || captured.length === 0) return null;
+  return captured.length === 1 ? captured[0]! : Y.mergeUpdates(captured);
+}
+
 export function createActorUndoManager(
   ydoc: Y.Doc,
   actorOrigin: string,
@@ -509,25 +967,71 @@ export function createActorUndoManager(
 function stickyContentChanged(prev: B3CanvasStickyElement, next: B3CanvasStickyElement): boolean {
   return (
     prev.text !== next.text ||
+    prev.color !== next.color ||
     prev.status !== next.status ||
     (prev.attachedToId ?? null) !== (next.attachedToId ?? null) ||
+    (prev.frameId ?? null) !== (next.frameId ?? null) ||
+    (prev.linkedAnchorId ?? null) !== (next.linkedAnchorId ?? null) ||
     prev.authorLabel !== next.authorLabel ||
     prev.authorKind !== next.authorKind
   );
 }
 
-function proposalContentChanged(prev: B3CanvasProposalMeta, next: B3CanvasProposalMeta): boolean {
-  return (
-    prev.proposalId !== next.proposalId ||
-    prev.state !== next.state ||
-    prev.action !== next.action ||
-    (prev.targetElementId ?? null) !== (next.targetElementId ?? null) ||
-    (prev.rationale ?? null) !== (next.rationale ?? null) ||
-    !deepEqual(prev.proposedPatch ?? null, next.proposedPatch ?? null) ||
-    (prev.linkedAnchorId ?? null) !== (next.linkedAnchorId ?? null) ||
-    prev.authorLabel !== next.authorLabel ||
-    prev.authorKind !== next.authorKind
-  );
+function elementSemanticPayload(el: B3CanvasElement): Record<string, unknown> {
+  switch (el.type) {
+    case "node":
+      return {
+        type: el.type,
+        shape: el.shape,
+        title: el.title,
+        body: el.body ?? null,
+        status: el.status ?? null,
+        fields: el.fields ?? null,
+        codeRef: el.codeRef ?? null,
+        frameId: el.frameId ?? null,
+        color: el.color ?? null,
+        proposal: el.proposal ?? null,
+      };
+    case "edge":
+      return {
+        type: el.type,
+        fromId: el.fromId,
+        toId: el.toId,
+        label: el.label ?? null,
+        lineStyle: el.lineStyle,
+        directed: el.directed,
+        proposal: el.proposal ?? null,
+      };
+    case "sticky":
+      return {
+        type: el.type,
+        text: el.text,
+        color: el.color,
+        attachedToId: el.attachedToId ?? null,
+        frameId: el.frameId ?? null,
+        linkedAnchorId: el.linkedAnchorId ?? null,
+        status: el.status,
+        authorLabel: el.authorLabel,
+        authorKind: el.authorKind,
+      };
+    case "frame":
+      return {
+        type: el.type,
+        title: el.title,
+        color: el.color ?? null,
+        tags: el.tags ?? null,
+      };
+    case "annotation":
+      return {
+        type: el.type,
+        subtype: el.subtype,
+        frameId: el.frameId ?? null,
+        text: el.text ?? null,
+        points: el.points ?? null,
+        color: el.color ?? null,
+        strokeWidth: el.strokeWidth ?? null,
+      };
+  }
 }
 
 export function validateCanvasYjsUpdateProvenance(
@@ -549,9 +1053,56 @@ export function validateCanvasYjsUpdateProvenance(
     return { ok: true, document: validated.document, normalized: false };
   }
 
-  // Decision 3A: external editors cannot author trusted stickies/proposals, mutate submitted ones,
-  // or accept/reject proposals directly. Newly created or edited draft stickies/proposals are forced
-  // to authorKind: "external" and status/state: "draft".
+  // Decision 3A: inspect BOTH previous and candidate elements so an untrusted external actor can
+  // never delete, replace, strip, or mutate carrier content of protected/trusted proposals or stickies.
+  for (const [id, prevEl] of Object.entries(previousDoc.elements)) {
+    const nextEl = Object.hasOwn(validated.document.elements, id)
+      ? validated.document.elements[id]
+      : undefined;
+
+    if (
+      prevEl.type === "sticky" &&
+      (prevEl.status === "sent_to_agent" || prevEl.status === "resolved")
+    ) {
+      if (
+        nextEl === undefined ||
+        nextEl.type !== "sticky" ||
+        stickyContentChanged(prevEl, nextEl)
+      ) {
+        return {
+          ok: false,
+          message: `External editor cannot delete or modify sticky '${prevEl.id}' once it is '${prevEl.status}'.`,
+        };
+      }
+      continue;
+    }
+
+    if ((prevEl.type === "node" || prevEl.type === "edge") && prevEl.proposal !== undefined) {
+      if (prevEl.proposal.state !== "draft") {
+        if (
+          nextEl === undefined ||
+          nextEl.type !== prevEl.type ||
+          !deepEqual(elementSemanticPayload(prevEl), elementSemanticPayload(nextEl))
+        ) {
+          return {
+            ok: false,
+            message: `External editor cannot delete or modify proposal '${prevEl.proposal.proposalId}' on '${prevEl.id}' once it is '${prevEl.proposal.state}'.`,
+          };
+        }
+        continue;
+      }
+
+      if (prevEl.proposal.authorKind !== "external") {
+        if (nextEl === undefined || nextEl.type !== prevEl.type || nextEl.proposal === undefined) {
+          return {
+            ok: false,
+            message: `External editor cannot delete or strip trusted proposal '${prevEl.proposal.proposalId}' on '${prevEl.id}'.`,
+          };
+        }
+      }
+    }
+  }
+
   let normalized = false;
   const nextElements: Record<string, B3CanvasElement> = { ...validated.document.elements };
 
@@ -579,12 +1130,6 @@ export function validateCanvasYjsUpdateProvenance(
 
       if (!stickyContentChanged(prevSticky, el)) continue;
 
-      if (prevSticky.status === "sent_to_agent" || prevSticky.status === "resolved") {
-        return {
-          ok: false,
-          message: `External editor cannot modify sticky '${el.id}' once it is '${prevSticky.status}'.`,
-        };
-      }
       if (el.status !== "draft" || el.authorKind !== "external") {
         nextElements[id] = {
           ...el,
@@ -631,14 +1176,9 @@ export function validateCanvasYjsUpdateProvenance(
         continue;
       }
 
-      if (!proposalContentChanged(prevProposal, el.proposal)) continue;
+      // Check full carrier + proposal semantic content so external carrier tampering cannot retain trusted provenance.
+      if (deepEqual(elementSemanticPayload(prevCarrier!), elementSemanticPayload(el))) continue;
 
-      if (prevProposal.state !== "draft") {
-        return {
-          ok: false,
-          message: `External editor cannot modify proposal '${el.proposal.proposalId}' once it is '${prevProposal.state}'.`,
-        };
-      }
       if (el.proposal.state === "accepted" || el.proposal.state === "rejected") {
         return {
           ok: false,
@@ -684,6 +1224,10 @@ export function encodeCanvasYDocStateVector(ydoc: Y.Doc): Uint8Array {
 }
 
 export function encodeCanvasYDocDiff(ydoc: Y.Doc, remoteStateVector: Uint8Array): Uint8Array {
+  const svCheck = validateYjsStateVectorStructure(remoteStateVector);
+  if (!svCheck.ok) {
+    throw new Error(svCheck.message);
+  }
   return Y.encodeStateAsUpdate(ydoc, remoteStateVector);
 }
 
@@ -695,6 +1239,12 @@ export function decodeCanvasYDocFromState(
     throw new Error(
       `Persisted Yjs canvas state (${state.byteLength} bytes) exceeds limit of ${maxDocBytes} bytes.`,
     );
+  }
+  if (state.byteLength > 0) {
+    const structCheck = validateYjsUpdateStructure(state);
+    if (!structCheck.ok) {
+      throw new Error(structCheck.message);
+    }
   }
   const ydoc = new Y.Doc();
   if (state.byteLength > 0) {
@@ -720,6 +1270,15 @@ export function stageAndValidateCanvasYjsUpdate(
   },
 ): StageCanvasYjsUpdateResult {
   const maxDocBytes = options.maxDocBytes ?? MAX_YJS_DOC_BYTES;
+  const structCheck = validateYjsUpdateStructure(update);
+  if (!structCheck.ok) {
+    return {
+      ok: false,
+      code: "invalid_frame",
+      message: structCheck.message,
+    };
+  }
+
   const baseState = Y.encodeStateAsUpdate(liveDoc);
   const baseStateVector = Y.encodeStateVector(liveDoc);
   const stagedDoc = new Y.Doc();
@@ -734,6 +1293,20 @@ export function stageAndValidateCanvasYjsUpdate(
         ok: false,
         code: "invalid_frame",
         message: `Malformed Yjs update: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+
+    // Reject out-of-order updates that leave buffered pending structs/delete-sets unintegrated.
+    const store = stagedDoc.store as {
+      readonly pendingStructs: unknown;
+      readonly pendingDs: unknown;
+    };
+    if (store.pendingStructs !== null || store.pendingDs !== null) {
+      return {
+        ok: false,
+        code: "pending_dependencies_resync_required",
+        message:
+          "Canvas Yjs update has unresolved causal dependencies; resync via SYNC_STEP_1 and retry.",
       };
     }
 
@@ -820,6 +1393,13 @@ export function encodeCanvasRoomFrame(
       encoding.writeVarUint(encoder, CANVAS_ROOM_MSG.SYNC_STEP_2);
       encoding.writeVarUint8Array(encoder, frame.update);
       break;
+    case "sync_step_2_chunk":
+      encoding.writeVarUint(encoder, CANVAS_ROOM_MSG.SYNC_STEP_2_CHUNK);
+      encoding.writeVarUint(encoder, frame.transferId);
+      encoding.writeVarUint(encoder, frame.chunkIndex);
+      encoding.writeVarUint(encoder, frame.totalChunks);
+      encoding.writeVarUint8Array(encoder, frame.data);
+      break;
     case "update":
       encoding.writeVarUint(encoder, CANVAS_ROOM_MSG.UPDATE);
       encoding.writeVarUint8Array(encoder, frame.update);
@@ -850,6 +1430,147 @@ export function encodeCanvasRoomFrame(
     );
   }
   return bytes;
+}
+
+export function encodeCanvasSyncPayloadFrames(
+  payload: Uint8Array,
+  options: {
+    readonly kind: "sync_step_2" | "update";
+    readonly transferId: number;
+    readonly maxFrameBytes?: number;
+    readonly maxChunkBytes?: number;
+    readonly maxDocBytes?: number;
+  },
+): ReadonlyArray<Uint8Array> {
+  const maxFrameBytes = options.maxFrameBytes ?? MAX_YJS_FRAME_BYTES;
+  const maxChunkBytes = Math.min(options.maxChunkBytes ?? MAX_YJS_CHUNK_BYTES, maxFrameBytes - 64);
+  const maxDocBytes = options.maxDocBytes ?? MAX_YJS_DOC_BYTES;
+
+  if (payload.byteLength > maxDocBytes) {
+    throw new Error(
+      `Canvas sync payload (${payload.byteLength} bytes) exceeds document limit (${maxDocBytes} bytes).`,
+    );
+  }
+
+  // Fast single-frame path when the encoded frame fits within MAX_YJS_FRAME_BYTES.
+  if (payload.byteLength + 16 <= maxFrameBytes) {
+    return [
+      encodeCanvasRoomFrame(
+        options.kind === "sync_step_2"
+          ? { type: "sync_step_2", update: payload }
+          : { type: "update", update: payload },
+        maxFrameBytes,
+      ),
+    ];
+  }
+
+  if (maxChunkBytes <= 0) {
+    throw new Error("maxFrameBytes is too small to encode chunked sync frames.");
+  }
+  const totalChunks = Math.ceil(payload.byteLength / maxChunkBytes);
+  if (totalChunks < 1 || totalChunks > MAX_YJS_SYNC_CHUNKS) {
+    throw new Error(
+      `Canvas sync payload requires ${totalChunks} chunks, exceeding limit of ${MAX_YJS_SYNC_CHUNKS}.`,
+    );
+  }
+
+  const frames: Array<Uint8Array> = [];
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
+    const start = chunkIndex * maxChunkBytes;
+    const end = Math.min(payload.byteLength, start + maxChunkBytes);
+    frames.push(
+      encodeCanvasRoomFrame(
+        {
+          type: "sync_step_2_chunk",
+          transferId: options.transferId,
+          chunkIndex,
+          totalChunks,
+          data: payload.subarray(start, end),
+        },
+        maxFrameBytes,
+      ),
+    );
+  }
+  return frames;
+}
+
+export type CanvasChunkReassembleResult =
+  | { readonly status: "incomplete" }
+  | { readonly status: "complete"; readonly update: Uint8Array }
+  | { readonly status: "error"; readonly message: string };
+
+export class CanvasChunkReassembler {
+  private activeTransferId: number | null = null;
+  private expectedTotal = 0;
+  private totalBytes = 0;
+  private chunks: Array<Uint8Array> = [];
+  private readonly maxDocBytes: number;
+
+  constructor(maxDocBytes: number = MAX_YJS_DOC_BYTES) {
+    this.maxDocBytes = maxDocBytes;
+  }
+
+  push(chunk: {
+    readonly transferId: number;
+    readonly chunkIndex: number;
+    readonly totalChunks: number;
+    readonly data: Uint8Array;
+  }): CanvasChunkReassembleResult {
+    if (
+      chunk.totalChunks < 1 ||
+      chunk.totalChunks > MAX_YJS_SYNC_CHUNKS ||
+      chunk.chunkIndex < 0 ||
+      chunk.chunkIndex >= chunk.totalChunks ||
+      chunk.data.byteLength === 0
+    ) {
+      this.reset();
+      return { status: "error", message: "Invalid canvas sync chunk metadata." };
+    }
+
+    if (chunk.chunkIndex === 0) {
+      this.activeTransferId = chunk.transferId;
+      this.expectedTotal = chunk.totalChunks;
+      this.totalBytes = 0;
+      this.chunks = [];
+    } else if (
+      this.activeTransferId !== chunk.transferId ||
+      this.expectedTotal !== chunk.totalChunks ||
+      chunk.chunkIndex !== this.chunks.length
+    ) {
+      this.reset();
+      return { status: "error", message: "Out-of-order canvas sync chunk." };
+    }
+
+    this.totalBytes += chunk.data.byteLength;
+    if (this.totalBytes > this.maxDocBytes) {
+      this.reset();
+      return {
+        status: "error",
+        message: `Reassembled canvas sync payload exceeds ${this.maxDocBytes} bytes.`,
+      };
+    }
+
+    this.chunks.push(chunk.data);
+    if (this.chunks.length < this.expectedTotal) {
+      return { status: "incomplete" };
+    }
+
+    const merged = new Uint8Array(this.totalBytes);
+    let offset = 0;
+    for (const part of this.chunks) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+    this.reset();
+    return { status: "complete", update: merged };
+  }
+
+  reset(): void {
+    this.activeTransferId = null;
+    this.expectedTotal = 0;
+    this.totalBytes = 0;
+    this.chunks = [];
+  }
 }
 
 export function decodeCanvasRoomFrame(
@@ -905,6 +1626,37 @@ export function decodeCanvasRoomFrame(
         const trailing = ensureEnd();
         if (trailing !== null) return trailing;
         return { ok: true, frame: { type: "sync_step_2", update } };
+      }
+      case CANVAS_ROOM_MSG.SYNC_STEP_2_CHUNK: {
+        const transferId = decoding.readVarUint(decoder);
+        const chunkIndex = decoding.readVarUint(decoder);
+        const totalChunks = decoding.readVarUint(decoder);
+        const data = decoding.readVarUint8Array(decoder);
+        const trailing = ensureEnd();
+        if (trailing !== null) return trailing;
+        if (
+          totalChunks < 1 ||
+          totalChunks > MAX_YJS_SYNC_CHUNKS ||
+          chunkIndex >= totalChunks ||
+          data.byteLength === 0 ||
+          data.byteLength > MAX_YJS_CHUNK_BYTES
+        ) {
+          return {
+            ok: false,
+            reason: "invalid_payload",
+            message: "Canvas sync chunk header or data length is out of bounds.",
+          };
+        }
+        return {
+          ok: true,
+          frame: {
+            type: "sync_step_2_chunk",
+            transferId,
+            chunkIndex,
+            totalChunks,
+            data,
+          },
+        };
       }
       case CANVAS_ROOM_MSG.UPDATE: {
         const update = decoding.readVarUint8Array(decoder);
