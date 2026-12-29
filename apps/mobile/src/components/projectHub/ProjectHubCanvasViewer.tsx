@@ -1,8 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   ProjectArtifactCommentThread,
   ProjectArtifactContent,
+  ProjectArtifactMeta,
   ProjectArtifactVersion,
 } from "@t3tools/contracts/projectHub";
 import type { B3CanvasElement, CanvasDiffItem } from "@t3tools/contracts/projectHubCanvas";
@@ -47,12 +49,16 @@ export interface ProjectHubCanvasViewerProps {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly loaded: ProjectArtifactContent;
+  readonly latestVersion?: number | undefined;
   readonly versions: ReadonlyArray<ProjectArtifactVersion>;
   readonly comments: ReadonlyArray<ProjectArtifactCommentThread>;
+  readonly activeShare?: ArtifactShareSummary | null | undefined;
   readonly mode?: ProjectHubCanvasViewMode | undefined;
   readonly onModeChange?: ((mode: ProjectHubCanvasViewMode) => void) | undefined;
   readonly hideInternalModeBar?: boolean | undefined;
-  readonly onCanvasMutated: (nextVersion: number) => void;
+  readonly inFullscreenModal?: boolean | undefined;
+  readonly onJumpToLatest?: (() => void) | undefined;
+  readonly onCanvasMutated: (artifact: ProjectArtifactMeta) => void;
   readonly onCommentsChanged: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }
@@ -72,10 +78,19 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
   const usesNativeColumns = useNativeWorkspaceColumnsSupported();
   const split = useSplitPage();
 
+  const inFullscreenModal = props.inFullscreenModal === true;
+  const isSplitMode = split.mode === "split";
   const safeArea = usesNativeColumns ? (columnMetrics ?? screenMetrics)?.safeArea : undefined;
-  const contentSideInsets = {
-    left: safeArea?.left ?? split.horizontalSafeInsetLeft ?? 0,
-    right: safeArea?.right ?? split.horizontalSafeInsetRight ?? 0,
+  const contentSideInsets =
+    inFullscreenModal || isSplitMode
+      ? { left: 0, right: 0 }
+      : {
+          left: safeArea?.left ?? split.horizontalSafeInsetLeft ?? 0,
+          right: safeArea?.right ?? split.horizontalSafeInsetRight ?? 0,
+        };
+  const sheetSideInsets = {
+    left: safeArea?.left ?? insets.left,
+    right: safeArea?.right ?? insets.right,
   };
 
   const iosBottomClearance = Math.max(
@@ -83,7 +98,19 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
     24,
     workspace?.bottomClearance ?? 0,
   );
-  const bottomClearance = Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 16);
+  const bottomClearance = inFullscreenModal
+    ? 16
+    : Platform.OS === "ios"
+      ? iosBottomClearance
+      : Math.max(insets.bottom, 16);
+  const sheetBottomClearance =
+    Platform.OS === "ios" ? Math.max(insets.bottom, 24) : Math.max(insets.bottom, 16);
+
+  const effectiveLatestVersion = Math.max(
+    props.latestVersion ?? props.loaded.artifact.currentVersion,
+    props.loaded.artifact.currentVersion,
+  );
+  const isHistoricalVersion = props.loaded.version.version < effectiveLatestVersion;
 
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
   const supportsCanvas = isProjectHubCanvasSupportedByConfig(serverConfig);
@@ -123,7 +150,9 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
 
   const [selection, setSelection] = useState<InspectedSelection | null>(null);
   const [submittingBatch, setSubmittingBatch] = useState(false);
+  const [webViewGeneration, setWebViewGeneration] = useState(0);
   const webViewRef = useRef<WebView<object>>(null);
+  const handleRestartWebView = () => setWebViewGeneration((n) => n + 1);
 
   const parsedDoc = useMemo(
     () => parseCanvasDocumentContent(props.loaded.content),
@@ -199,6 +228,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
 
   const handleSubmitOwnerDraftBatch = async () => {
     if (
+      isHistoricalVersion ||
       draftSummary === null ||
       draftSummary.ownerDraftCount === 0 ||
       submittingBatch ||
@@ -224,7 +254,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
     });
     setSubmittingBatch(false);
     if (result._tag === "Success") {
-      props.onCanvasMutated(result.value.version.version);
+      props.onCanvasMutated(result.value.artifact);
       props.onCommentsChanged();
     } else {
       Dialog.alert(
@@ -234,11 +264,19 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
     }
   };
 
+  const firstExternalDraftElementId =
+    draftSummary?.externalDraftStickies[0]?.id ??
+    draftSummary?.externalDraftProposals[0]?.elementId ??
+    null;
+
   const showDraftBar =
     mode === "canvas" &&
     supportsCanvas &&
+    !isHistoricalVersion &&
     draftSummary !== null &&
     (draftSummary.ownerDraftCount > 0 || draftSummary.externalDraftCount > 0);
+  const showHistoricalBar = mode === "canvas" && isHistoricalVersion;
+  const showAnyBottomBar = showDraftBar || showHistoricalBar;
 
   const stickyCount = draftSummary?.ownerDraftStickies.length ?? 0;
   const proposalCount = draftSummary?.ownerDraftProposals.length ?? 0;
@@ -360,6 +398,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
           <View className="flex-1">
             {webViewHtml !== null ? (
               <WebView
+                key={webViewGeneration}
                 ref={webViewRef}
                 testID="project-hub-canvas-webview"
                 source={{ html: webViewHtml }}
@@ -372,6 +411,8 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
                 onShouldStartLoadWithRequest={(request) =>
                   request.url === "about:blank" || request.url.startsWith("data:")
                 }
+                onContentProcessDidTerminate={handleRestartWebView}
+                onRenderProcessGone={handleRestartWebView}
                 onMessage={handleWebViewMessage}
                 style={{
                   flex: 1,
@@ -385,7 +426,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
               className="absolute right-3 flex-row items-center gap-1 rounded-full border border-border-subtle bg-card/95 px-1.5 py-1"
               style={{
                 right: 12 + contentSideInsets.right,
-                bottom: showDraftBar ? 12 : bottomClearance + 8,
+                bottom: showAnyBottomBar ? 12 : bottomClearance + 8,
               }}
             >
               <Pressable
@@ -428,6 +469,34 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
             </View>
           </View>
 
+          {showHistoricalBar ? (
+            <View
+              testID="canvas-historical-bar"
+              className="flex-row items-center justify-between gap-3 border-t border-border-subtle bg-card px-4 pt-2.5"
+              style={{
+                paddingLeft: 16 + contentSideInsets.left,
+                paddingRight: 16 + contentSideInsets.right,
+                paddingBottom: bottomClearance,
+              }}
+            >
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className="min-w-0 flex-1 font-t3-medium text-foreground-muted"
+              >
+                {gt`Viewing v${{ version: props.loaded.version.version }} (read-only)`}
+              </Text>
+              {props.onJumpToLatest ? (
+                <Button
+                  label={gt`Jump to v${{ version: effectiveLatestVersion }}`}
+                  tone="secondary"
+                  size="compact"
+                  onPress={props.onJumpToLatest}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
           {showDraftBar ? (
             <View
               testID="canvas-draft-action-bar"
@@ -438,36 +507,60 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
                 paddingBottom: bottomClearance,
               }}
             >
-              <View className="min-w-0 flex-1 gap-0.5">
-                <Text
-                  textRole="footnote"
-                  numberOfLines={1}
-                  className="font-t3-semibold text-foreground"
+              {draftSummary.ownerDraftCount === 0 && firstExternalDraftElementId !== null ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={draftBarSummaryLabel}
+                  onPress={() => handleSelectElementFromSheet(firstExternalDraftElementId)}
+                  className="min-w-0 flex-1 flex-row items-center justify-between gap-2 active:opacity-70"
                 >
-                  {draftBarSummaryLabel}
-                </Text>
-                {draftSummary.ownerDraftCount > 0 && draftSummary.externalDraftCount > 0 ? (
-                  <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
-                    {gt`${plural(
-                      { count: draftSummary.externalDraftCount },
-                      {
-                        one: part`${{ count: draftSummary.externalDraftCount }} external draft excluded until promoted`,
-                        other: part`${{ count: draftSummary.externalDraftCount }} external drafts excluded until promoted`,
-                      },
-                    )}`}
+                  <Text
+                    textRole="footnote"
+                    numberOfLines={1}
+                    className="min-w-0 flex-1 font-t3-semibold text-foreground"
+                  >
+                    {draftBarSummaryLabel}
                   </Text>
-                ) : null}
-              </View>
-              {draftSummary.ownerDraftCount > 0 && canSubmitProposals ? (
-                <Button
-                  label={submittingBatch ? gt`Sending…` : gt`Send to Coordinator`}
-                  icon="arrow.up.circle"
-                  tone="primary"
-                  size="compact"
-                  disabled={submittingBatch}
-                  onPress={() => void handleSubmitOwnerDraftBatch()}
-                />
-              ) : null}
+                  <SymbolView
+                    name="chevron.right"
+                    size={13}
+                    tintColorClassName="accent-icon-muted"
+                  />
+                </Pressable>
+              ) : (
+                <>
+                  <View className="min-w-0 flex-1 gap-0.5">
+                    <Text
+                      textRole="footnote"
+                      numberOfLines={1}
+                      className="font-t3-semibold text-foreground"
+                    >
+                      {draftBarSummaryLabel}
+                    </Text>
+                    {draftSummary.ownerDraftCount > 0 && draftSummary.externalDraftCount > 0 ? (
+                      <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                        {gt`${plural(
+                          { count: draftSummary.externalDraftCount },
+                          {
+                            one: part`${{ count: draftSummary.externalDraftCount }} external draft excluded until promoted`,
+                            other: part`${{ count: draftSummary.externalDraftCount }} external drafts excluded until promoted`,
+                          },
+                        )}`}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {draftSummary.ownerDraftCount > 0 && canSubmitProposals ? (
+                    <Button
+                      label={submittingBatch ? gt`Sending…` : gt`Send to Coordinator`}
+                      icon="arrow.up.circle"
+                      tone="primary"
+                      size="compact"
+                      disabled={submittingBatch}
+                      onPress={() => void handleSubmitOwnerDraftBatch()}
+                    />
+                  ) : null}
+                </>
+              )}
             </View>
           ) : null}
         </View>
@@ -494,6 +587,8 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
         document={document}
         element={inspectedElement}
         isRemovedGhost={selection?.kind === "removed"}
+        isHistoricalVersion={isHistoricalVersion}
+        activeShare={props.activeShare}
         supportsCanvas={supportsCanvas}
         canPatch={canPatch}
         canSubmitProposals={canSubmitProposals}
@@ -502,8 +597,8 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
         canReplyComment={canReplyComment}
         canResolveComment={canResolveComment}
         comments={props.comments}
-        contentSideInsets={contentSideInsets}
-        bottomClearance={bottomClearance}
+        contentSideInsets={sheetSideInsets}
+        bottomClearance={sheetBottomClearance}
         onClose={handleCloseInspector}
         onSelectElement={handleSelectElementFromSheet}
         onCanvasMutated={props.onCanvasMutated}

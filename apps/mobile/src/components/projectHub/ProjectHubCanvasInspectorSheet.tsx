@@ -1,5 +1,9 @@
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ProjectArtifactCommentThread } from "@t3tools/contracts/projectHub";
+import type {
+  ProjectArtifactCommentThread,
+  ProjectArtifactMeta,
+} from "@t3tools/contracts/projectHub";
 import type {
   B3CanvasDocumentV1,
   B3CanvasElement,
@@ -47,6 +51,8 @@ export interface ProjectHubCanvasInspectorSheetProps {
   readonly document: B3CanvasDocumentV1;
   readonly element: B3CanvasElement | null;
   readonly isRemovedGhost?: boolean | undefined;
+  readonly isHistoricalVersion?: boolean | undefined;
+  readonly activeShare?: ArtifactShareSummary | null | undefined;
   readonly supportsCanvas: boolean;
   readonly canPatch: boolean;
   readonly canSubmitProposals: boolean;
@@ -59,7 +65,7 @@ export interface ProjectHubCanvasInspectorSheetProps {
   readonly bottomClearance: number;
   readonly onClose: () => void;
   readonly onSelectElement: (elementId: string) => void;
-  readonly onCanvasMutated: (nextVersion: number) => void;
+  readonly onCanvasMutated: (artifact: ProjectArtifactMeta) => void;
   readonly onCommentsChanged: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }
@@ -70,7 +76,7 @@ export function ProjectHubCanvasInspectorSheet(props: ProjectHubCanvasInspectorS
   }
   return (
     <ProjectHubCanvasInspectorSheetInner
-      key={`${props.element.id}:${props.artifactVersion}`}
+      key={props.element.id}
       {...props}
       element={props.element}
     />
@@ -116,6 +122,8 @@ function ProjectHubCanvasInspectorSheetInner(
   });
 
   const isRemovedGhost = props.isRemovedGhost === true;
+  const isHistoricalVersion = props.isHistoricalVersion === true;
+  const isReadOnlySnapshot = isRemovedGhost || isHistoricalVersion;
   const title = describeCanvasElementTitle(props.document, element);
   const elementComments = matchCommentsForCanvasElement(element, props.comments);
   const attachedStickies = isRemovedGhost ? [] : getAttachedStickies(props.document, element.id);
@@ -128,21 +136,21 @@ function ProjectHubCanvasInspectorSheetInner(
     (proposal !== null && proposal.authorKind === "external");
 
   const canDropStickyHere =
-    !isRemovedGhost && props.supportsCanvas && props.canPatch && element.type !== "sticky";
+    !isReadOnlySnapshot && props.supportsCanvas && props.canPatch && element.type !== "sticky";
   const canSendThisSticky =
-    !isRemovedGhost &&
+    !isReadOnlySnapshot &&
     props.supportsCanvas &&
     props.canSubmitProposals &&
     element.type === "sticky" &&
     element.status === "draft";
   const canSendThisProposal =
-    !isRemovedGhost &&
+    !isReadOnlySnapshot &&
     props.supportsCanvas &&
     props.canSubmitProposals &&
     proposal !== null &&
     proposal.state === "draft";
   const canResolveThisProposal =
-    !isRemovedGhost &&
+    !isReadOnlySnapshot &&
     props.supportsCanvas &&
     props.canResolveProposal &&
     proposal !== null &&
@@ -186,7 +194,7 @@ function ProjectHubCanvasInspectorSheetInner(
     setDroppingSticky(false);
     if (result._tag === "Success") {
       setStickyText("");
-      props.onCanvasMutated(result.value.version.version);
+      props.onCanvasMutated(result.value.artifact);
     } else {
       Dialog.alert(
         gt`Failed to drop sticky note`,
@@ -213,7 +221,7 @@ function ProjectHubCanvasInspectorSheetInner(
     });
     setSubmittingElement(false);
     if (result._tag === "Success") {
-      props.onCanvasMutated(result.value.version.version);
+      props.onCanvasMutated(result.value.artifact);
       props.onCommentsChanged();
     } else {
       Dialog.alert(
@@ -238,7 +246,7 @@ function ProjectHubCanvasInspectorSheetInner(
     });
     setResolvingDecision(null);
     if (result._tag === "Success") {
-      props.onCanvasMutated(result.value.version.version);
+      props.onCanvasMutated(result.value.artifact);
       props.onCommentsChanged();
       props.onClose();
     } else {
@@ -282,6 +290,12 @@ function ProjectHubCanvasInspectorSheetInner(
   const handleReplyComment = async (anchorId: string) => {
     const body = (replyDrafts[anchorId] ?? "").trim();
     if (!body || submittingReplyAnchorId === anchorId) return;
+    const targetThread = props.comments.find((thread) => thread.anchor.id === anchorId);
+    const activeShare = props.activeShare ?? null;
+    const publishToShare =
+      targetThread?.sharedThread?.shareActive === true &&
+      activeShare !== null &&
+      targetThread.sharedThread.shareId === activeShare.shareId;
     setSubmittingReplyAnchorId(anchorId);
     const result = await replyComment({
       environmentId: props.environmentId,
@@ -289,6 +303,7 @@ function ProjectHubCanvasInspectorSheetInner(
         projectId: props.projectId,
         anchorId,
         body,
+        ...(publishToShare ? { publishToShare: true } : {}),
       },
     });
     setSubmittingReplyAnchorId(null);
@@ -665,13 +680,34 @@ function ProjectHubCanvasInspectorSheetInner(
                   const replyDraft = replyDrafts[anchorId] ?? "";
                   const isReplying = submittingReplyAnchorId === anchorId;
                   const isResolving = resolvingAnchorId === anchorId;
+                  const isSharedHubThread =
+                    thread.sharedThread !== undefined || thread.rootPost.authorKind === "external";
+                  const activeShare = props.activeShare ?? null;
+                  const isSelectedShareActive =
+                    activeShare !== null &&
+                    (thread.sharedThread?.shareId === undefined ||
+                      thread.sharedThread.shareId === activeShare.shareId);
+                  const canPublishExternalReply =
+                    !isSharedHubThread ||
+                    (thread.sharedThread?.shareActive === true && isSelectedShareActive);
+                  const canReplyThisThread = props.canReplyComment && canPublishExternalReply;
+                  const rootHiddenAt =
+                    thread.sharedThread?.commentsByPostId[thread.rootPost.id]?.hiddenAt ?? null;
                   return (
                     <View key={anchorId} className="gap-2 border-t border-border-subtle pt-2.5">
                       <View className="flex-row items-center justify-between gap-2">
-                        <View className="flex-row items-center gap-1.5">
+                        <View className="flex-row flex-wrap items-center gap-1.5">
                           <Text textRole="caption" className="font-t3-semibold text-foreground">
                             {thread.rootPost.authorLabel}
                           </Text>
+                          {rootHiddenAt !== null ? (
+                            <StatusPill
+                              size="compact"
+                              label={gt`Hidden`}
+                              pillClassName="bg-subtle"
+                              textClassName="text-foreground-secondary"
+                            />
+                          ) : null}
                           {isResolved ? (
                             <StatusPill
                               size="compact"
@@ -693,36 +729,69 @@ function ProjectHubCanvasInspectorSheetInner(
                           props.onOpenThread(threadId);
                         }}
                       />
-                      {thread.replies.map((reply) => (
-                        <View
-                          key={reply.id}
-                          className="gap-1 border-l-2 border-border-subtle pl-2.5"
-                        >
-                          <View className="flex-row items-center justify-between gap-2">
-                            <Text textRole="caption" className="font-t3-semibold text-foreground">
-                              {reply.authorLabel}
-                            </Text>
-                            <Text textRole="micro" className="text-foreground-muted">
-                              {formatHubTimestamp(reply.createdAt, resolveMessage)}
-                            </Text>
+                      {thread.replies.map((reply) => {
+                        const replyHiddenAt =
+                          thread.sharedThread?.commentsByPostId[reply.id]?.hiddenAt ?? null;
+                        return (
+                          <View
+                            key={reply.id}
+                            className="gap-1 border-l-2 border-border-subtle pl-2.5"
+                          >
+                            <View className="flex-row items-center justify-between gap-2">
+                              <View className="flex-row flex-wrap items-center gap-1.5">
+                                <Text
+                                  textRole="caption"
+                                  className="font-t3-semibold text-foreground"
+                                >
+                                  {reply.authorLabel}
+                                </Text>
+                                {replyHiddenAt !== null ? (
+                                  <StatusPill
+                                    size="compact"
+                                    label={gt`Hidden`}
+                                    pillClassName="bg-subtle"
+                                    textClassName="text-foreground-secondary"
+                                  />
+                                ) : null}
+                              </View>
+                              <Text textRole="micro" className="text-foreground-muted">
+                                {formatHubTimestamp(reply.createdAt, resolveMessage)}
+                              </Text>
+                            </View>
+                            <ProjectHubMarkdown
+                              environmentId={props.environmentId}
+                              markdown={reply.body}
+                              onOpenThreadLink={(threadId) => {
+                                props.onClose();
+                                props.onOpenThread(threadId);
+                              }}
+                            />
                           </View>
-                          <ProjectHubMarkdown
-                            environmentId={props.environmentId}
-                            markdown={reply.body}
-                            onOpenThreadLink={(threadId) => {
-                              props.onClose();
-                              props.onOpenThread(threadId);
-                            }}
-                          />
-                        </View>
-                      ))}
-                      {props.canReplyComment ? (
+                        );
+                      })}
+                      {isSharedHubThread && !canPublishExternalReply ? (
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>Shared link was revoked; external replies are disabled.</T>
+                        </Text>
+                      ) : null}
+                      {canReplyThisThread ? (
                         <View className="gap-2 pt-1">
+                          {isSharedHubThread ? (
+                            <Text textRole="micro" className="text-foreground-muted">
+                              <T>Your reply will be visible on the shared link.</T>
+                            </Text>
+                          ) : null}
                           <AppTextInput
                             multiline
                             editable={!isReplying}
-                            accessibilityLabel={gt`Reply to element comment`}
-                            placeholder={gt`Reply in thread…`}
+                            accessibilityLabel={
+                              isSharedHubThread
+                                ? gt`Reply to shared thread`
+                                : gt`Reply to element comment`
+                            }
+                            placeholder={
+                              isSharedHubThread ? gt`Reply to shared thread…` : gt`Reply in thread…`
+                            }
                             value={replyDraft}
                             onChangeText={(value) =>
                               setReplyDrafts((prev) => ({ ...prev, [anchorId]: value }))
@@ -730,20 +799,24 @@ function ProjectHubCanvasInspectorSheetInner(
                             className="min-h-10 py-2"
                           />
                           <View className="flex-row items-center justify-between gap-2">
-                            <Chip
-                              label="@coordinator"
-                              size="small"
-                              onPress={() =>
-                                setReplyDrafts((prev) => {
-                                  const curr = (prev[anchorId] ?? "").trimEnd();
-                                  if (/(^|\s)@coordinator\b/i.test(curr)) return prev;
-                                  return {
-                                    ...prev,
-                                    [anchorId]: curr ? `${curr} @coordinator ` : "@coordinator ",
-                                  };
-                                })
-                              }
-                            />
+                            {!isSharedHubThread ? (
+                              <Chip
+                                label="@coordinator"
+                                size="small"
+                                onPress={() =>
+                                  setReplyDrafts((prev) => {
+                                    const curr = (prev[anchorId] ?? "").trimEnd();
+                                    if (/(^|\s)@coordinator\b/i.test(curr)) return prev;
+                                    return {
+                                      ...prev,
+                                      [anchorId]: curr ? `${curr} @coordinator ` : "@coordinator ",
+                                    };
+                                  })
+                                }
+                              />
+                            ) : (
+                              <View />
+                            )}
                             <View className="flex-row items-center gap-1.5">
                               {props.canResolveComment ? (
                                 <Chip
@@ -756,7 +829,13 @@ function ProjectHubCanvasInspectorSheetInner(
                                 />
                               ) : null}
                               <Button
-                                label={isReplying ? gt`Sending…` : gt`Reply`}
+                                label={
+                                  isReplying
+                                    ? gt`Sending…`
+                                    : isSharedHubThread
+                                      ? gt`Reply to shared thread`
+                                      : gt`Reply`
+                                }
                                 tone="primary"
                                 size="compact"
                                 disabled={isReplying || replyDraft.trim().length === 0}
@@ -764,6 +843,15 @@ function ProjectHubCanvasInspectorSheetInner(
                               />
                             </View>
                           </View>
+                        </View>
+                      ) : props.canResolveComment ? (
+                        <View className="flex-row justify-end pt-1">
+                          <Chip
+                            label={isResolved ? gt`Reopen` : gt`Resolve`}
+                            size="small"
+                            disabled={isResolving}
+                            onPress={() => void handleToggleResolveComment(anchorId, !isResolved)}
+                          />
                         </View>
                       ) : null}
                     </View>

@@ -9249,5 +9249,14 @@
   "c8586336fcf2ca3e": "Blue",
   "f84e41a37d653426": "Green",
   "cbd3185597cf9d66": "Pink",
-  "4dcf191cb419628b": "Violet"
+  "4dcf191cb419628b": "Violet",
+  "40e87b26054f143d": "Close panel",
+  "43fcfd1dcb02d09d": "Versions",
+  "5436982c5a691c00": ["Open version v", ["version"]],
+  "0dde92a0e2d0258a": "Latest",
+  "ef6a0cc9208d15dc": "Viewing",
+  "7929f030d5ef0bef": "Hidden",
+  "849bed825ade75e5": ["Viewing v", ["version"], " (read-only)"],
+  "6eae981470bf02c2": ["Jump to v", ["version"]],
+  "9fee73fef652b246": "Comments"
 }

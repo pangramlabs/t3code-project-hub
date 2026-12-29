@@ -119,6 +119,7 @@ function HtmlDocumentComment({
 
 type ArtifactKindFilter = "all" | ProjectArtifactKind;
 type ArtifactCollectionFilter = "active" | "shared" | "archived";
+type CanvasDrawerPanel = null | "versions" | "comments";
 
 const ARTIFACT_COLLECTIONS: ReadonlyArray<{
   readonly value: ArtifactCollectionFilter;
@@ -184,6 +185,7 @@ export function ProjectHubArtifactsTab(props: {
   const [requestNonce, setRequestNonce] = useState(0);
   const [rawView, setRawView] = useState(false);
   const [canvasViewMode, setCanvasViewMode] = useState<ProjectHubCanvasViewMode>("canvas");
+  const [canvasDrawerPanel, setCanvasDrawerPanel] = useState<CanvasDrawerPanel>(null);
 
   const [loaded, setLoaded] = useState<ProjectArtifactContent | null>(null);
   const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
@@ -218,6 +220,7 @@ export function ProjectHubArtifactsTab(props: {
       setSelectedVersion(null);
       setRawView(false);
       setCanvasViewMode("canvas");
+      setCanvasDrawerPanel(null);
       setExpandedReaderOpen(false);
       setLoadError(null);
       setCommentThreads([]);
@@ -414,11 +417,14 @@ export function ProjectHubArtifactsTab(props: {
         effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
         null)
       : null;
-  const effectiveVersion =
-    selectedVersion === null
-      ? (selectedKnownMeta?.currentVersion ??
-        (loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : null))
-      : selectedVersion;
+  const loadedArtifactCurrentVersion =
+    loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : 0;
+  const maxKnownVersion = Math.max(
+    selectedKnownMeta?.currentVersion ?? 0,
+    loadedArtifactCurrentVersion,
+  );
+  const latestKnownVersion = maxKnownVersion > 0 ? maxKnownVersion : null;
+  const effectiveVersion = selectedVersion === null ? latestKnownVersion : selectedVersion;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
@@ -520,6 +526,7 @@ export function ProjectHubArtifactsTab(props: {
     setSelectedVersion(null);
     setRawView(false);
     setCanvasViewMode("canvas");
+    setCanvasDrawerPanel(null);
     setExpandedReaderOpen(false);
     setCommentThreads([]);
     setReplyDrafts({});
@@ -683,7 +690,25 @@ export function ProjectHubArtifactsTab(props: {
       return;
     }
     setLoadError(null);
-    setSelectedVersion(targetVersion);
+    setSelectedVersion(
+      latestKnownVersion !== null && targetVersion === latestKnownVersion ? null : targetVersion,
+    );
+    setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleCanvasMutated = (updatedArtifact: ProjectArtifactMeta) => {
+    setLoaded((prev) =>
+      prev !== null && prev.artifact.id === updatedArtifact.id
+        ? { ...prev, artifact: updatedArtifact }
+        : prev,
+    );
+    setSelectedVersion(null);
+    setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleJumpToLatestVersion = () => {
+    setLoadError(null);
+    setSelectedVersion(null);
     setRequestNonce((prev) => prev + 1);
   };
 
@@ -796,7 +821,10 @@ export function ProjectHubArtifactsTab(props: {
       ? loaded.content
       : null;
   const loadedArtifactVersion =
-    selectedArtifactId !== null && !loadingContent && loaded !== null
+    selectedArtifactId !== null &&
+    loaded !== null &&
+    loaded.artifact.id === selectedArtifactId &&
+    (!loadingContent || loaded.artifact.kind === "canvas")
       ? loaded.version.version
       : null;
   const partitionedComments = useMemo(() => {
@@ -837,12 +865,24 @@ export function ProjectHubArtifactsTab(props: {
         loaded.content.startsWith("http://"));
     const activeVersion =
       selectedVersion ?? loaded?.version.version ?? selectedMeta?.currentVersion ?? null;
-    const expectedVersion = selectedVersion ?? selectedMeta?.currentVersion ?? null;
+    const expectedVersion = selectedVersion ?? latestKnownVersion ?? null;
     const isLoadedForSelection =
       !loadingContent &&
       loaded !== null &&
       loaded.artifact.id === selectedArtifactId &&
       (expectedVersion === null || loaded.version.version === expectedVersion);
+    const hasLoadedCanvasForArtifact =
+      isCanvas &&
+      !rawView &&
+      loaded !== null &&
+      loaded.artifact.id === selectedArtifactId &&
+      loadError === null;
+    const canvasCommentCount =
+      partitionedComments !== null
+        ? partitionedComments.openCount > 0
+          ? partitionedComments.openCount
+          : partitionedComments.resolvedCount
+        : commentThreads.length;
     const studioDeclaredSlugs =
       isHtml && isLoadedForSelection && loaded
         ? parseDeclaredStudioJsonSources(loaded.content)
@@ -878,6 +918,378 @@ export function ProjectHubArtifactsTab(props: {
       : { selected: [], missing: [] };
     const boardSummary = isHtml ? summarizeStudioBoardTasks(snapshot.tasks) : null;
 
+    const renderArtifactComments = () => {
+      if (loaded === null || partitionedComments === null) return null;
+      const { openCount, resolvedCount, visible } = partitionedComments;
+      const viewingVersion = loaded.version.version;
+      return (
+        <View className="gap-2.5 border-t border-border-subtle py-4">
+          <View className="flex-row flex-wrap items-center justify-between gap-2">
+            <Text textRole="label" className="font-t3-semibold text-foreground">
+              {isMarkdown
+                ? gt`Inline comments (${{ count: openCount }})`
+                : gt`Comments (${{ count: openCount }})`}
+            </Text>
+            <View className="flex-row flex-wrap items-center gap-1.5">
+              {canSyncShareComments && selectedShare !== null ? (
+                <Chip
+                  label={syncingShareComments ? gt`Syncing…` : gt`Sync`}
+                  icon="arrow.clockwise"
+                  size="small"
+                  disabled={syncingShareComments}
+                  onPress={() => void handleSyncShareComments()}
+                />
+              ) : null}
+              {resolvedCount > 0 ? (
+                <Chip
+                  label={
+                    showResolvedComments
+                      ? gt`Hide resolved`
+                      : gt`Show resolved (${{ count: resolvedCount }})`
+                  }
+                  size="small"
+                  selected={showResolvedComments}
+                  onPress={() => setShowResolvedComments((prev) => !prev)}
+                />
+              ) : null}
+            </View>
+          </View>
+
+          {(isHtml || isCanvas) &&
+          canCreateComment &&
+          (isLoadedForSelection || hasLoadedCanvasForArtifact) ? (
+            <HtmlDocumentComment
+              key={loaded.version.id}
+              environmentId={environmentId}
+              projectId={projectId}
+              loaded={loaded}
+              onPosted={() => setCommentsRefreshNonce((n) => n + 1)}
+            />
+          ) : null}
+          {visible.length === 0 ? (
+            <Text textRole="caption" className="text-foreground-muted">
+              {isMarkdown ? (
+                <T>No open inline comments on this artifact.</T>
+              ) : (
+                <T>No open comments on this artifact.</T>
+              )}
+            </Text>
+          ) : (
+            visible.map(({ thread, resolvedAnchor, isResolved }) => {
+              const anchorId = thread.anchor.id;
+              const replyDraft = replyDrafts[anchorId] ?? "";
+              const isReplying = submittingReplyAnchorId === anchorId;
+              const isResolving = resolvingAnchorId === anchorId;
+              const isDocumentAnchor = thread.anchor.anchorKind === "document";
+              const isSharedHubThread =
+                thread.sharedThread !== undefined || thread.rootPost.authorKind === "external";
+              const isSelectedShareActive =
+                selectedShare !== null &&
+                (thread.sharedThread?.shareId === undefined ||
+                  thread.sharedThread.shareId === selectedShare.shareId);
+              const canPublishExternalReply =
+                !isSharedHubThread ||
+                (thread.sharedThread?.shareActive === true && isSelectedShareActive);
+              const canReplyThisThread = canReplyComment && canPublishExternalReply;
+
+              const rootHubInfo = thread.sharedThread?.commentsByPostId[thread.rootPost.id];
+              const rootCloudCommentId =
+                rootHubInfo?.cloudCommentId ?? thread.sharedThread?.rootCloudCommentId ?? null;
+              const rootHiddenAt = rootHubInfo?.hiddenAt ?? null;
+              const rootAuthorEmail = rootHubInfo?.authorEmail ?? null;
+
+              return (
+                <View key={anchorId} className="gap-2 border-t border-border-subtle py-3">
+                  <View className="flex-row flex-wrap items-center gap-1.5">
+                    {isSharedHubThread ? (
+                      <View className="rounded-full bg-update px-2 py-0.5">
+                        <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                          <T>External · Shared link</T>
+                        </Text>
+                      </View>
+                    ) : null}
+                    {thread.anchor.anchorKind === "element" ? (
+                      <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                        <T>Element comment</T>
+                      </Text>
+                    ) : null}
+                    {isDocumentAnchor ? (
+                      <View className="rounded-full bg-subtle px-2 py-0.5">
+                        <Text textRole="micro" className="text-foreground-muted">
+                          <T>Document comment</T>
+                        </Text>
+                      </View>
+                    ) : null}
+                    {rootHiddenAt !== null ? (
+                      <View className="rounded-full bg-subtle px-2 py-0.5">
+                        <Text
+                          textRole="micro"
+                          className="font-t3-semibold text-foreground-secondary"
+                        >
+                          <T>Hidden from shared link</T>
+                        </Text>
+                      </View>
+                    ) : null}
+                    {!isDocumentAnchor && resolvedAnchor.status === "detached" ? (
+                      <View className="rounded-full bg-subtle px-2 py-0.5">
+                        <Text textRole="micro" className="text-foreground-muted">
+                          {gt`Passage changed in v${{ version: viewingVersion }}`}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {thread.anchor.artifactVersion !== viewingVersion ? (
+                      <View className="rounded-full bg-subtle px-2 py-0.5">
+                        <Text textRole="micro" className="text-foreground-muted">
+                          {gt`v${{ version: thread.anchor.artifactVersion }}`}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {isResolved ? (
+                      <View className="rounded-full bg-update px-2 py-0.5">
+                        <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                          <T>Resolved</T>
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  {!isDocumentAnchor && thread.anchor.quote ? (
+                    <View className="border-l-2 border-border-strong pl-2.5">
+                      <Text textRole="caption" numberOfLines={3} className="text-foreground-muted">
+                        {thread.anchor.quote}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <View className="gap-1">
+                    <View className="flex-row items-center justify-between gap-2">
+                      <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+                        <Text textRole="caption" className="font-t3-semibold text-foreground">
+                          {thread.rootPost.authorLabel}
+                        </Text>
+                        {rootAuthorEmail ? (
+                          <Text
+                            textRole="micro"
+                            numberOfLines={1}
+                            className="text-foreground-muted"
+                          >
+                            {rootAuthorEmail}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Text textRole="micro" className="text-foreground-muted">
+                        {formatHubTimestamp(thread.rootPost.createdAt, resolveMessage)}
+                      </Text>
+                    </View>
+                    <ProjectHubMarkdown
+                      environmentId={environmentId}
+                      markdown={thread.rootPost.body}
+                      onOpenThreadLink={(threadId) => {
+                        setCanvasDrawerPanel(null);
+                        props.onOpenThread(threadId);
+                      }}
+                    />
+                    {canModerateShareComment && rootCloudCommentId !== null ? (
+                      <View className="flex-row flex-wrap items-center gap-1.5 pt-1">
+                        <Chip
+                          label={rootHiddenAt !== null ? gt`Unhide` : gt`Hide`}
+                          icon={rootHiddenAt !== null ? "eye" : "eye.slash"}
+                          size="small"
+                          disabled={moderatingCommentId === rootCloudCommentId}
+                          onPress={() =>
+                            void handleModerateShareComment(
+                              rootCloudCommentId,
+                              rootHiddenAt !== null ? "unhide" : "hide",
+                            )
+                          }
+                        />
+                        <Chip
+                          label={gt`Delete`}
+                          icon="trash"
+                          size="small"
+                          disabled={moderatingCommentId === rootCloudCommentId}
+                          onPress={() =>
+                            void handleModerateShareComment(rootCloudCommentId, "delete")
+                          }
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+
+                  {thread.replies.length > 0 ? (
+                    <View className="gap-2 border-t border-border-subtle pt-2">
+                      {thread.replies.map((reply) => {
+                        const replyHubInfo = thread.sharedThread?.commentsByPostId[reply.id];
+                        const replyCloudCommentId = replyHubInfo?.cloudCommentId ?? null;
+                        const replyHiddenAt = replyHubInfo?.hiddenAt ?? null;
+                        const replyAuthorEmail = replyHubInfo?.authorEmail ?? null;
+                        return (
+                          <View key={reply.id} className="gap-1 pl-2">
+                            <View className="flex-row items-center justify-between gap-2">
+                              <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+                                <Text
+                                  textRole="caption"
+                                  className="font-t3-semibold text-foreground"
+                                >
+                                  {reply.authorLabel}
+                                </Text>
+                                {replyAuthorEmail ? (
+                                  <Text
+                                    textRole="micro"
+                                    numberOfLines={1}
+                                    className="text-foreground-muted"
+                                  >
+                                    {replyAuthorEmail}
+                                  </Text>
+                                ) : null}
+                                {replyHiddenAt !== null ? (
+                                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                                    <Text
+                                      textRole="micro"
+                                      className="font-t3-semibold text-foreground-secondary"
+                                    >
+                                      <T>Hidden</T>
+                                    </Text>
+                                  </View>
+                                ) : null}
+                              </View>
+                              <Text textRole="micro" className="text-foreground-muted">
+                                {formatHubTimestamp(reply.createdAt, resolveMessage)}
+                              </Text>
+                            </View>
+                            <ProjectHubMarkdown
+                              environmentId={environmentId}
+                              markdown={reply.body}
+                              onOpenThreadLink={(threadId) => {
+                                setCanvasDrawerPanel(null);
+                                props.onOpenThread(threadId);
+                              }}
+                            />
+                            {canModerateShareComment && replyCloudCommentId !== null ? (
+                              <View className="flex-row flex-wrap items-center gap-1.5 pt-1">
+                                <Chip
+                                  label={replyHiddenAt !== null ? gt`Unhide` : gt`Hide`}
+                                  icon={replyHiddenAt !== null ? "eye" : "eye.slash"}
+                                  size="small"
+                                  disabled={moderatingCommentId === replyCloudCommentId}
+                                  onPress={() =>
+                                    void handleModerateShareComment(
+                                      replyCloudCommentId,
+                                      replyHiddenAt !== null ? "unhide" : "hide",
+                                    )
+                                  }
+                                />
+                                <Chip
+                                  label={gt`Delete`}
+                                  icon="trash"
+                                  size="small"
+                                  disabled={moderatingCommentId === replyCloudCommentId}
+                                  onPress={() =>
+                                    void handleModerateShareComment(replyCloudCommentId, "delete")
+                                  }
+                                />
+                              </View>
+                            ) : null}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+
+                  {isSharedHubThread && !canPublishExternalReply ? (
+                    <Text
+                      textRole="caption"
+                      className="border-t border-border-subtle pt-2 text-foreground-muted"
+                    >
+                      <T>Shared link was revoked; external replies are disabled.</T>
+                    </Text>
+                  ) : null}
+
+                  {canReplyThisThread ? (
+                    <View className="gap-2 border-t border-border-subtle pt-2">
+                      {isSharedHubThread ? (
+                        <Text textRole="micro" className="text-foreground-muted">
+                          <T>Your reply will be visible on the shared link.</T>
+                        </Text>
+                      ) : null}
+                      <AppTextInput
+                        accessibilityLabel={
+                          isSharedHubThread
+                            ? gt`Reply to shared thread`
+                            : gt`Reply to comment thread`
+                        }
+                        value={replyDraft}
+                        onChangeText={(value) =>
+                          setReplyDrafts((prev) => ({ ...prev, [anchorId]: value }))
+                        }
+                        placeholder={
+                          isSharedHubThread ? gt`Reply to shared thread…` : gt`Reply in thread…`
+                        }
+                        multiline
+                        className="min-h-10 py-2"
+                      />
+                      <View className="flex-row flex-wrap items-center justify-between gap-2">
+                        {!isSharedHubThread ? (
+                          <Chip
+                            label="@coordinator"
+                            size="small"
+                            onPress={() =>
+                              setReplyDrafts((prev) => {
+                                const curr = (prev[anchorId] ?? "").trimEnd();
+                                if (/(^|\s)@coordinator\b/i.test(curr)) return prev;
+                                return {
+                                  ...prev,
+                                  [anchorId]: curr ? `${curr} @coordinator ` : "@coordinator ",
+                                };
+                              })
+                            }
+                          />
+                        ) : (
+                          <View />
+                        )}
+                        <View className="flex-row items-center gap-2">
+                          {canResolveComment ? (
+                            <Chip
+                              label={isResolved ? gt`Reopen` : gt`Resolve`}
+                              size="small"
+                              disabled={isResolving}
+                              onPress={() => void handleToggleResolve(anchorId, !isResolved)}
+                            />
+                          ) : null}
+                          <Button
+                            label={
+                              isReplying
+                                ? gt`Sending…`
+                                : isSharedHubThread
+                                  ? gt`Reply to shared thread`
+                                  : gt`Reply`
+                            }
+                            tone="primary"
+                            size="compact"
+                            disabled={isReplying || !replyDraft.trim()}
+                            onPress={() => void handleSubmitReply(anchorId)}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  ) : canResolveComment ? (
+                    <View className="flex-row justify-end border-t border-border-subtle pt-2">
+                      <Chip
+                        label={isResolved ? gt`Reopen` : gt`Resolve`}
+                        size="small"
+                        disabled={isResolving}
+                        onPress={() => void handleToggleResolve(anchorId, !isResolved)}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+        </View>
+      );
+    };
+
     return (
       <View className="flex-1 bg-screen">
         <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
@@ -890,6 +1302,7 @@ export function ProjectHubArtifactsTab(props: {
               setSelectedArtifactId(null);
               setSelectedVersion(null);
               setCanvasViewMode("canvas");
+              setCanvasDrawerPanel(null);
               setLoaded(null);
               setVersions([]);
               setLoadError(null);
@@ -917,9 +1330,30 @@ export function ProjectHubArtifactsTab(props: {
                     selected={canvasViewMode === "diffs"}
                     onPress={() => setCanvasViewMode("diffs")}
                   />
+                  {activeVersion !== null ? (
+                    <Chip
+                      label={gt`v${{ version: activeVersion }}`}
+                      icon={versions.length > 1 ? "chevron.down" : undefined}
+                      size="small"
+                      selected={canvasDrawerPanel === "versions"}
+                      disabled={versions.length <= 1}
+                      onPress={() => setCanvasDrawerPanel("versions")}
+                    />
+                  ) : null}
+                  <Chip
+                    label={
+                      canvasCommentCount > 0
+                        ? gt`Comments (${{ count: canvasCommentCount }})`
+                        : gt`Comments`
+                    }
+                    icon="bubble.left"
+                    size="small"
+                    selected={canvasDrawerPanel === "comments"}
+                    onPress={() => setCanvasDrawerPanel("comments")}
+                  />
                 </>
               ) : null}
-              {isLoadedForSelection ? (
+              {isLoadedForSelection || hasLoadedCanvasForArtifact ? (
                 <Chip
                   label={gt`Expand`}
                   icon="arrow.up.left.and.arrow.down.right"
@@ -1034,20 +1468,21 @@ export function ProjectHubArtifactsTab(props: {
           )}
         </View>
 
-        {isCanvas && !rawView && isLoadedForSelection && loaded ? (
+        {hasLoadedCanvasForArtifact && loaded ? (
           <ProjectHubCanvasViewer
+            key={loaded.artifact.id}
             environmentId={environmentId}
             projectId={projectId}
             loaded={loaded}
+            latestVersion={latestKnownVersion ?? undefined}
             versions={versions}
             comments={commentThreads}
+            activeShare={selectedShare}
             mode={canvasViewMode}
             onModeChange={setCanvasViewMode}
             hideInternalModeBar
-            onCanvasMutated={(nextVersion) => {
-              setSelectedVersion(nextVersion);
-              setRequestNonce((prev) => prev + 1);
-            }}
+            onJumpToLatest={handleJumpToLatestVersion}
+            onCanvasMutated={handleCanvasMutated}
             onCommentsChanged={() => setCommentsRefreshNonce((prev) => prev + 1)}
             onOpenThread={props.onOpenThread}
           />
@@ -1303,431 +1738,120 @@ export function ProjectHubArtifactsTab(props: {
 
                 {(isMarkdown || isHtml || commentThreads.length > 0 || selectedShare !== null) &&
                 partitionedComments !== null
-                  ? (() => {
-                      const { openCount, resolvedCount, visible } = partitionedComments;
-                      const viewingVersion = loaded.version.version;
-                      return (
-                        <View className="gap-2.5 border-t border-border-subtle py-4">
-                          <View className="flex-row flex-wrap items-center justify-between gap-2">
-                            <Text textRole="label" className="font-t3-semibold text-foreground">
-                              {isMarkdown
-                                ? gt`Inline comments (${{ count: openCount }})`
-                                : gt`Comments (${{ count: openCount }})`}
-                            </Text>
-                            <View className="flex-row flex-wrap items-center gap-1.5">
-                              {canSyncShareComments && selectedShare !== null ? (
-                                <Chip
-                                  label={syncingShareComments ? gt`Syncing…` : gt`Sync`}
-                                  icon="arrow.clockwise"
-                                  size="small"
-                                  disabled={syncingShareComments}
-                                  onPress={() => void handleSyncShareComments()}
-                                />
-                              ) : null}
-                              {resolvedCount > 0 ? (
-                                <Chip
-                                  label={
-                                    showResolvedComments
-                                      ? gt`Hide resolved`
-                                      : gt`Show resolved (${{ count: resolvedCount }})`
-                                  }
-                                  size="small"
-                                  selected={showResolvedComments}
-                                  onPress={() => setShowResolvedComments((prev) => !prev)}
-                                />
-                              ) : null}
-                            </View>
-                          </View>
-
-                          {isHtml && canCreateComment && isLoadedForSelection ? (
-                            <HtmlDocumentComment
-                              key={loaded.version.id}
-                              environmentId={environmentId}
-                              projectId={projectId}
-                              loaded={loaded}
-                              onPosted={() => setCommentsRefreshNonce((n) => n + 1)}
-                            />
-                          ) : null}
-                          {visible.length === 0 ? (
-                            <Text textRole="caption" className="text-foreground-muted">
-                              {isMarkdown ? (
-                                <T>No open inline comments on this artifact.</T>
-                              ) : (
-                                <T>No open comments on this artifact.</T>
-                              )}
-                            </Text>
-                          ) : (
-                            visible.map(({ thread, resolvedAnchor, isResolved }) => {
-                              const anchorId = thread.anchor.id;
-                              const replyDraft = replyDrafts[anchorId] ?? "";
-                              const isReplying = submittingReplyAnchorId === anchorId;
-                              const isResolving = resolvingAnchorId === anchorId;
-                              const isDocumentAnchor = thread.anchor.anchorKind === "document";
-                              const isSharedHubThread =
-                                thread.sharedThread !== undefined ||
-                                thread.rootPost.authorKind === "external";
-                              const isSelectedShareActive =
-                                selectedShare !== null &&
-                                (thread.sharedThread?.shareId === undefined ||
-                                  thread.sharedThread.shareId === selectedShare.shareId);
-                              const canPublishExternalReply =
-                                !isSharedHubThread ||
-                                (thread.sharedThread?.shareActive === true &&
-                                  isSelectedShareActive);
-                              const canReplyThisThread = canReplyComment && canPublishExternalReply;
-
-                              const rootHubInfo =
-                                thread.sharedThread?.commentsByPostId[thread.rootPost.id];
-                              const rootCloudCommentId =
-                                rootHubInfo?.cloudCommentId ??
-                                thread.sharedThread?.rootCloudCommentId ??
-                                null;
-                              const rootHiddenAt = rootHubInfo?.hiddenAt ?? null;
-                              const rootAuthorEmail = rootHubInfo?.authorEmail ?? null;
-
-                              return (
-                                <View
-                                  key={anchorId}
-                                  className="gap-2 border-t border-border-subtle py-3"
-                                >
-                                  <View className="flex-row flex-wrap items-center gap-1.5">
-                                    {isSharedHubThread ? (
-                                      <View className="rounded-full bg-update px-2 py-0.5">
-                                        <Text
-                                          textRole="micro"
-                                          className="font-t3-semibold text-update-foreground"
-                                        >
-                                          <T>External · Shared link</T>
-                                        </Text>
-                                      </View>
-                                    ) : null}
-                                    {thread.anchor.anchorKind === "element" ? (
-                                      <Text
-                                        textRole="micro"
-                                        className="font-t3-semibold text-foreground-muted"
-                                      >
-                                        <T>Element comment</T>
-                                      </Text>
-                                    ) : null}
-                                    {isDocumentAnchor ? (
-                                      <View className="rounded-full bg-subtle px-2 py-0.5">
-                                        <Text textRole="micro" className="text-foreground-muted">
-                                          <T>Document comment</T>
-                                        </Text>
-                                      </View>
-                                    ) : null}
-                                    {rootHiddenAt !== null ? (
-                                      <View className="rounded-full bg-subtle px-2 py-0.5">
-                                        <Text
-                                          textRole="micro"
-                                          className="font-t3-semibold text-foreground-secondary"
-                                        >
-                                          <T>Hidden from shared link</T>
-                                        </Text>
-                                      </View>
-                                    ) : null}
-                                    {!isDocumentAnchor && resolvedAnchor.status === "detached" ? (
-                                      <View className="rounded-full bg-subtle px-2 py-0.5">
-                                        <Text textRole="micro" className="text-foreground-muted">
-                                          {gt`Passage changed in v${{ version: viewingVersion }}`}
-                                        </Text>
-                                      </View>
-                                    ) : null}
-                                    {thread.anchor.artifactVersion !== viewingVersion ? (
-                                      <View className="rounded-full bg-subtle px-2 py-0.5">
-                                        <Text textRole="micro" className="text-foreground-muted">
-                                          {gt`v${{ version: thread.anchor.artifactVersion }}`}
-                                        </Text>
-                                      </View>
-                                    ) : null}
-                                    {isResolved ? (
-                                      <View className="rounded-full bg-update px-2 py-0.5">
-                                        <Text
-                                          textRole="micro"
-                                          className="font-t3-semibold text-update-foreground"
-                                        >
-                                          <T>Resolved</T>
-                                        </Text>
-                                      </View>
-                                    ) : null}
-                                  </View>
-
-                                  {!isDocumentAnchor && thread.anchor.quote ? (
-                                    <View className="border-l-2 border-border-strong pl-2.5">
-                                      <Text
-                                        textRole="caption"
-                                        numberOfLines={3}
-                                        className="text-foreground-muted"
-                                      >
-                                        {thread.anchor.quote}
-                                      </Text>
-                                    </View>
-                                  ) : null}
-
-                                  <View className="gap-1">
-                                    <View className="flex-row items-center justify-between gap-2">
-                                      <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-                                        <Text
-                                          textRole="caption"
-                                          className="font-t3-semibold text-foreground"
-                                        >
-                                          {thread.rootPost.authorLabel}
-                                        </Text>
-                                        {rootAuthorEmail ? (
-                                          <Text
-                                            textRole="micro"
-                                            numberOfLines={1}
-                                            className="text-foreground-muted"
-                                          >
-                                            {rootAuthorEmail}
-                                          </Text>
-                                        ) : null}
-                                      </View>
-                                      <Text textRole="micro" className="text-foreground-muted">
-                                        {formatHubTimestamp(
-                                          thread.rootPost.createdAt,
-                                          resolveMessage,
-                                        )}
-                                      </Text>
-                                    </View>
-                                    <ProjectHubMarkdown
-                                      environmentId={environmentId}
-                                      markdown={thread.rootPost.body}
-                                      onOpenThreadLink={props.onOpenThread}
-                                    />
-                                    {canModerateShareComment && rootCloudCommentId !== null ? (
-                                      <View className="flex-row flex-wrap items-center gap-1.5 pt-1">
-                                        <Chip
-                                          label={rootHiddenAt !== null ? gt`Unhide` : gt`Hide`}
-                                          icon={rootHiddenAt !== null ? "eye" : "eye.slash"}
-                                          size="small"
-                                          disabled={moderatingCommentId === rootCloudCommentId}
-                                          onPress={() =>
-                                            void handleModerateShareComment(
-                                              rootCloudCommentId,
-                                              rootHiddenAt !== null ? "unhide" : "hide",
-                                            )
-                                          }
-                                        />
-                                        <Chip
-                                          label={gt`Delete`}
-                                          icon="trash"
-                                          size="small"
-                                          disabled={moderatingCommentId === rootCloudCommentId}
-                                          onPress={() =>
-                                            void handleModerateShareComment(
-                                              rootCloudCommentId,
-                                              "delete",
-                                            )
-                                          }
-                                        />
-                                      </View>
-                                    ) : null}
-                                  </View>
-
-                                  {thread.replies.length > 0 ? (
-                                    <View className="gap-2 border-t border-border-subtle pt-2">
-                                      {thread.replies.map((reply) => {
-                                        const replyHubInfo =
-                                          thread.sharedThread?.commentsByPostId[reply.id];
-                                        const replyCloudCommentId =
-                                          replyHubInfo?.cloudCommentId ?? null;
-                                        const replyHiddenAt = replyHubInfo?.hiddenAt ?? null;
-                                        const replyAuthorEmail = replyHubInfo?.authorEmail ?? null;
-                                        return (
-                                          <View key={reply.id} className="gap-1 pl-2">
-                                            <View className="flex-row items-center justify-between gap-2">
-                                              <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-                                                <Text
-                                                  textRole="caption"
-                                                  className="font-t3-semibold text-foreground"
-                                                >
-                                                  {reply.authorLabel}
-                                                </Text>
-                                                {replyAuthorEmail ? (
-                                                  <Text
-                                                    textRole="micro"
-                                                    numberOfLines={1}
-                                                    className="text-foreground-muted"
-                                                  >
-                                                    {replyAuthorEmail}
-                                                  </Text>
-                                                ) : null}
-                                                {replyHiddenAt !== null ? (
-                                                  <View className="rounded-full bg-subtle px-2 py-0.5">
-                                                    <Text
-                                                      textRole="micro"
-                                                      className="font-t3-semibold text-foreground-secondary"
-                                                    >
-                                                      <T>Hidden</T>
-                                                    </Text>
-                                                  </View>
-                                                ) : null}
-                                              </View>
-                                              <Text
-                                                textRole="micro"
-                                                className="text-foreground-muted"
-                                              >
-                                                {formatHubTimestamp(
-                                                  reply.createdAt,
-                                                  resolveMessage,
-                                                )}
-                                              </Text>
-                                            </View>
-                                            <ProjectHubMarkdown
-                                              environmentId={environmentId}
-                                              markdown={reply.body}
-                                              onOpenThreadLink={props.onOpenThread}
-                                            />
-                                            {canModerateShareComment &&
-                                            replyCloudCommentId !== null ? (
-                                              <View className="flex-row flex-wrap items-center gap-1.5 pt-1">
-                                                <Chip
-                                                  label={
-                                                    replyHiddenAt !== null ? gt`Unhide` : gt`Hide`
-                                                  }
-                                                  icon={
-                                                    replyHiddenAt !== null ? "eye" : "eye.slash"
-                                                  }
-                                                  size="small"
-                                                  disabled={
-                                                    moderatingCommentId === replyCloudCommentId
-                                                  }
-                                                  onPress={() =>
-                                                    void handleModerateShareComment(
-                                                      replyCloudCommentId,
-                                                      replyHiddenAt !== null ? "unhide" : "hide",
-                                                    )
-                                                  }
-                                                />
-                                                <Chip
-                                                  label={gt`Delete`}
-                                                  icon="trash"
-                                                  size="small"
-                                                  disabled={
-                                                    moderatingCommentId === replyCloudCommentId
-                                                  }
-                                                  onPress={() =>
-                                                    void handleModerateShareComment(
-                                                      replyCloudCommentId,
-                                                      "delete",
-                                                    )
-                                                  }
-                                                />
-                                              </View>
-                                            ) : null}
-                                          </View>
-                                        );
-                                      })}
-                                    </View>
-                                  ) : null}
-
-                                  {isSharedHubThread && !canPublishExternalReply ? (
-                                    <Text
-                                      textRole="caption"
-                                      className="border-t border-border-subtle pt-2 text-foreground-muted"
-                                    >
-                                      <T>Shared link was revoked; external replies are disabled.</T>
-                                    </Text>
-                                  ) : null}
-
-                                  {canReplyThisThread ? (
-                                    <View className="gap-2 border-t border-border-subtle pt-2">
-                                      {isSharedHubThread ? (
-                                        <Text textRole="micro" className="text-foreground-muted">
-                                          <T>Your reply will be visible on the shared link.</T>
-                                        </Text>
-                                      ) : null}
-                                      <AppTextInput
-                                        accessibilityLabel={
-                                          isSharedHubThread
-                                            ? gt`Reply to shared thread`
-                                            : gt`Reply to comment thread`
-                                        }
-                                        value={replyDraft}
-                                        onChangeText={(value) =>
-                                          setReplyDrafts((prev) => ({ ...prev, [anchorId]: value }))
-                                        }
-                                        placeholder={
-                                          isSharedHubThread
-                                            ? gt`Reply to shared thread…`
-                                            : gt`Reply in thread…`
-                                        }
-                                        multiline
-                                        className="min-h-10 py-2"
-                                      />
-                                      <View className="flex-row flex-wrap items-center justify-between gap-2">
-                                        {!isSharedHubThread ? (
-                                          <Chip
-                                            label="@coordinator"
-                                            size="small"
-                                            onPress={() =>
-                                              setReplyDrafts((prev) => {
-                                                const curr = (prev[anchorId] ?? "").trimEnd();
-                                                if (/(^|\s)@coordinator\b/i.test(curr)) return prev;
-                                                return {
-                                                  ...prev,
-                                                  [anchorId]: curr
-                                                    ? `${curr} @coordinator `
-                                                    : "@coordinator ",
-                                                };
-                                              })
-                                            }
-                                          />
-                                        ) : (
-                                          <View />
-                                        )}
-                                        <View className="flex-row items-center gap-2">
-                                          {canResolveComment ? (
-                                            <Chip
-                                              label={isResolved ? gt`Reopen` : gt`Resolve`}
-                                              size="small"
-                                              disabled={isResolving}
-                                              onPress={() =>
-                                                void handleToggleResolve(anchorId, !isResolved)
-                                              }
-                                            />
-                                          ) : null}
-                                          <Button
-                                            label={
-                                              isReplying
-                                                ? gt`Sending…`
-                                                : isSharedHubThread
-                                                  ? gt`Reply to shared thread`
-                                                  : gt`Reply`
-                                            }
-                                            tone="primary"
-                                            size="compact"
-                                            disabled={isReplying || !replyDraft.trim()}
-                                            onPress={() => void handleSubmitReply(anchorId)}
-                                          />
-                                        </View>
-                                      </View>
-                                    </View>
-                                  ) : canResolveComment ? (
-                                    <View className="flex-row justify-end border-t border-border-subtle pt-2">
-                                      <Chip
-                                        label={isResolved ? gt`Reopen` : gt`Resolve`}
-                                        size="small"
-                                        disabled={isResolving}
-                                        onPress={() =>
-                                          void handleToggleResolve(anchorId, !isResolved)
-                                        }
-                                      />
-                                    </View>
-                                  ) : null}
-                                </View>
-                              );
-                            })
-                          )}
-                        </View>
-                      );
-                    })()
+                  ? renderArtifactComments()
                   : null}
               </>
             ) : null}
           </ScrollView>
         )}
+
+        <Modal
+          visible={isCanvas && canvasDrawerPanel !== null}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setCanvasDrawerPanel(null)}
+        >
+          <View className="flex-1 justify-end bg-black/60">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Close panel`}
+              onPress={() => setCanvasDrawerPanel(null)}
+              className="flex-1"
+            />
+            <View
+              testID={
+                canvasDrawerPanel === "versions" ? "canvas-versions-sheet" : "canvas-comments-sheet"
+              }
+              className="max-h-[78%] rounded-t-3xl border-t border-border bg-card"
+              style={{ paddingBottom: Math.max(insets.bottom, 20) }}
+            >
+              <View className="items-center py-2">
+                <View className="h-1 w-10 rounded-full bg-border-strong" />
+              </View>
+              <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 pb-3">
+                <Text textRole="headline" className="font-t3-semibold text-foreground">
+                  {canvasDrawerPanel === "versions" ? gt`Versions` : gt`Comments`}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Close`}
+                  hitSlop={8}
+                  onPress={() => setCanvasDrawerPanel(null)}
+                  className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
+                >
+                  <SymbolView name="xmark" size={14} tintColorClassName="accent-foreground" />
+                </Pressable>
+              </View>
+              <ScrollView
+                className="shrink"
+                contentContainerClassName="px-4 py-2 pb-6"
+                keyboardShouldPersistTaps="handled"
+              >
+                {canvasDrawerPanel === "versions"
+                  ? versions.map((ver, idx) => {
+                      const isCurrent = activeVersion === ver.version;
+                      const isLatest = latestKnownVersion === ver.version;
+                      return (
+                        <Pressable
+                          key={ver.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Open version v${{ version: ver.version }}`}
+                          onPress={() => {
+                            handleSelectVersion(ver.version, activeVersion);
+                            setCanvasDrawerPanel(null);
+                          }}
+                          className={
+                            idx > 0
+                              ? "gap-1 border-t border-border-subtle py-3 active:opacity-70"
+                              : "gap-1 py-2.5 active:opacity-70"
+                          }
+                        >
+                          <View className="flex-row items-center justify-between gap-2">
+                            <View className="flex-row items-center gap-1.5">
+                              <Text
+                                textRole="footnote"
+                                className="font-t3-semibold text-foreground"
+                              >
+                                {gt`v${{ version: ver.version }}`}
+                              </Text>
+                              {isLatest ? (
+                                <View className="rounded-full bg-update px-2 py-0.5">
+                                  <Text
+                                    textRole="micro"
+                                    className="font-t3-semibold text-update-foreground"
+                                  >
+                                    <T>Latest</T>
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {isCurrent ? (
+                                <View className="rounded-full bg-subtle px-2 py-0.5">
+                                  <Text
+                                    textRole="micro"
+                                    className="font-t3-semibold text-foreground-secondary"
+                                  >
+                                    <T>Viewing</T>
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            <Text textRole="micro" className="text-foreground-muted">
+                              {formatHubTimestamp(ver.createdAt, resolveMessage)}
+                            </Text>
+                          </View>
+                          {ver.changeNote.trim().length > 0 ? (
+                            <Text textRole="caption" className="text-foreground-muted">
+                              {ver.changeNote}
+                            </Text>
+                          ) : null}
+                        </Pressable>
+                      );
+                    })
+                  : renderArtifactComments()}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
 
         {selectedMeta ? (
           <ArtifactShareModal
@@ -1817,7 +1941,29 @@ export function ProjectHubArtifactsTab(props: {
               </View>
             </View>
 
-            {loadingContent ? (
+            {hasLoadedCanvasForArtifact && loaded ? (
+              <ProjectHubCanvasViewer
+                key={loaded.artifact.id}
+                environmentId={environmentId}
+                projectId={projectId}
+                loaded={loaded}
+                latestVersion={latestKnownVersion ?? undefined}
+                versions={versions}
+                comments={commentThreads}
+                activeShare={selectedShare}
+                mode={canvasViewMode}
+                onModeChange={setCanvasViewMode}
+                hideInternalModeBar
+                inFullscreenModal
+                onJumpToLatest={handleJumpToLatestVersion}
+                onCanvasMutated={handleCanvasMutated}
+                onCommentsChanged={() => setCommentsRefreshNonce((prev) => prev + 1)}
+                onOpenThread={(threadId) => {
+                  setExpandedReaderOpen(false);
+                  props.onOpenThread(threadId);
+                }}
+              />
+            ) : loadingContent ? (
               <View className="flex-1 items-center justify-center py-8">
                 <AppActivityIndicator colorClassName="accent-icon-muted" />
               </View>
@@ -1839,78 +1985,56 @@ export function ProjectHubArtifactsTab(props: {
                 </View>
               </View>
             ) : isLoadedForSelection && loaded ? (
-              isCanvas && !rawView ? (
-                <ProjectHubCanvasViewer
-                  environmentId={environmentId}
-                  projectId={projectId}
-                  loaded={loaded}
-                  versions={versions}
-                  comments={commentThreads}
-                  mode={canvasViewMode}
-                  onModeChange={setCanvasViewMode}
-                  hideInternalModeBar
-                  onCanvasMutated={(nextVersion) => {
-                    setSelectedVersion(nextVersion);
-                    setRequestNonce((prev) => prev + 1);
-                  }}
-                  onCommentsChanged={() => setCommentsRefreshNonce((prev) => prev + 1)}
-                  onOpenThread={(threadId) => {
-                    setExpandedReaderOpen(false);
-                    props.onOpenThread(threadId);
-                  }}
-                />
-              ) : (
-                <ScrollView className="flex-1" contentContainerClassName="gap-4 px-4 py-4 pb-10">
-                  {isMarkdown && !rawView ? (
-                    <ProjectHubMarkdown
-                      environmentId={environmentId}
-                      markdown={loaded.content}
-                      onOpenThreadLink={(threadId) => {
-                        setExpandedReaderOpen(false);
-                        props.onOpenThread(threadId);
-                      }}
-                    />
-                  ) : isHtml && !rawView ? (
-                    <View className="gap-4">
-                      <Text textRole="footnote" className="text-foreground-muted">
-                        <T>
-                          Open this HTML artifact in your browser for full interactive rendering, or
-                          switch to Raw to inspect the HTML source.
-                        </T>
-                      </Text>
-                      {boardSummary ? (
-                        <View className="gap-1.5 rounded-xl border border-border-subtle bg-card p-3">
-                          <Text textRole="label" className="font-t3-semibold text-foreground">
-                            <T>Live Board State</T>
-                          </Text>
-                          <Text textRole="caption" className="text-foreground-muted">
-                            <T>
-                              <Var>{boardSummary.total}</Var> total ·{" "}
-                              <Var>{boardSummary.completed}</Var> completed ·{" "}
-                              <Var>{boardSummary.claimed}</Var> active ·{" "}
-                              <Var>{boardSummary.ready}</Var> ready ·{" "}
-                              <Var>{boardSummary.blocked}</Var> blocked
-                            </T>
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : hasRenderableImage ? (
-                    <Image
-                      source={{ uri: loaded.content }}
-                      accessibilityLabel={loaded.artifact.title}
-                      resizeMode="contain"
-                      className="h-[480px] w-full rounded-xl"
-                    />
-                  ) : (
-                    <ScrollView horizontal showsHorizontalScrollIndicator>
-                      <Text textRole="caption" selectable className="font-mono text-foreground">
-                        {isJson || isCanvas ? formatJsonContent(loaded.content) : loaded.content}
-                      </Text>
-                    </ScrollView>
-                  )}
-                </ScrollView>
-              )
+              <ScrollView className="flex-1" contentContainerClassName="gap-4 px-4 py-4 pb-10">
+                {isMarkdown && !rawView ? (
+                  <ProjectHubMarkdown
+                    environmentId={environmentId}
+                    markdown={loaded.content}
+                    onOpenThreadLink={(threadId) => {
+                      setExpandedReaderOpen(false);
+                      props.onOpenThread(threadId);
+                    }}
+                  />
+                ) : isHtml && !rawView ? (
+                  <View className="gap-4">
+                    <Text textRole="footnote" className="text-foreground-muted">
+                      <T>
+                        Open this HTML artifact in your browser for full interactive rendering, or
+                        switch to Raw to inspect the HTML source.
+                      </T>
+                    </Text>
+                    {boardSummary ? (
+                      <View className="gap-1.5 rounded-xl border border-border-subtle bg-card p-3">
+                        <Text textRole="label" className="font-t3-semibold text-foreground">
+                          <T>Live Board State</T>
+                        </Text>
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>
+                            <Var>{boardSummary.total}</Var> total ·{" "}
+                            <Var>{boardSummary.completed}</Var> completed ·{" "}
+                            <Var>{boardSummary.claimed}</Var> active ·{" "}
+                            <Var>{boardSummary.ready}</Var> ready ·{" "}
+                            <Var>{boardSummary.blocked}</Var> blocked
+                          </T>
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : hasRenderableImage ? (
+                  <Image
+                    source={{ uri: loaded.content }}
+                    accessibilityLabel={loaded.artifact.title}
+                    resizeMode="contain"
+                    className="h-[480px] w-full rounded-xl"
+                  />
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator>
+                    <Text textRole="caption" selectable className="font-mono text-foreground">
+                      {isJson || isCanvas ? formatJsonContent(loaded.content) : loaded.content}
+                    </Text>
+                  </ScrollView>
+                )}
+              </ScrollView>
             ) : (
               <View className="flex-1 items-center justify-center py-8">
                 <AppActivityIndicator colorClassName="accent-icon-muted" />

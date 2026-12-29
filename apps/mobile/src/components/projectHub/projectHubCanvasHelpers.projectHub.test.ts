@@ -250,6 +250,7 @@ describe("projectHubCanvasHelpers", () => {
     expect(html).toContain("background:#000000");
     expect(html).toContain('data-canvas-id="node-1"');
     expect(html).toContain('data-canvas-id="sticky-owner"');
+    expect(html).toContain("minScale=Math.min(0.2,rawFit)");
 
     expect(
       parseCanvasWebViewMessage(JSON.stringify({ type: "select", elementId: "node-1" })),

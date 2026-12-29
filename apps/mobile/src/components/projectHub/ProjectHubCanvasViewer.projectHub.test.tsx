@@ -1,12 +1,18 @@
 import { expect, it } from "@effect/vitest";
+import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  ProjectArtifactCommentThread,
-  ProjectArtifactContent,
-  ProjectArtifactVersion,
+import {
+  DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
+  DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  type ProjectArtifactCommentThread,
+  type ProjectArtifactContent,
+  type ProjectArtifactVersion,
+  type ProjectHubSnapshot,
 } from "@t3tools/contracts/projectHub";
 import type { B3CanvasDocumentV1, CanvasDiffResult } from "@t3tools/contracts/projectHubCanvas";
 import { computeCanvasDiff } from "@t3tools/shared/canvasDiff";
+import * as Option from "effect/Option";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { onTestFinished, vi } from "vite-plus/test";
@@ -237,6 +243,11 @@ const mockState = vi.hoisted(() => ({
   submitCalls: [] as Array<Record<string, unknown>>,
   resolveCalls: [] as Array<Record<string, unknown>>,
   diffCalls: [] as Array<Record<string, unknown>>,
+  replyCalls: [] as Array<Record<string, unknown>>,
+  readCalls: [] as Array<Record<string, unknown>>,
+  tabReadResolver: null as ((version?: number) => ProjectArtifactContent) | null,
+  tabVersions: [] as ReadonlyArray<ProjectArtifactVersion>,
+  tabComments: [] as ReadonlyArray<ProjectArtifactCommentThread>,
   dialogAlert: vi.fn(),
 }));
 
@@ -275,6 +286,7 @@ vi.mock("react-native", () => {
     </button>
   );
   return {
+    Image: () => null,
     KeyboardAvoidingView,
     Modal,
     Platform: { OS: "ios" },
@@ -424,8 +436,17 @@ vi.mock("../StatusPill", () => ({
 vi.mock("./ProjectHubMarkdown", () => ({
   ProjectHubMarkdown: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
 }));
+vi.mock("./ArtifactShareModal", () => ({
+  ArtifactShareModal: () => null,
+}));
 vi.mock("../../lib/copyTextWithHaptic", () => ({
   tryCopyTextWithHaptic: vi.fn(async () => true),
+}));
+vi.mock("../../lib/openExternalUrl", () => ({
+  tryOpenExternalUrl: vi.fn(async () => true),
+}));
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => Option.some({ httpBaseUrl: "https://hub.example" }),
 }));
 
 vi.mock("@effect/atom-react", () => ({
@@ -468,6 +489,31 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
         },
       };
     }
+    if (command?.__kind === "read") {
+      const input = payload?.input ?? {};
+      mockState.readCalls.push(input);
+      const version = typeof input.version === "number" ? input.version : undefined;
+      const value = mockState.tabReadResolver ? mockState.tabReadResolver(version) : LOADED_V2;
+      return { _tag: "Success" as const, value };
+    }
+    if (command?.__kind === "history") {
+      return {
+        _tag: "Success" as const,
+        value: { versions: mockState.tabVersions.length > 0 ? mockState.tabVersions : VERSIONS },
+      };
+    }
+    if (command?.__kind === "list-comments") {
+      return {
+        _tag: "Success" as const,
+        value: { comments: mockState.tabComments },
+      };
+    }
+    if (command?.__kind === "share-list") {
+      return { _tag: "Success" as const, value: { shares: [], relayConnected: false } };
+    }
+    if (command?.__kind === "list") {
+      return { _tag: "Success" as const, value: { artifacts: [] } };
+    }
     return { _tag: "Success" as const, value: {} };
   },
 }));
@@ -475,6 +521,39 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     configValueAtom: () => ({ __kind: "server-config" }),
+    projectHubArtifactList: { __kind: "list" },
+    projectHubArtifactRead: { __kind: "read" },
+    projectHubArtifactHistory: { __kind: "history" },
+    projectHubArtifactListComments: { __kind: "list-comments" },
+    projectHubArtifactPin: { __kind: "pin", permissionAtom: () => ({ __kind: "pin" }) },
+    projectHubArtifactArchive: {
+      __kind: "archive",
+      permissionAtom: () => ({ __kind: "archive" }),
+    },
+    projectHubArtifactBrowserPreviewUrl: {
+      __kind: "open-browser",
+      permissionAtom: () => ({ __kind: "open-browser" }),
+    },
+    projectHubArtifactShareList: {
+      __kind: "share-list",
+      permissionAtom: () => ({ __kind: "share-list" }),
+    },
+    projectHubArtifactShareGet: {
+      __kind: "share-get",
+      permissionAtom: () => ({ __kind: "share-get" }),
+    },
+    projectHubArtifactSharePublish: {
+      __kind: "share-publish",
+      permissionAtom: () => ({ __kind: "share-publish" }),
+    },
+    projectHubArtifactShareSyncComments: {
+      __kind: "share-sync",
+      permissionAtom: () => ({ __kind: "share-sync" }),
+    },
+    projectHubArtifactShareModerateComment: {
+      __kind: "share-moderate",
+      permissionAtom: () => ({ __kind: "share-moderate" }),
+    },
     projectHubCanvasPatch: {
       __kind: "canvas-patch",
       permissionAtom: () => ({ __kind: "canvas-patch" }),
@@ -513,18 +592,23 @@ vi.mock("../../state/use-atom-command", () => ({
       const input = payload?.input ?? {};
       if (command?.__kind === "canvas-patch") {
         mockState.patchCalls.push(input);
+        const nextVersion = ((input.expectedVersion as number | undefined) ?? 2) + 1;
         return {
           _tag: "Success" as const,
-          value: { artifact: LOADED_V2.artifact, version: { ...LOADED_V2.version, version: 3 } },
+          value: {
+            artifact: { ...LOADED_V2.artifact, currentVersion: nextVersion },
+            version: { ...LOADED_V2.version, id: `ver-${nextVersion}`, version: nextVersion },
+          },
         };
       }
       if (command?.__kind === "canvas-submit") {
         mockState.submitCalls.push(input);
+        const nextVersion = ((input.expectedVersion as number | undefined) ?? 2) + 1;
         return {
           _tag: "Success" as const,
           value: {
-            artifact: LOADED_V2.artifact,
-            version: { ...LOADED_V2.version, version: 3 },
+            artifact: { ...LOADED_V2.artifact, currentVersion: nextVersion },
+            version: { ...LOADED_V2.version, id: `ver-${nextVersion}`, version: nextVersion },
             submittedStickyIds: input.stickyIds ?? [],
             submittedProposalIds: input.proposalIds ?? [],
             anchorIds: ["anc-new"],
@@ -533,22 +617,28 @@ vi.mock("../../state/use-atom-command", () => ({
       }
       if (command?.__kind === "canvas-resolve") {
         mockState.resolveCalls.push(input);
+        const nextVersion = ((input.expectedVersion as number | undefined) ?? 2) + 1;
         return {
           _tag: "Success" as const,
           value: {
-            artifact: LOADED_V2.artifact,
-            version: { ...LOADED_V2.version, version: 3 },
+            artifact: { ...LOADED_V2.artifact, currentVersion: nextVersion },
+            version: { ...LOADED_V2.version, id: `ver-${nextVersion}`, version: nextVersion },
             proposalId: input.proposalId,
             decision: input.decision,
             resolvedAnchorId: null,
           },
         };
       }
+      if (command?.__kind === "reply-comment") {
+        mockState.replyCalls.push(input);
+        return { _tag: "Success" as const, value: ELEMENT_COMMENT };
+      }
       return { _tag: "Success" as const, value: {} };
     },
 }));
 /* oxlint-enable t3code/no-mock-soup-in-tests */
 
+import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubCanvasViewer } from "./ProjectHubCanvasViewer";
 
 function resetMocks() {
@@ -559,6 +649,11 @@ function resetMocks() {
   mockState.submitCalls = [];
   mockState.resolveCalls = [];
   mockState.diffCalls = [];
+  mockState.replyCalls = [];
+  mockState.readCalls = [];
+  mockState.tabReadResolver = null;
+  mockState.tabVersions = [];
+  mockState.tabComments = [];
   mockState.dialogAlert.mockReset();
 }
 
@@ -657,7 +752,9 @@ it("renders OLED dark canvas, opens Inspector Bottom Sheet on element tap with f
     decision: "accept",
     expectedVersion: 2,
   });
-  expect(onCanvasMutated).toHaveBeenCalledWith(3);
+  expect(onCanvasMutated).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "art-canvas-1", currentVersion: 3 }),
+  );
 });
 
 it("drops a draft sticky via patch with expectedVersion and sends ONLY owner drafts in Send to Coordinator (Decision 3A)", async () => {
@@ -697,7 +794,9 @@ it("drops a draft sticky via patch with expectedVersion and sends ONLY owner dra
       },
     ],
   });
-  expect(onCanvasMutated).toHaveBeenCalledWith(3);
+  expect(onCanvasMutated).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "art-canvas-1", currentVersion: 3 }),
+  );
 
   // Close sheet and tap Send to Coordinator in bottom bar -> must exclude sticky-external!
   act(() => {
@@ -804,4 +903,356 @@ it("renders graceful mixed-version fallback and skips canvas RPCs when projectHu
 
   expect(mockState.diffCalls).toHaveLength(0);
   expect(container.textContent).toContain("Server update required");
+});
+
+function makeCanvasSnapshot(currentVersion: number, revision = 1): ProjectHubSnapshot {
+  return {
+    projectId: PROJECT_ID,
+    config: {
+      projectId: PROJECT_ID,
+      enabled: true,
+      goal: "Ship mobile canvas",
+      coordinatorThreadId: null,
+      coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
+      attentionPolicy: {
+        mode: "balanced",
+        digestIntervalMinutes: 60,
+        quietHours: null,
+      },
+      rotationConfig: DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+      reviewPolicy: DEFAULT_PROJECT_HUB_REVIEW_POLICY,
+      dreamConfig: {
+        enabled: false,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: null,
+      },
+      allowCrossProjectMessages: true,
+      maxWakesPerHour: 12,
+      inboxCoalesceMs: 5000,
+      createdAt: NOW,
+      updatedAt: NOW,
+      handoffTombstone: null,
+    },
+    memoryFiles: [],
+    artifacts: [{ ...LOADED_V2.artifact, currentVersion }],
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    provisionalHabits: [],
+    recentDreamRuns: [],
+    circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+    inboxCounts: { pending: 0, processing: 0, completed: 0, failed: 0, superseded: 0 },
+    guardsOutboxAnswerRevision: true,
+    supportsOutboxCustomAnswer: true,
+    revision,
+  };
+}
+
+function makeCanvasVersionContent(
+  version: number,
+  doc: B3CanvasDocumentV1,
+): ProjectArtifactContent {
+  return {
+    artifact: { ...LOADED_V2.artifact, currentVersion: Math.max(version, 2) },
+    version: {
+      id: `ver-${version}`,
+      artifactId: "art-canvas-1",
+      version,
+      sha256: `sha-${version}`,
+      byteSize: 1024,
+      changeNote: `Version ${version}`,
+      createdByThreadId: null,
+      createdByRunId: null,
+      createdAt: NOW,
+    },
+    content: JSON.stringify(doc),
+  };
+}
+
+it("P2-1 & P2-2: follows latest after canvas write, disables writes on historical versions, and preserves Inspector draft input across background v3->v4 update", async () => {
+  resetMocks();
+  const v3Doc: B3CanvasDocumentV1 = {
+    ...CANVAS_V2,
+    elements: {
+      ...CANVAS_V2.elements,
+      "node-run": {
+        id: "node-run",
+        type: "node",
+        shape: "card",
+        title: "Nemotron v3",
+        frameId: "frame-runs",
+        x: 60,
+        y: 100,
+        w: 240,
+        h: 120,
+      },
+    },
+  };
+  const v4Doc: B3CanvasDocumentV1 = {
+    ...CANVAS_V2,
+    elements: {
+      ...CANVAS_V2.elements,
+      "node-run": {
+        id: "node-run",
+        type: "node",
+        shape: "card",
+        title: "Nemotron v4",
+        frameId: "frame-runs",
+        x: 60,
+        y: 100,
+        w: 240,
+        h: 120,
+      },
+    },
+  };
+  const versionMap: Record<number, ProjectArtifactContent> = {
+    1: makeCanvasVersionContent(1, CANVAS_V1),
+    2: makeCanvasVersionContent(2, CANVAS_V2),
+    3: makeCanvasVersionContent(3, v3Doc),
+    4: makeCanvasVersionContent(4, v4Doc),
+  };
+  mockState.tabReadResolver = (ver) => versionMap[ver ?? 2] ?? versionMap[2]!;
+  mockState.tabVersions = [
+    versionMap[4]!.version,
+    versionMap[3]!.version,
+    versionMap[2]!.version,
+    versionMap[1]!.version,
+  ];
+  mockState.tabComments = [ELEMENT_COMMENT];
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  await act(async () => {
+    root.render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeCanvasSnapshot(2, 1)}
+        requestedArtifactId="art-canvas-1"
+        requestedArtifactNonce={1}
+        onOpenThread={vi.fn()}
+      />,
+    );
+  });
+
+  // Drop a sticky note on node-run -> writes v3, stays following latest (not pinned to v3)
+  act(() => {
+    mockState.lastWebViewOnMessage?.({
+      nativeEvent: { data: JSON.stringify({ type: "select", elementId: "node-run" }) },
+    });
+  });
+  const stickyInput = container.querySelector(
+    'input[aria-label="Sticky note text"]',
+  ) as HTMLInputElement;
+  await setInputValue(stickyInput, "Initial sticky");
+  await act(async () => {
+    findButton(container, "Drop Sticky Note").click();
+  });
+  expect(mockState.readCalls.at(-1)).toMatchObject({ version: 3 });
+
+  // Type a half-finished sticky note while Inspector remains open, then push background v4 snapshot
+  const draftInputAfterV3 = container.querySelector(
+    'input[aria-label="Sticky note text"]',
+  ) as HTMLInputElement;
+  expect(draftInputAfterV3).not.toBeNull();
+  await setInputValue(draftInputAfterV3, "Half-typed note surviving v4");
+
+  await act(async () => {
+    root.render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeCanvasSnapshot(4, 2)}
+        requestedArtifactId="art-canvas-1"
+        requestedArtifactNonce={1}
+        onOpenThread={vi.fn()}
+      />,
+    );
+  });
+
+  // Viewer followed latest to v4 AND preserved the open Inspector + half-typed draft
+  expect(mockState.readCalls.at(-1)).toMatchObject({ version: 4 });
+  const sheetAfterV4 = container.querySelector('[data-testid="canvas-inspector-sheet"]');
+  expect(sheetAfterV4).not.toBeNull();
+  expect(sheetAfterV4!.textContent).toContain("Nemotron v4");
+  const preservedInput = container.querySelector(
+    'input[aria-label="Sticky note text"]',
+  ) as HTMLInputElement;
+  expect(preservedInput.value).toBe("Half-typed note surviving v4");
+
+  // Switch to historical v1 via version selector chip -> read-only bar shown, write controls hidden
+  act(() => {
+    (container.querySelector('button[aria-label="Close inspector"]') as HTMLButtonElement).click();
+  });
+  await act(async () => {
+    findButton(container, "v4").click();
+  });
+  expect(container.querySelector('[data-testid="canvas-versions-sheet"]')).not.toBeNull();
+  await act(async () => {
+    (container.querySelector('button[aria-label="Open version v1"]') as HTMLButtonElement).click();
+  });
+  expect(container.querySelector('[data-testid="canvas-historical-bar"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="canvas-draft-action-bar"]')).toBeNull();
+  act(() => {
+    mockState.lastWebViewOnMessage?.({
+      nativeEvent: { data: JSON.stringify({ type: "select", elementId: "node-run" }) },
+    });
+  });
+  expect(container.querySelector('input[aria-label="Sticky note text"]')).toBeNull();
+});
+
+it("P2-3: exposes version selector and comments sheet directly in Canvas preview without switching to Raw", async () => {
+  resetMocks();
+  const docComment: ProjectArtifactCommentThread = {
+    ...ELEMENT_COMMENT,
+    anchor: {
+      ...ELEMENT_COMMENT.anchor,
+      id: "anc-doc-1",
+      anchorKind: "document",
+      elementSelector: undefined,
+    },
+    rootPost: {
+      ...ELEMENT_COMMENT.rootPost,
+      id: "post-doc-1",
+      body: "Overall canvas layout looks solid",
+    },
+  };
+  mockState.tabReadResolver = () => LOADED_V2;
+  mockState.tabVersions = VERSIONS;
+  mockState.tabComments = [docComment];
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  await act(async () => {
+    root.render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeCanvasSnapshot(2, 1)}
+        requestedArtifactId="art-canvas-1"
+        requestedArtifactNonce={1}
+        onOpenThread={vi.fn()}
+      />,
+    );
+  });
+
+  await act(async () => {
+    findButton(container, "Comments (1)").click();
+  });
+  const commentsSheet = container.querySelector('[data-testid="canvas-comments-sheet"]');
+  expect(commentsSheet).not.toBeNull();
+  expect(commentsSheet!.textContent).toContain("Overall canvas layout looks solid");
+});
+
+it("Nit 1 & Nit 2: forwards publishToShare + Hidden badge on shared threads and opens external draft on bar tap", async () => {
+  resetMocks();
+  const externalOnlyDoc: B3CanvasDocumentV1 = {
+    schemaVersion: 1,
+    preset: "freeform",
+    styleDefaults: { roughness: 0, fontFamily: "sans" },
+    elements: {
+      "sticky-ext-only": {
+        id: "sticky-ext-only",
+        type: "sticky",
+        text: "Coworker feedback note",
+        color: "blue",
+        status: "draft",
+        authorLabel: "Maya",
+        authorKind: "external",
+        x: 40,
+        y: 40,
+        w: 180,
+        h: 96,
+      },
+    },
+    zOrder: ["sticky-ext-only"],
+  };
+  const sharedThread: ProjectArtifactCommentThread = {
+    ...ELEMENT_COMMENT,
+    anchor: {
+      ...ELEMENT_COMMENT.anchor,
+      id: "anc-shared-ext",
+      elementSelector: "canvas:el:sticky-ext-only",
+    },
+    rootPost: {
+      ...ELEMENT_COMMENT.rootPost,
+      id: "post-shared-1",
+      authorKind: "external",
+      authorLabel: "Maya",
+      body: "Hidden external note",
+    },
+    sharedThread: {
+      shareId: "share-1",
+      shareActive: true,
+      rootCloudCommentId: "cloud-1",
+      hiddenAt: NOW,
+      hiddenBy: "Ben",
+      deletedAt: null,
+      commentsByPostId: {
+        "post-shared-1": {
+          cloudCommentId: "cloud-1",
+          shareId: "share-1",
+          origin: "external",
+          authorUserId: null,
+          authorEmail: "maya@pangram.com",
+          hiddenAt: NOW,
+          hiddenBy: "Ben",
+          deletedAt: null,
+        },
+      },
+    },
+  };
+  const activeShare = { shareId: "share-1" } as unknown as ArtifactShareSummary;
+  const { container } = mountViewer({
+    loaded: { ...LOADED_V2, content: JSON.stringify(externalOnlyDoc) },
+    comments: [sharedThread],
+    activeShare,
+  });
+
+  // Tap the external draft bar -> opens sticky-ext-only in Inspector
+  await act(async () => {
+    const extBtn = container.querySelector(
+      'button[aria-label="1 external draft · tap to review"]',
+    ) as HTMLButtonElement;
+    expect(extBtn).not.toBeNull();
+    extBtn.click();
+  });
+
+  const sheet = container.querySelector('[data-testid="canvas-inspector-sheet"]');
+  expect(sheet).not.toBeNull();
+  expect(sheet!.textContent).toContain("Hidden");
+
+  const replyInput = container.querySelector(
+    'input[aria-label="Reply to shared thread"]',
+  ) as HTMLInputElement;
+  await setInputValue(replyInput, "Thanks, looking into this!");
+  await act(async () => {
+    findButton(container, "Reply to shared thread").click();
+  });
+  expect(mockState.replyCalls).toHaveLength(1);
+  expect(mockState.replyCalls[0]).toMatchObject({
+    anchorId: "anc-shared-ext",
+    body: "Thanks, looking into this!",
+    publishToShare: true,
+  });
 });
