@@ -10,6 +10,8 @@ const generatedLicenseModuleRoot = path.join(__dirname, ".generated", "third-par
 const escapedWorkspaceRoot = workspaceRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const generatedDeviceStreamRoot = path.join(__dirname, ".generated", "device-stream");
 const generatedPreviewStreamRoot = path.join(__dirname, ".generated", "preview-stream");
+const webcryptoShimPath = path.join(__dirname, "src", "lib", "webcryptoShim.ts");
+const defaultResolveRequest = config.resolver?.resolveRequest;
 
 config.watchFolders = [...new Set([...(config.watchFolders ?? []), workspaceRoot])];
 config.resolver = {
@@ -27,6 +29,18 @@ config.resolver = {
     "@t3tools/mobile-third-party-licenses": generatedLicenseModuleRoot,
     "@t3tools/mobile-device-stream": generatedDeviceStreamRoot,
     "@t3tools/mobile-preview-stream": generatedPreviewStreamRoot,
+  },
+  resolveRequest(context, moduleName, platform) {
+    if (moduleName === "isomorphic-webcrypto/src/react-native") {
+      return {
+        type: "sourceFile",
+        filePath: webcryptoShimPath,
+      };
+    }
+    if (defaultResolveRequest) {
+      return defaultResolveRequest(context, moduleName, platform);
+    }
+    return context.resolveRequest(context, moduleName, platform);
   },
 };
 
