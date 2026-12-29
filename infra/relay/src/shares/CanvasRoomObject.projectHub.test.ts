@@ -37,6 +37,8 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -3058,6 +3060,322 @@ describe("ArtifactShares + CanvasRoomObject fail-closed editor sharing & synchro
               const stateAfterReversibleFence = yield* roomEngine.getState();
               expect(stateAfterReversibleFence.initialized).toBe(true);
               expect(stateAfterReversibleFence.terminatedReason).toBeNull();
+            }).pipe(Effect.provide(sharesLayer));
+          }).pipe(Effect.provide(sqliteLayer));
+        } finally {
+          yield* Effect.promise(() => pglite.close());
+        }
+      }),
+  );
+
+  it.effect(
+    "R4: serializes rollback recovery (syncLatestAccessPolicyToCanvasRoom) under the owner + FOR UPDATE lock so a rolled-back updateConfig cannot overwrite a concurrent downgrade on the DO",
+    () =>
+      Effect.gen(function* () {
+        const { client: pglite, db, transactions } = yield* Effect.promise(createPgliteRelayDb);
+        const sqliteLayer = NodeSqliteClient.layer({ filename: ":memory:" });
+        const { layer: r2Layer } = SharedArtifactObjects.makeMemorySharedArtifactObjects();
+
+        try {
+          yield* Effect.gen(function* () {
+            const fakeHost = makeFakeHost();
+            const roomEngine = yield* CanvasRoomStore.makeCanvasRoomEngine({
+              host: fakeHost.host,
+            });
+
+            let failTxCommitOnce = false;
+            let pauseNextEnforceAfterApply: {
+              readonly entered: Deferred.Deferred<void>;
+              readonly release: Deferred.Deferred<void>;
+            } | null = null;
+            const lockSequence: Array<string> = [];
+            const enforceInLockedTx: Array<boolean> = [];
+            let inLockedTx = false;
+
+            // PGlite uses a single underlying connection, so serialize BEGIN..COMMIT/ROLLBACK
+            // with a 1-permit semaphore to model real Postgres per-connection + owner-lock isolation.
+            const txSem = Semaphore.makeUnsafe(1);
+            const wrappedTransactions: RelayDb.RelayTransactions["Service"] = {
+              withTransaction: (effect) =>
+                txSem.withPermits(1)(
+                  Effect.acquireUseRelease(
+                    Effect.sync(() => {
+                      inLockedTx = true;
+                    }),
+                    () =>
+                      transactions.withTransaction(
+                        Effect.gen(function* () {
+                          const result = yield* effect;
+                          if (failTxCommitOnce) {
+                            failTxCommitOnce = false;
+                            return yield* new SqlError.SqlError({
+                              reason: new SqlError.UnknownError({
+                                cause: "Simulated commit failure on Tx A",
+                                message: "Simulated commit failure on Tx A",
+                              }),
+                            });
+                          }
+                          return result;
+                        }),
+                      ),
+                    () =>
+                      Effect.sync(() => {
+                        inLockedTx = false;
+                      }),
+                  ),
+                ),
+            };
+
+            const canvasClientLayer = Layer.succeed(CanvasRoomClient.CanvasRoomClient, {
+              getGrantEpoch: () => roomEngine.getGrantEpoch(),
+              getState: (shareId, options) =>
+                roomEngine.getState(options).pipe(
+                  Effect.mapError(
+                    (err) =>
+                      new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                        shareId,
+                        reason: err.message,
+                      }),
+                  ),
+                ),
+              seedOrSync: (input) =>
+                roomEngine.seedOrSync(input).pipe(
+                  Effect.mapError((err) =>
+                    err._tag === "CanvasRoomProofReplayError"
+                      ? new CanvasRoomClient.CanvasRoomProofReplayClientError({
+                          shareId: input.shareId,
+                          reason: err.message,
+                        })
+                      : new CanvasRoomClient.CanvasRoomValidationClientError({
+                          shareId: input.shareId,
+                          reason: err.message,
+                        }),
+                  ),
+                ),
+              enforceAccessUpdate: (_shareId, policy) =>
+                Effect.gen(function* () {
+                  lockSequence.push(policy.grants.map((g) => `${g.principal}=${g.role}`).join(","));
+                  enforceInLockedTx.push(inLockedTx);
+                  const res = yield* roomEngine.enforceAccessUpdate(policy);
+                  if (pauseNextEnforceAfterApply !== null) {
+                    const hook = pauseNextEnforceAfterApply;
+                    pauseNextEnforceAfterApply = null;
+                    yield* Deferred.succeed(hook.entered, undefined);
+                    yield* Deferred.await(hook.release);
+                  }
+                  return res;
+                }),
+              evictActor: (_shareId, actorId, reason) => roomEngine.evictActor(actorId, reason),
+              terminate: (_shareId, reason) => roomEngine.terminate(reason),
+              upgradeWebSocket: () => Effect.succeed(HttpServerResponse.empty({ status: 101 })),
+            });
+
+            const identityLayer = Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+              lookupUser: (userId) =>
+                Effect.succeed(
+                  userId === "user_alice"
+                    ? {
+                        status: "active" as const,
+                        userId,
+                        displayName: "Alice",
+                        verifiedEmails: new Set(["alice@pangram.com"]),
+                        verifiedDomains: new Set(["pangram.com"]),
+                      }
+                    : userId === "user_bob"
+                      ? {
+                          status: "active" as const,
+                          userId,
+                          displayName: "Bob",
+                          verifiedEmails: new Set(["bob@partner.io"]),
+                          verifiedDomains: new Set(["partner.io"]),
+                        }
+                      : {
+                          status: "active" as const,
+                          userId,
+                          displayName: "Ben",
+                          verifiedEmails: new Set(["ben@pangram.com"]),
+                          verifiedDomains: new Set(["pangram.com"]),
+                        },
+                ),
+            });
+
+            const sharesLayer = ArtifactShares.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(RelayDb.RelayDb, db),
+                  Layer.succeed(RelayDb.RelayTransactions, wrappedTransactions),
+                  r2Layer,
+                  identityLayer,
+                  canvasClientLayer,
+                  NodeCryptoLayer.layer,
+                ),
+              ),
+            );
+
+            yield* Effect.gen(function* () {
+              const shares = yield* ArtifactShares.ArtifactShares;
+              const caller = { environmentId: "env-1", environmentPublicKey: "pub-1" };
+              const baseDoc = makeSampleCanvas("R4 Board");
+              const pub = yield* shares.publish({
+                caller,
+                ownerUserId: "user_owner",
+                payload: {
+                  sourceProjectHash: "a".repeat(64),
+                  sourceArtifactId: "art-r4",
+                  slug: "r4-board",
+                  title: "R4 Board",
+                  kind: "canvas",
+                  mimeType: "application/vnd.t3.canvas+json",
+                  summary: "",
+                  tags: [],
+                  showOwnerName: true,
+                  ownerDisplayName: "Ben",
+                  accessMode: "email_list",
+                  defaultRole: "viewer",
+                  grants: [
+                    { grantType: "email", principal: "alice@pangram.com", role: "editor" },
+                    { grantType: "email", principal: "bob@partner.io", role: "editor" },
+                  ],
+                  publishedVersion: 1,
+                  content: JSON.stringify(baseDoc),
+                  contentEncoding: "utf8",
+                },
+              });
+              const seedDoc = createCanvasYDoc(baseDoc, "hub");
+              yield* roomEngine.seedOrSync({
+                shareId: pub.shareId,
+                ownerUserId: "user_owner",
+                environmentId: "env-1",
+                yjsState: encodeCanvasYDocState(seedDoc),
+                baseVersion: 1,
+              });
+              seedDoc.destroy();
+
+              // Tx A updates config (retaining Alice=editor), fences DO, then fails at commit ->
+              // triggers rollback recovery (`syncLatestAccessPolicyToCanvasRoom`)!
+              // Pause inside Tx A's DO enforcement while Tx B tries to commit Alice=viewer; then
+              // release Tx A so it rolls back and runs locked rollback recovery concurrently with Tx B.
+              failTxCommitOnce = true;
+              const recoveryEntered = yield* Deferred.make<void>();
+              const recoveryRelease = yield* Deferred.make<void>();
+              pauseNextEnforceAfterApply = {
+                entered: recoveryEntered,
+                release: recoveryRelease,
+              };
+
+              const txAFiber = yield* Effect.forkChild(
+                shares
+                  .updateConfig({
+                    caller,
+                    ownerUserId: "user_owner",
+                    shareId: pub.shareId,
+                    payload: {
+                      accessMode: "email_list",
+                      defaultRole: "viewer",
+                      grants: [
+                        { grantType: "email", principal: "alice@pangram.com", role: "editor" },
+                        { grantType: "email", principal: "bob@partner.io", role: "editor" },
+                      ],
+                      showOwnerName: true,
+                      ownerDisplayName: "Ben",
+                    },
+                  })
+                  .pipe(Effect.exit),
+              );
+              yield* Deferred.await(recoveryEntered);
+
+              // Tx A is currently inside enforceAccessUpdate (about to fail commit and run rollback).
+              // Fire Tx B (downgrading Alice -> viewer) concurrently!
+              const txBFiber = yield* Effect.forkChild(
+                shares.updateConfig({
+                  caller,
+                  ownerUserId: "user_owner",
+                  shareId: pub.shareId,
+                  payload: {
+                    accessMode: "email_list",
+                    defaultRole: "viewer",
+                    grants: [
+                      { grantType: "email", principal: "alice@pangram.com", role: "viewer" },
+                      { grantType: "email", principal: "bob@partner.io", role: "editor" },
+                    ],
+                    showOwnerName: true,
+                    ownerDisplayName: "Ben",
+                  },
+                }),
+              );
+              yield* Effect.yieldNow;
+              // Tx B is blocked by owner lock while Tx A runs; release Tx A so it fails commit,
+              // rolls back, and runs locked rollback recovery concurrently with Tx B!
+              yield* Deferred.succeed(recoveryRelease, undefined);
+              const txAExit = yield* Fiber.join(txAFiber);
+              expect(Exit.isFailure(txAExit)).toBe(true);
+              yield* Fiber.join(txBFiber);
+
+              // Regardless of whether Tx B or Tx A's locked rollback recovery acquired the owner
+              // lock first, the final DO policy MUST reflect Alice=viewer (committed DB state)!
+              const aliceAuth = yield* shares.authorizeCanvasRoomForViewer({
+                token: pub.shareToken,
+                viewerUserId: "user_alice",
+              });
+              expect(aliceAuth.effectiveRole).toBe("viewer");
+
+              // Reconnecting Alice as editor MUST be rejected (403).
+              const wsAliceEditor = fakeHost.register();
+              const editorAttempt = yield* roomEngine.connectSocket(wsAliceEditor, {
+                shareId: pub.shareId,
+                peerId: "peer-alice-r4-ed",
+                role: "editor",
+                actorId: aliceAuth.actorId,
+                actorLabel: aliceAuth.actorLabel,
+                email: aliceAuth.email,
+                verifiedEmails: aliceAuth.verifiedEmails,
+                verifiedDomains: aliceAuth.verifiedDomains,
+                grantEpoch: aliceAuth.grantEpoch,
+                jti: "jti-r4-ed",
+                expMs: (yield* Clock.currentTimeMillis) + 60_000,
+                shareTokenHash: aliceAuth.shareTokenHash,
+              });
+              expect(editorAttempt.ok).toBe(false);
+              if (!editorAttempt.ok) expect(editorAttempt.status).toBe(403);
+
+              // Reconnecting Alice as viewer succeeds as read-only and CANNOT advance SQLite revision!
+              const revBefore = (yield* roomEngine.getState()).revision;
+              const wsAliceViewer = fakeHost.register();
+              const viewerConn = yield* roomEngine.connectSocket(wsAliceViewer, {
+                shareId: pub.shareId,
+                peerId: "peer-alice-r4-vw",
+                role: "viewer",
+                actorId: aliceAuth.actorId,
+                actorLabel: aliceAuth.actorLabel,
+                email: aliceAuth.email,
+                verifiedEmails: aliceAuth.verifiedEmails,
+                verifiedDomains: aliceAuth.verifiedDomains,
+                grantEpoch: aliceAuth.grantEpoch,
+                jti: "jti-r4-vw",
+                expMs: (yield* Clock.currentTimeMillis) + 60_000,
+                shareTokenHash: aliceAuth.shareTokenHash,
+              });
+              expect(viewerConn.ok).toBe(true);
+              const editDoc = createCanvasYDoc(baseDoc, "alice-vw");
+              const editDelta = applyCanvasDocumentDiffCapturingUpdate(
+                editDoc,
+                makeSampleCanvas("Unauthorized Write"),
+                "alice-vw",
+              )!;
+              editDoc.destroy();
+              yield* roomEngine.handleWebSocketMessage(
+                wsAliceViewer,
+                encodeCanvasRoomFrame({ type: "update", update: editDelta }),
+              );
+              expect(decodeErrors(wsAliceViewer.sent).some((e) => e.code === "read_only")).toBe(
+                true,
+              );
+              expect((yield* roomEngine.getState()).revision).toBe(revBefore);
+              expect(lockSequence.length).toBeGreaterThanOrEqual(3);
+              // Every DO policy enforcement (including Tx A's rollback recovery) ran INSIDE
+              // the locked transaction, and the final enforced policy preserved Alice=viewer.
+              expect(enforceInLockedTx.every(Boolean)).toBe(true);
+              expect(lockSequence.at(-1)).toBe("alice@pangram.com=viewer,bob@partner.io=editor");
             }).pipe(Effect.provide(sharesLayer));
           }).pipe(Effect.provide(sqliteLayer));
         } finally {

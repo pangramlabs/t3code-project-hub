@@ -683,48 +683,52 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
 
-  // Re-reads latest committed share + grants before pushing to CanvasRoomObject so concurrent
-  // policy updates can never apply stale grants out of order. Fails closed on DB or DO error.
+  // Re-reads latest committed share + grants under the per-owner + FOR UPDATE lock and enforces
+  // on CanvasRoomObject inside the same locked transaction so rollback recovery can never
+  // interleave with or overwrite a newer committed policy on the DO. Fails closed on DB or DO error.
   const syncLatestAccessPolicyToCanvasRoom = Effect.fn(
     "ArtifactShares.syncLatestAccessPolicyToCanvasRoom",
-  )(function* (shareId: string, reason: "config_updated" | "token_rotated") {
+  )(function* (ownerUserId: string, shareId: string, reason: "config_updated" | "token_rotated") {
     if (Option.isNone(canvasRoomClientOpt)) return;
-    const latest = yield* transactions
+    yield* transactions
       .withTransaction(
         Effect.gen(function* () {
-          yield* db.execute(sql`set transaction isolation level repeatable read read only`);
+          yield* acquireArtifactShareOwnerLock(db, ownerUserId);
           const rows = yield* db
             .select()
             .from(relayArtifactShares)
             .where(eq(relayArtifactShares.shareId, shareId))
+            .for("update")
             .limit(1);
           const share = rows[0];
-          if (!share) return null;
+          if (!share) return;
+          if (share.revokedAt !== null || share.takedownAt !== null) {
+            yield* canvasRoomClientOpt.value
+              .terminate(shareId, "revoked")
+              .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
+            return;
+          }
           const grants = yield* listShareGrants(shareId);
-          return { share, grants };
+          yield* canvasRoomClientOpt.value
+            .enforceAccessUpdate(shareId, {
+              reason,
+              kind: share.kind,
+              ownerUserId: share.ownerUserId,
+              accessMode: share.accessMode as ActiveShareAccessMode,
+              defaultRole: share.defaultRole,
+              grants,
+              expectedShareTokenHash: share.shareTokenHash,
+            })
+            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
         }),
       )
-      .pipe(Effect.mapError(mapPersistenceError("canvasRoom.syncPolicyRead")));
-
-    if (latest === null) return;
-    if (latest.share.revokedAt !== null || latest.share.takedownAt !== null) {
-      yield* canvasRoomClientOpt.value
-        .terminate(shareId, "revoked")
-        .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
-      return;
-    }
-
-    yield* canvasRoomClientOpt.value
-      .enforceAccessUpdate(shareId, {
-        reason,
-        kind: latest.share.kind,
-        ownerUserId: latest.share.ownerUserId,
-        accessMode: latest.share.accessMode as ActiveShareAccessMode,
-        defaultRole: latest.share.defaultRole,
-        grants: latest.grants,
-        expectedShareTokenHash: latest.share.shareTokenHash,
-      })
-      .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
+      .pipe(
+        Effect.mapError((error) =>
+          isArtifactSharePersistenceError(error)
+            ? error
+            : mapPersistenceError("canvasRoom.syncPolicy")(error),
+        ),
+      );
   });
 
   const fireSyncHint = (target: ArtifactShareSyncNotifier.ArtifactShareSyncHintTarget) =>
@@ -1147,6 +1151,7 @@ const make = Effect.gen(function* () {
               }
               if (fencedCanvasShareId !== null) {
                 yield* syncLatestAccessPolicyToCanvasRoom(
+                  input.ownerUserId,
                   fencedCanvasShareId,
                   "config_updated",
                 ).pipe(Effect.ignore);
@@ -1391,6 +1396,7 @@ const make = Effect.gen(function* () {
               }
               if (fencedCanvasShareId !== null) {
                 yield* syncLatestAccessPolicyToCanvasRoom(
+                  input.ownerUserId,
                   fencedCanvasShareId,
                   "config_updated",
                 ).pipe(Effect.ignore);
@@ -1492,9 +1498,11 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.onExit((exit) =>
           !Exit.isSuccess(exit) && fencedCanvasShareId !== null
-            ? syncLatestAccessPolicyToCanvasRoom(fencedCanvasShareId, "config_updated").pipe(
-                Effect.ignore,
-              )
+            ? syncLatestAccessPolicyToCanvasRoom(
+                input.ownerUserId,
+                fencedCanvasShareId,
+                "config_updated",
+              ).pipe(Effect.ignore)
             : Effect.void,
         ),
         Effect.mapError(mapTxError("updateConfig.db")),
@@ -1556,9 +1564,11 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.onExit((exit) =>
           !Exit.isSuccess(exit) && fencedCanvasShareId !== null
-            ? syncLatestAccessPolicyToCanvasRoom(fencedCanvasShareId, "config_updated").pipe(
-                Effect.ignore,
-              )
+            ? syncLatestAccessPolicyToCanvasRoom(
+                input.ownerUserId,
+                fencedCanvasShareId,
+                "config_updated",
+              ).pipe(Effect.ignore)
             : Effect.void,
         ),
         Effect.mapError((error) =>
