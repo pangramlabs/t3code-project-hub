@@ -7,6 +7,7 @@ import {
   isShareableImageMimeType,
   normalizeShareGrant,
   scanArtifactContentForSecrets,
+  validateShareRoleForArtifact,
   type ActiveShareAccessMode,
   type ArtifactShareSecretWarning,
   type ArtifactShareSummary,
@@ -509,10 +510,21 @@ function isHubActive(config: ProjectHubConfig | null): boolean {
 const bytesToHex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+const SHARE_ROLE_RANK: Readonly<Record<ShareRole, number>> = {
+  viewer: 0,
+  commenter: 1,
+  editor: 2,
+};
+
 function decodeShareRow(row: ShareRow): ArtifactShareSummary {
   const grantsOpt = decodeGrantsJson(row.grants_json);
   const accessMode: ActiveShareAccessMode = row.access_mode === "public" ? "public" : "email_list";
-  const defaultRole: ShareRole = row.default_role === "commenter" ? "commenter" : "viewer";
+  const defaultRole: ShareRole =
+    row.default_role === "editor"
+      ? "editor"
+      : row.default_role === "commenter"
+        ? "commenter"
+        : "viewer";
   const notifyMode: ShareNotifyMode =
     row.notify_mode === "silent" || row.notify_mode === "attention" ? row.notify_mode : "digest";
 
@@ -530,6 +542,84 @@ function decodeShareRow(row: ShareRow): ArtifactShareSummary {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+type RelaySupportedShareRole = "viewer" | "commenter";
+type RelaySupportedShareGrant = Omit<ArtifactShareGrant, "role"> & {
+  readonly role: RelaySupportedShareRole;
+};
+
+function validateShareRolesForTarget(input: {
+  readonly kind: string;
+  readonly accessMode: ActiveShareAccessMode;
+  readonly defaultRole: ShareRole;
+  readonly grants: ReadonlyArray<ArtifactShareGrant>;
+}): Effect.Effect<
+  {
+    readonly defaultRole: RelaySupportedShareRole;
+    readonly grants: ReadonlyArray<RelaySupportedShareGrant>;
+  },
+  ProjectHubValidationError
+> {
+  const defaultCheck = validateShareRoleForArtifact({
+    kind: input.kind,
+    accessMode: input.accessMode,
+    role: input.defaultRole,
+  });
+  if (!defaultCheck.ok) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "defaultRole",
+        reason: defaultCheck.message,
+      }),
+    );
+  }
+  for (const grant of input.grants) {
+    const grantCheck = validateShareRoleForArtifact({
+      kind: input.kind,
+      accessMode: input.accessMode,
+      role: grant.role,
+    });
+    if (!grantCheck.ok) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "grants",
+          reason: grantCheck.message,
+        }),
+      );
+    }
+  }
+  // Fail closed on editor shares until relay live room transport is wired.
+  if (input.defaultRole === "editor") {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "defaultRole",
+        reason:
+          "External 'editor' sharing is not yet enabled on the relay room transport; use 'viewer' or 'commenter'.",
+      }),
+    );
+  }
+  const relayGrants: Array<RelaySupportedShareGrant> = [];
+  for (const grant of input.grants) {
+    if (grant.role === "editor") {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "grants",
+          reason:
+            "External 'editor' sharing is not yet enabled on the relay room transport; use 'viewer' or 'commenter'.",
+        }),
+      );
+    }
+    relayGrants.push({
+      grantType: grant.grantType,
+      principal: grant.principal,
+      role: grant.role,
+    });
+  }
+  return Effect.succeed({
+    defaultRole: input.defaultRole,
+    grants: relayGrants,
+  });
 }
 
 function validateAndNormalizeGrants(
@@ -559,7 +649,7 @@ function validateAndNormalizeGrants(
     }
     const key = `${normalized.grant.grantType}:${normalized.grant.principal}`;
     const existing = byKey.get(key);
-    if (!existing || (existing.role === "viewer" && normalized.grant.role === "commenter")) {
+    if (!existing || SHARE_ROLE_RANK[normalized.grant.role] > SHARE_ROLE_RANK[existing.role]) {
       byKey.set(key, normalized.grant);
     }
   }
@@ -1148,6 +1238,12 @@ const make = Effect.gen(function* () {
     const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
       maxBytes: MAX_SHARE_READ_BYTES,
     });
+    const validatedRoles = yield* validateShareRolesForTarget({
+      kind: loaded.artifact.kind,
+      accessMode: input.accessMode,
+      defaultRole: input.defaultRole,
+      grants,
+    });
     if (
       input.expectedArtifactVersion !== undefined &&
       loaded.artifact.currentVersion !== input.expectedArtifactVersion
@@ -1205,8 +1301,8 @@ const make = Effect.gen(function* () {
         showOwnerName: input.showOwnerName,
         ownerDisplayName,
         accessMode: input.accessMode,
-        defaultRole: input.defaultRole,
-        grants: [...grants],
+        defaultRole: validatedRoles.defaultRole,
+        grants: [...validatedRoles.grants],
         publishedVersion: loaded.version.version,
         content: prepared.content,
         contentEncoding: prepared.contentEncoding,
@@ -1317,6 +1413,16 @@ const make = Effect.gen(function* () {
       input.grants !== undefined
         ? yield* validateAndNormalizeGrants(input.grants)
         : existing.grants;
+    const resolvedArtifact = yield* artifacts.resolveArtifactAndVersion(
+      input.projectId,
+      input.artifactId,
+    );
+    const validatedRoles = yield* validateShareRolesForTarget({
+      kind: resolvedArtifact.artifact.kind,
+      accessMode: nextAccessMode,
+      defaultRole: nextDefaultRole,
+      grants: nextGrants,
+    });
     const nextShowOwnerName = input.showOwnerName ?? existing.showOwnerName;
     const nextNotifyMode = input.notifyMode ?? existing.notifyMode;
     const ownerDisplayName =
@@ -1391,8 +1497,8 @@ const make = Effect.gen(function* () {
           content: prepared.content,
           contentEncoding: prepared.contentEncoding,
           ...(input.accessMode !== undefined ? { accessMode: nextAccessMode } : {}),
-          ...(input.defaultRole !== undefined ? { defaultRole: nextDefaultRole } : {}),
-          ...(input.grants !== undefined ? { grants: [...nextGrants] } : {}),
+          ...(input.defaultRole !== undefined ? { defaultRole: validatedRoles.defaultRole } : {}),
+          ...(input.grants !== undefined ? { grants: [...validatedRoles.grants] } : {}),
           ...(input.showOwnerName !== undefined || input.ownerDisplayName !== undefined
             ? { showOwnerName: nextShowOwnerName, ownerDisplayName }
             : {}),
@@ -1408,8 +1514,8 @@ const make = Effect.gen(function* () {
       const configResult = yield* relay
         .updateConfig(environmentId, existing.shareId, {
           accessMode: nextAccessMode,
-          defaultRole: nextDefaultRole,
-          grants: [...nextGrants],
+          defaultRole: validatedRoles.defaultRole,
+          grants: [...validatedRoles.grants],
           showOwnerName: nextShowOwnerName,
           ownerDisplayName,
         })

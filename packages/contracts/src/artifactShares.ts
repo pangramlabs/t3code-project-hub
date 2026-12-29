@@ -54,10 +54,10 @@ export type ShareAccessMode = typeof ShareAccessMode.Type;
 export const ActiveShareAccessMode = Schema.Literals(["email_list", "public"]);
 export type ActiveShareAccessMode = typeof ActiveShareAccessMode.Type;
 
-export const ShareRole = Schema.Literals(["viewer", "commenter"]);
+export const ShareRole = Schema.Literals(["viewer", "commenter", "editor"]);
 export type ShareRole = typeof ShareRole.Type;
 
-export const ShareEffectiveRole = Schema.Literals(["owner", "viewer", "commenter"]);
+export const ShareEffectiveRole = Schema.Literals(["owner", "viewer", "commenter", "editor"]);
 export type ShareEffectiveRole = typeof ShareEffectiveRole.Type;
 
 export const ShareGrantType = Schema.Literals(["email", "domain"]);
@@ -268,6 +268,40 @@ export function isShareableImageMimeType(mimeType: string): boolean {
   );
 }
 
+export type ValidateShareRoleForArtifactResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: "editor_requires_canvas" | "editor_disallowed_for_public";
+      readonly message: string;
+    };
+
+export function validateShareRoleForArtifact(input: {
+  readonly kind: string;
+  readonly accessMode: ShareAccessMode;
+  readonly role: ShareRole;
+}): ValidateShareRoleForArtifactResult {
+  if (input.role !== "editor") {
+    return { ok: true };
+  }
+  if (input.kind !== "canvas") {
+    return {
+      ok: false,
+      reason: "editor_requires_canvas",
+      message: `Share role 'editor' is only supported on canvas artifacts (got '${input.kind}').`,
+    };
+  }
+  if (input.accessMode !== "email_list") {
+    return {
+      ok: false,
+      reason: "editor_disallowed_for_public",
+      message:
+        "Share role 'editor' requires 'email_list' access mode with verified email or non-webmail domain grants; public editing is not permitted.",
+    };
+  }
+  return { ok: true };
+}
+
 function normalizeShareDomain(raw: string): string | null {
   const cleaned = raw.trim().toLowerCase().replace(/^@/u, "");
   if (cleaned.length === 0 || cleaned.length > 253) return null;
@@ -294,11 +328,13 @@ function normalizeShareEmail(raw: string): string | null {
   return `${local}@${domain}`;
 }
 
-export type NormalizedShareGrantResult =
-  | { readonly ok: true; readonly grant: ArtifactShareGrant }
+export type NormalizedShareGrantResult<R extends ShareRole = ShareRole> =
+  | { readonly ok: true; readonly grant: Omit<ArtifactShareGrant, "role"> & { readonly role: R } }
   | { readonly ok: false; readonly reason: "invalid_format" | "consumer_webmail_domain" };
 
-export function normalizeShareGrant(grant: ArtifactShareGrant): NormalizedShareGrantResult {
+export function normalizeShareGrant<R extends ShareRole = ShareRole>(
+  grant: Omit<ArtifactShareGrant, "role"> & { readonly role: R },
+): NormalizedShareGrantResult<R> {
   if (grant.grantType === "domain") {
     const domain = normalizeShareDomain(grant.principal);
     if (domain === null) {

@@ -350,6 +350,7 @@ export const make = Effect.gen(function* () {
       agentFeedback: feedbackHasDestination,
       projectHub: true,
       projectHubCanvas: true,
+      projectHubCanvasLive: true,
       feedbackV2: true,
       projectHubFederation: true,
       projectHubAwaitingInputEvents: true,

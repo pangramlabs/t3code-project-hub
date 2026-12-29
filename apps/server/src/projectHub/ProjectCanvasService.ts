@@ -45,6 +45,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import * as CanvasRoomService from "./CanvasRoomService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -433,7 +434,13 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const htmlRenderOpt = yield* Effect.serviceOption(HtmlRender.HtmlRender);
+  const canvasRoomsOpt = yield* Effect.serviceOption(CanvasRoomService.CanvasRoomService);
   const nextUuid = yield* makeUuidGenerator;
+
+  const flushActiveRoom = (projectId: ProjectId, artifactId: string) =>
+    Option.isSome(canvasRoomsOpt)
+      ? canvasRoomsOpt.value.flushCheckpoint(projectId, artifactId).pipe(Effect.asVoid)
+      : Effect.void;
 
   // Serialize read-modify-write mutations per canvas artifact to prevent expectedVersion races.
   const artifactLocks = new Map<string, { readonly sem: Semaphore.Semaphore; active: number }>();
@@ -650,6 +657,7 @@ const make = Effect.gen(function* () {
         input.projectId,
         resolved.artifact.id,
         Effect.gen(function* () {
+          yield* flushActiveRoom(input.projectId, resolved.artifact.id);
           const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
           yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -677,6 +685,14 @@ const make = Effect.gen(function* () {
               input.actorThreadId !== undefined
                 ? input.actorThreadId
                 : current.artifact.sourceThreadId,
+            canvasPublishMeta: {
+              origin: input.actorThreadId ? `agent:${input.actorThreadId}` : "agent:patch",
+              actorKind: "agent",
+              actorId: input.actorThreadId ?? "agent:coordinator",
+              actorLabel: "Coordinator",
+              selectedElementId: applied.updatedIds[0] ?? applied.createdIds[0] ?? null,
+              statusLabel: changeNote.slice(0, 128),
+            },
           });
 
           return {
@@ -700,6 +716,7 @@ const make = Effect.gen(function* () {
       input.projectId,
       resolved.artifact.id,
       Effect.gen(function* () {
+        yield* flushActiveRoom(input.projectId, resolved.artifact.id);
         const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
         yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -742,6 +759,14 @@ const make = Effect.gen(function* () {
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
+          canvasPublishMeta: {
+            origin: input.actorThreadId ? `agent:${input.actorThreadId}` : "agent:layout",
+            actorKind: "agent",
+            actorId: input.actorThreadId ?? "agent:coordinator",
+            actorLabel: "Coordinator",
+            selectedElementId: laidOut.movedIds[0] ?? null,
+            statusLabel: changeNote.slice(0, 128),
+          },
         });
 
         return {
@@ -800,6 +825,7 @@ const make = Effect.gen(function* () {
       input.projectId,
       resolved.artifact.id,
       Effect.gen(function* () {
+        yield* flushActiveRoom(input.projectId, resolved.artifact.id);
         const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
         yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -1043,6 +1069,12 @@ const make = Effect.gen(function* () {
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
+          canvasPublishMeta: {
+            origin: input.actorThreadId ? `user:${input.actorThreadId}` : "server:submitProposals",
+            actorKind: "human",
+            actorId: input.actorThreadId ?? null,
+            actorLabel: authorLabel,
+          },
           // Shares the enclosing ProjectCanvasService.submitProposals span; commits version, anchors, posts, and batched inbox row atomically.
           onInTransaction: Effect.fnUntraced(function* (publishedArtifact) {
             for (const record of pendingAnchors) {
@@ -1222,6 +1254,7 @@ const make = Effect.gen(function* () {
       input.projectId,
       resolved.artifact.id,
       Effect.gen(function* () {
+        yield* flushActiveRoom(input.projectId, resolved.artifact.id);
         const current = yield* loadCanvasArtifact(input.projectId, resolved.artifact.id);
         yield* assertExpectedVersion(current.artifact, input.expectedVersion);
 
@@ -1358,6 +1391,14 @@ const make = Effect.gen(function* () {
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
+          canvasPublishMeta: {
+            origin: input.actorThreadId ? `agent:${input.actorThreadId}` : `agent:${authorKind}`,
+            actorKind: authorKind === "user" ? "human" : "agent",
+            actorId: input.actorThreadId ?? `agent:${authorKind}`,
+            actorLabel: authorLabel,
+            selectedElementId: matchedElement.id,
+            statusLabel: changeNote.slice(0, 128),
+          },
           // Shares the enclosing ProjectCanvasService.resolveProposal span; rechecks anchor visibility and commits version, non-routing reply, and anchor resolution atomically.
           onInTransaction: Effect.fnUntraced(function* (publishedArtifact) {
             if (ownedAnchor === null) return;

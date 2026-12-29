@@ -24,6 +24,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as Scope from "effect/Scope";
 
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -169,6 +170,26 @@ export interface ArtifactCommentRoutingContext {
   readonly isReply: boolean;
 }
 
+export interface CanvasPublishSyncMeta {
+  readonly origin?: string | undefined;
+  readonly actorKind?: "human" | "agent" | undefined;
+  readonly actorId?: string | null | undefined;
+  readonly actorLabel?: string | undefined;
+  readonly selectedElementId?: string | null | undefined;
+  readonly statusLabel?: string | null | undefined;
+  readonly skipRoomSync?: boolean | undefined;
+}
+
+export interface CanvasPublishedEvent {
+  readonly published: ProjectArtifactContent;
+  readonly meta: CanvasPublishSyncMeta;
+}
+
+export interface CanvasArchivedEvent {
+  readonly projectId: ProjectId;
+  readonly artifactId: string;
+}
+
 // Pre-v26 servers treat every non-document row as a nonempty text range on rollback.
 export function storedCommentAnchorKind(kind: ProjectArtifactCommentAnchorKind) {
   return kind === "element" ? "document" : kind;
@@ -308,6 +329,7 @@ export class ProjectArtifactService extends Context.Service<
       readonly createOnly?: boolean | undefined;
       readonly expectedVersion?: number | undefined;
       readonly allowServerManagedCanvasSubmissionFields?: boolean | undefined;
+      readonly canvasPublishMeta?: CanvasPublishSyncMeta | undefined;
       readonly onInTransaction?: (
         published: ProjectArtifactContent,
       ) => Effect.Effect<void, ProjectHubConflictError | ProjectHubStorageError>;
@@ -315,6 +337,12 @@ export class ProjectArtifactService extends Context.Service<
       ProjectArtifactContent,
       ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
     >;
+    readonly registerCanvasPublishListener: (
+      listener: (event: CanvasPublishedEvent) => Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>;
+    readonly registerCanvasArchiveListener: (
+      listener: (event: CanvasArchivedEvent) => Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>;
     readonly pin: (
       projectId: ProjectId,
       artifactId: string,
@@ -408,6 +436,32 @@ const make = Effect.gen(function* () {
   const htmlRenderOpt = yield* Effect.serviceOption(HtmlRender.HtmlRender);
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
+  const canvasPublishListeners = new Set<(event: CanvasPublishedEvent) => Effect.Effect<void>>();
+  const canvasArchiveListeners = new Set<(event: CanvasArchivedEvent) => Effect.Effect<void>>();
+
+  const registerCanvasPublishListener: ProjectArtifactService["Service"]["registerCanvasPublishListener"] =
+    (listener) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          canvasPublishListeners.add(listener);
+        }),
+        () =>
+          Effect.sync(() => {
+            canvasPublishListeners.delete(listener);
+          }),
+      );
+
+  const registerCanvasArchiveListener: ProjectArtifactService["Service"]["registerCanvasArchiveListener"] =
+    (listener) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          canvasArchiveListeners.add(listener);
+        }),
+        () =>
+          Effect.sync(() => {
+            canvasArchiveListeners.delete(listener);
+          }),
+      );
 
   const list: ProjectArtifactService["Service"]["list"] = Effect.fn("ProjectArtifactService.list")(
     function* (projectId, options) {
@@ -906,6 +960,20 @@ const make = Effect.gen(function* () {
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
 
+    if (
+      txResult.published.artifact.kind === "canvas" &&
+      input.canvasPublishMeta?.skipRoomSync !== true &&
+      canvasPublishListeners.size > 0
+    ) {
+      const event: CanvasPublishedEvent = {
+        published: txResult.published,
+        meta: input.canvasPublishMeta ?? {},
+      };
+      for (const listener of Array.from(canvasPublishListeners)) {
+        yield* listener(event).pipe(Effect.ignore);
+      }
+    }
+
     return txResult.published;
   });
 
@@ -995,6 +1063,12 @@ const make = Effect.gen(function* () {
       );
     if (txResult.mutated) {
       yield* configService.notifyChange({ projectId, area: "artifacts" });
+      if (archived && txResult.row.kind === "canvas" && canvasArchiveListeners.size > 0) {
+        const event: CanvasArchivedEvent = { projectId, artifactId: txResult.row.id };
+        for (const listener of Array.from(canvasArchiveListeners)) {
+          yield* listener(event).pipe(Effect.ignore);
+        }
+      }
     }
     return decodeArtifact(txResult.row);
   });
@@ -1512,6 +1586,8 @@ const make = Effect.gen(function* () {
     read,
     validatePublishInput,
     publish,
+    registerCanvasPublishListener,
+    registerCanvasArchiveListener,
     pin,
     archive,
     history,

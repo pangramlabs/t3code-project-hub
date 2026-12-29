@@ -835,6 +835,18 @@
         "licenseId": "MIT",
         "copyrights": ["Copyright (c) 2022-present WorkOS"]
       }
+    },
+    {
+      "name": "yjs",
+      "version": "13.6.33",
+      "license": "MIT",
+      "sourceUrl": "https://github.com/yjs/yjs"
+    },
+    {
+      "name": "lib0",
+      "version": "0.2.121",
+      "license": "MIT",
+      "sourceUrl": "https://github.com/dmonad/lib0"
     }
   ]
 }

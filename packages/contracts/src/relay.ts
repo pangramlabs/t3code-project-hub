@@ -20,7 +20,6 @@ import {
 } from "./baseSchemas.ts";
 import {
   ActiveShareAccessMode,
-  ArtifactShareGrant,
   MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH,
   MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH,
   MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH,
@@ -29,10 +28,10 @@ import {
   ShareCommentAnchorKind,
   ShareCommentModerationAction,
   ShareCommentOrigin,
+  ShareGrantType,
   ShareableArtifactKind,
   ShareEffectiveRole,
   ShareReportReason,
-  ShareRole,
 } from "./artifactShares.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import {
@@ -1743,6 +1742,13 @@ export class RelayShareUnavailableError extends Schema.TaggedError<RelayShareUna
 export const RelayShareContentEncoding = Schema.Literals(["utf8", "base64"]);
 export type RelayShareContentEncoding = typeof RelayShareContentEncoding.Type;
 
+const RelayShareRole = Schema.Literals(["viewer", "commenter"]);
+const RelayArtifactShareGrant = Schema.Struct({
+  grantType: ShareGrantType,
+  principal: TrimmedNonEmptyString.check(Schema.isMaxLength(320)),
+  role: RelayShareRole,
+});
+
 export const RelayServerSharePublishRequest = Schema.Struct({
   sourceProjectHash: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   sourceArtifactId: TrimmedNonEmptyString.check(Schema.isMaxLength(191)),
@@ -1757,8 +1763,10 @@ export const RelayServerSharePublishRequest = Schema.Struct({
   showOwnerName: Schema.optional(Schema.Boolean),
   ownerDisplayName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
   accessMode: ActiveShareAccessMode,
-  defaultRole: ShareRole,
-  grants: Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+  defaultRole: RelayShareRole,
+  grants: Schema.Array(RelayArtifactShareGrant).check(
+    Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS),
+  ),
   publishedVersion: PositiveInt,
   content: Schema.String,
   contentEncoding: RelayShareContentEncoding,
@@ -1769,8 +1777,8 @@ export const RelayServerSharePublishResponse = Schema.Struct({
   shareId: TrimmedNonEmptyString,
   shareToken: TrimmedNonEmptyString,
   accessMode: ActiveShareAccessMode,
-  defaultRole: ShareRole,
-  grants: Schema.Array(ArtifactShareGrant),
+  defaultRole: RelayShareRole,
+  grants: Schema.Array(RelayArtifactShareGrant),
   publishedVersion: PositiveInt,
   snapshotSeq: PositiveInt,
   contentSha256: TrimmedNonEmptyString,
@@ -1793,9 +1801,9 @@ export const RelayServerShareUpdateSnapshotRequest = Schema.Struct({
   content: Schema.String,
   contentEncoding: RelayShareContentEncoding,
   accessMode: Schema.optional(ActiveShareAccessMode),
-  defaultRole: Schema.optional(ShareRole),
+  defaultRole: Schema.optional(RelayShareRole),
   grants: Schema.optional(
-    Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+    Schema.Array(RelayArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
   ),
   showOwnerName: Schema.optional(Schema.Boolean),
   ownerDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
@@ -1806,8 +1814,8 @@ export type RelayServerShareUpdateSnapshotRequest =
 export const RelayServerShareUpdateSnapshotResponse = Schema.Struct({
   shareId: TrimmedNonEmptyString,
   accessMode: ActiveShareAccessMode,
-  defaultRole: ShareRole,
-  grants: Schema.Array(ArtifactShareGrant),
+  defaultRole: RelayShareRole,
+  grants: Schema.Array(RelayArtifactShareGrant),
   publishedVersion: PositiveInt,
   snapshotSeq: PositiveInt,
   contentSha256: TrimmedNonEmptyString,
@@ -1819,8 +1827,10 @@ export type RelayServerShareUpdateSnapshotResponse =
 
 export const RelayServerShareUpdateConfigRequest = Schema.Struct({
   accessMode: ActiveShareAccessMode,
-  defaultRole: ShareRole,
-  grants: Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+  defaultRole: RelayShareRole,
+  grants: Schema.Array(RelayArtifactShareGrant).check(
+    Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS),
+  ),
   showOwnerName: Schema.optional(Schema.Boolean),
   ownerDisplayName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
 });
@@ -1829,8 +1839,8 @@ export type RelayServerShareUpdateConfigRequest = typeof RelayServerShareUpdateC
 export const RelayServerShareUpdateConfigResponse = Schema.Struct({
   shareId: TrimmedNonEmptyString,
   accessMode: ActiveShareAccessMode,
-  defaultRole: ShareRole,
-  grants: Schema.Array(ArtifactShareGrant),
+  defaultRole: RelayShareRole,
+  grants: Schema.Array(RelayArtifactShareGrant),
   updatedAt: IsoDateTime,
 });
 export type RelayServerShareUpdateConfigResponse = typeof RelayServerShareUpdateConfigResponse.Type;

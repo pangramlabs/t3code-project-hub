@@ -29,16 +29,22 @@ const decodeCanvasOp = Schema.decodeUnknownExit(CanvasOp);
 const decodeLayoutAlgorithm = Schema.decodeUnknownExit(CanvasLayoutAlgorithm);
 
 describe("projectHub canvas contracts", () => {
-  it("adds canvas to ProjectArtifactKind and SHAREABLE_ARTIFACT_KINDS while keeping Phase 1 ShareRole", () => {
+  it("adds canvas to ProjectArtifactKind and SHAREABLE_ARTIFACT_KINDS and supports editor ShareRole", () => {
     expect(Exit.isSuccess(decodeProjectArtifactKind("canvas"))).toBe(true);
     expect(isShareableArtifactKind("canvas")).toBe(true);
     expect(PROJECT_ARTIFACT_CANVAS_MIME_TYPE).toBe("application/vnd.t3.canvas+json");
-    expect(Exit.isFailure(decodeShareRole("editor"))).toBe(true);
+    expect(Exit.isSuccess(decodeShareRole("editor"))).toBe(true);
   });
 
-  it("exposes optional projectHubCanvas capability flag", () => {
+  it("exposes optional projectHubCanvas and projectHubCanvasLive capability flags", () => {
     expect(
-      Exit.isSuccess(decodeCapabilities({ repositoryIdentity: true, projectHubCanvas: true })),
+      Exit.isSuccess(
+        decodeCapabilities({
+          repositoryIdentity: true,
+          projectHubCanvas: true,
+          projectHubCanvasLive: true,
+        }),
+      ),
     ).toBe(true);
     expect(Exit.isSuccess(decodeCapabilities({ repositoryIdentity: true }))).toBe(true);
   });

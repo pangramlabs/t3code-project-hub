@@ -9,6 +9,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as AgentPullRequestEnds from "./orchestration-v2/AgentPullRequestEnds.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
+import * as CanvasRoomService from "./projectHub/CanvasRoomService.ts";
 import * as CoordinatorAwarenessPublisher from "./projectHub/CoordinatorAwarenessPublisher.ts";
 import * as ProjectHubLayer from "./projectHub/ProjectHubLayer.ts";
 import * as ThreadNotificationSummaryService from "./projectHub/ThreadNotificationSummaryService.ts";
@@ -1130,7 +1131,11 @@ const layerMakeRoutes = Layer.mergeAll(
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
-    Layer.merge(speechStreamRouteLayer, projectHubVoiceMediaRouteLayer),
+    Layer.mergeAll(
+      speechStreamRouteLayer,
+      projectHubVoiceMediaRouteLayer,
+      CanvasRoomService.canvasRoomRouteLayer,
+    ),
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
   ),
   McpGatewayHttp.layer.pipe(

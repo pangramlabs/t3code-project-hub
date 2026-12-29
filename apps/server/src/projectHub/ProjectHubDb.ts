@@ -1516,6 +1516,33 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(32)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_canvas_rooms (
+            artifact_id TEXT PRIMARY KEY REFERENCES hub_artifacts(id) ON DELETE CASCADE,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            room_authority TEXT NOT NULL DEFAULT 'local' CHECK (room_authority IN ('local', 'relay')),
+            relay_share_id TEXT,
+            yjs_state BLOB NOT NULL,
+            last_checkpoint_version INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_canvas_rooms_project
+            ON hub_canvas_rooms(project_id, updated_at DESC)
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (32, '032_CanvasRooms', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

@@ -1,11 +1,10 @@
 import {
   ActiveShareAccessMode,
-  ArtifactShareGrant,
   ArtifactShareSecretWarning,
   ArtifactShareSummary,
   MAX_ARTIFACT_SHARE_GRANTS,
+  ShareGrantType,
   ShareNotifyMode,
-  ShareRole,
 } from "@t3tools/contracts/artifactShares";
 import {
   EnvironmentId,
@@ -300,9 +299,15 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
     resolved: Schema.optional(Schema.Boolean),
     includeResolved: Schema.optional(Schema.Boolean),
     accessMode: Schema.optional(ActiveShareAccessMode),
-    defaultRole: Schema.optional(ShareRole),
+    defaultRole: Schema.optional(Schema.Literals(["viewer", "commenter"])),
     grants: Schema.optional(
-      Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+      Schema.Array(
+        Schema.Struct({
+          grantType: ShareGrantType,
+          principal: TrimmedNonEmptyString.check(Schema.isMaxLength(320)),
+          role: Schema.Literals(["viewer", "commenter"]),
+        }),
+      ).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
     ),
     showOwnerName: Schema.optional(Schema.Boolean),
     notifyMode: Schema.optional(ShareNotifyMode),

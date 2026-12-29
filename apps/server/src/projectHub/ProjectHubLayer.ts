@@ -10,6 +10,7 @@ import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as CanvasRoomService from "./CanvasRoomService.ts";
 import * as CoordinatorAwarenessPublisher from "./CoordinatorAwarenessPublisher.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "./ProjectArtifactShareService.ts";
@@ -120,6 +121,10 @@ const makeServicesLayer = <
   > = ProjectArtifactShareService.layerDefaultRelayTransport,
 ) => {
   const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(bridgeLayer));
+  const canvasRoomsLayer = CanvasRoomService.layer.pipe(
+    Layer.provideMerge(outboxLayer),
+    Layer.provide(NodeCrypto.layer),
+  );
   const core = Layer.mergeAll(
     ProjectCanvasService.layer,
     ProjectCircuitBreakerService.layer,
@@ -133,7 +138,7 @@ const makeServicesLayer = <
       Layer.provide(shareTransportLayer),
       Layer.provide(NodeCrypto.layer),
     ),
-  ).pipe(Layer.provideMerge(outboxLayer));
+  ).pipe(Layer.provideMerge(canvasRoomsLayer));
 
   const devOpsDeps = Layer.mergeAll(devOpsStageDispatcherLayer, candidateFixVerifierLayer).pipe(
     Layer.provideMerge(core),

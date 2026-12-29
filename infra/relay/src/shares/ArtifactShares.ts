@@ -11,7 +11,6 @@ import {
   isShareableImageMimeType,
   normalizeShareGrant,
   type ActiveShareAccessMode,
-  type ArtifactShareGrant,
   type ShareCommentAnchorKind,
   type ShareCommentModerationAction,
   type ShareEffectiveRole,
@@ -458,16 +457,18 @@ export class ArtifactShares extends Context.Service<
   }
 >()("t3code-relay/shares/ArtifactShares") {}
 
+type RelayShareGrant = RelayServerSharePublishRequest["grants"][number];
+
 function normalizeAndDedupeGrants(
-  rawGrants: ReadonlyArray<ArtifactShareGrant>,
+  rawGrants: ReadonlyArray<RelayShareGrant>,
 ): Effect.Effect<
-  ReadonlyArray<ArtifactShareGrant>,
+  ReadonlyArray<RelayShareGrant>,
   ArtifactShareValidationError | ArtifactShareQuotaExceededError
 > {
   if (rawGrants.length > MAX_ARTIFACT_SHARE_GRANTS) {
     return Effect.fail(new ArtifactShareQuotaExceededError({ reason: "max_grants_exceeded" }));
   }
-  const byKey = new Map<string, ArtifactShareGrant>();
+  const byKey = new Map<string, RelayShareGrant>();
   for (const grant of rawGrants) {
     const normalized = normalizeShareGrant(grant);
     if (!normalized.ok) {
@@ -798,7 +799,7 @@ const make = Effect.gen(function* () {
 
   const replaceShareGrants = Effect.fn("ArtifactShares.replaceShareGrants")(function* (
     shareId: string,
-    grants: ReadonlyArray<ArtifactShareGrant>,
+    grants: ReadonlyArray<RelayShareGrant>,
     nowIso: string,
   ) {
     yield* db.delete(relayArtifactShareGrants).where(eq(relayArtifactShareGrants.shareId, shareId));
@@ -1092,7 +1093,7 @@ const make = Effect.gen(function* () {
 
           const nextAccessMode =
             input.payload.accessMode ?? (existing.accessMode as ActiveShareAccessMode);
-          const nextDefaultRole = input.payload.defaultRole ?? (existing.defaultRole as ShareRole);
+          const nextDefaultRole = input.payload.defaultRole ?? existing.defaultRole;
           const nextOwnerDisplayName = hasOwnerNameUpdate
             ? (resolvedOwnerDisplayName ?? null)
             : existing.ownerDisplayName;

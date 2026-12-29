@@ -233,6 +233,7 @@
     "./canvasDiff": "./src/canvasDiff.ts",
     "./canvasLayout": "./src/canvasLayout.ts",
     "./canvasSvg": "./src/canvasSvg.ts",
+    "./canvasYjs": "./src/canvasYjs.ts",
     "./forkNotice": "./src/forkNotice.ts"
   },
   "dependencies": {
@@ -247,6 +248,7 @@
     "hast-util-sanitize": "^5.0.2",
     "jsonc-parser": "catalog:",
     "jszip": "catalog:",
+    "lib0": "0.2.121",
     "mdast-util-directive": "catalog:",
     "mdast-util-to-hast": "^13.2.1",
     "micromark": "catalog:",
@@ -266,7 +268,8 @@
     "remark-rehype": "catalog:",
     "unicode-segmenter": "0.17.3",
     "unified": "catalog:",
-    "yaml": "catalog:"
+    "yaml": "catalog:",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
