@@ -499,7 +499,7 @@ const localFailureReason = (error: unknown): PullRequestLocalFailure | undefined
 };
 
 const CREDENTIAL_PATTERN =
-  /\b(?:authorization\s*:|bearer\s+\S+|basic\s+\S+|x-access-token\s*:|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|cafe_[A-Za-z0-9_-]+|(?:access[_-]?token|auth[_-]?token|api[_-]?key|token)\s*(?:[=:]\s*\S+|\s+(?=[A-Za-z0-9_./+-]*[0-9_])[A-Za-z0-9_./+-]{8,})|https?:\/\/[^/\s:@]+:[^/\s@]+@)/i;
+  /(?:\b(?:authorization|x-access-token|(?:set-)?cookie)\s*:|\b(?:bearer|basic)\s+\S+|\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|gl(?:pat|rt)-[A-Za-z0-9_-]+|cafe_[A-Za-z0-9_-]+|AT(?:BB|CTT)[A-Za-z0-9_=+-]{6,})|(?:["']?(?:access[_-]?token|auth[_-]?token|oauth[_-]?token|private[_-]?token|api[_-]?key|token)["']?\s*(?:[=:]\s*["']?\S+|\s+(?=[A-Za-z0-9_./+-]*[0-9_])[A-Za-z0-9_./+-]{8,}))|https?:\/\/[^/\s@]+@)/i;
 
 const sanitizeOperationDetail = (detail: string): string | undefined => {
   const trimmed = detail.trim();
@@ -706,12 +706,23 @@ const make = Effect.gen(function* () {
     requestedHead?: string,
   ) {
     const own = thread.worktreePath ?? project.workspaceRoot;
-    if (project.repositoryIdentity != null) return own;
     // A repository with no remote also has no identity; its PR must not go to a nested one.
-    const ownIsRepository = yield* fileSystem
-      .exists(path.join(own, ".git"))
-      .pipe(Effect.orElseSucceed(() => false));
-    if (ownIsRepository) return own;
+    const ownIsRepository =
+      project.repositoryIdentity != null ||
+      (yield* fileSystem.exists(path.join(own, ".git")).pipe(Effect.orElseSucceed(() => false)));
+    const needle = requestedRepository?.trim().toLowerCase();
+    const ownSelector =
+      project.repositoryIdentity == null
+        ? null
+        : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity)?.toLowerCase() ??
+          null);
+    const matchesOwn =
+      ownIsRepository &&
+      needle !== undefined &&
+      (needle === ownSelector ||
+        needle === path.basename(own).toLowerCase() ||
+        needle === path.basename(project.workspaceRoot).toLowerCase());
+    if (ownIsRepository && (needle === undefined || matchesOwn)) return own;
     const { folders } = yield* workspaceFolders
       .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
       .pipe(
@@ -725,9 +736,8 @@ const make = Effect.gen(function* () {
         ),
       );
     const repositories = folders.filter((folder) => folder.isGitRepository);
-    if (repositories.length === 0) return own;
-    if (requestedRepository !== undefined) {
-      const needle = requestedRepository.trim().toLowerCase();
+    if (needle === undefined && repositories.length === 0) return own;
+    if (needle !== undefined) {
       let matches = repositories.filter(
         (folder) =>
           folder.name.toLowerCase() === needle ||
@@ -739,7 +749,14 @@ const make = Effect.gen(function* () {
         const resolved = yield* pullRequests
           .addressedProject(project.id, { repository: requestedRepository })
           .pipe(Effect.orElseSucceed(() => undefined));
-        if (resolved?.repositoryIdentity != null) {
+        const resolvedSelector =
+          resolved?.repositoryIdentity == null
+            ? null
+            : (sourceControlDefinitions
+                .repositorySelector(resolved.repositoryIdentity)
+                ?.toLowerCase() ?? null);
+        // Only accept an exact slug match, never a shared-host fallback to another tracked repo.
+        if (resolved !== undefined && resolvedSelector === needle) {
           const resolvedRoot = path.resolve(resolved.workspaceRoot);
           matches = repositories.filter(
             (folder) => path.resolve(folder.repositoryPath ?? folder.path) === resolvedRoot,
@@ -755,11 +772,16 @@ const make = Effect.gen(function* () {
             .join(", ")}). Pass an exact folder name or \`owner/repo\`.`,
         });
       }
+      const available = [
+        ...(ownIsRepository ? [ownSelector ?? path.basename(project.workspaceRoot)] : []),
+        ...repositories.map((folder) => folder.name),
+      ];
       return yield* new PullRequestForgeError({
         local: "several-repositories",
-        detail: `No repository matching "${requestedRepository}" was found in this project. Available repositories: ${repositories
-          .map((folder) => folder.name)
-          .join(", ")}.`,
+        detail:
+          available.length === 0
+            ? `No repository matching "${requestedRepository}" was found in this project.`
+            : `No repository matching "${requestedRepository}" was found in this project. Available repositories: ${available.join(", ")}.`,
       });
     }
     if (repositories.length === 1) return repositories[0]!.path;
@@ -952,7 +974,7 @@ const make = Effect.gen(function* () {
     },
   };
 
-  // Never copy raw upstream forge response text or nested causes to MCP callers.
+  // Scrub credential-bearing or HTML forge error text and never expose raw nested causes.
   const actionableErrorDetail = (error: unknown): string | undefined => {
     if (typeof error !== "object" || error === null) return undefined;
     if ("_tag" in error && error._tag === "PullRequestUnavailableError") {

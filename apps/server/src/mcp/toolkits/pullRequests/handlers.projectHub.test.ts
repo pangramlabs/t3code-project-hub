@@ -1511,15 +1511,28 @@ describe("T328 PR tool error diagnostics & multi-repo resolution", () => {
         expect(transient.message).toContain("HTTP 502");
         expect(transient.message).toContain("Retry shortly.");
 
-        // Raw HTML error pages are scrubbed and never echoed.
-        nextError = new PullRequestOperationError({
-          operation: "detail",
-          detail: "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
-          cause: new Error("upstream html"),
-        });
-        const htmlError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
-        expect(htmlError.message).not.toContain("<!DOCTYPE html>");
-        expect(htmlError.message).toContain('Pull request operation "detail" failed on the forge.');
+        // Raw HTML error pages and credential-bearing JSON/header/URL strings are scrubbed.
+        for (const sensitive of [
+          "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
+          '{"token":"secret_json_value_999"}',
+          "oauth_token=secret_oauth_888 failed",
+          "private_token=secret_priv_777 failed",
+          "Cookie: session=secret_cookie_666",
+          "Set-Cookie: sid=secret_setcookie_555",
+          "Bitbucket rejected ATBBsecret_bb_444 and ATCTTsecret_att_333",
+          "GitLab runner token glrt-secret_runner_222",
+          "Failed pushing https://secret_url_tok_111@github.com/acme/repo.git",
+        ]) {
+          nextError = new PullRequestOperationError({
+            operation: "detail",
+            detail: sensitive,
+            cause: new Error("upstream"),
+          });
+          const scrubbed = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+          expect(scrubbed.message).toBe(
+            'Pull request operation "detail" failed on the forge. Check repository permissions and PR state, then retry.',
+          );
+        }
       }),
   );
 
@@ -1804,5 +1817,139 @@ describe("T328 PR tool error diagnostics & multi-repo resolution", () => {
         expect(result.number).toBe(101);
         expect(openedCwds).toEqual([repoB]);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed on an unmatched owner/repo slug even when addressedProject returns a shared-host fallback repo",
+    () =>
+      Effect.gen(function* () {
+        const webIdentity = {
+          canonicalKey: "github.com/acme/web",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "git@github.com:acme/web.git",
+          },
+          provider: SourceControlProviderKind.make("github"),
+          displayName: "acme/web",
+          owner: "acme",
+          name: "web",
+        };
+        const multiRepoProject: OrchestrationProjectShell = {
+          ...makeProject(null),
+          workspaceRoot: "/workspace/multi",
+          trackedFolders: [
+            { name: "web", path: "/workspace/multi/web", discovered: true },
+            { name: "api", path: "/workspace/multi/api", discovered: true },
+          ],
+        };
+        let createCalled = false;
+        const harness = yield* makeHarness({
+          project: multiRepoProject,
+          pullRequests: {
+            // Mirrors PullRequestService.addressedProject falling back to supported[0] (acme/web)
+            // when all tracked repos share github.com and the requested slug is not tracked.
+            addressedProject: () =>
+              Effect.succeed({
+                ...multiRepoProject,
+                workspaceRoot: "/workspace/multi/web",
+                repositoryIdentity: webIdentity,
+              }),
+          },
+          git: {
+            createPullRequest: () => {
+              createCalled = true;
+              return Effect.die("must not open a PR in a fallback repo");
+            },
+          },
+        });
+
+        const error = yield* harness
+          .call("pull_request_create", {
+            repository: "acme/api-fork",
+            title: "Should fail closed",
+          })
+          .pipe(Effect.flip);
+        expect(createCalled).toBe(false);
+        expect(error._tag).toBe("PullRequestForgeError");
+        expect(error.message).toContain("acme/api-fork");
+        expect(error.message).toContain("web, api");
+      }),
+  );
+
+  it.effect(
+    "respects explicit repository on pull_request_create even when the workspace root is itself a git repository",
+    () =>
+      Effect.gen(function* () {
+        const openedCwds: Array<string> = [];
+        const apiIdentity = {
+          canonicalKey: "github.com/acme/api",
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: "git@github.com:acme/api.git",
+          },
+          provider: SourceControlProviderKind.make("github"),
+          displayName: "acme/api",
+          owner: "acme",
+          name: "api",
+        };
+        const rootRepoProject: OrchestrationProjectShell = {
+          ...makeProject(),
+          workspaceRoot: "/workspace/root-repo",
+          trackedFolders: [{ name: "api", path: "/workspace/root-repo/api", discovered: true }],
+        };
+        const harness = yield* makeHarness({
+          project: rootRepoProject,
+          pullRequests: {
+            addressedProject: (_projectId, opts) =>
+              Effect.succeed(
+                opts?.repository?.toLowerCase() === "acme/api"
+                  ? {
+                      ...rootRepoProject,
+                      workspaceRoot: "/workspace/root-repo/api",
+                      repositoryIdentity: apiIdentity,
+                    }
+                  : rootRepoProject,
+              ),
+          },
+          git: {
+            createPullRequest: (input) =>
+              Effect.sync(() => openedCwds.push(input.cwd)).pipe(
+                Effect.as({
+                  status: "created" as const,
+                  url: "https://github.com/acme/api/pull/55",
+                  number: 55,
+                  baseBranch: "main",
+                  headBranch: "feat/api",
+                  title: input.title,
+                }),
+              ),
+          },
+        });
+
+        // Explicit folder name and owner/repo slug both route to /workspace/root-repo/api, not root.
+        yield* harness.call("pull_request_create", { repository: "api", title: "By folder" });
+        yield* harness.call("pull_request_create", { repository: "acme/api", title: "By slug" });
+        // Explicit root slug still routes to the root repo.
+        yield* harness.call("pull_request_create", {
+          repository: "t3tools/t3code",
+          title: "Root repo",
+        });
+        expect(openedCwds).toEqual([
+          "/workspace/root-repo/api",
+          "/workspace/root-repo/api",
+          "/workspace/root-repo",
+        ]);
+
+        // Unmatched slug fails closed instead of silently opening from the root repo.
+        const unknown = yield* harness
+          .call("pull_request_create", { repository: "acme/other", title: "Unknown" })
+          .pipe(Effect.flip);
+        expect(unknown._tag).toBe("PullRequestForgeError");
+        expect(unknown.message).toContain("acme/other");
+        expect(unknown.message).toContain("t3tools/t3code");
+        expect(unknown.message).toContain("api");
+      }),
   );
 });
