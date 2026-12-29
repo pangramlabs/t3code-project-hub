@@ -820,6 +820,21 @@
           "copyrights": ["Copyright (c) Microsoft Corporation"]
         }
       ]
+    },
+    {
+      "name": "@excalidraw/excalidraw",
+      "sourceUrl": "https://github.com/excalidraw/excalidraw",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2020 Excalidraw"]
+      }
+    },
+    {
+      "repositoryUrl": "https://github.com/radix-ui/primitives",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2022-present WorkOS"]
+      }
     }
   ]
 }

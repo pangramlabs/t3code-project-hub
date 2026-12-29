@@ -44,6 +44,7 @@ export interface ProjectHubTabFocusRequest {
   readonly tab: ProjectHubTab;
   readonly artifactCollection?: ProjectHubArtifactCollectionFilter | undefined;
   readonly openSharePopover?: boolean | undefined;
+  readonly openNewCanvasDialog?: boolean | undefined;
   readonly seq: number;
 }
 
@@ -61,6 +62,7 @@ export function requestProjectHubTabFocus(
     readonly tab: ProjectHubTab;
     readonly artifactCollection?: ProjectHubArtifactCollectionFilter | undefined;
     readonly openSharePopover?: boolean | undefined;
+    readonly openNewCanvasDialog?: boolean | undefined;
   },
 ): ProjectHubTabFocusRequest {
   const previous = registry.get(projectHubTabFocusRequestAtom);
@@ -73,6 +75,9 @@ export function requestProjectHubTabFocus(
       ? { artifactCollection: target.artifactCollection }
       : {}),
     ...(target.openSharePopover !== undefined ? { openSharePopover: target.openSharePopover } : {}),
+    ...(target.openNewCanvasDialog !== undefined
+      ? { openNewCanvasDialog: target.openNewCanvasDialog }
+      : {}),
     seq: nextProjectHubTabFocusSeq,
   };
   registry.set(projectHubTabFocusRequestAtom, next);

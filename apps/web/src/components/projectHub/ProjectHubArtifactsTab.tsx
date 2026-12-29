@@ -48,6 +48,7 @@ import { isElectron } from "../../env";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
+import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentHttpBaseUrl } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -63,6 +64,8 @@ import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { elementPins, type ArtifactDraftSelector } from "./artifactElementComments";
+import { ArtifactCanvasEditor } from "./ArtifactCanvasEditor";
+import { ArtifactCanvasTemplateDialog } from "./ArtifactCanvasTemplateDialog";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
 import { ArtifactSharePopover } from "./ArtifactSharePopover";
@@ -141,10 +144,13 @@ const ARTIFACT_KINDS: ReadonlyArray<{
   { value: "markdown", label: msg("Markdown") },
   { value: "html", label: msg("HTML") },
   { value: "json", label: msg("JSON") },
+  { value: "canvas", label: msg("Canvas") },
   { value: "code_ref", label: msg("Code Ref") },
   { value: "file_ref", label: msg("File Ref") },
   { value: "image", label: msg("Image") },
 ];
+
+const MANUAL_PUBLISH_ARTIFACT_KINDS = ARTIFACT_KINDS.filter((kind) => kind.value !== "canvas");
 
 export interface ActiveArtifactContext {
   readonly artifactId: string;
@@ -162,6 +168,8 @@ export function ProjectHubArtifactsTab({
   requestedCollectionNonce = 0,
   openShareRequest = false,
   onConsumeOpenShareRequest,
+  openNewCanvasRequest = false,
+  onConsumeOpenNewCanvasRequest,
   expanded,
   onExpandedChange,
   showCoordinatorInExpanded = false,
@@ -180,6 +188,8 @@ export function ProjectHubArtifactsTab({
   readonly requestedCollectionNonce?: number | undefined;
   readonly openShareRequest?: boolean | undefined;
   readonly onConsumeOpenShareRequest?: (() => void) | undefined;
+  readonly openNewCanvasRequest?: boolean | undefined;
+  readonly onConsumeOpenNewCanvasRequest?: (() => void) | undefined;
   readonly expanded?: boolean | undefined;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly showCoordinatorInExpanded?: boolean | undefined;
@@ -194,6 +204,9 @@ export function ProjectHubArtifactsTab({
   const gt = useGT();
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
+  const serverConfigs = useServerConfigs();
+  const supportsCanvas =
+    serverConfigs.get(environmentId)?.environment.capabilities.projectHubCanvas === true;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
   const notifyActiveArtifactContext = useStableCallback((context: ActiveArtifactContext | null) => {
     onActiveArtifactContextChange?.(context);
@@ -266,6 +279,7 @@ export function ProjectHubArtifactsTab({
   const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
   const [loadingContent, setLoadingContent] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [contentReloadNonce, setContentReloadNonce] = useState(0);
   const [pinningArtifactId, setPinningArtifactId] = useState<string | null>(null);
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
   const [blockedPreviewState, setBlockedPreviewState] = useState<{
@@ -575,7 +589,7 @@ export function ProjectHubArtifactsTab({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
-    if (selectedArtifactId === null) {
+    if (selectedArtifactId === null || contentReloadNonce < 0) {
       return;
     }
     let cancelled = false;
@@ -633,6 +647,7 @@ export function ProjectHubArtifactsTab({
     projectId,
     selectedArtifactId,
     effectiveVersion,
+    contentReloadNonce,
     notifyActiveArtifactContext,
   ]);
 
@@ -1417,6 +1432,7 @@ export function ProjectHubArtifactsTab({
   const openCommentCount = commentThreads.filter((t) => t.anchor.resolvedAt === null).length;
   const isMarkdownPreview = loaded !== null && loaded.artifact.kind === "markdown" && !rawView;
   const isHtmlPreview = loaded !== null && loaded.artifact.kind === "html" && !rawView;
+  const isCanvasPreview = loaded !== null && loaded.artifact.kind === "canvas" && !rawView;
   const pins = elementPins(commentThreads, showResolvedComments);
   const elementToggle =
     isHtmlPreview && canCreateComment && !loadingContent && !loadError ? (
@@ -1521,6 +1537,29 @@ export function ProjectHubArtifactsTab({
 
           {canPublish ? (
             <div className="flex flex-wrap items-center gap-2">
+              <ArtifactCanvasTemplateDialog
+                environmentId={environmentId}
+                projectId={projectId}
+                existingArtifacts={snapshot.artifacts}
+                supportsCanvas={supportsCanvas}
+                autoOpen={openNewCanvasRequest}
+                onAutoOpenConsumed={onConsumeOpenNewCanvasRequest}
+                onCreated={(published) => {
+                  setLoaded(published);
+                  setLoadError(null);
+                  setLoadingContent(false);
+                  setSelectedArtifactId(published.artifact.id);
+                  notifyActiveArtifactContext({
+                    artifactId: published.artifact.id,
+                    version: published.version.version,
+                    authorThreadId:
+                      published.version.createdByThreadId ?? published.artifact.sourceThreadId,
+                  });
+                  setSelectedVersion(null);
+                  setRawView(false);
+                  setContentReloadNonce((prev) => prev + 1);
+                }}
+              />
               <ArtifactStudioTemplatePicker
                 environmentId={environmentId}
                 projectId={projectId}
@@ -1593,7 +1632,7 @@ export function ProjectHubArtifactsTab({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectPopup>
-                  {ARTIFACT_KINDS.map((kind) => (
+                  {MANUAL_PUBLISH_ARTIFACT_KINDS.map((kind) => (
                     <SelectItem key={kind.value} value={kind.value}>
                       {resolveMessage(kind.label)}
                     </SelectItem>
@@ -1974,7 +2013,9 @@ export function ProjectHubArtifactsTab({
                       </Button>
                     ) : null}
 
-                    {displayArtifact.kind === "markdown" || displayArtifact.kind === "html" ? (
+                    {displayArtifact.kind === "markdown" ||
+                    displayArtifact.kind === "html" ||
+                    displayArtifact.kind === "canvas" ? (
                       <Button
                         size="xs"
                         variant="ghost"
@@ -2183,6 +2224,7 @@ export function ProjectHubArtifactsTab({
 
                     {displayArtifact.kind === "markdown" ||
                     displayArtifact.kind === "html" ||
+                    displayArtifact.kind === "canvas" ||
                     canPin ||
                     canArchive ? (
                       <Menu>
@@ -2195,7 +2237,8 @@ export function ProjectHubArtifactsTab({
                         </MenuTrigger>
                         <MenuPopup align="end">
                           {displayArtifact.kind === "markdown" ||
-                          displayArtifact.kind === "html" ? (
+                          displayArtifact.kind === "html" ||
+                          displayArtifact.kind === "canvas" ? (
                             <MenuItem
                               onClick={() => {
                                 setCommentState({ mode: "interact" });
@@ -2216,7 +2259,8 @@ export function ProjectHubArtifactsTab({
                             </MenuItem>
                           ) : null}
                           {(displayArtifact.kind === "markdown" ||
-                            displayArtifact.kind === "html") &&
+                            displayArtifact.kind === "html" ||
+                            displayArtifact.kind === "canvas") &&
                           (canPin || canArchive) ? (
                             <MenuSeparator />
                           ) : null}
@@ -2303,7 +2347,67 @@ export function ProjectHubArtifactsTab({
                 </div>
               ) : null}
 
-              {isMarkdownPreview || isHtmlPreview ? (
+              {isCanvasPreview ? (
+                loadingContent ? (
+                  <div className="flex flex-1 items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
+                    <Spinner size="sm" />
+                    <T>Loading artifact...</T>
+                  </div>
+                ) : loadError ? (
+                  <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                    {loadError}
+                  </div>
+                ) : (
+                  <ArtifactCanvasEditor
+                    environmentId={environmentId}
+                    projectId={projectId}
+                    workspaceRoot={workspaceRoot}
+                    loaded={loaded}
+                    versions={versions}
+                    supportsCanvas={supportsCanvas}
+                    commentThreads={commentThreads}
+                    resolvedAnchors={resolvedAnchors}
+                    loadingComments={loadingComments}
+                    showResolvedComments={showResolvedComments}
+                    onToggleShowResolvedComments={() => setShowResolvedComments((prev) => !prev)}
+                    activeCommentId={activeCommentId}
+                    onSelectCommentThread={setActiveCommentId}
+                    pendingDraftAnchor={activePendingDraftAnchor}
+                    submittingDraft={submittingDraft}
+                    onStartElementComment={handleStartComment}
+                    onCancelDraft={() => setCommentState({ mode: "interact" })}
+                    onSubmitDraft={handleSubmitDraft}
+                    onSubmitDocumentComment={handleSubmitDocumentComment}
+                    submittingReplyAnchorId={submittingReplyAnchorId}
+                    resolvingAnchorId={resolvingAnchorId}
+                    canCreateComment={canCreateComment}
+                    canReplyComment={canReplyComment}
+                    canResolveComment={canResolveComment}
+                    onSubmitReply={handleSubmitReply}
+                    onToggleResolveComment={handleToggleResolve}
+                    moderatingCommentId={moderatingCommentId}
+                    onModerateComment={
+                      canModerateShareComment ? handleModerateShareComment : undefined
+                    }
+                    canSyncShareComments={
+                      canSyncShareComments && sharesByArtifactId.has(loaded.artifact.id)
+                    }
+                    syncingShareComments={syncingShareComments}
+                    onSyncShareComments={handleSyncShareComments}
+                    onArtifactUpdated={(nextLoaded) => {
+                      setLoaded(nextLoaded);
+                      setSelectedVersion(null);
+                      setContentReloadNonce((prev) => prev + 1);
+                      setCommentsRefreshNonce((prev) => prev + 1);
+                    }}
+                    onRequestReload={() => {
+                      setSelectedVersion(null);
+                      setContentReloadNonce((prev) => prev + 1);
+                      setCommentsRefreshNonce((prev) => prev + 1);
+                    }}
+                  />
+                )
+              ) : isMarkdownPreview || isHtmlPreview ? (
                 <div className="flex min-h-0 flex-1 flex-col">
                   {commentsSwapWithDocument ? (
                     <div className="flex items-center gap-1.5 border-b border-border px-4 py-1.5">
@@ -2652,7 +2756,8 @@ export function ProjectHubArtifactsTab({
                               )}
                             >
                               <code>
-                                {loaded.artifact.kind === "json"
+                                {loaded.artifact.kind === "json" ||
+                                loaded.artifact.kind === "canvas"
                                   ? formatJsonContent(loaded.content)
                                   : loaded.content}
                               </code>

@@ -35,7 +35,7 @@ import {
   RefreshCwIcon,
   ShieldAlertIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import {
@@ -69,6 +69,8 @@ import {
 } from "./artifactElementComments";
 import commentBootstrap from "./artifactElementPicker.js?raw";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
+
+const LazySharedCanvasViewer = lazy(() => import("./SharedCanvasViewer"));
 import {
   artifactKindLabel,
   formatByteSize,
@@ -911,14 +913,18 @@ export function SharedArtifactPageContent({
       : null;
   const pendingDraftAnchor = activeComment?.mode === "draft" ? activeComment.selector : null;
   const elementMode =
-    readyShare?.kind === "html" && canCommentNow ? (activeComment?.mode ?? "interact") : "interact";
+    (readyShare?.kind === "html" || readyShare?.kind === "canvas") && canCommentNow
+      ? (activeComment?.mode ?? "interact")
+      : "interact";
   const htmlFrameKey = readyShare
     ? `${sandboxFrameUrl}:${readyShare.shareId}:${readyShare.snapshotSeq}`
     : "";
   const missingElements =
     missingElementsState.key === htmlFrameKey ? missingElementsState.ids : EMPTY_MISSING_ELEMENTS;
   const htmlPins =
-    readyShare?.kind === "html" ? elementPins(commentThreads, showResolvedComments) : [];
+    readyShare?.kind === "html" || readyShare?.kind === "canvas"
+      ? elementPins(commentThreads, showResolvedComments)
+      : [];
 
   const cancelElementComment = useStableCallback(() => {
     setCommentState({ mode: "interact" });
@@ -1258,7 +1264,8 @@ export function SharedArtifactPageContent({
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
             {ugcNotice}
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              {readyShare.kind === "html" && (canCommentNow || requiresSignInToComment) ? (
+              {(readyShare.kind === "html" || readyShare.kind === "canvas") &&
+              (canCommentNow || requiresSignInToComment) ? (
                 <Button
                   size="xs"
                   variant={elementMode === "interact" ? "outline" : "secondary"}
@@ -1420,6 +1427,47 @@ export function SharedArtifactPageContent({
                     onMissing: handleMissingElements,
                   }}
                 />
+              </div>
+            ) : state.share.kind === "canvas" ? (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                <Suspense
+                  fallback={
+                    <div className="flex flex-1 items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+                      <Spinner size="sm" />
+                      <T>Loading canvas...</T>
+                    </div>
+                  }
+                >
+                  <LazySharedCanvasViewer
+                    content={state.share.content ?? ""}
+                    title={state.share.title}
+                    comments={{
+                      mode: elementMode,
+                      pins: htmlPins,
+                      focused: activeThreadId,
+                      scrollTarget,
+                      onPick: (elementSelector, quote) => {
+                        if (!canCommentNow) return;
+                        setCommentState({
+                          mode: "draft",
+                          scopeKey: commentScopeKey,
+                          selector: {
+                            quote,
+                            elementSelector,
+                            prefixContext: "",
+                            suffixContext: "",
+                            startOffset: 0,
+                            endOffset: 0,
+                          },
+                        });
+                        setCommentsPanelOpen(true);
+                      },
+                      onCancel: cancelElementComment,
+                      onSelect: handleSelectElementPin,
+                      onMissing: handleMissingElements,
+                    }}
+                  />
+                </Suspense>
               </div>
             ) : state.share.kind === "image" ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

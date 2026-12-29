@@ -546,6 +546,9 @@ export function ProjectHubSplitWorkspace({
     focusRequest?.artifactCollection !== undefined ? 1 : 0,
   );
   const [pendingOpenShare, setPendingOpenShare] = useState(focusRequest?.openSharePopover === true);
+  const [pendingOpenNewCanvas, setPendingOpenNewCanvas] = useState(
+    focusRequest?.openNewCanvasDialog === true,
+  );
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(
     requestedArtifact ?? null,
   );
@@ -590,6 +593,9 @@ export function ProjectHubSplitWorkspace({
     }
     if (focusRequest.openSharePopover === true) {
       setPendingOpenShare(true);
+    }
+    if (focusRequest.openNewCanvasDialog === true) {
+      setPendingOpenNewCanvas(true);
     }
   }
   const [waking, setWaking] = useState(false);
@@ -1238,6 +1244,8 @@ export function ProjectHubSplitWorkspace({
                 requestedCollectionNonce={requestedArtifactCollectionNonce}
                 openShareRequest={pendingOpenShare}
                 onConsumeOpenShareRequest={() => setPendingOpenShare(false)}
+                openNewCanvasRequest={pendingOpenNewCanvas}
+                onConsumeOpenNewCanvasRequest={() => setPendingOpenNewCanvas(false)}
                 expanded={isArtifactExpanded}
                 onExpandedChange={(next) => {
                   setArtifactExpanded(next);

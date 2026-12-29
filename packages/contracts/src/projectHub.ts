@@ -2076,6 +2076,7 @@ export const ProjectHubArtifactPublishInput = Schema.Struct({
   changeNote: Schema.optional(Schema.String),
   sourcePath: Schema.optional(Schema.NullOr(Schema.String)),
   createIfAbsent: Schema.optional(Schema.Boolean),
+  expectedVersion: Schema.optional(PositiveInt),
 });
 export type ProjectHubArtifactPublishInput = typeof ProjectHubArtifactPublishInput.Type;
 

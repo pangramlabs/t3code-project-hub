@@ -83,6 +83,7 @@ import {
   SettingsIcon,
   MonitorIcon,
   OrbitIcon,
+  PenToolIcon,
   PhoneIcon,
   PinIcon,
   PinOffIcon,
@@ -2233,6 +2234,9 @@ function OpenCommandPaletteDialog(props: {
   const canOpenProjectHubVoice = useAtomValue(
     serverEnvironment.projectHubVoiceOpen.permissionAtom(contextualHubEnvironmentId),
   );
+  const canPublishProjectHubArtifact = useAtomValue(
+    serverEnvironment.projectHubArtifactPublish.permissionAtom(contextualHubEnvironmentId),
+  );
   if (contextualProjectHubTarget && contextualProjectGroup) {
     const contextualHubSummary = projectHubSummaries.get(
       projectHubSummaryKey(
@@ -2401,6 +2405,48 @@ function OpenCommandPaletteDialog(props: {
             projectId: contextualProjectHubTarget.projectId,
             tab: "artifacts",
             openSharePopover: true,
+          });
+          await navigate({
+            to: "/project-hub/$environmentId/$projectId",
+            params: {
+              environmentId: contextualProjectHubTarget.environmentId,
+              projectId: contextualProjectHubTarget.projectId,
+            },
+            search: { tab: "artifacts" },
+          });
+        },
+      });
+    }
+    if (
+      hubEnabled &&
+      canPublishProjectHubArtifact &&
+      serverConfigs.get(contextualProjectHubTarget.environmentId)?.environment.capabilities
+        .projectHubCanvas === true
+    ) {
+      actionItems.push({
+        kind: "action",
+        value: "action:project-hub-new-canvas",
+        searchTerms: [
+          "canvas",
+          "whiteboard",
+          "figjam",
+          "diagram",
+          "dag",
+          "experiment",
+          "artifact",
+          "new",
+          "project hub",
+          contextualProjectGroup.displayName,
+        ],
+        title: gt`New Canvas artifact`,
+        description: contextualProjectGroup.displayName,
+        icon: <PenToolIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          requestProjectHubTabFocus(registry, {
+            environmentId: contextualProjectHubTarget.environmentId,
+            projectId: contextualProjectHubTarget.projectId,
+            tab: "artifacts",
+            openNewCanvasDialog: true,
           });
           await navigate({
             to: "/project-hub/$environmentId/$projectId",
