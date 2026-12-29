@@ -31,6 +31,7 @@ import {
   applyCanvasOps,
   buildCanvasInspection,
   validateCanvasDocument,
+  validateCanvasSubmissionProvenance,
 } from "@t3tools/shared/canvasSchema";
 import { renderCanvasToSvg } from "@t3tools/shared/canvasSvg";
 import * as Clock from "effect/Clock";
@@ -65,9 +66,13 @@ const MAX_RENDER_WIDTH_PX = 1_600;
 const MAX_CANVAS_RENDER_FILES = 40;
 const MAX_CANVAS_RENDER_AGE_MS = 24 * 60 * 60 * 1_000;
 const MAX_ANCHOR_QUOTE_CHARS = 240;
+const MAX_ANCHOR_SELECTOR_CHARS = 512;
 const CANVAS_PROPOSAL_INBOX_PRIORITY = 85;
 const UNTRUSTED_EXTERNAL_TAG = "untrusted_external_comment";
 const UNTRUSTED_EXTERNAL_DELIMITER_RE = /<(\s*\/?\s*untrusted_external_comment)/giu;
+
+const canvasProposalAnchorSelector = (carrierId: string, proposalId: string): string =>
+  `canvas:proposal:${carrierId}:${proposalId}`;
 
 export interface ProjectCanvasInspectResult {
   readonly artifact: ProjectArtifactMeta;
@@ -732,6 +737,7 @@ const make = Effect.gen(function* () {
           content: encodeJson(validated.document),
           changeNote,
           expectedVersion: current.version.version,
+          allowServerManagedCanvasSubmissionFields: true,
           sourceThreadId:
             input.actorThreadId !== undefined
               ? input.actorThreadId
@@ -846,10 +852,8 @@ const make = Effect.gen(function* () {
             const proposal = el.proposal;
             const matched = !hasExplicitFilter
               ? true
-              : (hasProposalFilter &&
-                  (proposalFilterSet.has(proposal.proposalId) || proposalFilterSet.has(el.id))) ||
-                (hasElementFilter &&
-                  (elementFilterSet.has(el.id) || elementFilterSet.has(proposal.proposalId)));
+              : (hasProposalFilter && proposalFilterSet.has(proposal.proposalId)) ||
+                (hasElementFilter && elementFilterSet.has(el.id));
             if (!matched) continue;
             if (proposal.authorKind === "external" && !allowExternalPromotion) {
               if (hasExplicitFilter) {
@@ -941,7 +945,13 @@ const make = Effect.gen(function* () {
         for (const { element, proposal } of selectedProposals) {
           const anchorId = yield* nextUuid();
           const postId = yield* nextUuid();
-          const elementSelector = `canvas:el:${element.id}`;
+          const elementSelector = canvasProposalAnchorSelector(element.id, proposal.proposalId);
+          if (elementSelector.length > MAX_ANCHOR_SELECTOR_CHARS) {
+            return yield* new ProjectHubValidationError({
+              field: "proposalId",
+              reason: `Proposal anchor selector for '${proposal.proposalId}' exceeds ${MAX_ANCHOR_SELECTOR_CHARS} characters.`,
+            });
+          }
           const targetId = proposal.targetElementId ?? element.id;
           const targetTitle = describeTargetTitle(doc, targetId);
           const trustLevel =
@@ -1028,6 +1038,7 @@ const make = Effect.gen(function* () {
           content: encodeJson(validated.document),
           changeNote,
           expectedVersion: current.version.version,
+          allowServerManagedCanvasSubmissionFields: true,
           sourceThreadId:
             input.actorThreadId !== undefined
               ? input.actorThreadId
@@ -1251,23 +1262,11 @@ const make = Effect.gen(function* () {
           });
         }
 
-        const resolutionOps = yield* buildProposalResolutionOps(
-          current.document,
-          matchedElement,
-          matchedProposal,
-          input.decision,
+        // Verify linkedAnchorId ownership (visible, belongs to this artifact and exact proposal selector) before mutating.
+        const expectedSelector = canvasProposalAnchorSelector(
+          matchedElement.id,
+          matchedProposal.proposalId,
         );
-        const allOps = [...resolutionOps, ...(input.extraOps ?? [])];
-
-        const applied = applyCanvasOps(current.document, allOps);
-        if (!applied.ok) {
-          return yield* new ProjectHubValidationError({
-            field: `ops[${applied.opIndex}]`,
-            reason: applied.message,
-          });
-        }
-
-        // Verify linkedAnchorId ownership (visible, belongs to this artifact and carrier element) before mutating.
         const linkedAnchorId = matchedProposal.linkedAnchorId ?? null;
         let ownedAnchor: { readonly id: string; readonly channelId: string } | null = null;
         if (linkedAnchorId !== null) {
@@ -1279,7 +1278,6 @@ const make = Effect.gen(function* () {
                 ProjectHubNotFoundError: () => Effect.succeedNone,
               }),
             );
-          const expectedSelector = `canvas:el:${matchedElement.id}`;
           if (
             Option.isSome(existingThread) &&
             existingThread.value.anchor.artifactId === current.artifact.id &&
@@ -1293,10 +1291,55 @@ const make = Effect.gen(function* () {
           }
         }
 
+        // Decision 3A: external proposals require an active, visible, owner-submitted proposal anchor.
+        if (matchedProposal.authorKind === "external" && ownedAnchor === null) {
+          return yield* new ProjectHubValidationError({
+            field: "proposalId",
+            reason: `External proposal '${input.proposalId}' requires an active owner-submitted proposal anchor before resolution.`,
+          });
+        }
+
+        const resolutionOps = yield* buildProposalResolutionOps(
+          current.document,
+          matchedElement,
+          matchedProposal,
+          input.decision,
+        );
+        const afterResolution = applyCanvasOps(current.document, resolutionOps);
+        if (!afterResolution.ok) {
+          return yield* new ProjectHubValidationError({
+            field: `ops[${afterResolution.opIndex}]`,
+            reason: afterResolution.message,
+          });
+        }
+
+        let finalDocument = afterResolution.document;
+        if (input.extraOps !== undefined && input.extraOps.length > 0) {
+          const withExtra = applyCanvasOps(afterResolution.document, input.extraOps);
+          if (!withExtra.ok) {
+            return yield* new ProjectHubValidationError({
+              field: `extraOps[${withExtra.opIndex}]`,
+              reason: withExtra.message,
+            });
+          }
+          const extraProvenance = validateCanvasSubmissionProvenance(
+            afterResolution.document,
+            withExtra.document,
+          );
+          if (!extraProvenance.ok) {
+            return yield* new ProjectHubValidationError({
+              field: "extraOps",
+              reason: extraProvenance.message,
+            });
+          }
+          finalDocument = withExtra.document;
+        }
+
         const replyPostId = ownedAnchor !== null && replyBody.length > 0 ? yield* nextUuid() : null;
         const changeNote =
           input.changeNote?.trim() ||
           `Proposal ${input.proposalId} ${input.decision === "accept" ? "accepted" : "rejected"}`;
+        let resolvedAnchorInTx: string | null = null;
 
         const published = yield* artifacts.publish({
           projectId: input.projectId,
@@ -1307,16 +1350,48 @@ const make = Effect.gen(function* () {
           summary: current.artifact.summary,
           tags: current.artifact.tags,
           pinned: current.artifact.pinned,
-          content: encodeJson(applied.document),
+          content: encodeJson(finalDocument),
           changeNote,
           expectedVersion: current.version.version,
+          allowServerManagedCanvasSubmissionFields: true,
           sourceThreadId:
             input.actorThreadId !== undefined
               ? input.actorThreadId
               : current.artifact.sourceThreadId,
-          // Shares the enclosing ProjectCanvasService.resolveProposal span; commits version, non-routing reply, and anchor resolution atomically.
+          // Shares the enclosing ProjectCanvasService.resolveProposal span; rechecks anchor visibility and commits version, non-routing reply, and anchor resolution atomically.
           onInTransaction: Effect.fnUntraced(function* (publishedArtifact) {
             if (ownedAnchor === null) return;
+            const visibleAnchorRows = yield* db.sql<{ readonly id: string }>`
+              SELECT a.id
+              FROM hub_artifact_comment_anchors a
+              LEFT JOIN hub_artifact_external_comment_map m
+                ON m.project_id = a.project_id AND m.local_post_id = a.root_post_id
+              WHERE a.project_id = ${input.projectId}
+                AND a.id = ${ownedAnchor.id}
+                AND a.artifact_id = ${publishedArtifact.artifact.id}
+                AND a.element_selector = ${expectedSelector}
+                AND m.hidden_at IS NULL
+                AND m.deleted_at IS NULL
+              LIMIT 1
+            `.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({
+                    operation: "canvas.resolveProposal.verifyAnchor",
+                    cause,
+                  }),
+              ),
+            );
+            if (visibleAnchorRows[0] === undefined) {
+              if (matchedProposal.authorKind === "external") {
+                return yield* new ProjectHubConflictError({
+                  entity: "ProjectArtifactCommentAnchor",
+                  id: ownedAnchor.id,
+                  reason: "proposal anchor is no longer visible",
+                });
+              }
+              return;
+            }
             if (replyPostId !== null) {
               // Strictly non-routing reply: empty mentions and no board.post_created event.
               yield* db.sql`
@@ -1378,10 +1453,11 @@ const make = Effect.gen(function* () {
                   }),
               ),
             );
+            resolvedAnchorInTx = ownedAnchor.id;
           }),
         });
 
-        if (ownedAnchor !== null) {
+        if (resolvedAnchorInTx !== null) {
           yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
         }
 
@@ -1390,7 +1466,7 @@ const make = Effect.gen(function* () {
           version: published.version,
           proposalId: input.proposalId,
           decision: input.decision,
-          resolvedAnchorId: ownedAnchor?.id ?? null,
+          resolvedAnchorId: resolvedAnchorInTx,
         };
       }),
     );

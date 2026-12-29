@@ -747,28 +747,27 @@ function scanPreparedSnapshotForSecrets(input: {
     }
   };
 
+  // Also scan decoded JSON keys and string values before serialization escapes (\n, \t) break word boundaries.
+  const decodedStrings: Array<string> = [];
   if (input.kind === "canvas") {
     const validated = validateCanvasDocument(input.scannableText);
     if (validated.ok) {
       appendWarnings(
         scanArtifactContentForSecrets(extractCanvasSearchableText(validated.document)),
       );
+      collectDecodedJsonStrings(validated.document, decodedStrings);
     }
     appendWarnings(scanArtifactContentForSecrets(input.scannableText));
-    return warnings;
-  }
-
-  appendWarnings(scanArtifactContentForSecrets(input.scannableText));
-
-  // Also scan decoded JSON keys and string values before serialization escapes (\n, \t) break word boundaries.
-  const decodedStrings: Array<string> = [];
-  if (input.frozenStudioPayload !== null) {
-    collectDecodedJsonStrings(input.frozenStudioPayload.datasets, decodedStrings);
-  } else if (input.kind === "json") {
-    try {
-      collectDecodedJsonStrings(JSON.parse(input.scannableText) as unknown, decodedStrings);
-    } catch {
-      // Malformed JSON is already scanned as raw text above.
+  } else {
+    appendWarnings(scanArtifactContentForSecrets(input.scannableText));
+    if (input.frozenStudioPayload !== null) {
+      collectDecodedJsonStrings(input.frozenStudioPayload.datasets, decodedStrings);
+    } else if (input.kind === "json") {
+      try {
+        collectDecodedJsonStrings(JSON.parse(input.scannableText) as unknown, decodedStrings);
+      } catch {
+        // Malformed JSON is already scanned as raw text above.
+      }
     }
   }
 

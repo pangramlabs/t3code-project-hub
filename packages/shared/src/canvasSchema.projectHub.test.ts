@@ -455,4 +455,57 @@ describe("canvasSchema", () => {
     expect(searchable).toContain("from-marker");
     expect(searchable).toContain("to-marker");
   });
+
+  it("rejects duplicate proposalId values across elements", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "n-1": {
+          id: "n-1",
+          type: "node",
+          shape: "card",
+          title: "First",
+          x: 40,
+          y: 40,
+          w: 200,
+          h: 100,
+          proposal: {
+            proposalId: "dup-prop",
+            state: "draft",
+            action: "add",
+            authorLabel: "Ben",
+            authorKind: "user",
+            createdAt: "2026-12-29T00:00:00.000Z",
+          },
+        },
+        "n-2": {
+          id: "n-2",
+          type: "node",
+          shape: "card",
+          title: "Second",
+          x: 280,
+          y: 40,
+          w: 200,
+          h: 100,
+          proposal: {
+            proposalId: "dup-prop",
+            state: "draft",
+            action: "add",
+            authorLabel: "Guest",
+            authorKind: "external",
+            createdAt: "2026-12-29T00:00:00.000Z",
+          },
+        },
+      },
+      zOrder: ["n-1", "n-2"],
+    };
+
+    const validated = validateCanvasDocument(doc);
+    expect(validated.ok).toBe(false);
+    if (!validated.ok) {
+      expect(validated.code).toBe("duplicate_proposal_id");
+    }
+  });
 });

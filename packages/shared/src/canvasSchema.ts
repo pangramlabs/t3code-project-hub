@@ -59,7 +59,8 @@ export type CanvasValidationErrorCode =
   | "invalid_z_order"
   | "element_text_too_large"
   | "too_many_freehand_points"
-  | "invalid_reference";
+  | "invalid_reference"
+  | "duplicate_proposal_id";
 
 export type ValidateCanvasDocumentResult =
   | {
@@ -237,6 +238,7 @@ export function validateCanvasDocument(raw: unknown): ValidateCanvasDocumentResu
     };
   }
 
+  const seenProposalIds = new Set<string>();
   for (const [key, el] of entries) {
     if (FORBIDDEN_KEYS.has(key) || FORBIDDEN_KEYS.has(el.id)) {
       return {
@@ -262,6 +264,16 @@ export function validateCanvasDocument(raw: unknown): ValidateCanvasDocumentResu
           };
         }
       }
+    }
+    if ((el.type === "node" || el.type === "edge") && el.proposal !== undefined) {
+      if (seenProposalIds.has(el.proposal.proposalId)) {
+        return {
+          ok: false,
+          code: "duplicate_proposal_id",
+          message: `Duplicate proposalId '${el.proposal.proposalId}' on element '${el.id}'.`,
+        };
+      }
+      seenProposalIds.add(el.proposal.proposalId);
     }
     if (
       (el.type === "node" || el.type === "edge") &&
@@ -384,6 +396,106 @@ export function validateCanvasDocument(raw: unknown): ValidateCanvasDocumentResu
   }
 
   return { ok: true, document, byteLength };
+}
+
+export type CanvasSubmissionProvenanceResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Prevents caller-authored publish/patch/extraOps payloads from forging server-owned
+ * submission states, linkedAnchorIds, or laundering external authorKind provenance.
+ */
+export function validateCanvasSubmissionProvenance(
+  previousDoc: B3CanvasDocumentV1 | null,
+  nextDoc: B3CanvasDocumentV1,
+): CanvasSubmissionProvenanceResult {
+  const prevExternalProposalIds = new Set<string>();
+  if (previousDoc !== null) {
+    for (const prevEl of Object.values(previousDoc.elements)) {
+      if (
+        (prevEl.type === "node" || prevEl.type === "edge") &&
+        prevEl.proposal !== undefined &&
+        prevEl.proposal.authorKind === "external"
+      ) {
+        prevExternalProposalIds.add(prevEl.proposal.proposalId);
+      }
+    }
+  }
+
+  for (const el of Object.values(nextDoc.elements)) {
+    const prevEl =
+      previousDoc !== null && Object.hasOwn(previousDoc.elements, el.id)
+        ? previousDoc.elements[el.id]
+        : undefined;
+
+    if (el.type === "sticky") {
+      const prevSticky = prevEl?.type === "sticky" ? prevEl : undefined;
+      if (el.status === "sent_to_agent" && prevSticky?.status !== "sent_to_agent") {
+        return {
+          ok: false,
+          message: `Sticky '${el.id}' cannot transition to status 'sent_to_agent' directly; use submitProposals.`,
+        };
+      }
+      if (
+        el.linkedAnchorId !== undefined &&
+        el.linkedAnchorId !== null &&
+        prevSticky?.linkedAnchorId !== el.linkedAnchorId
+      ) {
+        return {
+          ok: false,
+          message: `Sticky '${el.id}' cannot set or reassign server-owned linkedAnchorId '${el.linkedAnchorId}'.`,
+        };
+      }
+      if (prevSticky?.authorKind === "external" && el.authorKind !== "external") {
+        return {
+          ok: false,
+          message: `Sticky '${el.id}' cannot change authorKind from 'external' to '${el.authorKind}'.`,
+        };
+      }
+      continue;
+    }
+
+    if ((el.type === "node" || el.type === "edge") && el.proposal !== undefined) {
+      const prevCarrier =
+        prevEl !== undefined && (prevEl.type === "node" || prevEl.type === "edge")
+          ? prevEl
+          : undefined;
+      const prevSameProposal =
+        prevCarrier?.proposal?.proposalId === el.proposal.proposalId
+          ? prevCarrier.proposal
+          : undefined;
+
+      if (el.proposal.state === "submitted" && prevSameProposal?.state !== "submitted") {
+        return {
+          ok: false,
+          message: `Proposal '${el.proposal.proposalId}' on '${el.id}' cannot transition to state 'submitted' directly; use submitProposals.`,
+        };
+      }
+      if (
+        el.proposal.linkedAnchorId !== undefined &&
+        el.proposal.linkedAnchorId !== null &&
+        prevSameProposal?.linkedAnchorId !== el.proposal.linkedAnchorId
+      ) {
+        return {
+          ok: false,
+          message: `Proposal '${el.proposal.proposalId}' on '${el.id}' cannot set or reassign server-owned linkedAnchorId '${el.proposal.linkedAnchorId}'.`,
+        };
+      }
+      if (
+        (prevCarrier?.proposal?.authorKind === "external" ||
+          prevExternalProposalIds.has(el.proposal.proposalId)) &&
+        el.proposal.authorKind !== "external"
+      ) {
+        return {
+          ok: false,
+          message: `Proposal '${el.proposal.proposalId}' on '${el.id}' cannot change authorKind from 'external' to '${el.proposal.authorKind}'.`,
+        };
+      }
+    }
+  }
+
+  return { ok: true };
 }
 
 export function createCanvasTemplate(template: B3CanvasTemplate): B3CanvasDocumentV1 {

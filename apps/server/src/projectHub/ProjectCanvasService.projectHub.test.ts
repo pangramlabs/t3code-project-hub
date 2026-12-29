@@ -13,8 +13,10 @@ import * as Stream from "effect/Stream";
 
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import { PreviewBrowserSandboxError } from "../preview/PreviewBrowserHost.ts";
+import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCanvasService from "./ProjectCanvasService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import { ProjectHubCoordinatorDispatcher } from "./ProjectHubRuntime.ts";
 import { ProjectHubService } from "./ProjectHubService.ts";
@@ -423,13 +425,13 @@ it.effect(
         expect(submitted.submittedProposalIds).toEqual(["prop-add-cache"]);
         expect(submitted.anchorIds).toHaveLength(2);
 
-        // Verify comment anchors stored with element selector canvas:el:<id>.
+        // Verify comment anchors stored with exact proposal/sticky selectors.
         const comments = yield* hub.listArtifactComments(projectId, published.artifact.id);
         expect(comments).toHaveLength(2);
         expect(comments.map((c) => c.anchor.anchorKind)).toEqual(["element", "element"]);
         expect(comments.map((c) => c.anchor.elementSelector).sort()).toEqual([
-          "canvas:el:node-cache",
           "canvas:el:sticky-owner",
+          "canvas:proposal:node-cache:prop-add-cache",
         ]);
 
         // Verify linkedAnchorId written back to canvas v2 while external sticky remained draft.
@@ -668,37 +670,18 @@ it.effect(
 );
 
 it.effect(
-  "resolveProposal reply is strictly non-routing (empty mentions, no post_created event) and ignores foreign anchors",
+  "resolveProposal reply is strictly non-routing (empty mentions, no post_created event) and cannot close owner canvas:el comments or hidden anchors",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canvas-nonrouting-" });
       yield* Effect.gen(function* () {
         const hub = yield* ProjectHubService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
         const canvas = yield* ProjectCanvasService.ProjectCanvasService;
         const board = yield* ProjectBoardService.ProjectBoardService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
         yield* hub.enable({ projectId, goal: "Non-routing & anchor ownership" });
-
-        // Create a foreign markdown artifact with a comment anchor.
-        const foreign = yield* hub.publishArtifact({
-          projectId,
-          slug: "foreign-doc",
-          title: "Foreign Doc",
-          kind: "markdown",
-          content: "Hello foreign world",
-        });
-        const foreignComment = yield* hub.createArtifactComment({
-          projectId,
-          artifactId: foreign.artifact.id,
-          artifactVersion: 1,
-          anchorKind: "document",
-          quote: "",
-          startOffset: 0,
-          endOffset: 0,
-          body: "Foreign thread",
-          authorKind: "user",
-          authorLabel: "Ben",
-        });
 
         const doc: B3CanvasDocumentV1 = {
           schemaVersion: 1,
@@ -723,27 +706,44 @@ it.effect(
                 createdAt: "2026-12-29T16:00:00.000Z",
               },
             },
-            "n-spoof": {
-              id: "n-spoof",
+            "n-same-el": {
+              id: "n-same-el",
               type: "node",
               shape: "card",
-              title: "Spoofed Anchor Proposal",
+              title: "Node With Unrelated Owner Comment",
               x: 300,
               y: 40,
               w: 200,
               h: 100,
               proposal: {
-                proposalId: "prop-spoof",
-                state: "submitted",
+                proposalId: "prop-same-el",
+                state: "draft",
                 action: "add",
-                linkedAnchorId: foreignComment.anchor.id,
                 authorLabel: "Ben",
                 authorKind: "user",
                 createdAt: "2026-12-29T16:00:00.000Z",
               },
             },
+            "n-hidden": {
+              id: "n-hidden",
+              type: "node",
+              shape: "card",
+              title: "External Hidden Anchor Proposal",
+              x: 560,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "prop-hidden",
+                state: "draft",
+                action: "add",
+                authorLabel: "Guest",
+                authorKind: "external",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
           },
-          zOrder: ["n-own", "n-spoof"],
+          zOrder: ["n-own", "n-same-el", "n-hidden"],
         };
         const published = yield* hub.publishArtifact({
           projectId,
@@ -752,10 +752,62 @@ it.effect(
           kind: "canvas",
           content: JSON.stringify(doc),
         });
-        yield* canvas.submitProposals({
+
+        // Create an ordinary owner comment anchored to canvas:el:n-same-el on the SAME element.
+        const ownerComment = yield* hub.createArtifactComment({
+          projectId,
+          artifactId: published.artifact.id,
+          artifactVersion: 1,
+          anchorKind: "element",
+          elementSelector: "canvas:el:n-same-el",
+          quote: "Owner margin comment",
+          startOffset: 0,
+          endOffset: 0,
+          body: "Unrelated owner note",
+          authorKind: "user",
+          authorLabel: "Ben",
+        });
+
+        // Submit prop-own and prop-hidden (explicit owner promotion for external prop-hidden).
+        const subOwn = yield* canvas.submitProposals({
           projectId,
           artifactIdOrSlug: published.artifact.id,
           proposalIds: ["prop-own"],
+        });
+        const subHidden = yield* canvas.submitProposals({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          proposalIds: ["prop-hidden"],
+          allowExternalPromotion: true,
+        });
+
+        // Simulate a stored legacy/corrupted canvas where prop-same-el points at the unrelated canvas:el:n-same-el owner comment.
+        const latestContent = yield* artifacts.read(projectId, published.artifact.id);
+        const parsedLatest = JSON.parse(latestContent.content) as B3CanvasDocumentV1;
+        const sameElNode = parsedLatest.elements["n-same-el"] as Extract<
+          B3CanvasDocumentV1["elements"][string],
+          { type: "node" }
+        >;
+        yield* artifacts.publish({
+          projectId,
+          slug: published.artifact.slug,
+          title: published.artifact.title,
+          kind: "canvas",
+          content: JSON.stringify({
+            ...parsedLatest,
+            elements: {
+              ...parsedLatest.elements,
+              "n-same-el": {
+                ...sameElNode,
+                proposal: {
+                  ...sameElNode.proposal!,
+                  state: "submitted",
+                  linkedAnchorId: ownerComment.anchor.id,
+                },
+              },
+            },
+          }),
+          allowServerManagedCanvasSubmissionFields: true,
         });
 
         // Observe board events during resolution: must NOT emit post_created even with @coordinator in replyBody.
@@ -777,7 +829,7 @@ it.effect(
           authorKind: "worker",
           authorLabel: "Worker",
         });
-        expect(resolvedOwn.resolvedAnchorId).toBeTruthy();
+        expect(resolvedOwn.resolvedAnchorId).toBe(subOwn.anchorIds[0]);
         expect(emittedEvents).toEqual([]);
 
         const ownComments = yield* hub.listArtifactComments(projectId, published.artifact.id, {
@@ -787,20 +839,58 @@ it.effect(
         expect(ownThread?.replies[0]?.mentions).toEqual([]);
         expect(ownThread?.anchor.resolvedAt).toBeTruthy();
 
-        // Spoofed foreign linkedAnchorId must NOT be replied to or resolved.
-        const resolvedSpoof = yield* canvas.resolveProposal({
+        // Resolving prop-same-el must NOT reply to or close the unrelated canvas:el:n-same-el owner comment.
+        const resolvedSameEl = yield* canvas.resolveProposal({
           projectId,
           artifactIdOrSlug: published.artifact.id,
-          proposalId: "prop-spoof",
+          proposalId: "prop-same-el",
           decision: "accept",
-          replyBody: "Should never land on foreign doc",
+          replyBody: "Should never close owner margin comment",
         });
-        expect(resolvedSpoof.resolvedAnchorId).toBeNull();
-        const foreignComments = yield* hub.listArtifactComments(projectId, foreign.artifact.id, {
-          includeResolved: true,
-        });
-        expect(foreignComments[0]?.anchor.resolvedAt).toBeNull();
-        expect(foreignComments[0]?.replies).toHaveLength(0);
+        expect(resolvedSameEl.resolvedAnchorId).toBeNull();
+        const ownerThreadAfter = yield* artifacts.getCommentThread(
+          projectId,
+          ownerComment.anchor.id,
+        );
+        expect(ownerThreadAfter.anchor.resolvedAt).toBeNull();
+        expect(ownerThreadAfter.replies).toHaveLength(0);
+
+        // Hide prop-hidden's anchor via external comment map; resolving external proposal must fail closed.
+        const hiddenThread = yield* artifacts.getCommentThread(projectId, subHidden.anchorIds[0]!);
+        yield* db.sql`
+          INSERT INTO hub_artifact_external_comment_map (
+            cloud_comment_id,
+            project_id,
+            artifact_id,
+            share_id,
+            local_anchor_id,
+            local_post_id,
+            origin,
+            hidden_at,
+            hidden_by,
+            created_at
+          ) VALUES (
+            'cloud-hidden-1',
+            ${projectId},
+            ${published.artifact.id},
+            'share-1',
+            ${hiddenThread.anchor.id},
+            ${hiddenThread.rootPost.id},
+            'external',
+            '2026-12-29T16:10:00.000Z',
+            'Ben',
+            '2026-12-29T16:05:00.000Z'
+          )
+        `;
+        const hiddenErr = yield* Effect.flip(
+          canvas.resolveProposal({
+            projectId,
+            artifactIdOrSlug: published.artifact.id,
+            proposalId: "prop-hidden",
+            decision: "accept",
+          }),
+        );
+        expect(hiddenErr._tag).toBe("ProjectHubValidationError");
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer(root)));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -850,7 +940,7 @@ it.effect(
               h: 100,
               proposal: {
                 proposalId: "prop-missing-target",
-                state: "submitted",
+                state: "draft",
                 action: "modify",
                 targetElementId: null,
                 proposedPatch: { title: "Should Not Mutate Carrier" },
@@ -870,7 +960,7 @@ it.effect(
               h: 100,
               proposal: {
                 proposalId: "prop-add-patch",
-                state: "submitted",
+                state: "draft",
                 action: "add",
                 proposedPatch: {
                   title: "Promoted Patched Title",
@@ -893,15 +983,16 @@ it.effect(
           content: JSON.stringify(doc),
         });
 
-        // 1. Unfiltered submit with allowExternalPromotion: true still NEVER promotes external drafts.
-        const unfilteredExit = yield* Effect.flip(
-          canvas.submitProposals({
-            projectId,
-            artifactIdOrSlug: published.artifact.id,
-            allowExternalPromotion: true,
-          }),
-        );
-        expect(unfilteredExit._tag).toBe("ProjectHubValidationError");
+        // 1. Unfiltered submit with allowExternalPromotion: true still NEVER promotes external drafts (only submits the 2 owner drafts).
+        const unfilteredSubmitted = yield* canvas.submitProposals({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          allowExternalPromotion: true,
+        });
+        expect(unfilteredSubmitted.submittedProposalIds.toSorted()).toEqual([
+          "prop-add-patch",
+          "prop-missing-target",
+        ]);
 
         // 2. Resolving an unsubmitted external draft fails closed.
         const extResolveErr = yield* Effect.flip(
@@ -1007,4 +1098,165 @@ it.effect("render bounds canvas-renders PNG retention to at most 40 files", () =
       expect(remaining).toContain(path.basename(latest.imagePath));
     }).pipe(Effect.provide(makeTestLayer(root, mockHtmlRender)));
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "blocks patch/extraOps submission forgery, requires server proposal anchor for external resolve, and isolates proposalIds namespace",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canvas-r2-sec-" });
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const canvas = yield* ProjectCanvasService.ProjectCanvasService;
+        yield* hub.enable({ projectId, goal: "R2 security invariants" });
+
+        // Node whose carrier id ("id-1") collides with another proposal's proposalId ("id-1").
+        const doc: B3CanvasDocumentV1 = {
+          schemaVersion: 1,
+          preset: "dag",
+          styleDefaults: { roughness: 0, fontFamily: "sans" },
+          elements: {
+            "id-1": {
+              id: "id-1",
+              type: "node",
+              shape: "card",
+              title: "External Carrier Named id-1",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "ext-prop-other",
+                state: "draft",
+                action: "add",
+                authorLabel: "Guest",
+                authorKind: "external",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+            "owner-node": {
+              id: "owner-node",
+              type: "node",
+              shape: "card",
+              title: "Owner Proposal Named id-1",
+              x: 300,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "id-1",
+                state: "draft",
+                action: "add",
+                authorLabel: "Ben",
+                authorKind: "user",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+          zOrder: ["id-1", "owner-node"],
+        };
+        const published = yield* hub.publishArtifact({
+          projectId,
+          slug: "r2-sec-board",
+          title: "R2 Sec Board",
+          kind: "canvas",
+          content: JSON.stringify(doc),
+        });
+
+        // 1. patch cannot forge proposal.state: "submitted" or linkedAnchorId.
+        const forgedPatchErr = yield* Effect.flip(
+          canvas.patch({
+            projectId,
+            artifactIdOrSlug: published.artifact.id,
+            changeNote: "Forge submitted",
+            ops: [
+              {
+                op: "set_proposal",
+                id: "id-1",
+                proposal: {
+                  proposalId: "ext-prop-other",
+                  state: "submitted",
+                  action: "add",
+                  authorLabel: "Guest",
+                  authorKind: "external",
+                  createdAt: "2026-12-29T16:00:00.000Z",
+                },
+              },
+            ],
+          }),
+        );
+        expect(forgedPatchErr._tag).toBe("ProjectHubValidationError");
+
+        // 2. submitProposals({ proposalIds: ["id-1"] }) must ONLY submit owner proposal "id-1", NOT external carrier id "id-1".
+        const submitted = yield* canvas.submitProposals({
+          projectId,
+          artifactIdOrSlug: published.artifact.id,
+          proposalIds: ["id-1"],
+          allowExternalPromotion: true,
+        });
+        expect(submitted.submittedProposalIds).toEqual(["id-1"]);
+
+        // 3. resolveProposal extraOps cannot forge submitted state on another element.
+        const extraOpsForgeErr = yield* Effect.flip(
+          canvas.resolveProposal({
+            projectId,
+            artifactIdOrSlug: published.artifact.id,
+            proposalId: "id-1",
+            decision: "accept",
+            extraOps: [
+              {
+                op: "set_proposal",
+                id: "id-1",
+                proposal: {
+                  proposalId: "ext-prop-other",
+                  state: "submitted",
+                  action: "add",
+                  authorLabel: "Guest",
+                  authorKind: "external",
+                  createdAt: "2026-12-29T16:00:00.000Z",
+                },
+              },
+            ],
+          }),
+        );
+        expect(extraOpsForgeErr._tag).toBe("ProjectHubValidationError");
+
+        // 4. Even if an anchorless external proposal already sits on disk in state: "submitted", resolveProposal rejects it.
+        const current = yield* artifacts.read(projectId, published.artifact.id);
+        const parsed = JSON.parse(current.content) as B3CanvasDocumentV1;
+        const extNode = parsed.elements["id-1"] as Extract<
+          B3CanvasDocumentV1["elements"][string],
+          { type: "node" }
+        >;
+        yield* artifacts.publish({
+          projectId,
+          slug: published.artifact.slug,
+          title: published.artifact.title,
+          kind: "canvas",
+          content: JSON.stringify({
+            ...parsed,
+            elements: {
+              ...parsed.elements,
+              "id-1": {
+                ...extNode,
+                proposal: { ...extNode.proposal!, state: "submitted", linkedAnchorId: null },
+              },
+            },
+          }),
+          allowServerManagedCanvasSubmissionFields: true,
+        });
+
+        const anchorlessErr = yield* Effect.flip(
+          canvas.resolveProposal({
+            projectId,
+            artifactIdOrSlug: published.artifact.id,
+            proposalId: "ext-prop-other",
+            decision: "accept",
+          }),
+        );
+        expect(anchorlessErr._tag).toBe("ProjectHubValidationError");
+      }).pipe(Effect.provide(makeTestLayer(root)));
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -14,7 +14,10 @@ import type {
   ProjectBoardPost,
   ProjectBoardPostKind,
 } from "@t3tools/contracts/projectHub";
-import { validateCanvasDocument } from "@t3tools/shared/canvasSchema";
+import {
+  validateCanvasDocument,
+  validateCanvasSubmissionProvenance,
+} from "@t3tools/shared/canvasSchema";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -304,9 +307,10 @@ export class ProjectArtifactService extends Context.Service<
       readonly createIfAbsent?: boolean | undefined;
       readonly createOnly?: boolean | undefined;
       readonly expectedVersion?: number | undefined;
+      readonly allowServerManagedCanvasSubmissionFields?: boolean | undefined;
       readonly onInTransaction?: (
         published: ProjectArtifactContent,
-      ) => Effect.Effect<void, ProjectHubStorageError>;
+      ) => Effect.Effect<void, ProjectHubConflictError | ProjectHubStorageError>;
     }) => Effect.Effect<
       ProjectArtifactContent,
       ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
@@ -629,6 +633,54 @@ const make = Effect.gen(function* () {
                 entity: "ProjectArtifact",
                 id: existing.id,
                 reason: `expected version ${input.expectedVersion}, but current version is ${currentVersion}`,
+              });
+            }
+          }
+
+          if (input.kind === "canvas" && input.allowServerManagedCanvasSubmissionFields !== true) {
+            const nextCanvas = validateCanvasDocument(preparedContent);
+            if (!nextCanvas.ok) {
+              return yield* new ProjectHubValidationError({
+                field: "content",
+                reason: nextCanvas.message,
+              });
+            }
+            let previousCanvasDoc = null;
+            if (existing !== undefined && existing.kind === "canvas") {
+              const prevVersionRows = yield* db.sql<ArtifactVersionRow>`
+                SELECT * FROM hub_artifact_versions
+                WHERE artifact_id = ${existing.id} AND version = ${Number(existing.current_version)}
+                LIMIT 1
+              `;
+              const prevVersionRow = prevVersionRows[0];
+              if (prevVersionRow !== undefined) {
+                const prevAbsPath = path.join(
+                  db.artifactsDir(input.projectId),
+                  prevVersionRow.storage_rel_path,
+                );
+                const prevRaw = yield* fs.readFileString(prevAbsPath).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectHubStorageError({
+                        operation: "artifact.publish.readPreviousCanvas",
+                        cause,
+                      }),
+                  ),
+                );
+                const prevValidated = validateCanvasDocument(prevRaw);
+                if (prevValidated.ok) {
+                  previousCanvasDoc = prevValidated.document;
+                }
+              }
+            }
+            const provenance = validateCanvasSubmissionProvenance(
+              previousCanvasDoc,
+              nextCanvas.document,
+            );
+            if (!provenance.ok) {
+              return yield* new ProjectHubValidationError({
+                field: "content",
+                reason: provenance.message,
               });
             }
           }

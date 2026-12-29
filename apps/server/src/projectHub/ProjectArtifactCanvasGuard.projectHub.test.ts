@@ -311,3 +311,221 @@ it.effect(
       }).pipe(Effect.provide(testLayer(root)));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "catches secrets after a newline in a null-valued proposedPatch.fields key on share_publish",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canvas-null-key-secret-" });
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService;
+        const shares = yield* ProjectArtifactShareService.ProjectArtifactShareService;
+        yield* hub.enable({ projectId, goal: "Decoded JSON key secret scan" });
+
+        const doc: B3CanvasDocumentV1 = {
+          schemaVersion: 1,
+          preset: "dag",
+          styleDefaults: { roughness: 0, fontFamily: "sans" },
+          elements: {
+            "node-1": {
+              id: "node-1",
+              type: "node",
+              shape: "card",
+              title: "Stage",
+              x: 40,
+              y: 40,
+              w: 220,
+              h: 100,
+              proposal: {
+                proposalId: "prop-null-key",
+                state: "draft",
+                action: "modify",
+                targetElementId: "node-1",
+                proposedPatch: {
+                  fields: { [`drop\n${fakeGithubToken}`]: null },
+                },
+                authorLabel: "Ben",
+                authorKind: "user",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+          zOrder: ["node-1"],
+        };
+
+        const published = yield* hub.publishArtifact({
+          projectId,
+          slug: "null-key-secret",
+          title: "Null Key Secret",
+          kind: "canvas",
+          content: JSON.stringify(doc),
+        });
+
+        const res = yield* shares.publishShare({
+          projectId,
+          artifactId: published.artifact.id,
+          accessMode: "email_list",
+          defaultRole: "viewer",
+          grants: [{ grantType: "email", principal: "teammate@pangram.com", role: "viewer" }],
+          showOwnerName: false,
+        });
+        expect(res.status).toBe("secret_warning");
+        if (res.status === "secret_warning") {
+          expect(res.warnings.some((w) => w.ruleId === "github_token")).toBe(true);
+        }
+      }).pipe(Effect.provide(testLayer(root)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "whole-document publish rejects forged submitted state, linkedAnchorId, and external authorKind laundering",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-canvas-provenance-" });
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService;
+        yield* hub.enable({ projectId, goal: "Publish provenance checks" });
+
+        // 1. Fresh publish pre-marking proposal state: "submitted" fails closed.
+        const forgedSubmitted: B3CanvasDocumentV1 = {
+          schemaVersion: 1,
+          preset: "dag",
+          styleDefaults: { roughness: 0, fontFamily: "sans" },
+          elements: {
+            "n-1": {
+              id: "n-1",
+              type: "node",
+              shape: "card",
+              title: "Forged",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "p-forged",
+                state: "submitted",
+                action: "add",
+                authorLabel: "Guest",
+                authorKind: "external",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+          zOrder: ["n-1"],
+        };
+        const submittedErr = yield* Effect.flip(
+          hub.publishArtifact({
+            projectId,
+            slug: "forged-canvas",
+            title: "Forged Canvas",
+            kind: "canvas",
+            content: JSON.stringify(forgedSubmitted),
+          }),
+        );
+        expect(submittedErr._tag).toBe("ProjectHubValidationError");
+
+        // 2. Publish legitimate external draft, then try to launder authorKind or forge linkedAnchorId.
+        const draftDoc: B3CanvasDocumentV1 = {
+          ...forgedSubmitted,
+          elements: {
+            "n-1": {
+              id: "n-1",
+              type: "node",
+              shape: "card",
+              title: "External Draft",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "p-forged",
+                state: "draft",
+                action: "add",
+                authorLabel: "Guest",
+                authorKind: "external",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+        };
+        yield* hub.publishArtifact({
+          projectId,
+          slug: "forged-canvas",
+          title: "Forged Canvas",
+          kind: "canvas",
+          content: JSON.stringify(draftDoc),
+        });
+
+        const launderedDoc: B3CanvasDocumentV1 = {
+          ...draftDoc,
+          elements: {
+            "n-1": {
+              id: "n-1",
+              type: "node",
+              shape: "card",
+              title: "External Draft",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "p-forged",
+                state: "draft",
+                action: "add",
+                authorLabel: "Ben",
+                authorKind: "user",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+        };
+        const launderErr = yield* Effect.flip(
+          hub.publishArtifact({
+            projectId,
+            slug: "forged-canvas",
+            title: "Forged Canvas",
+            kind: "canvas",
+            content: JSON.stringify(launderedDoc),
+          }),
+        );
+        expect(launderErr._tag).toBe("ProjectHubValidationError");
+
+        const forgedAnchorDoc: B3CanvasDocumentV1 = {
+          ...draftDoc,
+          elements: {
+            "n-1": {
+              id: "n-1",
+              type: "node",
+              shape: "card",
+              title: "External Draft",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 100,
+              proposal: {
+                proposalId: "p-forged",
+                state: "draft",
+                action: "add",
+                linkedAnchorId: "anchor-forged-123",
+                authorLabel: "Guest",
+                authorKind: "external",
+                createdAt: "2026-12-29T16:00:00.000Z",
+              },
+            },
+          },
+        };
+        const anchorErr = yield* Effect.flip(
+          hub.publishArtifact({
+            projectId,
+            slug: "forged-canvas",
+            title: "Forged Canvas",
+            kind: "canvas",
+            content: JSON.stringify(forgedAnchorDoc),
+          }),
+        );
+        expect(anchorErr._tag).toBe("ProjectHubValidationError");
+      }).pipe(Effect.provide(testLayer(root)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
