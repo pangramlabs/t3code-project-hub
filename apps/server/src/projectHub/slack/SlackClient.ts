@@ -199,6 +199,13 @@ export interface SlackUsergroupsUsersListResult {
   readonly users: ReadonlyArray<string>;
 }
 
+export interface SlackUsergroupsCreateResult {
+  readonly id: string;
+  readonly handle: string;
+  readonly name: string;
+  readonly description?: string | undefined;
+}
+
 export interface SlackUsersConversationsResult {
   readonly channels: ReadonlyArray<{
     readonly id: string;
@@ -275,6 +282,12 @@ export class SlackClient extends Context.Service<
       SlackUsergroupsUsersListResult,
       SlackClientError | SlackReauthRequiredError
     >;
+    readonly usergroupsCreate?: (input: {
+      readonly botToken: SlackApiAuth;
+      readonly name: string;
+      readonly handle: string;
+      readonly description?: string | undefined;
+    }) => Effect.Effect<SlackUsergroupsCreateResult, SlackClientError | SlackReauthRequiredError>;
     readonly usersList?: (input: {
       readonly botToken: string;
       readonly limit?: number | undefined;
@@ -301,6 +314,7 @@ export class SlackClient extends Context.Service<
       readonly unfurlMedia?: boolean | undefined;
       readonly username?: string | undefined;
       readonly iconEmoji?: string | undefined;
+      readonly confirmThreadRoute?: boolean | undefined;
     }) => Effect.Effect<SlackPostMessageResult, SlackClientError | SlackReauthRequiredError>;
     readonly chatUpdate: (input: {
       readonly botToken: SlackApiAuth;
@@ -716,11 +730,16 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
             errorJson !== null && typeof errorJson === "object" && !Array.isArray(errorJson)
               ? (errorJson as Record<string, unknown>)
               : null;
-          const code = typeof rec?.code === "string" ? rec.code : undefined;
+          const errorCode =
+            typeof rec?.error === "string" && rec.error.length > 0
+              ? rec.error
+              : typeof rec?.code === "string" && rec.code.length > 0
+                ? rec.code
+                : undefined;
           return yield* new SlackClientError({
             operation: method,
             status: response.status,
-            ...(code !== undefined ? { slackError: code } : {}),
+            ...(errorCode !== undefined ? { slackError: errorCode } : {}),
           });
         }
         return yield* new SlackClientError({ operation: method, status: response.status });
@@ -945,6 +964,41 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     return { users };
   });
 
+  const usergroupsCreate: NonNullable<SlackClient["Service"]["usergroupsCreate"]> = Effect.fn(
+    "SlackClient.usergroupsCreate",
+  )(function* (input) {
+    const trimmedDescription = input.description?.trim();
+    // Always create a 0-member user group (never pass users or channels).
+    const res = yield* callSlackApi<{ readonly usergroup?: unknown }>(
+      "usergroups.create",
+      input.botToken,
+      {
+        name: input.name,
+        handle: input.handle,
+        ...(trimmedDescription !== undefined && trimmedDescription.length > 0
+          ? { description: trimmedDescription }
+          : {}),
+      },
+    );
+    const group = asRecord(res.usergroup);
+    const id = readOptionalNonEmptyString(group?.id);
+    if (id === null) {
+      return yield* new SlackClientError({
+        operation: "usergroups.create",
+        slackError: "missing_usergroup",
+      });
+    }
+    const handle = readOptionalNonEmptyString(group?.handle) ?? input.handle;
+    const name = readOptionalNonEmptyString(group?.name) ?? input.name;
+    const description = readOptionalNonEmptyString(group?.description) ?? undefined;
+    return {
+      id,
+      handle,
+      name,
+      ...(description !== undefined ? { description } : {}),
+    };
+  });
+
   const usersList: NonNullable<SlackClient["Service"]["usersList"]> = Effect.fn(
     "SlackClient.usersList",
   )(function* (input) {
@@ -1124,6 +1178,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
       input.blocks !== undefined && input.blocks.length > 0
         ? scrubSlackBlocks(input.blocks)
         : undefined;
+    const isRelayAuth = typeof input.botToken !== "string" && input.botToken.mode === "relay";
     const res = yield* callSlackApi<{ readonly channel?: unknown; readonly ts?: unknown }>(
       "chat.postMessage",
       input.botToken,
@@ -1138,6 +1193,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         ...(input.iconEmoji !== undefined && input.iconEmoji.trim().length > 0
           ? { icon_emoji: input.iconEmoji.trim() }
           : {}),
+        ...(isRelayAuth && input.confirmThreadRoute === false ? { confirmThreadRoute: false } : {}),
         unfurl_links: input.unfurlLinks ?? false,
         unfurl_media: input.unfurlMedia ?? false,
       },
@@ -1840,6 +1896,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     conversationsReplies,
     usersInfo,
     usergroupsUsersList,
+    usergroupsCreate,
     usersList,
     usergroupsList,
     usersConversations,

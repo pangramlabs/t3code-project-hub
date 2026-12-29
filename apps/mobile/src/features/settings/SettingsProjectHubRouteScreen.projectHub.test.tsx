@@ -506,6 +506,10 @@ vi.mock("../../state/server", () => ({
       __cmd: "slackUpdateHub",
       permissionAtom: () => Atom.make(() => mocks.permissions.slackUpdateHub),
     },
+    projectHubSlackCreateUserGroup: {
+      __cmd: "slackCreateUserGroup",
+      permissionAtom: () => Atom.make(() => mocks.permissions.slackUpdateHub),
+    },
   },
 }));
 
@@ -540,6 +544,29 @@ vi.mock("../../state/use-atom-command", () => ({
             expiresAt: "2099-01-01T00:00:00.000Z",
             status: next,
           });
+        }
+        case "slackCreateUserGroup": {
+          const input = payload.input as {
+            readonly projectId: ProjectId;
+            readonly name: string;
+            readonly handle: string;
+          };
+          const created = {
+            id: "S09MOBILE1",
+            handle: input.handle,
+            name: input.name,
+            userCount: 0,
+          };
+          const next = makeSlackStatus({
+            ...mocks.slackStatus,
+            hubs: (mocks.slackStatus?.hubs ?? []).map((hub) =>
+              hub.projectId === input.projectId
+                ? { ...hub, enabled: true, aliasSubteamId: created.id }
+                : hub,
+            ),
+          });
+          mocks.slackStatus = next;
+          return AsyncResult.success({ userGroup: created, status: next });
         }
         case "slackConnect": {
           const next = makeSlackStatus({
@@ -932,7 +959,8 @@ describe("SettingsProjectHubRouteScreen", () => {
       input: { action: "remove", userId: "U001" },
     });
 
-    // Per-Hub routing update (handle lowercased, channel uppercased, outbox mirroring changed).
+    // Per-Hub routing update inside Advanced (handle lowercased, channel uppercased, outbox mirroring changed).
+    await screen.clickButton("Advanced settings for T3 Code");
     const handleInput = screen.container.querySelector<HTMLInputElement>(
       `[data-testid="slack-hub-handle-${PROJECT_ID}"]`,
     );
@@ -1141,6 +1169,13 @@ describe("SettingsProjectHubRouteScreen", () => {
       },
     });
 
+    // Raw Slack UID is not printed inline on collaborator rows.
+    const bobCard = screen.container.querySelector(
+      `[data-testid="slack-hub-collaborator-${PROJECT_ID}-U02BOB01"]`,
+    );
+    expect(bobCard?.textContent).toContain("Bob");
+    expect(bobCard?.textContent).not.toContain("U02BOB01");
+
     // Promote Bob to Operator role.
     await screen.clickButton("Set role Operator for collaborator U02BOB01 in T3 Code");
     expect(mocks.commandCalls).toContainEqual({
@@ -1154,8 +1189,9 @@ describe("SettingsProjectHubRouteScreen", () => {
       },
     });
 
-    // Switch access policy mode and set persona fields.
+    // Switch access policy mode and expand Advanced to set persona fields.
     await screen.clickButton("Who can message T3 Code: Anyone in workspace");
+    await screen.clickButton("Advanced settings for T3 Code");
     const personaNameInput = screen.container.querySelector<HTMLInputElement>(
       `[data-testid="slack-hub-persona-name-${PROJECT_ID}"]`,
     );
@@ -1228,9 +1264,10 @@ describe("SettingsProjectHubRouteScreen", () => {
       }),
     });
 
-    // Opus P2-3: Configured IDs absent from directory still render as removable chips.
-    expect(screen.container.textContent).toContain("C99MISSING1");
+    // Opus P2-3: Configured IDs absent from directory still render (trigger visible; home channel inside Advanced).
     expect(screen.container.textContent).toContain("S99MISSING1");
+    await screen.clickButton("Advanced settings for T3 Code");
+    expect(screen.container.textContent).toContain("C99MISSING1");
 
     // Opus P2-1: Shared Hub channel switch is checked and disabled under shared_channel mode.
     const sharedSwitch = screen.container.querySelector<HTMLInputElement>(
@@ -1248,6 +1285,7 @@ describe("SettingsProjectHubRouteScreen", () => {
       capabilities: {
         customPersona: true,
         userGroups: true,
+        userGroupsWrite: true,
         channelPicker: true,
       },
     };
@@ -1267,6 +1305,89 @@ describe("SettingsProjectHubRouteScreen", () => {
           (call.input as { readonly refresh?: boolean }).refresh === true,
       ),
     ).toBe(true);
+
+    mocks.slackDirectory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+  });
+
+  it("supports 1-click Create @group and empty home-channel warning with shortcut on mobile", async () => {
+    mocks.slackDirectory = {
+      users: [],
+      userGroups: [],
+      channels: [{ id: "C09GEN001", name: "general", isPrivate: false }],
+      fetchedAt: "2026-12-29T20:00:00.000Z",
+    };
+
+    using screen = await renderScreen({
+      slackStatus: makeSlackStatus({
+        configured: true,
+        enabled: true,
+        transportMode: "relay",
+        relayAvailable: true,
+        tunnelReachable: true,
+        connectionState: "connected",
+        teamId: "T05PANGRAM",
+        teamName: "Pangram",
+        needsScopeUpgrade: false,
+        capabilities: {
+          customPersona: true,
+          userGroups: true,
+          userGroupsWrite: true,
+          channelPicker: true,
+        },
+        hubs: [
+          {
+            projectId: PROJECT_ID,
+            projectTitle: "T3 Code",
+            hubEnabled: true,
+            enabled: true,
+            handle: "t3",
+            homeChannelId: null,
+            mirrorOutboxMode: "correlated_only",
+            users: [],
+            accessPolicy: { mode: "shared_channel", includeGuests: false },
+            sharedHomeChannel: false,
+            aliasSubteamId: null,
+            personaName: null,
+            personaEmoji: null,
+          },
+        ],
+      }),
+    });
+
+    // Empty home channel warning appears and Set home channel opens Advanced.
+    expect(
+      screen.container.querySelector(`[data-testid="slack-hub-empty-home-warning-${PROJECT_ID}"]`),
+    ).not.toBeNull();
+    await screen.clickButton("Set home channel");
+    expect(
+      screen.container.querySelector(`[data-testid="slack-hub-channel-search-${PROJECT_ID}"]`),
+    ).not.toBeNull();
+
+    // 1-click Create @t3 -> editable handle -> Create group -> auto-binds @t3-team.
+    await screen.clickButton("Create @t3");
+    const handleInput = screen.container.querySelector<HTMLInputElement>(
+      `[data-testid="slack-hub-create-group-handle-${PROJECT_ID}"]`,
+    );
+    expect(handleInput?.value).toBe("t3");
+    await act(async () => {
+      setInputValue(handleInput!, "t3-team");
+    });
+    await screen.clickButton("Create group");
+
+    expect(mocks.commandCalls).toContainEqual({
+      name: "slackCreateUserGroup",
+      input: {
+        projectId: PROJECT_ID,
+        name: "T3 Code",
+        handle: "t3-team",
+      },
+    });
+    expect(screen.container.textContent).toContain("@t3-team");
 
     mocks.slackDirectory = {
       users: [],

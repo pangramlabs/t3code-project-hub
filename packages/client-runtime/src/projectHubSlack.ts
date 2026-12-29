@@ -1,14 +1,15 @@
-import type {
-  ProjectHubSlackAccessPolicy,
-  ProjectHubSlackAccessPolicyMode,
-  ProjectHubSlackDirectoryChannel,
-  ProjectHubSlackDirectoryUser,
-  ProjectHubSlackDirectoryUserGroup,
-  ProjectHubSlackHubConfig,
-  ProjectHubSlackHubUserRole,
-  ProjectHubSlackMirrorOutboxMode,
-  ProjectHubSlackRoutingConflict,
-  ProjectHubSlackUpdateHubInput,
+import {
+  deriveSlackUserGroupHandle,
+  type ProjectHubSlackAccessPolicy,
+  type ProjectHubSlackAccessPolicyMode,
+  type ProjectHubSlackDirectoryChannel,
+  type ProjectHubSlackDirectoryUser,
+  type ProjectHubSlackDirectoryUserGroup,
+  type ProjectHubSlackHubConfig,
+  type ProjectHubSlackHubUserRole,
+  type ProjectHubSlackMirrorOutboxMode,
+  type ProjectHubSlackRoutingConflict,
+  type ProjectHubSlackUpdateHubInput,
 } from "@t3tools/contracts/projectHub";
 
 export const SLACK_ACCESS_POLICY_MODES: readonly ProjectHubSlackAccessPolicyMode[] = [
@@ -287,4 +288,60 @@ export function findHubRoutingConflicts(
         hub.aliasSubteamId !== undefined &&
         conflict.key === hub.aliasSubteamId),
   );
+}
+
+export function hasEmptySharedHomeChannelWarning(
+  draft: Pick<SlackHubSettingsDraft, "accessPolicyMode" | "homeChannelId">,
+): boolean {
+  return draft.accessPolicyMode === "shared_channel" && draft.homeChannelId.trim().length === 0;
+}
+
+export function suggestSlackUserGroupHandle(
+  hub: Pick<ProjectHubSlackHubConfig, "handle" | "projectTitle">,
+  draftHandle?: string,
+): string {
+  const candidates = [draftHandle, hub.handle, hub.projectTitle];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || candidate.trim().length === 0) continue;
+    const derived = deriveSlackUserGroupHandle(candidate);
+    if (derived !== null) return derived;
+  }
+  return "hub";
+}
+
+export type SlackUserGroupCreateErrorCode =
+  | "paid_teams_only"
+  | "permission_denied"
+  | "handle_already_exists"
+  | "name_already_exists"
+  | "not_allowed_token_type"
+  | "missing_scope"
+  | "invalid_arguments"
+  | "rate_limited"
+  | "create_failed";
+
+const SLACK_USERGROUP_ERROR_CODES: ReadonlySet<string> = new Set<SlackUserGroupCreateErrorCode>([
+  "paid_teams_only",
+  "permission_denied",
+  "handle_already_exists",
+  "name_already_exists",
+  "not_allowed_token_type",
+  "missing_scope",
+  "invalid_arguments",
+  "rate_limited",
+  "create_failed",
+]);
+
+export function resolveSlackUserGroupCreateErrorCode(
+  error: unknown,
+): SlackUserGroupCreateErrorCode | null {
+  if (error === null || typeof error !== "object") return null;
+  const field = "field" in error && typeof error.field === "string" ? error.field : null;
+  if (field !== null && field.startsWith("slackUserGroup:")) {
+    const code = field.slice("slackUserGroup:".length);
+    if (SLACK_USERGROUP_ERROR_CODES.has(code)) {
+      return code as SlackUserGroupCreateErrorCode;
+    }
+  }
+  return null;
 }

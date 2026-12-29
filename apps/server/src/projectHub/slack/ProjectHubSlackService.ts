@@ -1,32 +1,40 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId, type ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
-import type {
-  ProjectHubSlackAccessPolicy,
-  ProjectHubSlackAccessPolicyMode,
-  ProjectHubSlackCapabilities,
-  ProjectHubSlackConnectionState,
-  ProjectHubSlackCreateLinkCodeResult,
-  ProjectHubSlackDirectory,
-  ProjectHubSlackHubConfig,
-  ProjectHubSlackHubUser,
-  ProjectHubSlackHubUserRole,
-  ProjectHubSlackListDirectoryInput,
-  ProjectHubSlackMirrorOutboxMode,
-  ProjectHubSlackReauthReason,
-  ProjectHubSlackRoutingConflict,
-  ProjectHubSlackStartOAuthInput,
-  ProjectHubSlackStartOAuthResult,
-  ProjectHubSlackStatus,
-  ProjectHubSlackStatusSummary,
-  ProjectHubSlackTransportMode,
-  ProjectHubSlackUpdateHubInput,
-  ProjectHubSlackUpdateUsersInput,
-  ProjectHubSlackUser,
+import {
+  SLACK_USERGROUP_DESCRIPTION_MAX_LENGTH,
+  SLACK_USERGROUP_HANDLE_PATTERN,
+  SLACK_USERGROUP_NAME_MAX_LENGTH,
+  SLACK_USERGROUP_RESERVED_HANDLES,
+  type ProjectHubSlackAccessPolicy,
+  type ProjectHubSlackAccessPolicyMode,
+  type ProjectHubSlackCapabilities,
+  type ProjectHubSlackConnectionState,
+  type ProjectHubSlackCreateLinkCodeResult,
+  type ProjectHubSlackCreateUserGroupInput,
+  type ProjectHubSlackCreateUserGroupResult,
+  type ProjectHubSlackDirectory,
+  type ProjectHubSlackHubConfig,
+  type ProjectHubSlackHubUser,
+  type ProjectHubSlackHubUserRole,
+  type ProjectHubSlackListDirectoryInput,
+  type ProjectHubSlackMirrorOutboxMode,
+  type ProjectHubSlackReauthReason,
+  type ProjectHubSlackRoutingConflict,
+  type ProjectHubSlackStartOAuthInput,
+  type ProjectHubSlackStartOAuthResult,
+  type ProjectHubSlackStatus,
+  type ProjectHubSlackStatusSummary,
+  type ProjectHubSlackTransportMode,
+  type ProjectHubSlackUpdateHubInput,
+  type ProjectHubSlackUpdateUsersInput,
+  type ProjectHubSlackUser,
 } from "@t3tools/contracts/projectHub";
 import {
+  MAX_RELAY_SLACK_BOUND_THREADS,
   RELAY_SLACK_FILE_DOWNLOAD_MAX_BYTES,
   RelaySlackDeliveryEnvelope,
   RelaySlackEventProofPayload,
+  type RelaySlackBoundThread,
   type RelaySlackEventKind,
   type RelaySlackSubteamAlias,
 } from "@t3tools/contracts/relay";
@@ -186,6 +194,9 @@ const MAX_SLACK_INBOUND_IMAGES = 8;
 const SLACK_IMAGE_DOWNLOAD_CONCURRENCY = 3;
 const SLACK_IMAGE_TOTAL_BUDGET_MS = 10_000;
 const SLACK_FILE_ID_PATTERN = /^F[A-Z0-9]{6,24}$/;
+const SLACK_GROUP_CHANNEL_ID_PATTERN = /^[CG][A-Z0-9]{6,24}$/;
+const SLACK_TS_PATTERN = /^\d{1,16}\.\d{1,12}$/;
+const HAS_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
 const SLACK_MISSING_FILES_READ_NOTE =
   "[Attachment skipped: grant Slack files:read permission to forward images]";
 
@@ -511,6 +522,9 @@ export class ProjectHubSlackService extends Context.Service<
     readonly updateHub: (
       input: ProjectHubSlackUpdateHubInput,
     ) => Effect.Effect<ProjectHubSlackStatus, ProjectHubSlackServiceError>;
+    readonly createSlackUserGroup: (
+      input: ProjectHubSlackCreateUserGroupInput,
+    ) => Effect.Effect<ProjectHubSlackCreateUserGroupResult, ProjectHubSlackServiceError>;
     readonly handleRelayEvent: (input: {
       readonly proofToken: string;
       readonly rawBodyBytes: Uint8Array;
@@ -619,6 +633,7 @@ const deriveSlackCapabilities = (
       capabilities: {
         customPersona: true,
         userGroups: true,
+        userGroupsWrite: true,
         channelPicker: true,
       },
       needsScopeUpgrade: false,
@@ -629,6 +644,7 @@ const deriveSlackCapabilities = (
       capabilities: {
         customPersona: false,
         userGroups: false,
+        userGroupsWrite: false,
         channelPicker: false,
       },
       needsScopeUpgrade: true,
@@ -637,11 +653,18 @@ const deriveSlackCapabilities = (
   const scopeSet = new Set(grantedScopes);
   const customPersona = scopeSet.has("chat:write.customize");
   const userGroups = scopeSet.has("usergroups:read");
+  const userGroupsWrite = scopeSet.has("usergroups:write");
   const channelPicker = scopeSet.has("channels:read") && scopeSet.has("groups:read");
   const filesRead = scopeSet.has("files:read");
   return {
-    capabilities: { customPersona, userGroups, channelPicker },
-    needsScopeUpgrade: !(customPersona && userGroups && channelPicker && filesRead),
+    capabilities: { customPersona, userGroups, userGroupsWrite, channelPicker },
+    needsScopeUpgrade: !(
+      customPersona &&
+      userGroups &&
+      userGroupsWrite &&
+      channelPicker &&
+      filesRead
+    ),
   };
 };
 
@@ -1253,7 +1276,55 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const buildRoutingSyncPayload = (hubs: ReadonlyArray<ProjectHubSlackHubConfig>) => {
+  const loadRecentBoundThreads = Effect.fnUntraced(function* (
+    teamId: string,
+    enabledProjectIds: ReadonlySet<string>,
+  ): Effect.fn.Return<ReadonlyArray<RelaySlackBoundThread>> {
+    if (enabledProjectIds.size === 0) return [];
+    const rows = yield* db.sql<{
+      readonly channel_id: string;
+      readonly thread_ts: string;
+      readonly project_id: string;
+    }>`
+      SELECT channel_id, thread_ts, project_id
+      FROM hub_slack_threads
+      WHERE team_id = ${teamId}
+        AND channel_id NOT LIKE 'D%'
+      ORDER BY updated_at DESC
+      LIMIT ${MAX_RELAY_SLACK_BOUND_THREADS * 2}
+    `.pipe(
+      Effect.orElseSucceed(
+        () =>
+          [] as ReadonlyArray<{
+            readonly channel_id: string;
+            readonly thread_ts: string;
+            readonly project_id: string;
+          }>,
+      ),
+    );
+    const out: Array<RelaySlackBoundThread> = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      if (out.length >= MAX_RELAY_SLACK_BOUND_THREADS) break;
+      if (!enabledProjectIds.has(row.project_id)) continue;
+      const channelId = row.channel_id.trim();
+      const threadTs = row.thread_ts.trim();
+      if (!SLACK_GROUP_CHANNEL_ID_PATTERN.test(channelId) || !SLACK_TS_PATTERN.test(threadTs)) {
+        continue;
+      }
+      const key = `${channelId}:${threadTs}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ channelId, threadTs });
+      }
+    }
+    return out;
+  });
+
+  const buildRoutingSyncPayload = (
+    hubs: ReadonlyArray<ProjectHubSlackHubConfig>,
+    boundThreads?: ReadonlyArray<RelaySlackBoundThread>,
+  ) => {
     const homeSeen = new Set<string>();
     const homeChannelIds: Array<string> = [];
     const sharedSeen = new Set<string>();
@@ -1287,6 +1358,9 @@ const make = Effect.gen(function* () {
       homeChannelIds,
       sharedChannelIds,
       subteamAliases,
+      ...(hasEnabledHubs && boundThreads !== undefined && boundThreads.length > 0
+        ? { boundThreads }
+        : {}),
     };
   };
 
@@ -1366,7 +1440,11 @@ const make = Effect.gen(function* () {
     const hubs = yield* loadHubConfigs().pipe(
       Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectHubSlackHubConfig>),
     );
-    const payload = buildRoutingSyncPayload(hubs);
+    const enabledProjectIds = new Set(
+      hubs.filter((hub) => hub.hubEnabled && hub.enabled).map((hub) => hub.projectId),
+    );
+    const recentBoundThreads = yield* loadRecentBoundThreads(workspace.team_id, enabledProjectIds);
+    const payload = buildRoutingSyncPayload(hubs, recentBoundThreads);
     if (options?.onlyIfChanged === true && encodeJson(payload) === lastSyncedRoutingJson) {
       return;
     }
@@ -1635,6 +1713,8 @@ const make = Effect.gen(function* () {
         text,
         unfurlLinks: false,
         unfurlMedia: false,
+        // Stateless error/hint replies must never confirm or hijack relay_slack_thread_routes.
+        confirmThreadRoute: false,
       })
       .pipe(
         Effect.asVoid,
@@ -5725,7 +5805,16 @@ const make = Effect.gen(function* () {
             }
             return hub;
           });
-          const routingPayload = buildRoutingSyncPayload(projectedHubs);
+          const enabledProjectIds = new Set(
+            projectedHubs
+              .filter((hub) => hub.hubEnabled && hub.enabled)
+              .map((hub) => hub.projectId),
+          );
+          const recentBoundThreads = yield* loadRecentBoundThreads(
+            workspace.team_id,
+            enabledProjectIds,
+          );
+          const routingPayload = buildRoutingSyncPayload(projectedHubs, recentBoundThreads);
           const relayConfig = yield* readRelayConfigSnapshot();
           if (relayConfig === null) {
             return yield* new ProjectHubValidationError({
@@ -5830,6 +5919,315 @@ const make = Effect.gen(function* () {
     return yield* getStatusInternal({ reconcileRelay: false });
   });
 
+  const mapUserGroupCreateClientError = (error: SlackClient.SlackClientError) => {
+    const code = error.slackError ?? "";
+    switch (code) {
+      case "paid_teams_only":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:paid_teams_only",
+          reason: "Slack User Groups require a paid Slack plan.",
+        });
+      case "permission_denied":
+      case "no_permission":
+      case "restricted_action":
+      case "subteam_creation_disabled":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:permission_denied",
+          reason:
+            "Your Slack workspace restricts who can create User Groups. Ask a Slack admin to create it or select an existing group.",
+        });
+      case "handle_already_exists":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:handle_already_exists",
+          reason:
+            "A Slack User Group with that @handle already exists. Select it from the list or try another handle.",
+        });
+      case "name_already_exists":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:name_already_exists",
+          reason:
+            "A Slack User Group with that name already exists. Try a different name or handle.",
+        });
+      case "not_allowed_token_type":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:not_allowed_token_type",
+          reason:
+            "This Slack app token cannot create User Groups. Ask a Slack admin to create it or select an existing group.",
+        });
+      case "missing_scope":
+      case "slack_forbidden":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:missing_scope",
+          reason: "Upgrade Slack permissions to create User Groups directly from B3 Settings.",
+        });
+      case "invalid_arguments":
+      case "invalid_name":
+      case "invalid_handle":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:invalid_arguments",
+          reason: "Invalid Slack User Group name or handle.",
+        });
+      case "ratelimited":
+      case "rate_limited":
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:rate_limited",
+          reason: "Too many User Group creation requests. Wait a moment and try again.",
+        });
+      default:
+        return new ProjectHubValidationError({
+          field: "slackUserGroup:create_failed",
+          reason: "Could not create Slack User Group. Try again or select an existing group.",
+        });
+    }
+  };
+
+  const createSlackUserGroup: ProjectHubSlackService["Service"]["createSlackUserGroup"] = Effect.fn(
+    "ProjectHubSlackService.createSlackUserGroup",
+  )(function* (input) {
+    if (stateOwnership.copiedFrom !== null) {
+      return yield* new ProjectHubConflictError({
+        entity: "SlackWorkspace",
+        id: "singleton",
+        reason: "Cannot create Slack User Groups while running on copied server state.",
+      });
+    }
+    const deniedBy = getPolicyDeniedBy();
+    if (deniedBy !== null) {
+      return yield* new ProjectHubValidationError({
+        field: "managedPolicy",
+        reason: `Slack integration is disabled by ${deniedBy}'s managed policy.`,
+      });
+    }
+    const hubConfig = yield* configService.get(input.projectId);
+    if (hubConfig === null) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "ProjectHub",
+        id: input.projectId,
+      });
+    }
+
+    const trimmedName = input.name.trim();
+    if (
+      trimmedName.length === 0 ||
+      trimmedName.length > SLACK_USERGROUP_NAME_MAX_LENGTH ||
+      HAS_CONTROL_CHAR_PATTERN.test(trimmedName)
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "slackUserGroup:invalid_arguments",
+        reason: "Group name must be 1–80 characters with no control characters.",
+      });
+    }
+    const normalizedHandle = input.handle.trim().replace(/^@+/, "").toLowerCase();
+    if (
+      !SLACK_USERGROUP_HANDLE_PATTERN.test(normalizedHandle) ||
+      SLACK_USERGROUP_RESERVED_HANDLES.has(normalizedHandle)
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "slackUserGroup:invalid_arguments",
+        reason:
+          "Handle must be 1–21 lowercase letters, digits, dots, hyphens, or underscores, and cannot be a reserved Slack mention.",
+      });
+    }
+    const trimmedDescription = input.description?.trim();
+    if (
+      trimmedDescription !== undefined &&
+      (trimmedDescription.length > SLACK_USERGROUP_DESCRIPTION_MAX_LENGTH ||
+        HAS_CONTROL_CHAR_PATTERN.test(trimmedDescription))
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "slackUserGroup:invalid_arguments",
+        reason: "Description must be at most 140 characters with no control characters.",
+      });
+    }
+
+    const createdUserGroup = yield* socketControlMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const workspace = yield* readWorkspaceRow();
+        if (workspace === null || workspace.enabled !== 1) {
+          return yield* new ProjectHubValidationError({
+            field: "workspace",
+            reason: "Connect Slack before creating a User Group.",
+          });
+        }
+        let relayConfig: RelayConfigSnapshot | null = null;
+        if (workspace.transport_mode === "relay") {
+          if (workspace.reauth_reason !== null) {
+            return yield* new ProjectHubValidationError({
+              field: "workspace",
+              reason: "Reconnect Slack before creating a User Group.",
+            });
+          }
+          const grantedScopes = parseGrantedScopesJson(workspace.granted_scopes_json);
+          if (grantedScopes === null || !grantedScopes.includes("usergroups:write")) {
+            return yield* new ProjectHubValidationError({
+              field: "slackUserGroup:missing_scope",
+              reason: "Upgrade Slack permissions to create User Groups directly from B3 Settings.",
+            });
+          }
+          relayConfig = yield* readRelayConfigSnapshot();
+          if (relayConfig === null) {
+            return yield* new ProjectHubValidationError({
+              field: "relay",
+              reason: "T3 Connect link is unavailable. Re-link T3 Connect to create a User Group.",
+            });
+          }
+        }
+
+        const botToken = yield* readActiveOutboundAuth(workspace);
+        if (botToken === null) {
+          return yield* new ProjectHubValidationError({
+            field: "workspace",
+            reason: "Slack bot authorization is unavailable. Reconnect Slack and try again.",
+          });
+        }
+        if (slackClient.usergroupsCreate === undefined) {
+          return yield* new ProjectHubValidationError({
+            field: "slackUserGroup:create_failed",
+            reason: "Slack User Group creation is unavailable in this environment.",
+          });
+        }
+
+        const created = yield* slackClient
+          .usergroupsCreate({
+            botToken,
+            name: trimmedName,
+            handle: normalizedHandle,
+            ...(trimmedDescription !== undefined && trimmedDescription.length > 0
+              ? { description: trimmedDescription }
+              : {}),
+          })
+          .pipe(
+            Effect.catchTags({
+              SlackReauthRequiredError: (error) =>
+                markWorkspaceReauthRequired(workspace.team_id, error.reason).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new ProjectHubValidationError({
+                        field: "workspace",
+                        reason: "Slack authorization expired. Reconnect Slack and try again.",
+                      }),
+                    ),
+                  ),
+                ),
+              SlackClientError: (error) => Effect.fail(mapUserGroupCreateClientError(error)),
+            }),
+          );
+
+        const createdId = created.id.trim().toUpperCase();
+        if (!isValidSlackSubteamId(createdId)) {
+          return yield* new ProjectHubValidationError({
+            field: "slackUserGroup:create_failed",
+            reason: "Slack returned an invalid User Group ID.",
+          });
+        }
+
+        const subteamCollision = yield* db.sql<{ readonly project_id: string }>`
+          SELECT project_id FROM hub_slack_hubs
+          WHERE alias_subteam_id = ${createdId}
+            AND project_id != ${input.projectId}
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "slack.checkSubteam", cause }),
+          ),
+        );
+        if (subteamCollision[0] !== undefined) {
+          return yield* new ProjectHubConflictError({
+            entity: "SlackHubSubteamAlias",
+            id: createdId,
+            reason: `User Group '${createdId}' is already assigned to another Project Hub.`,
+          });
+        }
+
+        const updatedAt = yield* nowIso;
+        yield* db.sql`
+          INSERT INTO hub_slack_hubs (
+            project_id,
+            enabled,
+            handle,
+            home_channel_id,
+            mirror_outbox_mode,
+            access_policy_mode,
+            include_guests,
+            shared_home_channel,
+            access_user_group_ids_json,
+            alias_subteam_id,
+            persona_name,
+            persona_emoji,
+            updated_at
+          ) VALUES (
+            ${input.projectId},
+            1,
+            NULL,
+            NULL,
+            'correlated_only',
+            'owner_only',
+            0,
+            0,
+            '[]',
+            ${createdId},
+            NULL,
+            NULL,
+            ${updatedAt}
+          )
+          ON CONFLICT(project_id) DO UPDATE SET
+            enabled = 1,
+            alias_subteam_id = excluded.alias_subteam_id,
+            updated_at = excluded.updated_at
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "slack.bindCreatedUserGroup", cause }),
+          ),
+        );
+
+        yield* hydrateEnabledSubteamAliases();
+        byoDirectoryCache.delete(workspace.team_id);
+
+        if (
+          canMutateRemoteRelay() &&
+          workspace.transport_mode === "relay" &&
+          relayConfig !== null
+        ) {
+          const hubs = yield* loadHubConfigs();
+          const enabledProjectIds = new Set(
+            hubs.filter((hub) => hub.hubEnabled && hub.enabled).map((hub) => hub.projectId),
+          );
+          const recentBoundThreads = yield* loadRecentBoundThreads(
+            workspace.team_id,
+            enabledProjectIds,
+          );
+          const routingPayload = buildRoutingSyncPayload(hubs, recentBoundThreads);
+          const syncResult = yield* syncRoutingWithRelay(relayConfig, routingPayload);
+          if (!syncResult.ok) {
+            const tagged = readTaggedRelayError(syncResult.error);
+            if (tagged.tag === "RelaySlackReauthRequiredError") {
+              yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
+            } else {
+              yield* Effect.logWarning(
+                "ProjectHubSlackService routing sync after usergroups.create failed",
+                { error: String(syncResult.error) },
+              );
+            }
+          }
+        }
+
+        return {
+          id: createdId,
+          handle: created.handle,
+          name: created.name,
+          userCount: 0,
+        };
+      }),
+    );
+
+    const status = yield* getStatusInternal({ reconcileRelay: false });
+    return {
+      userGroup: createdUserGroup,
+      status,
+    };
+  });
+
   const start: ProjectHubSlackService["Service"]["start"] = Effect.fn(
     "ProjectHubSlackService.start",
   )(function* () {
@@ -5864,6 +6262,7 @@ const make = Effect.gen(function* () {
     createLinkCode,
     updateUsers,
     updateHub,
+    createSlackUserGroup,
     handleRelayEvent,
     handleEventsApiEnvelope,
     handleInteractiveEnvelope,

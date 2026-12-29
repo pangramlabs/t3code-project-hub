@@ -2957,6 +2957,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:slack-update-hub",
       tag: WS_METHODS.projectHubSlackUpdateHub,
     }),
+    projectHubSlackCreateUserGroup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-create-user-group",
+      tag: WS_METHODS.projectHubSlackCreateUserGroup,
+    }),
     projectHubVoiceOpen: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:voice-open",
       tag: WS_METHODS.projectHubVoiceOpen,

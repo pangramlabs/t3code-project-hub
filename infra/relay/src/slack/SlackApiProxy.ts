@@ -1,3 +1,9 @@
+import {
+  SLACK_USERGROUP_DESCRIPTION_MAX_LENGTH,
+  SLACK_USERGROUP_HANDLE_PATTERN,
+  SLACK_USERGROUP_NAME_MAX_LENGTH,
+  SLACK_USERGROUP_RESERVED_HANDLES,
+} from "@t3tools/contracts/projectHub";
 import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   RELAY_SLACK_ALLOWED_API_METHODS,
@@ -89,6 +95,62 @@ const SLACK_USERGROUP_ID_PATTERN = /^S[A-Z0-9]{6,24}$/;
 const SLACK_PERSONA_EMOJI_PATTERN = /^:[a-z0-9_+-]{1,100}:$/;
 const SLACK_PERSONA_USERNAME_MAX_LENGTH = 80;
 const CONTROL_CHARS_PATTERN = /[\u0000-\u001F\u007F]/g;
+const HAS_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+
+function mapSlackUsergroupCreateError(rawError: string): {
+  readonly error: string;
+  readonly reason: string;
+} {
+  switch (rawError) {
+    case "paid_teams_only":
+      return {
+        error: "paid_teams_only",
+        reason: "Slack User Groups require a paid Slack plan.",
+      };
+    case "permission_denied":
+    case "no_permission":
+    case "restricted_action":
+    case "subteam_creation_disabled":
+      return {
+        error: "permission_denied",
+        reason:
+          "Your Slack workspace restricts who can create User Groups. Ask a Slack admin to create one or pick an existing group.",
+      };
+    case "handle_already_exists":
+      return {
+        error: "handle_already_exists",
+        reason: "A Slack User Group with that @handle already exists.",
+      };
+    case "name_already_exists":
+      return {
+        error: "name_already_exists",
+        reason: "A Slack User Group with that name already exists.",
+      };
+    case "not_allowed_token_type":
+      return {
+        error: "not_allowed_token_type",
+        reason:
+          "This Slack token type is not allowed to create User Groups. Ask a Slack admin to create one or pick an existing group.",
+      };
+    case "missing_scope":
+      return {
+        error: "missing_scope",
+        reason: "Workspace lacks required usergroups:write scope.",
+      };
+    case "invalid_arguments":
+    case "invalid_name":
+    case "invalid_handle":
+      return {
+        error: "invalid_arguments",
+        reason: "Invalid Slack User Group name or handle.",
+      };
+    default:
+      return {
+        error: "usergroup_create_failed",
+        reason: "Could not create Slack User Group.",
+      };
+  }
+}
 
 /** Sanitizes an optional Hub persona display name (strips control chars, trims, max 80 chars). */
 export function sanitizeSlackPersonaUsername(raw: string | undefined): string | undefined {
@@ -132,6 +194,8 @@ const ChatPostMessagePayload = Schema.Struct({
   mrkdwn: Schema.optional(Schema.Boolean),
   username: Schema.optional(Schema.String),
   icon_emoji: Schema.optional(Schema.String),
+  // Relay-only flag (stripped before forwarding to Slack); stateless hint replies pass false so they never confirm thread routes.
+  confirmThreadRoute: Schema.optional(Schema.Boolean),
 });
 
 const ChatUpdatePayload = Schema.Struct({
@@ -176,6 +240,31 @@ const UsergroupsUsersListPayload = Schema.Struct({
   include_disabled: Schema.optional(Schema.Boolean),
 });
 
+const UsergroupsCreatePayload = Schema.Struct({
+  name: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(SLACK_USERGROUP_NAME_MAX_LENGTH),
+    Schema.makeFilter((value) => !HAS_CONTROL_CHAR_PATTERN.test(value), {
+      expected: "no control characters",
+    }),
+  ),
+  handle: TrimmedNonEmptyString.check(
+    Schema.isPattern(SLACK_USERGROUP_HANDLE_PATTERN),
+    Schema.makeFilter((value) => !SLACK_USERGROUP_RESERVED_HANDLES.has(value), {
+      expected: "non-reserved Slack user group handle",
+    }),
+  ),
+  description: Schema.optional(
+    Schema.String.check(
+      Schema.makeFilter(
+        (value) =>
+          !HAS_CONTROL_CHAR_PATTERN.test(value) &&
+          value.trim().length <= SLACK_USERGROUP_DESCRIPTION_MAX_LENGTH,
+        { expected: "description <= 140 chars with no control characters" },
+      ),
+    ),
+  ),
+});
+
 const decodeChatPostMessage = Schema.decodeUnknownEffect(ChatPostMessagePayload);
 const decodeChatUpdate = Schema.decodeUnknownEffect(ChatUpdatePayload);
 const decodeReaction = Schema.decodeUnknownEffect(ReactionPayload);
@@ -183,6 +272,7 @@ const decodeConversationsHistory = Schema.decodeUnknownEffect(ConversationsHisto
 const decodeConversationsReplies = Schema.decodeUnknownEffect(ConversationsRepliesPayload);
 const decodeUsersInfo = Schema.decodeUnknownEffect(UsersInfoPayload);
 const decodeUsergroupsUsersList = Schema.decodeUnknownEffect(UsergroupsUsersListPayload);
+const decodeUsergroupsCreate = Schema.decodeUnknownEffect(UsergroupsCreatePayload);
 const decodeFileDownloadRequest = Schema.decodeUnknownEffect(RelaySlackFileDownloadRequest);
 
 type ValidatedSlackProxyCall =
@@ -202,6 +292,10 @@ type ValidatedSlackProxyCall =
   | {
       readonly method: "usergroups.users.list";
       readonly payload: typeof UsergroupsUsersListPayload.Type;
+    }
+  | {
+      readonly method: "usergroups.create";
+      readonly payload: typeof UsergroupsCreatePayload.Type;
     };
 
 const decodeValidatedSlackProxyCall = (
@@ -231,6 +325,10 @@ const decodeValidatedSlackProxyCall = (
       return decodeUsersInfo(body).pipe(Effect.map((payload) => ({ method, payload }) as const));
     case "usergroups.users.list":
       return decodeUsergroupsUsersList(body).pipe(
+        Effect.map((payload) => ({ method, payload }) as const),
+      );
+    case "usergroups.create":
+      return decodeUsergroupsCreate(body).pipe(
         Effect.map((payload) => ({ method, payload }) as const),
       );
   }
@@ -781,6 +879,21 @@ const makeWithCache = Effect.fnUntraced(function* (
         };
       }
 
+      if (
+        input.method === "usergroups.create" &&
+        ("users" in input.body || "channels" in input.body)
+      ) {
+        return {
+          status: 400,
+          body: {
+            code: "slack_invalid",
+            error: "invalid_arguments",
+            reason:
+              "usergroups.create only creates 0-member user groups without users or channels.",
+          },
+        };
+      }
+
       const validatedResult = yield* decodeValidatedSlackProxyCall(input.method, input.body).pipe(
         Effect.result,
       );
@@ -842,6 +955,17 @@ const makeWithCache = Effect.fnUntraced(function* (
             body: {
               code: "slack_forbidden",
               reason: "Workspace lacks required usergroups:read scope.",
+            },
+          };
+        }
+      } else if (validated.method === "usergroups.create") {
+        if (!grantedScopeSet.has("usergroups:write")) {
+          return {
+            status: 403,
+            body: {
+              code: "slack_forbidden",
+              error: "missing_scope",
+              reason: "Workspace lacks required usergroups:write scope.",
             },
           };
         }
@@ -1099,6 +1223,16 @@ const makeWithCache = Effect.fnUntraced(function* (
             ...(p.blocks !== undefined ? { blocks: p.blocks } : {}),
             ...(p.attachments !== undefined ? { attachments: p.attachments } : {}),
           };
+        } else if (validated.method === "usergroups.create") {
+          const p = validated.payload;
+          const trimmedDescription = p.description?.trim();
+          forwardedBody = {
+            name: p.name,
+            handle: p.handle,
+            ...(trimmedDescription !== undefined && trimmedDescription.length > 0
+              ? { description: trimmedDescription }
+              : {}),
+          };
         } else {
           const p = validated.payload;
           forwardedBody = {
@@ -1194,10 +1328,55 @@ const makeWithCache = Effect.fnUntraced(function* (
         }
       }
 
+      if (validated.method === "usergroups.create") {
+        if (slackJson.ok === false) {
+          const rawError =
+            typeof slackJson.error === "string" ? slackJson.error : "usergroup_create_failed";
+          const mapped = mapSlackUsergroupCreateError(rawError);
+          return {
+            status: 200,
+            body: {
+              ok: false,
+              error: mapped.error,
+              reason: mapped.reason,
+            },
+          };
+        }
+        const createdGroup = asRecord(slackJson.usergroup);
+        const createdId = readOptionalNonEmptyString(createdGroup?.id);
+        const createdHandle =
+          readOptionalNonEmptyString(createdGroup?.handle) ?? validated.payload.handle;
+        const createdName =
+          readOptionalNonEmptyString(createdGroup?.name) ?? validated.payload.name;
+        const createdDescription = readOptionalNonEmptyString(createdGroup?.description);
+        if (createdId === null || !SLACK_USERGROUP_ID_PATTERN.test(createdId)) {
+          return {
+            status: 502,
+            body: { code: "slack_upstream_error", reason: "invalid_usergroup_response" },
+          };
+        }
+        // Invalidate cached workspace directory immediately so the new group appears right away.
+        teamDirectoryCache.delete(row.teamId);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            usergroup: {
+              id: createdId,
+              handle: createdHandle,
+              name: createdName,
+              ...(createdDescription !== null ? { description: createdDescription } : {}),
+            },
+          },
+        };
+      }
+
       // Record outbound thread route / grant & atomically promote provisional routes to confirmed
       // without ever overwriting another tenant's route or touching last_inbound_at.
+      // Stateless error/hint replies pass confirmThreadRoute: false so they never hijack another owner's thread.
       if (
         validated.method === "chat.postMessage" &&
+        validated.payload.confirmThreadRoute !== false &&
         slackJson.ok === true &&
         !validated.payload.channel.startsWith("D")
       ) {
@@ -2492,6 +2671,7 @@ export const layerServerApi = HttpApiBuilder.group(
               homeChannelIds: payload.homeChannelIds,
               sharedChannelIds: payload.sharedChannelIds,
               subteamAliases: payload.subteamAliases,
+              ...(payload.boundThreads !== undefined ? { boundThreads: payload.boundThreads } : {}),
             })
             .pipe(
               Effect.catchTags({
@@ -2672,6 +2852,22 @@ export const layerServerApi = HttpApiBuilder.group(
             return HttpServerResponse.jsonUnsafe(
               { code: "method_not_allowed", method: params.method },
               { status: 403, headers: { "cache-control": "no-store" } },
+            );
+          }
+
+          if (
+            params.method === "usergroups.create" &&
+            !(yield* rateLimiter.allowOAuth(`slack-usergroup-create:${principal.environmentId}`))
+          ) {
+            return HttpServerResponse.jsonUnsafe(
+              { code: "rate_limited" },
+              {
+                status: 429,
+                headers: {
+                  "retry-after": String(SlackRateLimiter.SLACK_OAUTH_RATE_LIMIT.periodSeconds),
+                  "cache-control": "no-store",
+                },
+              },
             );
           }
 

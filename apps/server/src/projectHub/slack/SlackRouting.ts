@@ -31,6 +31,7 @@ oauth_config:
       - groups:read
       - users:read
       - usergroups:read
+      - usergroups:write
       - files:read
 settings:
   event_subscriptions:

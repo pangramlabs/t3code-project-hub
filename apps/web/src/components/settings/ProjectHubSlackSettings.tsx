@@ -8,22 +8,29 @@ import {
   filterSlackDirectoryUserGroups,
   filterSlackDirectoryUsers,
   findHubRoutingConflicts,
+  hasEmptySharedHomeChannelWarning,
   isSlackHubDraftDirty,
   resolveEffectiveSharedHomeChannel,
+  resolveSlackUserGroupCreateErrorCode,
   SLACK_ACCESS_POLICY_MODES,
   SLACK_HUB_USER_ROLES,
   slackHubDraftSignature,
+  suggestSlackUserGroupHandle,
   type SlackHubSettingsDraft,
+  type SlackUserGroupCreateErrorCode,
 } from "@t3tools/client-runtime/project-hub-slack";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   deriveSlackHandleFromProjectTitle,
+  deriveSlackUserGroupHandle,
+  isValidSlackUserGroupHandle,
   type ProjectHubSlackAccessPolicyMode,
   type ProjectHubSlackCapabilities,
   type ProjectHubSlackConnectionState,
   type ProjectHubSlackCreatedLinkCode,
   type ProjectHubSlackDirectory,
+  type ProjectHubSlackDirectoryUserGroup,
   type ProjectHubSlackHubConfig,
   type ProjectHubSlackHubUserRole,
   type ProjectHubSlackMirrorOutboxMode,
@@ -44,6 +51,7 @@ import {
   KeyRoundIcon,
   Link2Icon,
   LockIcon,
+  PlusIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
   Trash2Icon,
@@ -150,6 +158,7 @@ function SlackPeoplePicker({
   directoryUsers,
   excludeUserIds,
   disabled,
+  showManualToggle = true,
   manualIdLabel,
   manualNameLabel,
   manualSubmitLabel,
@@ -160,6 +169,7 @@ function SlackPeoplePicker({
   readonly directoryUsers: ProjectHubSlackDirectory["users"];
   readonly excludeUserIds: ReadonlySet<string>;
   readonly disabled: boolean;
+  readonly showManualToggle?: boolean;
   readonly manualIdLabel: string;
   readonly manualNameLabel: string;
   readonly manualSubmitLabel: string;
@@ -180,7 +190,7 @@ function SlackPeoplePicker({
   const matches = hasDirectory
     ? filterSlackDirectoryUsers(directoryUsers, query, excludeUserIds, 8)
     : [];
-  const showManual = !hasDirectory || manualOpen;
+  const showManual = !hasDirectory || (showManualToggle && manualOpen);
 
   return (
     <div className="flex flex-col gap-2">
@@ -249,20 +259,22 @@ function SlackPeoplePicker({
               </p>
             )
           ) : null}
-          <div>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => setManualOpen((prev) => !prev)}
-            >
-              {manualOpen ? (
-                <ChevronDownIcon className="size-3" />
-              ) : (
-                <ChevronRightIcon className="size-3" />
-              )}
-              <T>Enter ID manually</T>
-            </button>
-          </div>
+          {showManualToggle ? (
+            <div>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                onClick={() => setManualOpen((prev) => !prev)}
+              >
+                {manualOpen ? (
+                  <ChevronDownIcon className="size-3" />
+                ) : (
+                  <ChevronRightIcon className="size-3" />
+                )}
+                <T>Enter ID manually</T>
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -307,6 +319,14 @@ function SlackPeoplePicker({
   );
 }
 
+type CreateSlackUserGroupOutcome =
+  | { readonly ok: true; readonly userGroup: ProjectHubSlackDirectoryUserGroup }
+  | {
+      readonly ok: false;
+      readonly errorCode: SlackUserGroupCreateErrorCode | null;
+      readonly message: string;
+    };
+
 function HubSlackConfigRow({
   hub,
   hasTagCollision,
@@ -317,9 +337,15 @@ function HubSlackConfigRow({
   directory,
   canEdit,
   canManageUsers,
+  canCreateUserGroup,
+  canUpgradePermissions,
   saving,
+  creatingUserGroup,
   busyAction,
   onSave,
+  onCreateUserGroup,
+  onUpgradePermissions,
+  onRefreshDirectory,
   onAddCollaborator,
   onChangeCollaboratorRole,
   onRemoveCollaborator,
@@ -333,9 +359,19 @@ function HubSlackConfigRow({
   readonly directory: ProjectHubSlackDirectory | null;
   readonly canEdit: boolean;
   readonly canManageUsers: boolean;
+  readonly canCreateUserGroup: boolean;
+  readonly canUpgradePermissions: boolean;
   readonly saving: boolean;
+  readonly creatingUserGroup: boolean;
   readonly busyAction: string | null;
   readonly onSave: (input: ProjectHubSlackUpdateHubInput) => Promise<void>;
+  readonly onCreateUserGroup: (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly name: string;
+    readonly handle: string;
+  }) => Promise<CreateSlackUserGroupOutcome>;
+  readonly onUpgradePermissions: () => Promise<void>;
+  readonly onRefreshDirectory: () => Promise<void>;
   readonly onAddCollaborator: (input: {
     readonly projectId: ProjectHubSlackHubConfig["projectId"];
     readonly userId: string;
@@ -358,19 +394,27 @@ function HubSlackConfigRow({
   const incomingSignature = slackHubDraftSignature(hub);
   const [syncedSignature, setSyncedSignature] = useState(incomingSignature);
   const [draft, setDraft] = useState<SlackHubSettingsDraft>(() => createSlackHubDraft(hub));
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [channelQuery, setChannelQuery] = useState("");
   const [channelManualOpen, setChannelManualOpen] = useState(false);
   const [aliasGroupQuery, setAliasGroupQuery] = useState("");
-  const [aliasManualOpen, setAliasManualOpen] = useState(false);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [createHandleInput, setCreateHandleInput] = useState("");
+  const [createError, setCreateError] = useState<{
+    readonly code: SlackUserGroupCreateErrorCode | null;
+    readonly message: string;
+    readonly attemptedHandle: string;
+  } | null>(null);
   const [accessGroupQuery, setAccessGroupQuery] = useState("");
-  const [accessGroupManualOpen, setAccessGroupManualOpen] = useState(false);
   const [manualAccessGroupId, setManualAccessGroupId] = useState("");
+  const homeChannelInputRef = useRef<HTMLInputElement | null>(null);
 
   if (syncedSignature !== incomingSignature) {
     setSyncedSignature(incomingSignature);
     setDraft(createSlackHubDraft(hub));
   }
 
+  const isExpanded = draft.enabled || hub.enabled;
   const normalizedHandle = draft.handle.trim().toLowerCase() || null;
   const normalizedHomeChannelId = draft.homeChannelId.trim().toUpperCase() || null;
   const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
@@ -380,6 +424,7 @@ function HubSlackConfigRow({
   const sharedChannelRequired =
     draft.accessPolicyMode === "shared_channel" && normalizedHomeChannelId !== null;
   const effectiveSharedHomeChannel = resolveEffectiveSharedHomeChannel(draft);
+  const emptySharedHomeChannelWarning = isExpanded && hasEmptySharedHomeChannelWarning(draft);
 
   const directoryChannels = directory?.channels ?? [];
   const directoryGroups = directory?.userGroups ?? [];
@@ -403,716 +448,1061 @@ function HubSlackConfigRow({
   );
   const existingCollaboratorIds = new Set((hub.users ?? []).map((u) => u.userId));
   const hubConflicts = findHubRoutingConflicts(hub, routingConflicts);
+
+  const suggestedGroupHandle =
+    deriveSlackUserGroupHandle(aliasGroupQuery) ?? suggestSlackUserGroupHandle(hub, draft.handle);
+  const hasUserGroupsWrite = !isRelayMode || capabilities?.userGroupsWrite === true;
+  const normalizedCreateHandle = createHandleInput.trim().replace(/^@+/, "").toLowerCase();
+  const canSubmitCreateGroup =
+    canCreateUserGroup &&
+    !saving &&
+    !creatingUserGroup &&
+    busyAction === null &&
+    isValidSlackUserGroupHandle(normalizedCreateHandle);
+
   const showCollaboratorsSection =
     hasWorkspace &&
     hub.users !== undefined &&
-    (draft.accessPolicyMode !== "owner_only" ||
+    (draft.accessPolicyMode === "selected" ||
       hub.users.length > 0 ||
       hub.accessPolicy === undefined) &&
     (hub.enabled || draft.enabled || hub.users.length > 0);
-  const showAdvancedErgonomics = hasWorkspace && (hub.enabled || draft.enabled);
+  const showAccessSubgroup =
+    hasWorkspace &&
+    isExpanded &&
+    (draft.accessPolicyMode === "selected" || showCollaboratorsSection || hub.users === undefined);
+
+  const advancedSummaryParts: Array<string> = [];
+  if (normalizedHomeChannelId !== null) {
+    advancedSummaryParts.push(
+      selectedChannel ? `#${selectedChannel.name}` : normalizedHomeChannelId,
+    );
+  }
+  if (normalizedHandle !== null) {
+    advancedSummaryParts.push(gt`prefix: ${{ handle: normalizedHandle }}`);
+  }
+  if (draft.mirrorOutboxMode !== "correlated_only") {
+    advancedSummaryParts.push(
+      gt`Outbox: ${{ mode: m(MIRROR_OUTBOX_MODE_LABELS[draft.mirrorOutboxMode]) }}`,
+    );
+  }
+  if (draft.personaName.trim().length > 0 || draft.personaEmoji.trim().length > 0) {
+    advancedSummaryParts.push(
+      [draft.personaEmoji.trim(), draft.personaName.trim()].filter(Boolean).join(" "),
+    );
+  }
+
+  const headerTriggerLabel =
+    normalizedAliasGroupId !== null
+      ? selectedAliasGroup
+        ? `@${selectedAliasGroup.handle}`
+        : normalizedAliasGroupId
+      : activeTag !== null
+        ? `${activeTag}:`
+        : null;
+
+  const focusHomeChannelInAdvanced = () => {
+    setAdvancedOpen(true);
+    window.setTimeout(() => {
+      homeChannelInputRef.current?.focus();
+    }, 0);
+  };
+
+  const handleOpenCreateGroup = () => {
+    setCreateError(null);
+    setCreateHandleInput(suggestedGroupHandle);
+    setCreateGroupOpen(true);
+  };
+
+  const handleSubmitCreateGroup = async () => {
+    if (!canSubmitCreateGroup) return;
+    setCreateError(null);
+    const outcome = await onCreateUserGroup({
+      projectId: hub.projectId,
+      name: hub.projectTitle,
+      handle: normalizedCreateHandle,
+    });
+    if (outcome.ok) {
+      setCreateGroupOpen(false);
+      setCreateHandleInput("");
+      setAliasGroupQuery("");
+      setCreateError(null);
+    } else {
+      setCreateError({
+        code: outcome.errorCode,
+        message: outcome.message,
+        attemptedHandle: normalizedCreateHandle,
+      });
+    }
+  };
+
+  const existingMatchForConflict =
+    createError?.code === "handle_already_exists"
+      ? directoryGroups.find((g) => g.handle.toLowerCase() === createError.attemptedHandle)
+      : undefined;
 
   return (
-    <div className="flex flex-col gap-3 px-3 py-3 sm:px-4">
+    <div data-slack-hub-row={hub.projectId} className="flex flex-col gap-3 px-3 py-3 sm:px-4">
+      {/* Header row — always visible, compact when disabled */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{hub.projectTitle}</span>
-          {activeTag !== null ? (
-            <Badge variant="outline" size="sm">
-              <code className="font-mono">{`${activeTag}:`}</code>
-            </Badge>
+          {isExpanded && headerTriggerLabel !== null ? (
+            <span className="truncate font-mono text-xs text-muted-foreground">
+              {headerTriggerLabel}
+            </span>
           ) : null}
           {!hub.hubEnabled ? (
             <Badge variant="secondary" size="sm">
               <T>Hub disabled</T>
             </Badge>
           ) : null}
-          {hasTagCollision && activeTag === savedEffectiveTag ? (
+          {isExpanded && hasTagCollision && activeTag === savedEffectiveTag ? (
             <Badge variant="warning" size="sm">
               <T>Name collision: set a custom handle</T>
             </Badge>
           ) : null}
-          {hubConflicts.length > 0 ? (
+          {isExpanded && hubConflicts.length > 0 ? (
             <Badge variant="warning" size="sm">
               <T>Conflict</T>
             </Badge>
           ) : null}
+          {emptySharedHomeChannelWarning ? (
+            <Badge variant="warning" size="sm">
+              <T>Needs home channel</T>
+            </Badge>
+          ) : null}
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">
-            <T>Enable Slack</T>
-          </span>
-          <Switch
-            checked={draft.enabled}
-            disabled={!canEdit || saving}
-            aria-label={gt`Enable Slack for ${{ project: hub.projectTitle }}`}
-            onCheckedChange={(checked) =>
-              setDraft((prev) => ({ ...prev, enabled: Boolean(checked) }))
-            }
-          />
-        </div>
-      </div>
-
-      {hubConflicts.length > 0 ? (
-        <Alert variant="warning">
-          <AlertTriangleIcon />
-          <AlertTitle>
-            <T>Routing conflict</T>
-          </AlertTitle>
-          <AlertDescription>
-            {hubConflicts.map((conflict) => conflict.reason).join(" ")}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-muted-foreground">
-            <T>Custom handle (optional)</T>
-          </label>
-          <Input
-            size="sm"
-            value={draft.handle}
-            disabled={!canEdit || saving}
-            placeholder={derivedSlug ? gt`Default: ${{ slug: derivedSlug }}` : gt`e.g. t3code`}
-            aria-label={gt`Slack handle for ${{ project: hub.projectTitle }}`}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              setDraft((prev) => ({ ...prev, handle: value }));
-            }}
-          />
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-muted-foreground">
-            <T>Home channel (optional)</T>
-          </label>
-          {directoryChannels.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              {normalizedHomeChannelId !== null ? (
-                <div className="flex items-center justify-between gap-1 rounded-md border border-input bg-background px-2.5 py-1 text-xs">
-                  <span className="inline-flex min-w-0 items-center gap-1 truncate text-foreground">
-                    {selectedChannel?.isPrivate ? (
-                      <LockIcon className="size-3 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <HashIcon className="size-3 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="truncate">
-                      {selectedChannel ? selectedChannel.name : normalizedHomeChannelId}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    disabled={!canEdit || saving}
-                    aria-label={gt`Clear home channel for ${{ project: hub.projectTitle }}`}
-                    className="text-muted-foreground hover:text-foreground disabled:opacity-50"
-                    onClick={() =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        homeChannelId: "",
-                        sharedHomeChannel: false,
-                      }))
-                    }
-                  >
-                    <XIcon className="size-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <Input
-                  size="sm"
-                  value={channelQuery}
-                  disabled={!canEdit || saving}
-                  placeholder={gt`Search channels…`}
-                  aria-label={gt`Search home channel for ${{ project: hub.projectTitle }}`}
-                  onChange={(event) => setChannelQuery(event.currentTarget.value)}
-                />
-              )}
-              {normalizedHomeChannelId === null && channelQuery.trim().length > 0 ? (
-                <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
-                  {filteredChannels.length > 0 ? (
-                    filteredChannels.map((channel) => (
-                      <button
-                        key={channel.id}
-                        type="button"
-                        disabled={!canEdit || saving}
-                        className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs hover:bg-muted/50"
-                        onClick={() => {
-                          setDraft((prev) => ({ ...prev, homeChannelId: channel.id }));
-                          setChannelQuery("");
-                        }}
-                      >
-                        {channel.isPrivate ? (
-                          <LockIcon className="size-3 shrink-0 text-muted-foreground" />
-                        ) : (
-                          <HashIcon className="size-3 shrink-0 text-muted-foreground" />
-                        )}
-                        <span className="truncate font-medium text-foreground">{channel.name}</span>
-                      </button>
-                    ))
-                  ) : (
-                    <p className="px-2 py-1 text-xs text-muted-foreground">
-                      <T>No matching channels where the bot is a member.</T>
-                    </p>
-                  )}
-                </div>
-              ) : null}
-              <button
-                type="button"
-                className="inline-flex items-center gap-1 self-start text-2xs text-muted-foreground hover:text-foreground"
-                onClick={() => setChannelManualOpen((prev) => !prev)}
-              >
-                {channelManualOpen ? (
-                  <ChevronDownIcon className="size-3" />
-                ) : (
-                  <ChevronRightIcon className="size-3" />
-                )}
-                <T>Enter ID manually</T>
-              </button>
-              {channelManualOpen ? (
-                <Input
-                  size="sm"
-                  value={draft.homeChannelId}
-                  disabled={!canEdit || saving}
-                  placeholder="C0123456789"
-                  aria-label={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
-                  onChange={(event) => {
-                    const value = event.currentTarget.value;
-                    setDraft((prev) => ({
-                      ...prev,
-                      homeChannelId: value,
-                      ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
-                    }));
-                  }}
-                />
-              ) : null}
-            </div>
-          ) : (
-            <Input
-              size="sm"
-              value={draft.homeChannelId}
-              disabled={!canEdit || saving}
-              placeholder="C0123456789"
-              aria-label={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                setDraft((prev) => ({
-                  ...prev,
-                  homeChannelId: value,
-                  ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
-                }));
-              }}
-            />
-          )}
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-muted-foreground">
-            <T>Outbox mirroring</T>
-          </label>
-          <Select
-            value={draft.mirrorOutboxMode}
-            disabled={!canEdit || saving}
-            onValueChange={(value) => {
-              if (value === "off" || value === "correlated_only" || value === "attention") {
-                setDraft((prev) => ({ ...prev, mirrorOutboxMode: value }));
-              }
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              aria-label={gt`Outbox mirroring for ${{ project: hub.projectTitle }}`}
+        <div className="flex items-center gap-2.5">
+          {isDirty ? (
+            <Button
+              size="xs"
+              variant="default"
+              disabled={!canEdit || saving || creatingUserGroup || busyAction !== null}
+              onClick={() => void onSave(buildSlackHubUpdatePayload(hub, draft))}
             >
-              <SelectValue>{m(MIRROR_OUTBOX_MODE_LABELS[draft.mirrorOutboxMode])}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem value="off">{m(MIRROR_OUTBOX_MODE_LABELS.off)}</SelectItem>
-              <SelectItem value="correlated_only">
-                {m(MIRROR_OUTBOX_MODE_LABELS.correlated_only)}
-              </SelectItem>
-              <SelectItem value="attention">{m(MIRROR_OUTBOX_MODE_LABELS.attention)}</SelectItem>
-            </SelectPopup>
-          </Select>
+              <T>Save</T>
+            </Button>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">
+              <T>Enable Slack</T>
+            </span>
+            <Switch
+              checked={draft.enabled}
+              disabled={!canEdit || saving}
+              aria-label={gt`Enable Slack for ${{ project: hub.projectTitle }}`}
+              onCheckedChange={(checked) =>
+                setDraft((prev) => ({ ...prev, enabled: Boolean(checked) }))
+              }
+            />
+          </div>
         </div>
-
-        <Button
-          size="sm"
-          variant={isDirty ? "default" : "outline"}
-          disabled={!canEdit || saving || busyAction !== null || !isDirty}
-          onClick={() => void onSave(buildSlackHubUpdatePayload(hub, draft))}
-        >
-          <T>Save</T>
-        </Button>
       </div>
 
-      {normalizedHomeChannelId !== null ? (
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-col">
-            <span className="text-xs font-medium text-foreground">
-              <T>Shared Hub channel</T>
-            </span>
-            <span className="text-xs text-muted-foreground">
-              <T>
-                Route mentions in this home channel (and cross-channel #channel tags) directly to
-                this Hub.
-              </T>
-            </span>
-          </div>
-          <Switch
-            checked={effectiveSharedHomeChannel}
-            disabled={!canEdit || saving || sharedChannelRequired}
-            aria-label={gt`Shared Hub channel for ${{ project: hub.projectTitle }}`}
-            onCheckedChange={(checked) =>
-              setDraft((prev) => ({ ...prev, sharedHomeChannel: Boolean(checked) }))
-            }
-          />
-        </div>
-      ) : null}
+      {isExpanded ? (
+        <>
+          {hubConflicts.length > 0 ? (
+            <Alert variant="warning">
+              <AlertTriangleIcon />
+              <AlertTitle>
+                <T>Routing conflict</T>
+              </AlertTitle>
+              <AlertDescription>
+                {hubConflicts.map((conflict) => conflict.reason).join(" ")}
+              </AlertDescription>
+            </Alert>
+          ) : null}
 
-      {showAdvancedErgonomics ? (
-        <div className="flex flex-col gap-3 border-t border-border/70 pt-3">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <label className="text-xs text-muted-foreground">
-                <T>Who can message this Hub</T>
-              </label>
-              <Select
-                value={draft.accessPolicyMode}
-                disabled={!canEdit || saving}
-                onValueChange={(value) => {
-                  if (
-                    value === "owner_only" ||
-                    value === "selected" ||
-                    value === "shared_channel" ||
-                    value === "workspace_members"
-                  ) {
-                    setDraft((prev) => ({
-                      ...prev,
-                      accessPolicyMode: value,
-                      ...(value === "shared_channel" && prev.homeChannelId.trim().length > 0
-                        ? { sharedHomeChannel: true }
-                        : {}),
-                    }));
-                  }
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label={gt`Who can message ${{ project: hub.projectTitle }}`}
-                >
-                  <SelectValue>{m(ACCESS_POLICY_MODE_LABELS[draft.accessPolicyMode])}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="start" alignItemWithTrigger={false}>
-                  {SLACK_ACCESS_POLICY_MODES.map((mode) => (
-                    <SelectItem key={mode} value={mode}>
-                      {m(ACCESS_POLICY_MODE_LABELS[mode])}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
+          {hasWorkspace ? (
+            <div className="flex flex-col gap-3">
+              {/* Section 1: Trigger (@group trigger — primary recommended) */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-1">
+                  <label className="text-xs font-medium text-foreground">
+                    <T>@group trigger</T>
+                  </label>
+                  <span className="text-2xs text-muted-foreground">
+                    <T>
+                      Invite <code className="font-mono">@B3 Hub</code> to any channel where
+                      teammates tag{" "}
+                      <code className="font-mono">
+                        @<Var>{selectedAliasGroup?.handle ?? suggestedGroupHandle}</Var>
+                      </code>
+                      .
+                    </T>
+                  </span>
+                </div>
 
-            <div className="flex flex-col gap-1">
-              <label className="text-xs text-muted-foreground">
-                <T>@group trigger (optional)</T>
-              </label>
-              {directoryGroups.length > 0 ? (
-                <div className="flex flex-col gap-1">
-                  {normalizedAliasGroupId !== null ? (
-                    <div className="flex items-center justify-between gap-1 rounded-md border border-input bg-background px-2.5 py-1 text-xs">
-                      <span className="truncate font-medium text-foreground">
-                        {selectedAliasGroup
-                          ? `@${selectedAliasGroup.handle}${selectedAliasGroup.name ? ` · ${selectedAliasGroup.name}` : ""}`
-                          : normalizedAliasGroupId}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!canEdit || saving}
-                        aria-label={gt`Clear @group trigger for ${{ project: hub.projectTitle }}`}
-                        className="text-muted-foreground hover:text-foreground disabled:opacity-50"
-                        onClick={() => setDraft((prev) => ({ ...prev, aliasSubteamId: "" }))}
-                      >
-                        <XIcon className="size-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <Input
-                      size="sm"
-                      value={aliasGroupQuery}
+                {normalizedAliasGroupId !== null ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 py-1.5 text-xs">
+                    <span className="truncate font-medium text-foreground">
+                      {selectedAliasGroup
+                        ? `@${selectedAliasGroup.handle}${selectedAliasGroup.name && selectedAliasGroup.name !== selectedAliasGroup.handle ? ` · ${selectedAliasGroup.name}` : ""}`
+                        : normalizedAliasGroupId}
+                    </span>
+                    <button
+                      type="button"
                       disabled={!canEdit || saving}
-                      placeholder={gt`Search Slack user groups…`}
-                      aria-label={gt`Search @group trigger for ${{ project: hub.projectTitle }}`}
-                      onChange={(event) => setAliasGroupQuery(event.currentTarget.value)}
-                    />
-                  )}
-                  {normalizedAliasGroupId === null && aliasGroupQuery.trim().length > 0 ? (
-                    <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
-                      {filteredAliasGroups.length > 0 ? (
-                        filteredAliasGroups.map((group) => (
-                          <button
-                            key={group.id}
-                            type="button"
-                            disabled={!canEdit || saving}
-                            className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs hover:bg-muted/50"
-                            onClick={() => {
-                              setDraft((prev) => ({ ...prev, aliasSubteamId: group.id }));
-                              setAliasGroupQuery("");
+                      aria-label={gt`Clear @group trigger for ${{ project: hub.projectTitle }}`}
+                      className="text-muted-foreground hover:text-foreground disabled:opacity-50"
+                      onClick={() => setDraft((prev) => ({ ...prev, aliasSubteamId: "" }))}
+                    >
+                      <XIcon className="size-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      {directoryGroups.length > 0 ? (
+                        <div className="min-w-0 flex-1">
+                          <Input
+                            size="sm"
+                            value={aliasGroupQuery}
+                            disabled={!canEdit || saving || creatingUserGroup}
+                            placeholder={gt`Search Slack user groups…`}
+                            aria-label={gt`Search @group trigger for ${{ project: hub.projectTitle }}`}
+                            onChange={(event) => {
+                              setAliasGroupQuery(event.currentTarget.value);
+                              setCreateError(null);
                             }}
+                          />
+                        </div>
+                      ) : null}
+
+                      {hasUserGroupsWrite ? (
+                        !createGroupOpen ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              !canCreateUserGroup ||
+                              saving ||
+                              creatingUserGroup ||
+                              busyAction !== null
+                            }
+                            onClick={handleOpenCreateGroup}
                           >
-                            <span className="truncate font-medium text-foreground">
-                              {`@${group.handle}`}
-                            </span>
-                            <span className="truncate text-muted-foreground">{group.name}</span>
-                          </button>
-                        ))
+                            <PlusIcon className="size-3.5" />
+                            <T>
+                              Create @<Var>{suggestedGroupHandle}</Var>
+                            </T>
+                          </Button>
+                        ) : null
                       ) : (
-                        <p className="px-2 py-1 text-xs text-muted-foreground">
-                          <T>No matching user groups.</T>
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!canUpgradePermissions || busyAction !== null}
+                            onClick={() => void onUpgradePermissions()}
+                          >
+                            <ExternalLinkIcon className="size-3.5" />
+                            <T>Upgrade permissions to create @group</T>
+                          </Button>
+                        </div>
                       )}
                     </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 self-start text-2xs text-muted-foreground hover:text-foreground"
-                    onClick={() => setAliasManualOpen((prev) => !prev)}
+
+                    {directoryGroups.length > 0 && aliasGroupQuery.trim().length > 0 ? (
+                      <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
+                        {filteredAliasGroups.length > 0 ? (
+                          filteredAliasGroups.map((group) => (
+                            <button
+                              key={group.id}
+                              type="button"
+                              disabled={!canEdit || saving}
+                              className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs hover:bg-muted/50"
+                              onClick={() => {
+                                setDraft((prev) => ({ ...prev, aliasSubteamId: group.id }));
+                                setAliasGroupQuery("");
+                                setCreateGroupOpen(false);
+                                setCreateError(null);
+                              }}
+                            >
+                              <span className="truncate font-medium text-foreground">
+                                {`@${group.handle}`}
+                              </span>
+                              <span className="truncate text-muted-foreground">{group.name}</span>
+                            </button>
+                          ))
+                        ) : (
+                          <p className="px-2 py-1 text-xs text-muted-foreground">
+                            <T>No matching user groups.</T>
+                          </p>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {createGroupOpen && hasUserGroupsWrite ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-1">
+                          <span className="font-mono text-xs text-muted-foreground">@</span>
+                          <Input
+                            size="sm"
+                            value={createHandleInput}
+                            disabled={creatingUserGroup || saving}
+                            placeholder={suggestedGroupHandle}
+                            aria-label={gt`New Slack @group handle for ${{ project: hub.projectTitle }}`}
+                            onChange={(event) => {
+                              setCreateHandleInput(event.currentTarget.value);
+                              setCreateError(null);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" && canSubmitCreateGroup) {
+                                event.preventDefault();
+                                void handleSubmitCreateGroup();
+                              }
+                            }}
+                          />
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          disabled={!canSubmitCreateGroup}
+                          onClick={() => void handleSubmitCreateGroup()}
+                        >
+                          {creatingUserGroup ? <T>Creating…</T> : <T>Create group</T>}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={creatingUserGroup}
+                          onClick={() => {
+                            setCreateGroupOpen(false);
+                            setCreateError(null);
+                          }}
+                        >
+                          <T>Cancel</T>
+                        </Button>
+                      </div>
+                    ) : null}
+
+                    {createError !== null ? (
+                      <div
+                        data-slack-usergroup-error={createError.code ?? "unknown"}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs text-destructive"
+                      >
+                        <span>
+                          {createError.code === "paid_teams_only" ? (
+                            <T>Slack User Groups require a paid Slack plan.</T>
+                          ) : createError.code === "permission_denied" ||
+                            createError.code === "not_allowed_token_type" ? (
+                            <T>
+                              Your Slack workspace restricts User Group creation. Ask a Slack admin
+                              to create it or pick an existing group.
+                            </T>
+                          ) : createError.code === "handle_already_exists" ? (
+                            <T>
+                              A Slack User Group named @<Var>{createError.attemptedHandle}</Var>{" "}
+                              already exists. Pick the existing group or try another handle.
+                            </T>
+                          ) : createError.code === "name_already_exists" ? (
+                            <T>
+                              A Slack User Group with that name already exists. Try a different
+                              handle.
+                            </T>
+                          ) : createError.code === "missing_scope" ? (
+                            <T>
+                              Upgrade Slack permissions to create User Groups directly from B3
+                              Settings.
+                            </T>
+                          ) : createError.code === "invalid_arguments" ? (
+                            <T>
+                              Use 1–21 lowercase letters, digits, dots, hyphens, or underscores.
+                            </T>
+                          ) : createError.code === "rate_limited" ? (
+                            <T>Too many requests. Wait a moment and try again.</T>
+                          ) : (
+                            createError.message
+                          )}
+                        </span>
+                        {createError.code === "handle_already_exists" ? (
+                          existingMatchForConflict ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  aliasSubteamId: existingMatchForConflict.id,
+                                }));
+                                setCreateGroupOpen(false);
+                                setCreateError(null);
+                              }}
+                            >
+                              <T>
+                                Use @<Var>{existingMatchForConflict.handle}</Var>
+                              </T>
+                            </Button>
+                          ) : (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                setAliasGroupQuery(createError.attemptedHandle);
+                                setCreateGroupOpen(false);
+                                setCreateError(null);
+                                void onRefreshDirectory();
+                              }}
+                            >
+                              <T>Pick existing</T>
+                            </Button>
+                          )
+                        ) : createError.code === "missing_scope" ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={!canUpgradePermissions || busyAction !== null}
+                            onClick={() => void onUpgradePermissions()}
+                          >
+                            <ExternalLinkIcon className="size-3" />
+                            <T>Upgrade permissions</T>
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: Access (Who can message this Hub) — clearly separated from routing trigger */}
+              <div className="flex flex-col gap-2.5 border-t border-border/60 pt-3">
+                <div className="flex flex-col gap-1 sm:max-w-xs">
+                  <label className="text-xs font-medium text-foreground">
+                    <T>Who can message this Hub</T>
+                  </label>
+                  <Select
+                    value={draft.accessPolicyMode}
+                    disabled={!canEdit || saving}
+                    onValueChange={(value) => {
+                      if (
+                        value === "owner_only" ||
+                        value === "selected" ||
+                        value === "shared_channel" ||
+                        value === "workspace_members"
+                      ) {
+                        setDraft((prev) => ({
+                          ...prev,
+                          accessPolicyMode: value,
+                          ...(value === "shared_channel" && prev.homeChannelId.trim().length > 0
+                            ? { sharedHomeChannel: true }
+                            : {}),
+                        }));
+                      }
+                    }}
                   >
-                    {aliasManualOpen ? (
-                      <ChevronDownIcon className="size-3" />
+                    <SelectTrigger
+                      size="sm"
+                      aria-label={gt`Who can message ${{ project: hub.projectTitle }}`}
+                    >
+                      <SelectValue>
+                        {m(ACCESS_POLICY_MODE_LABELS[draft.accessPolicyMode])}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="start" alignItemWithTrigger={false}>
+                      {SLACK_ACCESS_POLICY_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>
+                          {m(ACCESS_POLICY_MODE_LABELS[mode])}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                {emptySharedHomeChannelWarning ? (
+                  <Alert variant="warning" data-slack-empty-home-channel-warning={hub.projectId}>
+                    <AlertTriangleIcon />
+                    <AlertTitle>
+                      <T>Home channel required</T>
+                    </AlertTitle>
+                    <AlertDescription>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          <T>
+                            Pick a Home channel for this Hub, or switch access to Anyone in
+                            workspace.
+                          </T>
+                        </span>
+                        <Button size="xs" variant="outline" onClick={focusHomeChannelInAdvanced}>
+                          <T>Set home channel</T>
+                        </Button>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
+                {showAccessSubgroup ? (
+                  <div className="flex flex-col gap-3 border-l border-border/60 pl-3">
+                    {draft.accessPolicyMode === "selected" ? (
+                      <div className="flex flex-col gap-2">
+                        <span className="text-xs font-medium text-foreground">
+                          <T>Allowed user groups (chat only)</T>
+                        </span>
+                        {draft.accessUserGroupIds.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {draft.accessUserGroupIds.map((groupId) => {
+                              const matched = directoryGroups.find((g) => g.id === groupId);
+                              return (
+                                <Badge key={groupId} variant="outline" size="sm">
+                                  <span className="inline-flex items-center gap-1">
+                                    <span>{matched ? `@${matched.handle}` : groupId}</span>
+                                    <button
+                                      type="button"
+                                      disabled={!canEdit || saving}
+                                      aria-label={gt`Remove user group ${{ groupId }} from ${{ project: hub.projectTitle }}`}
+                                      onClick={() =>
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          accessUserGroupIds: prev.accessUserGroupIds.filter(
+                                            (id) => id !== groupId,
+                                          ),
+                                        }))
+                                      }
+                                    >
+                                      <XIcon className="size-3" />
+                                    </button>
+                                  </span>
+                                </Badge>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                        {directoryGroups.length > 0 ? (
+                          <div className="flex flex-col gap-1">
+                            <Input
+                              size="sm"
+                              value={accessGroupQuery}
+                              disabled={!canEdit || saving}
+                              placeholder={gt`Add a Slack user group…`}
+                              aria-label={gt`Search allowed user groups for ${{ project: hub.projectTitle }}`}
+                              onChange={(event) => setAccessGroupQuery(event.currentTarget.value)}
+                            />
+                            {accessGroupQuery.trim().length > 0 ? (
+                              <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
+                                {filteredAccessGroups.length > 0 ? (
+                                  filteredAccessGroups.map((group) => (
+                                    <button
+                                      key={group.id}
+                                      type="button"
+                                      disabled={!canEdit || saving}
+                                      className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs hover:bg-muted/50"
+                                      onClick={() => {
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          accessUserGroupIds: [
+                                            ...prev.accessUserGroupIds,
+                                            group.id,
+                                          ],
+                                        }));
+                                        setAccessGroupQuery("");
+                                      }}
+                                    >
+                                      <span className="truncate font-medium text-foreground">
+                                        {`@${group.handle}`}
+                                      </span>
+                                      <span className="truncate text-muted-foreground">
+                                        {group.name}
+                                      </span>
+                                    </button>
+                                  ))
+                                ) : (
+                                  <p className="px-2 py-1 text-xs text-muted-foreground">
+                                    <T>No matching user groups.</T>
+                                  </p>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                            <Input
+                              size="sm"
+                              value={manualAccessGroupId}
+                              disabled={!canEdit || saving}
+                              placeholder={gt`Slack User Group ID (e.g. S0123456789)`}
+                              aria-label={gt`Allowed Slack User Group ID for ${{ project: hub.projectTitle }}`}
+                              onChange={(event) =>
+                                setManualAccessGroupId(event.currentTarget.value)
+                              }
+                            />
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={
+                                !canEdit || saving || manualAccessGroupId.trim().length === 0
+                              }
+                              onClick={() => {
+                                const nextId = manualAccessGroupId.trim().toUpperCase();
+                                if (
+                                  nextId.length === 0 ||
+                                  draft.accessUserGroupIds.includes(nextId)
+                                ) {
+                                  return;
+                                }
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  accessUserGroupIds: [...prev.accessUserGroupIds, nextId],
+                                }));
+                                setManualAccessGroupId("");
+                              }}
+                            >
+                              <T>Add group</T>
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {hub.users === undefined && hub.enabled ? (
+                      <div
+                        data-slack-hub-collaborators={hub.projectId}
+                        className="flex flex-col gap-1"
+                      >
+                        <span className="text-xs font-medium text-foreground">
+                          <T>Project collaborators</T>
+                        </span>
+                        <p className="text-xs text-muted-foreground">
+                          <T>Update this environment to manage project collaborators.</T>
+                        </p>
+                      </div>
+                    ) : null}
+
+                    {showCollaboratorsSection && hub.users !== undefined ? (
+                      <div
+                        data-slack-hub-collaborators={hub.projectId}
+                        className="flex flex-col gap-2"
+                      >
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-medium text-foreground">
+                            <T>Project collaborators</T>
+                          </span>
+                          <p className="text-xs text-muted-foreground">
+                            <T>
+                              Chat collaborators can message this Hub. Operators can also click
+                              ordinary Outbox buttons for this Hub.
+                            </T>
+                          </p>
+                        </div>
+
+                        {hub.users.length > 0 ? (
+                          <div className="divide-y divide-border/50">
+                            {hub.users.map((user) => (
+                              <div
+                                key={user.userId}
+                                data-slack-hub-collaborator-id={user.userId}
+                                data-slack-hub-project-id={hub.projectId}
+                                className="flex items-center justify-between gap-2 py-1.5 text-sm"
+                              >
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                                        {user.displayName || user.userId}
+                                      </span>
+                                    }
+                                  />
+                                  <TooltipPopup side="top">{user.userId}</TooltipPopup>
+                                </Tooltip>
+                                <div className="flex items-center gap-1.5">
+                                  <Select
+                                    value={user.role}
+                                    disabled={!canManageUsers || busyAction !== null}
+                                    onValueChange={(value) => {
+                                      if (value === "chat" || value === "operator") {
+                                        void onChangeCollaboratorRole({
+                                          projectId: hub.projectId,
+                                          userId: user.userId,
+                                          displayName: user.displayName,
+                                          role: value,
+                                        });
+                                      }
+                                    }}
+                                  >
+                                    <SelectTrigger
+                                      size="sm"
+                                      aria-label={gt`Role for collaborator ${{ userId: user.userId }} in ${{ project: hub.projectTitle }}`}
+                                    >
+                                      <SelectValue>
+                                        {m(HUB_USER_ROLE_LABELS[user.role])}
+                                      </SelectValue>
+                                    </SelectTrigger>
+                                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                                      {SLACK_HUB_USER_ROLES.map((role) => (
+                                        <SelectItem key={role} value={role}>
+                                          {m(HUB_USER_ROLE_LABELS[role])}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectPopup>
+                                  </Select>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost-muted"
+                                    disabled={!canManageUsers || busyAction !== null}
+                                    aria-label={gt`Remove collaborator ${{ userId: user.userId }} from ${{ project: hub.projectTitle }}`}
+                                    onClick={() =>
+                                      void onRemoveCollaborator(hub.projectId, user.userId)
+                                    }
+                                  >
+                                    <Trash2Icon className="size-3.5" />
+                                  </Button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        <SlackPeoplePicker
+                          directoryUsers={directoryUsers}
+                          excludeUserIds={existingCollaboratorIds}
+                          disabled={!canManageUsers || busyAction !== null}
+                          showManualToggle={false}
+                          manualIdLabel={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
+                          manualNameLabel={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
+                          manualSubmitLabel={gt`Add`}
+                          searchPlaceholder={gt`Search workspace people to add…`}
+                          searchAriaLabel={gt`Search collaborators for ${{ project: hub.projectTitle }}`}
+                          onAdd={(picked) =>
+                            onAddCollaborator({
+                              projectId: hub.projectId,
+                              userId: picked.userId,
+                              displayName: picked.displayName,
+                            })
+                          }
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Collapsed Advanced disclosure */}
+          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+            <CollapsibleTrigger
+              aria-label={gt`Advanced settings for ${{ project: hub.projectTitle }}`}
+              className="flex w-full items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-left text-xs text-muted-foreground hover:text-foreground"
+            >
+              <span className="inline-flex items-center gap-1 font-medium">
+                {advancedOpen ? (
+                  <ChevronDownIcon className="size-3.5" />
+                ) : (
+                  <ChevronRightIcon className="size-3.5" />
+                )}
+                <T>Advanced</T>
+              </span>
+              {!advancedOpen && advancedSummaryParts.length > 0 ? (
+                <span className="truncate text-2xs text-muted-foreground">
+                  {advancedSummaryParts.join(" · ")}
+                </span>
+              ) : null}
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <div className="flex flex-col gap-3 pt-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* Home channel */}
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs text-muted-foreground">
+                      <T>Home channel (optional)</T>
+                    </label>
+                    {directoryChannels.length > 0 ? (
+                      <div className="flex flex-col gap-1">
+                        {normalizedHomeChannelId !== null ? (
+                          <div className="flex h-8 items-center justify-between gap-1 rounded-md border border-input bg-background px-2.5 text-xs">
+                            <span className="inline-flex min-w-0 items-center gap-1 truncate text-foreground">
+                              {selectedChannel?.isPrivate ? (
+                                <LockIcon className="size-3 shrink-0 text-muted-foreground" />
+                              ) : (
+                                <HashIcon className="size-3 shrink-0 text-muted-foreground" />
+                              )}
+                              <span className="truncate">
+                                {selectedChannel ? selectedChannel.name : normalizedHomeChannelId}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={!canEdit || saving}
+                              aria-label={gt`Clear home channel for ${{ project: hub.projectTitle }}`}
+                              className="text-muted-foreground hover:text-foreground disabled:opacity-50"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  homeChannelId: "",
+                                  sharedHomeChannel: false,
+                                }))
+                              }
+                            >
+                              <XIcon className="size-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <Input
+                            ref={homeChannelInputRef}
+                            size="sm"
+                            value={channelQuery}
+                            disabled={!canEdit || saving}
+                            placeholder={gt`Search channels…`}
+                            aria-label={gt`Search home channel for ${{ project: hub.projectTitle }}`}
+                            onChange={(event) => setChannelQuery(event.currentTarget.value)}
+                          />
+                        )}
+                        {normalizedHomeChannelId === null && channelQuery.trim().length > 0 ? (
+                          <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
+                            {filteredChannels.length > 0 ? (
+                              filteredChannels.map((channel) => (
+                                <button
+                                  key={channel.id}
+                                  type="button"
+                                  disabled={!canEdit || saving}
+                                  className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs hover:bg-muted/50"
+                                  onClick={() => {
+                                    setDraft((prev) => ({ ...prev, homeChannelId: channel.id }));
+                                    setChannelQuery("");
+                                  }}
+                                >
+                                  {channel.isPrivate ? (
+                                    <LockIcon className="size-3 shrink-0 text-muted-foreground" />
+                                  ) : (
+                                    <HashIcon className="size-3 shrink-0 text-muted-foreground" />
+                                  )}
+                                  <span className="truncate font-medium text-foreground">
+                                    {channel.name}
+                                  </span>
+                                </button>
+                              ))
+                            ) : (
+                              <p className="px-2 py-1 text-xs text-muted-foreground">
+                                <T>No matching channels where the bot is a member.</T>
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 self-start text-2xs text-muted-foreground hover:text-foreground"
+                          onClick={() => setChannelManualOpen((prev) => !prev)}
+                        >
+                          {channelManualOpen ? (
+                            <ChevronDownIcon className="size-3" />
+                          ) : (
+                            <ChevronRightIcon className="size-3" />
+                          )}
+                          <T>Enter ID manually</T>
+                        </button>
+                        {channelManualOpen ? (
+                          <Input
+                            size="sm"
+                            value={draft.homeChannelId}
+                            disabled={!canEdit || saving}
+                            placeholder="C0123456789"
+                            aria-label={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
+                            onChange={(event) => {
+                              const value = event.currentTarget.value;
+                              setDraft((prev) => ({
+                                ...prev,
+                                homeChannelId: value,
+                                ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
+                              }));
+                            }}
+                          />
+                        ) : null}
+                      </div>
                     ) : (
-                      <ChevronRightIcon className="size-3" />
+                      <Input
+                        ref={homeChannelInputRef}
+                        size="sm"
+                        value={draft.homeChannelId}
+                        disabled={!canEdit || saving}
+                        placeholder="C0123456789"
+                        aria-label={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            homeChannelId: value,
+                            ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
+                          }));
+                        }}
+                      />
                     )}
-                    <T>Enter ID manually</T>
-                  </button>
-                  {aliasManualOpen ? (
+                  </div>
+
+                  {/* Custom prefix handle */}
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs text-muted-foreground">
+                      <T>Custom prefix handle (optional)</T>
+                    </label>
                     <Input
                       size="sm"
-                      value={draft.aliasSubteamId}
+                      value={draft.handle}
                       disabled={!canEdit || saving}
-                      placeholder="S0123456789"
-                      aria-label={gt`Slack User Group ID for ${{ project: hub.projectTitle }}`}
+                      placeholder={
+                        derivedSlug ? gt`Default: ${{ slug: derivedSlug }}` : gt`e.g. t3code`
+                      }
+                      aria-label={gt`Slack handle for ${{ project: hub.projectTitle }}`}
                       onChange={(event) => {
                         const value = event.currentTarget.value;
-                        setDraft((prev) => ({ ...prev, aliasSubteamId: value }));
+                        setDraft((prev) => ({ ...prev, handle: value }));
                       }}
                     />
-                  ) : null}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-1">
-                  <Input
-                    size="sm"
-                    value={draft.aliasSubteamId}
-                    disabled={!canEdit || saving}
-                    placeholder="S0123456789"
-                    aria-label={gt`Slack User Group ID for ${{ project: hub.projectTitle }}`}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value;
-                      setDraft((prev) => ({ ...prev, aliasSubteamId: value }));
-                    }}
-                  />
-                  {isRelayMode && capabilities?.userGroups === false ? (
-                    <span className="text-2xs text-muted-foreground">
-                      <T>Upgrade Slack permissions above to browse User Groups.</T>
-                    </span>
-                  ) : null}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {draft.accessPolicyMode === "shared_channel" ||
-          draft.accessPolicyMode === "workspace_members" ? (
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex flex-col">
-                <span className="text-xs font-medium text-foreground">
-                  <T>Include Slack guests</T>
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  <T>Off by default. External Slack Connect users are always blocked.</T>
-                </span>
-              </div>
-              <Switch
-                checked={draft.includeGuests}
-                disabled={!canEdit || saving}
-                aria-label={gt`Include Slack guests for ${{ project: hub.projectTitle }}`}
-                onCheckedChange={(checked) =>
-                  setDraft((prev) => ({ ...prev, includeGuests: Boolean(checked) }))
-                }
-              />
-            </div>
-          ) : null}
-
-          {draft.accessPolicyMode === "selected" ? (
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-foreground">
-                <T>Allowed user groups (chat only)</T>
-              </span>
-              {draft.accessUserGroupIds.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {draft.accessUserGroupIds.map((groupId) => {
-                    const matched = directoryGroups.find((g) => g.id === groupId);
-                    return (
-                      <Badge key={groupId} variant="outline" size="sm">
-                        <span className="inline-flex items-center gap-1">
-                          <span>{matched ? `@${matched.handle}` : groupId}</span>
-                          <button
-                            type="button"
-                            disabled={!canEdit || saving}
-                            aria-label={gt`Remove user group ${{ groupId }} from ${{ project: hub.projectTitle }}`}
-                            onClick={() =>
-                              setDraft((prev) => ({
-                                ...prev,
-                                accessUserGroupIds: prev.accessUserGroupIds.filter(
-                                  (id) => id !== groupId,
-                                ),
-                              }))
-                            }
-                          >
-                            <XIcon className="size-3" />
-                          </button>
-                        </span>
-                      </Badge>
-                    );
-                  })}
-                </div>
-              ) : null}
-              {directoryGroups.length > 0 ? (
-                <div className="flex flex-col gap-1">
-                  <Input
-                    size="sm"
-                    value={accessGroupQuery}
-                    disabled={!canEdit || saving}
-                    placeholder={gt`Add a Slack user group…`}
-                    aria-label={gt`Search allowed user groups for ${{ project: hub.projectTitle }}`}
-                    onChange={(event) => setAccessGroupQuery(event.currentTarget.value)}
-                  />
-                  {accessGroupQuery.trim().length > 0 ? (
-                    <div className="max-h-36 divide-y divide-border/50 overflow-y-auto border-y border-border/60">
-                      {filteredAccessGroups.length > 0 ? (
-                        filteredAccessGroups.map((group) => (
-                          <button
-                            key={group.id}
-                            type="button"
-                            disabled={!canEdit || saving}
-                            className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs hover:bg-muted/50"
-                            onClick={() => {
-                              setDraft((prev) => ({
-                                ...prev,
-                                accessUserGroupIds: [...prev.accessUserGroupIds, group.id],
-                              }));
-                              setAccessGroupQuery("");
-                            }}
-                          >
-                            <span className="truncate font-medium text-foreground">
-                              {`@${group.handle}`}
-                            </span>
-                            <span className="truncate text-muted-foreground">{group.name}</span>
-                          </button>
-                        ))
-                      ) : (
-                        <p className="px-2 py-1 text-xs text-muted-foreground">
-                          <T>No matching user groups.</T>
-                        </p>
-                      )}
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 self-start text-2xs text-muted-foreground hover:text-foreground"
-                    onClick={() => setAccessGroupManualOpen((prev) => !prev)}
-                  >
-                    {accessGroupManualOpen ? (
-                      <ChevronDownIcon className="size-3" />
-                    ) : (
-                      <ChevronRightIcon className="size-3" />
-                    )}
-                    <T>Enter ID manually</T>
-                  </button>
-                </div>
-              ) : null}
-              {directoryGroups.length === 0 || accessGroupManualOpen ? (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                  <Input
-                    size="sm"
-                    value={manualAccessGroupId}
-                    disabled={!canEdit || saving}
-                    placeholder={gt`Slack User Group ID (e.g. S0123456789)`}
-                    aria-label={gt`Allowed Slack User Group ID for ${{ project: hub.projectTitle }}`}
-                    onChange={(event) => setManualAccessGroupId(event.currentTarget.value)}
-                  />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canEdit || saving || manualAccessGroupId.trim().length === 0}
-                    onClick={() => {
-                      const nextId = manualAccessGroupId.trim().toUpperCase();
-                      if (nextId.length === 0 || draft.accessUserGroupIds.includes(nextId)) return;
-                      setDraft((prev) => ({
-                        ...prev,
-                        accessUserGroupIds: [...prev.accessUserGroupIds, nextId],
-                      }));
-                      setManualAccessGroupId("");
-                    }}
-                  >
-                    <T>Add group</T>
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <label className="text-xs text-muted-foreground">
-                <T>Reply display name (optional)</T>
-              </label>
-              <Input
-                size="sm"
-                value={draft.personaName}
-                disabled={!canEdit || saving}
-                placeholder={hub.projectTitle}
-                aria-label={gt`Slack display name for ${{ project: hub.projectTitle }}`}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setDraft((prev) => ({ ...prev, personaName: value }));
-                }}
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <label className="text-xs text-muted-foreground">
-                <T>Reply emoji (optional)</T>
-              </label>
-              <Input
-                size="sm"
-                value={draft.personaEmoji}
-                disabled={!canEdit || saving}
-                placeholder=":rocket:"
-                aria-label={gt`Slack emoji for ${{ project: hub.projectTitle }}`}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setDraft((prev) => ({ ...prev, personaEmoji: value }));
-                }}
-              />
-            </div>
-          </div>
-          {isRelayMode && capabilities?.customPersona === false ? (
-            <span className="text-2xs text-muted-foreground">
-              <T>Upgrade Slack permissions above to customize reply display name and emoji.</T>
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-
-      {hasWorkspace && hub.users === undefined && hub.enabled ? (
-        <div
-          data-slack-hub-collaborators={hub.projectId}
-          className="flex flex-col gap-1 border-t border-border/70 pt-3"
-        >
-          <span className="text-xs font-medium text-foreground">
-            <T>Project collaborators</T>
-          </span>
-          <p className="text-xs text-muted-foreground">
-            <T>Update this environment to manage project collaborators.</T>
-          </p>
-        </div>
-      ) : null}
-
-      {showCollaboratorsSection && hub.users !== undefined ? (
-        <div
-          data-slack-hub-collaborators={hub.projectId}
-          className="flex flex-col gap-2 border-t border-border/70 pt-3"
-        >
-          <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-medium text-foreground">
-              <T>Project collaborators</T>
-            </span>
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Chat collaborators can message this Hub. Operators can also click ordinary Outbox
-                buttons for this Hub.
-              </T>
-            </p>
-          </div>
-
-          {hub.users.length > 0 ? (
-            <div className="divide-y divide-border/50">
-              {hub.users.map((user) => (
-                <div
-                  key={user.userId}
-                  data-slack-hub-collaborator-id={user.userId}
-                  data-slack-hub-project-id={hub.projectId}
-                  className="flex items-center justify-between gap-2 py-1.5 text-sm"
-                >
-                  <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-                    <span className="truncate font-medium text-foreground">
-                      {user.displayName || user.userId}
-                    </span>
-                    <span className="font-mono text-xs text-muted-foreground">{user.userId}</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+
+                  {/* Outbox mirroring */}
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs text-muted-foreground">
+                      <T>Outbox mirroring</T>
+                    </label>
                     <Select
-                      value={user.role}
-                      disabled={!canManageUsers || busyAction !== null}
+                      value={draft.mirrorOutboxMode}
+                      disabled={!canEdit || saving}
                       onValueChange={(value) => {
-                        if (value === "chat" || value === "operator") {
-                          void onChangeCollaboratorRole({
-                            projectId: hub.projectId,
-                            userId: user.userId,
-                            displayName: user.displayName,
-                            role: value,
-                          });
+                        if (
+                          value === "off" ||
+                          value === "correlated_only" ||
+                          value === "attention"
+                        ) {
+                          setDraft((prev) => ({ ...prev, mirrorOutboxMode: value }));
                         }
                       }}
                     >
                       <SelectTrigger
                         size="sm"
-                        aria-label={gt`Role for collaborator ${{ userId: user.userId }} in ${{ project: hub.projectTitle }}`}
+                        aria-label={gt`Outbox mirroring for ${{ project: hub.projectTitle }}`}
                       >
-                        <SelectValue>{m(HUB_USER_ROLE_LABELS[user.role])}</SelectValue>
+                        <SelectValue>
+                          {m(MIRROR_OUTBOX_MODE_LABELS[draft.mirrorOutboxMode])}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectPopup align="end" alignItemWithTrigger={false}>
-                        {SLACK_HUB_USER_ROLES.map((role) => (
-                          <SelectItem key={role} value={role}>
-                            {m(HUB_USER_ROLE_LABELS[role])}
-                          </SelectItem>
-                        ))}
+                        <SelectItem value="off">{m(MIRROR_OUTBOX_MODE_LABELS.off)}</SelectItem>
+                        <SelectItem value="correlated_only">
+                          {m(MIRROR_OUTBOX_MODE_LABELS.correlated_only)}
+                        </SelectItem>
+                        <SelectItem value="attention">
+                          {m(MIRROR_OUTBOX_MODE_LABELS.attention)}
+                        </SelectItem>
                       </SelectPopup>
                     </Select>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost-muted"
-                      disabled={!canManageUsers || busyAction !== null}
-                      aria-label={gt`Remove collaborator ${{ userId: user.userId }} from ${{ project: hub.projectTitle }}`}
-                      onClick={() => void onRemoveCollaborator(hub.projectId, user.userId)}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
                   </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
 
-          {hub.enabled || draft.enabled ? (
-            <SlackPeoplePicker
-              directoryUsers={directoryUsers}
-              excludeUserIds={existingCollaboratorIds}
-              disabled={!canManageUsers || busyAction !== null}
-              manualIdLabel={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
-              manualNameLabel={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
-              manualSubmitLabel={gt`Add`}
-              searchPlaceholder={gt`Search workspace people to add…`}
-              searchAriaLabel={gt`Search collaborators for ${{ project: hub.projectTitle }}`}
-              onAdd={(picked) =>
-                onAddCollaborator({
-                  projectId: hub.projectId,
-                  userId: picked.userId,
-                  displayName: picked.displayName,
-                })
-              }
-            />
-          ) : null}
-        </div>
+                  {/* Manual @group trigger ID fallback */}
+                  {hasWorkspace ? (
+                    <div className="flex flex-col gap-1">
+                      <label className="text-xs text-muted-foreground">
+                        <T>Manual @group ID (optional)</T>
+                      </label>
+                      <Input
+                        size="sm"
+                        value={draft.aliasSubteamId}
+                        disabled={!canEdit || saving}
+                        placeholder="S0123456789"
+                        aria-label={gt`Slack User Group ID for ${{ project: hub.projectTitle }}`}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          setDraft((prev) => ({ ...prev, aliasSubteamId: value }));
+                        }}
+                      />
+                    </div>
+                  ) : null}
+
+                  {/* Reply display name & emoji */}
+                  {hasWorkspace ? (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        <label className="text-xs text-muted-foreground">
+                          <T>Reply display name (optional)</T>
+                        </label>
+                        <Input
+                          size="sm"
+                          value={draft.personaName}
+                          disabled={!canEdit || saving}
+                          placeholder={hub.projectTitle}
+                          aria-label={gt`Slack display name for ${{ project: hub.projectTitle }}`}
+                          onChange={(event) => {
+                            const value = event.currentTarget.value;
+                            setDraft((prev) => ({ ...prev, personaName: value }));
+                          }}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label className="text-xs text-muted-foreground">
+                          <T>Reply emoji (optional)</T>
+                        </label>
+                        <Input
+                          size="sm"
+                          value={draft.personaEmoji}
+                          disabled={!canEdit || saving}
+                          placeholder=":rocket:"
+                          aria-label={gt`Slack emoji for ${{ project: hub.projectTitle }}`}
+                          onChange={(event) => {
+                            const value = event.currentTarget.value;
+                            setDraft((prev) => ({ ...prev, personaEmoji: value }));
+                          }}
+                        />
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+
+                {hasWorkspace && isRelayMode && capabilities?.customPersona === false ? (
+                  <span className="text-2xs text-muted-foreground">
+                    <T>
+                      Upgrade Slack permissions above to customize reply display name and emoji.
+                    </T>
+                  </span>
+                ) : null}
+
+                {normalizedHomeChannelId !== null ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-col">
+                      <span className="text-xs font-medium text-foreground">
+                        <T>Shared Hub channel</T>
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        <T>
+                          Route mentions in this home channel (and cross-channel #channel tags)
+                          directly to this Hub.
+                        </T>
+                      </span>
+                    </div>
+                    <Switch
+                      checked={effectiveSharedHomeChannel}
+                      disabled={!canEdit || saving || sharedChannelRequired}
+                      aria-label={gt`Shared Hub channel for ${{ project: hub.projectTitle }}`}
+                      onCheckedChange={(checked) =>
+                        setDraft((prev) => ({ ...prev, sharedHomeChannel: Boolean(checked) }))
+                      }
+                    />
+                  </div>
+                ) : null}
+
+                {hasWorkspace &&
+                (draft.accessPolicyMode === "shared_channel" ||
+                  draft.accessPolicyMode === "workspace_members") ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-col">
+                      <span className="text-xs font-medium text-foreground">
+                        <T>Include Slack guests</T>
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        <T>Off by default. External Slack Connect users are always blocked.</T>
+                      </span>
+                    </div>
+                    <Switch
+                      checked={draft.includeGuests}
+                      disabled={!canEdit || saving}
+                      aria-label={gt`Include Slack guests for ${{ project: hub.projectTitle }}`}
+                      onCheckedChange={(checked) =>
+                        setDraft((prev) => ({ ...prev, includeGuests: Boolean(checked) }))
+                      }
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </CollapsiblePanel>
+          </Collapsible>
+        </>
       ) : null}
     </div>
   );
@@ -1153,6 +1543,9 @@ function ProjectHubSlackEnvironmentPanel({
   const canUpdateHub = useAtomValue(
     serverEnvironment.projectHubSlackUpdateHub.permissionAtom(environmentId),
   );
+  const canCreateUserGroup = useAtomValue(
+    serverEnvironment.projectHubSlackCreateUserGroup.permissionAtom(environmentId),
+  );
 
   const runGetStatus = useAtomCommand(serverEnvironment.projectHubSlackGetStatus, {
     reportFailure: false,
@@ -1176,6 +1569,9 @@ function ProjectHubSlackEnvironmentPanel({
     reportFailure: false,
   });
   const runUpdateHub = useAtomCommand(serverEnvironment.projectHubSlackUpdateHub, {
+    reportFailure: false,
+  });
+  const runCreateUserGroup = useAtomCommand(serverEnvironment.projectHubSlackCreateUserGroup, {
     reportFailure: false,
   });
 
@@ -1325,7 +1721,7 @@ function ProjectHubSlackEnvironmentPanel({
     status.policyDeniedBy === null;
   const isDirectoryResetState = !status?.configured || status.connectionState === "disconnected";
   const capabilitiesKey = status?.capabilities
-    ? `${status.capabilities.customPersona ? 1 : 0}:${status.capabilities.userGroups ? 1 : 0}:${status.capabilities.channelPicker ? 1 : 0}`
+    ? `${status.capabilities.customPersona ? 1 : 0}:${status.capabilities.userGroups ? 1 : 0}:${status.capabilities.userGroupsWrite ? 1 : 0}:${status.capabilities.channelPicker ? 1 : 0}`
     : null;
   const prevDirectoryCapabilitiesRef = useRef<{
     readonly environmentId: EnvironmentId;
@@ -1676,6 +2072,51 @@ function ProjectHubSlackEnvironmentPanel({
     } else {
       reportError(gt`Could not save Hub settings`, squashAtomCommandFailure(result));
     }
+  };
+
+  const handleCreateUserGroup = async (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly name: string;
+    readonly handle: string;
+  }): Promise<CreateSlackUserGroupOutcome> => {
+    setBusyAction(`create-group:${input.projectId}`);
+    setActionError(null);
+    const result = await runCreateUserGroup({
+      environmentId,
+      input,
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      applyStatus(result.value.status);
+      const created = result.value.userGroup;
+      setDirectory((prev) => {
+        if (prev === null) {
+          return {
+            users: [],
+            userGroups: [created],
+            channels: [],
+            fetchedAt: new Date().toISOString(),
+          };
+        }
+        const merged = [
+          ...prev.userGroups.filter((group) => group.id !== created.id),
+          created,
+        ].toSorted((a, b) => a.handle.localeCompare(b.handle));
+        return { ...prev, userGroups: merged };
+      });
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt`Created @${{ handle: created.handle }}`,
+        }),
+      );
+      return { ok: true, userGroup: created };
+    }
+    const failure = squashAtomCommandFailure(result);
+    const errorCode = resolveSlackUserGroupCreateErrorCode(failure);
+    const detail =
+      thrownErrorMessage(failure, resolveMessage) ?? gt`Could not create Slack User Group.`;
+    return { ok: false, errorCode, message: detail };
   };
 
   if (!canRead) {
@@ -2441,9 +2882,15 @@ function ProjectHubSlackEnvironmentPanel({
                 directory={directory}
                 canEdit={canUpdateHub}
                 canManageUsers={canManageUsers}
+                canCreateUserGroup={canCreateUserGroup}
+                canUpgradePermissions={canTriggerOAuth}
                 saving={busyAction === `hub:${hub.projectId}`}
+                creatingUserGroup={busyAction === `create-group:${hub.projectId}`}
                 busyAction={busyAction}
                 onSave={handleSaveHub}
+                onCreateUserGroup={handleCreateUserGroup}
+                onUpgradePermissions={handleStartOAuth}
+                onRefreshDirectory={() => refreshDirectory(true)}
                 onAddCollaborator={handleAddHubCollaborator}
                 onChangeCollaboratorRole={handleChangeCollaboratorRole}
                 onRemoveCollaborator={handleRemoveHubCollaborator}

@@ -92,6 +92,8 @@ import {
   ProjectHubSlackStartOAuthResult,
   ProjectHubSlackCreateLinkCodeInput,
   ProjectHubSlackCreateLinkCodeResult,
+  ProjectHubSlackCreateUserGroupInput,
+  ProjectHubSlackCreateUserGroupResult,
   ProjectHubSlackDirectory,
   ProjectHubSlackDisconnectInput,
   ProjectHubSlackGetStatusInput,
@@ -955,6 +957,7 @@ export const WS_METHODS = {
   projectHubSlackCreateLinkCode: "projectHub.slackCreateLinkCode",
   projectHubSlackUpdateUsers: "projectHub.slackUpdateUsers",
   projectHubSlackUpdateHub: "projectHub.slackUpdateHub",
+  projectHubSlackCreateUserGroup: "projectHub.slackCreateUserGroup",
   projectHubVoiceOpen: "projectHub.voiceOpen",
   projectHubVoiceConfirm: "projectHub.voiceConfirm",
 
@@ -3441,6 +3444,12 @@ const WsProjectHubSlackUpdateHubRpc = Rpc.make(WS_METHODS.projectHubSlackUpdateH
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubSlackCreateUserGroupRpc = Rpc.make(WS_METHODS.projectHubSlackCreateUserGroup, {
+  payload: ProjectHubSlackCreateUserGroupInput,
+  success: ProjectHubSlackCreateUserGroupResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubVoiceOpenRpc = Rpc.make(WS_METHODS.projectHubVoiceOpen, {
   payload: ProjectHubVoiceOpenInput,
   success: ProjectHubVoiceOpenOutput,
@@ -3947,6 +3956,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubSlackCreateLinkCodeRpc,
   WsProjectHubSlackUpdateUsersRpc,
   WsProjectHubSlackUpdateHubRpc,
+  WsProjectHubSlackCreateUserGroupRpc,
   WsProjectHubVoiceOpenRpc,
   WsProjectHubVoiceConfirmRpc,
 ).middleware(RpcScopeAuthorization);

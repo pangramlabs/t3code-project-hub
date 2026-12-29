@@ -121,7 +121,8 @@ describe("SlackOAuth", () => {
           expect(slackUrl.searchParams.get("scope")).toBe(
             SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
           );
-          expect(slackUrl.searchParams.get("scope")).not.toContain("usergroups:write");
+          expect(slackUrl.searchParams.get("scope")).toContain("usergroups:write");
+          expect(slackUrl.searchParams.get("scope")).not.toContain("files:write");
           expect(slackUrl.searchParams.get("user_scope")).toBeNull();
 
           // Single-use launch ticket cannot be redeemed twice.
@@ -363,7 +364,7 @@ describe("SlackOAuth", () => {
             ok: true,
             app_id: TEST_SLACK_APP_ID,
             access_token: "xoxb-valid-prefix",
-            scope: `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},usergroups:write`,
+            scope: `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},files:write`,
             bot_user_id: "U_BOT_1",
             team: { id: "T1", name: "Team" },
             authed_user: { id: "U_BEN" },
@@ -881,6 +882,7 @@ describe("SlackOAuth", () => {
           // Pure scope validation invariants.
           expect(SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES).toHaveLength(7);
           expect(SlackOAuth.RELAY_SLACK_ENHANCED_BOT_SCOPES).toContain("files:read");
+          expect(SlackOAuth.RELAY_SLACK_ENHANCED_BOT_SCOPES).toContain("usergroups:write");
           expect(
             SlackOAuth.validateGrantedBotScopes(SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES.join(",")),
           ).toEqual([...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES]);
@@ -894,7 +896,7 @@ describe("SlackOAuth", () => {
           ).toEqual([...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES, "chat:write.customize"]);
           expect(
             SlackOAuth.validateGrantedBotScopes(
-              `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},usergroups:write`,
+              `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},channels:manage`,
             ),
           ).toBeNull();
           expect(
@@ -976,6 +978,7 @@ describe("SlackOAuth", () => {
           expect(legacyStatus.installation?.capabilities).toEqual({
             customPersona: false,
             userGroups: false,
+            userGroupsWrite: false,
             channelPicker: false,
           });
           expect(legacyStatus.installation?.needsScopeUpgrade).toBe(true);
@@ -1000,6 +1003,7 @@ describe("SlackOAuth", () => {
           expect(partialStatus.installation?.capabilities).toEqual({
             customPersona: true,
             userGroups: false,
+            userGroupsWrite: false,
             channelPicker: true,
           });
           expect(partialStatus.installation?.needsScopeUpgrade).toBe(true);
@@ -1049,6 +1053,7 @@ describe("SlackOAuth", () => {
           expect(fullStatus.installation?.capabilities).toEqual({
             customPersona: true,
             userGroups: true,
+            userGroupsWrite: true,
             channelPicker: true,
           });
           expect(fullStatus.installation?.needsScopeUpgrade).toBe(false);

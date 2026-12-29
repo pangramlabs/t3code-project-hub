@@ -127,6 +127,10 @@ vi.mock(import("../../state/server"), async (original) => {
         actual.serverEnvironment.projectHubSlackUpdateHub,
         "updateHub",
       ),
+      projectHubSlackCreateUserGroup: stubCmd(
+        actual.serverEnvironment.projectHubSlackCreateUserGroup,
+        "createUserGroup",
+      ),
     },
   };
 });
@@ -305,8 +309,9 @@ describe("ProjectHubSlackSettings", () => {
     await expect.element(screen.getByText(/A single-use link code is active/)).toBeVisible();
     expect(screen.getByText(/ABCD-EFGH/).query()).toBeNull();
 
-    // Enable Slack on Alpha Project and set handle.
+    // Enable Slack on Alpha Project, expand Advanced, and set prefix handle.
     await screen.getByRole("switch", { name: "Enable Slack for Alpha Project" }).click();
+    await screen.getByRole("button", { name: "Advanced settings for Alpha Project" }).click();
     await userEvent.type(screen.getByLabelText("Slack handle for Alpha Project"), "alpha");
     await screen.getByRole("button", { name: "Save" }).click();
 
@@ -417,13 +422,20 @@ describe("ProjectHubSlackSettings", () => {
     );
     await using screen = await render(<ProjectHubSlackSettings />);
 
+    // Trigger summary & collision warnings appear right in the compact header row.
+    await expect.element(screen.getByText("pangram-verify:").first()).toBeVisible();
+    // Both same-title derived Hubs AND the custom-handle ("web") vs derived ("Web") pair are flagged.
+    expect(screen.getByText("Name collision: set a custom handle").elements()).toHaveLength(4);
+
+    // Expanding Advanced reveals the custom prefix handle input with derived placeholder.
+    await screen
+      .getByRole("button", { name: "Advanced settings for Pangram Verify" })
+      .first()
+      .click();
     const handleInputs = screen.getByLabelText("Slack handle for Pangram Verify");
     await expect
       .element(handleInputs.first())
       .toHaveAttribute("placeholder", "Default: pangram-verify");
-    await expect.element(screen.getByText("pangram-verify:").first()).toBeVisible();
-    // Both same-title derived Hubs AND the custom-handle ("web") vs derived ("Web") pair are flagged.
-    expect(screen.getByText("Name collision: set a custom handle").elements()).toHaveLength(4);
   });
 
   it("supports 1-click Connect Slack when relay is available with collapsed Advanced Socket Mode fallback", async () => {

@@ -1,0 +1,569 @@
+import {
+  RelayApi,
+  RelayEnvironmentAuth,
+  RelayEnvironmentPrincipal,
+} from "@t3tools/contracts/relay";
+import { describe, expect, it } from "@effect/vitest";
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { and, eq } from "drizzle-orm";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+import * as Etag from "effect/http/Etag";
+import * as HttpEffect from "effect/http/HttpEffect";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+
+import { RELAY_HTTP_ROUTER_CONFIG } from "../http/Api.ts";
+import { relaySlackThreadRoutes } from "../persistence/schema.ts";
+import * as SlackApiProxy from "./SlackApiProxy.ts";
+import { SlackDeliveryQueueSender } from "./SlackDeliveryQueue.ts";
+import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
+import * as SlackOAuth from "./SlackOAuth.ts";
+import * as SlackRateLimiter from "./SlackRateLimiter.ts";
+import {
+  layerAllowAllUsers,
+  makeMockHttpClientLayer,
+  makeSignerLayer,
+  makeSlackTestDb,
+  makeTestRelayConfig,
+  seedEnvironmentLink,
+  seedSlackWorkspaceAndInstallation,
+} from "./slackTestHelpers.ts";
+
+describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
+  it.effect(
+    "strictly blocks usergroup mutation/delete methods and enforces usergroups:write scope + input validation on usergroups.create",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-29T20:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const slackCalls: Array<{ readonly url: string; readonly bodyText: string }> = [];
+
+          const cache = SlackApiProxy.makeSlackDirectoryCache();
+          const testLayer = SlackApiProxy.layerWithCache(cache).pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(
+              makeMockHttpClientLayer((req) => {
+                slackCalls.push({ url: req.url, bodyText: req.bodyText });
+                return new Response(JSON.stringify({ ok: true }), { status: 200 });
+              }),
+            ),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          // Seed installation WITHOUT usergroups:write scope.
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_NOGROUPWRITE",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            scopes: [...SlackOAuth.RELAY_SLACK_CORE_BOT_SCOPES, "usergroups:read"].join(","),
+          }).pipe(Effect.provide(testLayer));
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+
+          // Least privilege: mutation/disable/enable/member-update methods are NEVER allowed.
+          for (const method of [
+            "usergroups.update",
+            "usergroups.disable",
+            "usergroups.enable",
+            "usergroups.users.update",
+          ]) {
+            const res = yield* proxy.proxy({ caller, method, body: {} });
+            expect(res.status).toBe(403);
+            expect(res.body).toEqual({ code: "method_not_allowed", method });
+          }
+
+          // Missing usergroups:write returns 403 missing_scope without touching Slack API.
+          const missingScopeRes = yield* proxy.proxy({
+            caller,
+            method: "usergroups.create",
+            body: { name: "T3 Code", handle: "t3code" },
+          });
+          expect(missingScopeRes.status).toBe(403);
+          expect(missingScopeRes.body).toMatchObject({
+            code: "slack_forbidden",
+            error: "missing_scope",
+          });
+
+          // Validation rejects reserved handles, uppercase, >21 chars, control chars, and smuggled users/channels.
+          const invalidBodies: ReadonlyArray<Record<string, unknown>> = [
+            { name: "Here", handle: "here" },
+            { name: "Channel", handle: "channel" },
+            { name: "Everyone", handle: "everyone" },
+            { name: "Slackbot", handle: "slackbot" },
+            { name: "Upper", handle: "T3Code" },
+            { name: "Too Long", handle: "a".repeat(22) },
+            { name: "Bad\nName", handle: "valid-handle" },
+            { name: "Valid", handle: "valid-handle", description: "bad\u0007desc" },
+            { name: "Valid", handle: "valid-handle", users: "U_VICTIM" },
+            { name: "Valid", handle: "valid-handle", channels: "C01234567" },
+          ];
+          for (const body of invalidBodies) {
+            const res = yield* proxy.proxy({ caller, method: "usergroups.create", body });
+            expect(res.status).toBe(400);
+          }
+          expect(slackCalls).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "creates 0-member user group, invalidates directory cache on success, and maps Slack errors cleanly",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-29T20:05:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const slackCalls: Array<{ readonly url: string; readonly bodyText: string }> = [];
+          let nextCreateResponse: Record<string, unknown> = {
+            ok: true,
+            usergroup: {
+              id: "S09NEWGRP1",
+              handle: "t3code",
+              name: "T3 Code",
+              description: "Project Hub trigger",
+            },
+          };
+          let usergroupsListCount = 0;
+
+          const cache = SlackApiProxy.makeSlackDirectoryCache();
+          const testLayer = SlackApiProxy.layerWithCache(cache).pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(
+              makeMockHttpClientLayer((req) => {
+                slackCalls.push({ url: req.url, bodyText: req.bodyText });
+                if (req.url.includes("/users.list")) {
+                  return new Response(JSON.stringify({ ok: true, members: [] }), { status: 200 });
+                }
+                if (req.url.includes("/usergroups.list")) {
+                  usergroupsListCount += 1;
+                  return new Response(
+                    JSON.stringify({
+                      ok: true,
+                      usergroups:
+                        usergroupsListCount > 1
+                          ? [{ id: "S09NEWGRP1", handle: "t3code", name: "T3 Code", user_count: 0 }]
+                          : [],
+                    }),
+                    { status: 200 },
+                  );
+                }
+                if (req.url.includes("/users.conversations")) {
+                  return new Response(JSON.stringify({ ok: true, channels: [] }), { status: 200 });
+                }
+                if (req.url.endsWith("/usergroups.create")) {
+                  return new Response(JSON.stringify(nextCreateResponse), { status: 200 });
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200 });
+              }),
+            ),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_CREATE_OK",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            scopes: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+          }).pipe(Effect.provide(testLayer));
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+
+          // Prime directory cache (empty userGroups).
+          const dirBefore = yield* proxy.getDirectory({ caller });
+          expect(dirBefore.userGroups).toEqual([]);
+          expect(usergroupsListCount).toBe(1);
+
+          // Create 0-member user group -> forwards only name, handle, description (no users/channels) and invalidates cache.
+          const created = yield* proxy.proxy({
+            caller,
+            method: "usergroups.create",
+            body: { name: "T3 Code", handle: "t3code", description: "Project Hub trigger" },
+          });
+          expect(created.status).toBe(200);
+          expect(created.body).toEqual({
+            ok: true,
+            usergroup: {
+              id: "S09NEWGRP1",
+              handle: "t3code",
+              name: "T3 Code",
+              description: "Project Hub trigger",
+            },
+          });
+          const createCall = slackCalls.find((c) => c.url.endsWith("/usergroups.create"));
+          expect(JSON.parse(createCall!.bodyText)).toEqual({
+            name: "T3 Code",
+            handle: "t3code",
+            description: "Project Hub trigger",
+          });
+
+          // Subsequent directory fetch hits Slack immediately because cache was invalidated.
+          const dirAfter = yield* proxy.getDirectory({ caller });
+          expect(usergroupsListCount).toBe(2);
+          expect(dirAfter.userGroups).toEqual([
+            { id: "S09NEWGRP1", handle: "t3code", name: "T3 Code", userCount: 0 },
+          ]);
+
+          // Error mappings stay structured and never leak raw upstream data.
+          for (const [slackErr, expectedErr] of [
+            ["paid_teams_only", "paid_teams_only"],
+            ["permission_denied", "permission_denied"],
+            ["no_permission", "permission_denied"],
+            ["handle_already_exists", "handle_already_exists"],
+            ["name_already_exists", "name_already_exists"],
+            ["not_allowed_token_type", "not_allowed_token_type"],
+            ["invalid_arguments", "invalid_arguments"],
+          ] as const) {
+            nextCreateResponse = { ok: false, error: slackErr };
+            const res = yield* proxy.proxy({
+              caller,
+              method: "usergroups.create",
+              body: { name: "T3 Code", handle: "t3code" },
+            });
+            expect(res.status).toBe(200);
+            expect(res.body).toMatchObject({ ok: false, error: expectedErr });
+          }
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "confirmThreadRoute: false prevents stateless hint replies from confirming relay_slack_thread_routes and is stripped before forwarding to Slack",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-29T20:10:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const postedBodies: Array<Record<string, unknown>> = [];
+
+          const testLayer = SlackApiProxy.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(
+              makeMockHttpClientLayer((req) => {
+                if (req.url.endsWith("/chat.postMessage")) {
+                  postedBodies.push(JSON.parse(req.bodyText) as Record<string, unknown>);
+                  return new Response(
+                    JSON.stringify({ ok: true, channel: "C01KATH001", ts: "1700000000.0002" }),
+                    { status: 200 },
+                  );
+                }
+                return new Response(JSON.stringify({ ok: true }), { status: 200 });
+              }),
+            ),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_b",
+            environmentId: "env-b",
+            environmentPublicKey: "pub-b",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_HINT_TEST",
+            installationId: "inst-b",
+            slackUserId: "U_B",
+            ownerUserId: "user_b",
+            environmentId: "env-b",
+            environmentPublicKey: "pub-b",
+          }).pipe(Effect.provide(testLayer));
+
+          // Seed a provisional (unconfirmed) thread route for inst-b.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_HINT_TEST",
+            channelId: "C01KATH001",
+            threadTs: "1700000000.0001",
+            installationId: "inst-b",
+            environmentId: "env-b",
+            authorizedMessageTsJson: ["1700000000.0001"],
+            confirmedAt: null,
+            lastInboundAt: "2026-12-29T20:10:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-28T20:10:00.000Z",
+          });
+
+          const proxy = yield* SlackApiProxy.SlackApiProxy.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-b", environmentPublicKey: "pub-b" };
+
+          // 1. Stateless hint with confirmThreadRoute: false must NOT set confirmedAt and strips the flag.
+          const hintRes = yield* proxy.proxy({
+            caller,
+            method: "chat.postMessage",
+            body: {
+              channel: "C01KATH001",
+              thread_ts: "1700000000.0001",
+              text: "No enabled Hub matches that tag.",
+              confirmThreadRoute: false,
+            },
+          });
+          expect(hintRes.status).toBe(200);
+          expect(postedBodies[0]).not.toHaveProperty("confirmThreadRoute");
+
+          const afterHint = yield* db
+            .select({ confirmedAt: relaySlackThreadRoutes.confirmedAt })
+            .from(relaySlackThreadRoutes)
+            .where(
+              and(
+                eq(relaySlackThreadRoutes.teamId, "T_HINT_TEST"),
+                eq(relaySlackThreadRoutes.channelId, "C01KATH001"),
+                eq(relaySlackThreadRoutes.threadTs, "1700000000.0001"),
+              ),
+            );
+          expect(afterHint[0]?.confirmedAt).toBeNull();
+
+          // 2. Normal reply (omitted confirmThreadRoute) confirms the thread route as before.
+          const replyRes = yield* proxy.proxy({
+            caller,
+            method: "chat.postMessage",
+            body: {
+              channel: "C01KATH001",
+              thread_ts: "1700000000.0001",
+              text: "Working on it!",
+            },
+          });
+          expect(replyRes.status).toBe(200);
+
+          const afterReply = yield* db
+            .select({ confirmedAt: relaySlackThreadRoutes.confirmedAt })
+            .from(relaySlackThreadRoutes)
+            .where(
+              and(
+                eq(relaySlackThreadRoutes.teamId, "T_HINT_TEST"),
+                eq(relaySlackThreadRoutes.channelId, "C01KATH001"),
+                eq(relaySlackThreadRoutes.threadTs, "1700000000.0001"),
+              ),
+            );
+          expect(afterReply[0]?.confirmedAt).not.toBeNull();
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "syncRouting restores missing boundThreads fail-closed (ON CONFLICT DO NOTHING) without stealing another installation's route",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-29T20:15:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+
+          const testLayer = SlackOAuth.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_a",
+            environmentId: "env-a",
+            environmentPublicKey: "pub-a",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_b",
+            environmentId: "env-b",
+            environmentPublicKey: "pub-b",
+          });
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_RESYNC",
+            installationId: "inst-a",
+            slackUserId: "U_A",
+            ownerUserId: "user_a",
+            environmentId: "env-a",
+            environmentPublicKey: "pub-a",
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_RESYNC",
+            installationId: "inst-b",
+            slackUserId: "U_B",
+            ownerUserId: "user_b",
+            environmentId: "env-b",
+            environmentPublicKey: "pub-b",
+          }).pipe(Effect.provide(testLayer));
+
+          // inst-a already owns thread 1700000000.0001.
+          yield* db.insert(relaySlackThreadRoutes).values({
+            teamId: "T_RESYNC",
+            channelId: "C01TEAM001",
+            threadTs: "1700000000.0001",
+            installationId: "inst-a",
+            environmentId: "env-a",
+            authorizedMessageTsJson: ["1700000000.0001"],
+            confirmedAt: "2026-12-29T19:00:00.000Z",
+            lastInboundAt: "2026-12-29T19:00:00.000Z",
+            lastOfflineNoticeAt: null,
+            expiresAt: "2027-01-28T19:00:00.000Z",
+          });
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+
+          // inst-b syncs both inst-a's owned thread and a missing unowned thread.
+          yield* oauth.syncRouting({
+            caller: { environmentId: "env-b", environmentPublicKey: "pub-b" },
+            hasEnabledHubs: true,
+            homeChannelIds: [],
+            sharedChannelIds: [],
+            subteamAliases: [],
+            boundThreads: [
+              { channelId: "C01TEAM001", threadTs: "1700000000.0001" },
+              { channelId: "C01TEAM001", threadTs: "1700000000.0002" },
+            ],
+          });
+
+          const rows = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.teamId, "T_RESYNC"));
+          const byTs = new Map(rows.map((row) => [row.threadTs, row]));
+
+          // Existing route stays owned by inst-a (never stolen!).
+          expect(byTs.get("1700000000.0001")?.installationId).toBe("inst-a");
+          expect(byTs.get("1700000000.0001")?.confirmedAt).toBe("2026-12-29T19:00:00.000Z");
+
+          // Missing route is restored for inst-b with confirmedAt set and fail-closed null lastInboundAt / empty authorized messages.
+          const restored = byTs.get("1700000000.0002");
+          expect(restored?.installationId).toBe("inst-b");
+          expect(restored?.confirmedAt).toBe("2026-12-29T20:15:00.000Z");
+          expect(restored?.lastInboundAt).toBeNull();
+          expect(restored?.authorizedMessageTsJson).toEqual([]);
+
+          // DM channel IDs in boundThreads are strictly rejected.
+          const dmErr = yield* Effect.flip(
+            oauth.syncRouting({
+              caller: { environmentId: "env-b", environmentPublicKey: "pub-b" },
+              hasEnabledHubs: true,
+              homeChannelIds: [],
+              sharedChannelIds: [],
+              subteamAliases: [],
+              boundThreads: [{ channelId: "D01DIRECT1", threadTs: "1700000000.0003" }],
+            }),
+          );
+          expect(dmErr._tag).toBe("SlackOAuthValidationError");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces dedicated per-environment rate limiting on POST /v1/server/slack/api/usergroups.create",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const oauthLimitKeys: Array<string> = [];
+
+          const rateLimiterLayer = Layer.succeed(SlackRateLimiter.SlackRateLimiter, {
+            allowOAuth: (key) =>
+              Effect.sync(() => {
+                oauthLimitKeys.push(key);
+                return false;
+              }),
+            allowWebhookIp: () => Effect.succeed(true),
+            allowWebhookTeam: () => Effect.succeed(true),
+            allowApiProxy: () => Effect.succeed(true),
+          });
+
+          const envAuthLayer = Layer.succeed(RelayEnvironmentAuth, {
+            environmentBearer: (effect) =>
+              Effect.provideService(effect, RelayEnvironmentPrincipal, {
+                environmentId: "env-ben",
+                environmentPublicKey: "pub-ben",
+              }),
+          });
+
+          const layerServices = Layer.mergeAll(SlackApiProxy.layer, SlackOAuth.layer).pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(rateLimiterLayer),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          const slackServerApi = HttpApi.make("RelayApi").add(RelayApi.groups.slackServer);
+          const httpEffect = yield* HttpApiBuilder.layer(slackServerApi).pipe(
+            Layer.provide(
+              SlackApiProxy.layerServerApi.pipe(
+                Layer.provideMerge(envAuthLayer),
+                Layer.provide(layerServices),
+              ),
+            ),
+            Layer.provide([Etag.layerWeak, NodeHttpPlatform.layer]),
+            HttpRouter.toHttpEffect,
+            Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG),
+          );
+
+          let response!: Response;
+          yield* HttpEffect.toHandled(httpEffect, (_req, res) =>
+            Effect.sync(() => {
+              response = HttpServerResponse.toWeb(res);
+            }),
+          ).pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(
+                new Request("https://relay.example.com/v1/server/slack/api/usergroups.create", {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer env-cred",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ name: "T3 Code", handle: "t3code" }),
+                }),
+              ),
+            ),
+          );
+
+          expect(response.status).toBe(429);
+          expect(response.headers.get("retry-after")).toBe(
+            String(SlackRateLimiter.SLACK_OAUTH_RATE_LIMIT.periodSeconds),
+          );
+          expect(oauthLimitKeys).toEqual(["slack-usergroup-create:env-ben"]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

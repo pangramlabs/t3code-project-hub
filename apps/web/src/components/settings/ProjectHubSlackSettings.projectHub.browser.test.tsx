@@ -1,5 +1,6 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { ProjectHubSlackStatus } from "@t3tools/contracts/projectHub";
+import { ProjectHubRequestError, type ProjectHubSlackStatus } from "@t3tools/contracts/projectHub";
+import * as Cause from "effect/Cause";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -40,6 +41,10 @@ const state = vi.hoisted(() => ({
   pendingUpdateUsersGate: null as {
     readonly promise: Promise<void>;
     readonly resolve: () => void;
+  } | null,
+  nextCreateUserGroupError: null as {
+    readonly field: string;
+    readonly message: string;
   } | null,
 }));
 
@@ -107,6 +112,10 @@ vi.mock(import("../../state/server"), async (original) => {
         actual.serverEnvironment.projectHubSlackUpdateHub,
         "updateHub",
       ),
+      projectHubSlackCreateUserGroup: stubCmd(
+        actual.serverEnvironment.projectHubSlackCreateUserGroup,
+        "createUserGroup",
+      ),
     },
   };
 });
@@ -141,6 +150,52 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
             value: {
               authorizeUrl: "https://relay.b3hub.dev/v1/slack/oauth/authorize?t=upgrade_1",
               expiresAt: "2099-01-01T00:00:00.000Z",
+              status: state.status,
+            },
+          };
+        }
+        if (name === "createUserGroup") {
+          if (state.nextCreateUserGroupError !== null) {
+            const err = state.nextCreateUserGroupError;
+            state.nextCreateUserGroupError = null;
+            return {
+              _tag: "Failure",
+              cause: Cause.fail(
+                new ProjectHubRequestError({
+                  code: "invalid_request",
+                  field: err.field,
+                  message: err.message,
+                }),
+              ),
+            };
+          }
+          const input = payload.input as {
+            readonly projectId: ProjectId;
+            readonly name: string;
+            readonly handle: string;
+          };
+          const created = {
+            id: "S09CREATED",
+            handle: input.handle,
+            name: input.name,
+            userCount: 0,
+          };
+          state.directory = {
+            ...state.directory,
+            userGroups: [...state.directory.userGroups, created],
+          };
+          state.status = {
+            ...state.status!,
+            hubs: state.status!.hubs.map((hub) =>
+              hub.projectId === input.projectId
+                ? { ...hub, enabled: true, aliasSubteamId: created.id }
+                : hub,
+            ),
+          };
+          return {
+            _tag: "Success",
+            value: {
+              userGroup: created,
               status: state.status,
             },
           };
@@ -263,7 +318,7 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
     // Top-level section is labeled Environment admins (all Hubs).
     await expect.element(screen.getByText("Environment admins (all Hubs)")).toBeVisible();
 
-    // Enabled Hub shows flat hairline collaborators subsection; disabled Hub does not.
+    // Enabled Hub shows flat hairline collaborators subsection; disabled Hub collapses to header row only.
     const alphaSection = screen.container.querySelector<HTMLElement>(
       `[data-slack-hub-collaborators="${projectAlpha}"]`,
     );
@@ -272,10 +327,18 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
     expect(
       screen.container.querySelector(`[data-slack-hub-collaborators="${projectBeta}"]`),
     ).toBeNull();
+    const betaRow = screen.container.querySelector<HTMLElement>(
+      `[data-slack-hub-row="${projectBeta}"]`,
+    );
+    expect(betaRow?.querySelector('input:not([type="checkbox"])')).toBeNull();
 
     await expect.element(screen.getByText("Project collaborators")).toBeVisible();
     await expect.element(screen.getByText("Bob")).toBeVisible();
-    await expect.element(screen.getByText("U02BOB")).toBeVisible();
+    // Raw Slack UID is hidden inline (available in tooltip on hover only).
+    expect(screen.getByText("U02BOB").query()).toBeNull();
+    expect(
+      screen.container.querySelector('[data-slack-hub-collaborator-id="U02BOB"]')?.textContent,
+    ).not.toContain("U02BOB");
 
     // Add a collaborator to Alpha Hub via inline inputs.
     await userEvent.type(
@@ -423,8 +486,11 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
 
     // Collaborator list is visible even when Slack is in reauth_required state.
     await expect.element(screen.getByText("Bob")).toBeVisible();
+    // Save button stays hidden until the Hub row is dirty.
+    expect(screen.getByRole("button", { name: "Save", exact: true }).query()).toBeNull();
 
-    // Dirty the Hub row so its Save button becomes enabled.
+    // Expand Advanced and dirty the Hub row so its header Save button appears & enables.
+    await screen.getByRole("button", { name: "Advanced settings for Alpha Hub" }).click();
     const handleInput = screen.getByLabelText("Slack handle for Alpha Hub");
     await userEvent.type(handleInput, "-v2");
     const saveButton = screen.getByRole("button", { name: "Save", exact: true });
@@ -539,7 +605,7 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
 
     // 1-click scope upgrade banner is visible and calls startOAuth.
     await expect.element(screen.getByText("Upgrade Slack permissions")).toBeVisible();
-    await screen.getByRole("button", { name: "Upgrade permissions" }).click();
+    await screen.getByRole("button", { name: "Upgrade permissions", exact: true }).click();
     expect(state.calls.some((c) => c.name === "startOAuth")).toBe(true);
 
     // Routing conflict alert renders clearly.
@@ -559,9 +625,10 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
       displayName: "Alex Rivera",
     });
 
-    // Searchable @group trigger picker + persona fields save cleanly.
+    // Searchable @group trigger picker + persona fields (inside Advanced) save cleanly via header Save.
     await userEvent.type(screen.getByLabelText("Search @group trigger for Alpha Hub"), "growth");
     await screen.getByText("@hub-growth").click();
+    await screen.getByRole("button", { name: "Advanced settings for Alpha Hub" }).click();
     await userEvent.type(screen.getByLabelText("Slack display name for Alpha Hub"), "Growth Bot");
     await userEvent.type(screen.getByLabelText("Slack emoji for Alpha Hub"), ":rocket:");
     await screen.getByRole("button", { name: "Save", exact: true }).click();
@@ -641,9 +708,10 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
 
     await using screen = await render(<ProjectHubSlackSettings />);
 
-    // Opus P2-3: Configured IDs absent from directory still render as removable chips.
+    // Opus P2-3: Configured IDs absent from directory still render (trigger chip visible; home channel inside Advanced).
+    await expect.element(screen.getByText("S99MISSING1").first()).toBeVisible();
+    await screen.getByRole("button", { name: "Advanced settings for Alpha Hub" }).click();
     await expect.element(screen.getByText("C99MISSING1")).toBeVisible();
-    await expect.element(screen.getByText("S99MISSING1")).toBeVisible();
 
     // Opus P2-1: Shared Hub channel switch is checked and disabled under shared_channel mode.
     const sharedSwitch = screen.getByLabelText("Shared Hub channel for Alpha Hub");
@@ -651,13 +719,14 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
     await expect.element(sharedSwitch).toHaveAttribute("aria-checked", "true");
 
     // Opus P2-2: Click Upgrade permissions while connected -> window focus refreshes status -> capabilities turn on -> force-refreshes directory!
-    await screen.getByRole("button", { name: "Upgrade permissions" }).click();
+    await screen.getByRole("button", { name: "Upgrade permissions", exact: true }).click();
     state.status = {
       ...state.status,
       needsScopeUpgrade: false,
       capabilities: {
         customPersona: true,
         userGroups: true,
+        userGroupsWrite: true,
         channelPicker: true,
       },
     };
@@ -674,6 +743,132 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
         ),
       )
       .toBe(true);
+
+    state.directory = {
+      users: [],
+      userGroups: [],
+      channels: [],
+      fetchedAt: "2026-12-22T20:00:00.000Z",
+    };
+  });
+
+  it("supports 1-click Create @group, missing-scope upgrade prompt, error mapping, and empty home-channel warning with shortcut", async () => {
+    state.calls = [];
+    state.nextCreateUserGroupError = null;
+    state.directory = {
+      users: [],
+      userGroups: [
+        { id: "S09EXIST01", handle: "existing-hub", name: "Existing Hub", userCount: 0 },
+      ],
+      channels: [{ id: "C09GEN001", name: "general", isPrivate: false }],
+      fetchedAt: "2026-12-29T20:00:00.000Z",
+    };
+    state.status = {
+      configured: true,
+      enabled: true,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "connected",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      appId: "A05B3HUB",
+      botUserId: "U05BOT",
+      installedByUserId: "U05BEN",
+      reauthReason: null,
+      needsScopeUpgrade: false,
+      capabilities: {
+        customPersona: true,
+        userGroups: true,
+        userGroupsWrite: true,
+        channelPicker: true,
+      },
+      appTokenLast4: null,
+      botTokenLast4: null,
+      numConnections: 0,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-29T20:00:00.000Z",
+      users: [],
+      hubs: [
+        {
+          projectId: projectAlpha,
+          projectTitle: "Alpha Hub",
+          hubEnabled: true,
+          enabled: true,
+          handle: "alpha",
+          homeChannelId: null,
+          mirrorOutboxMode: "correlated_only",
+          users: [],
+          accessPolicy: { mode: "shared_channel", includeGuests: false },
+          sharedHomeChannel: false,
+          aliasSubteamId: null,
+          personaName: null,
+          personaEmoji: null,
+        },
+      ],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3 Project Hub\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    // Bug 3: shared_channel without homeChannelId shows inline warning + 1-click "Set home channel" opening Advanced.
+    await expect.element(screen.getByText("Home channel required")).toBeVisible();
+    await screen.getByRole("button", { name: "Set home channel" }).click();
+    await expect.element(screen.getByLabelText("Search home channel for Alpha Hub")).toBeVisible();
+
+    // Error mapping: paid_teams_only, permission_denied, and handle_already_exists.
+    await screen.getByRole("button", { name: "Create @alpha" }).click();
+    const handleInput = screen.getByLabelText("New Slack @group handle for Alpha Hub");
+    await expect.element(handleInput).toHaveValue("alpha");
+
+    state.nextCreateUserGroupError = {
+      field: "slackUserGroup:paid_teams_only",
+      message: "Slack User Groups require a paid Slack plan.",
+    };
+    await screen.getByRole("button", { name: "Create group" }).click();
+    await expect
+      .element(screen.getByText("Slack User Groups require a paid Slack plan."))
+      .toBeVisible();
+
+    state.nextCreateUserGroupError = {
+      field: "slackUserGroup:permission_denied",
+      message: "Restricted.",
+    };
+    await screen.getByRole("button", { name: "Create group" }).click();
+    await expect
+      .element(
+        screen.getByText(
+          "Your Slack workspace restricts User Group creation. Ask a Slack admin to create it or pick an existing group.",
+        ),
+      )
+      .toBeVisible();
+
+    // handle_already_exists offers 1-click "Use @existing-hub" when found in directory.
+    await userEvent.clear(handleInput);
+    await userEvent.type(handleInput, "existing-hub");
+    state.nextCreateUserGroupError = {
+      field: "slackUserGroup:handle_already_exists",
+      message: "Already exists.",
+    };
+    await screen.getByRole("button", { name: "Create group" }).click();
+    await expect.element(screen.getByRole("button", { name: "Use @existing-hub" })).toBeVisible();
+
+    // Happy path: edit handle and create 0-member @alpha-team -> auto-binds & renders @alpha-team.
+    await userEvent.clear(handleInput);
+    await userEvent.type(handleInput, "alpha-team");
+    await screen.getByRole("button", { name: "Create group" }).click();
+
+    expect(state.calls.filter((c) => c.name === "createUserGroup").at(-1)?.input).toEqual({
+      projectId: projectAlpha,
+      name: "Alpha Hub",
+      handle: "alpha-team",
+    });
+    await expect.element(screen.getByText("@alpha-team").first()).toBeVisible();
 
     state.directory = {
       users: [],

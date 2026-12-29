@@ -8,20 +8,27 @@ import {
   filterSlackDirectoryUserGroups,
   filterSlackDirectoryUsers,
   findHubRoutingConflicts,
+  hasEmptySharedHomeChannelWarning,
   isSlackHubDraftDirty,
   resolveEffectiveSharedHomeChannel,
+  resolveSlackUserGroupCreateErrorCode,
   SLACK_ACCESS_POLICY_MODES,
   SLACK_HUB_USER_ROLES,
   slackHubDraftSignature,
+  suggestSlackUserGroupHandle,
   type SlackHubSettingsDraft,
+  type SlackUserGroupCreateErrorCode,
 } from "@t3tools/client-runtime/project-hub-slack";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   deriveSlackHandleFromProjectTitle,
+  deriveSlackUserGroupHandle,
+  isValidSlackUserGroupHandle,
   type ProjectHubSlackCapabilities,
   type ProjectHubSlackCreatedLinkCode,
   type ProjectHubSlackDirectory,
+  type ProjectHubSlackDirectoryUserGroup,
   type ProjectHubSlackHubConfig,
   type ProjectHubSlackHubUserRole,
   type ProjectHubSlackRoutingConflict,
@@ -30,7 +37,7 @@ import {
 } from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
-import { AppState, Pressable, StyleSheet, View } from "react-native";
+import { AppState, Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
 
 import { StatusPill } from "../../components/StatusPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -106,6 +113,7 @@ function MobileSlackPeoplePicker(props: {
   readonly directoryUsers: ProjectHubSlackDirectory["users"];
   readonly excludeUserIds: ReadonlySet<string>;
   readonly disabled: boolean;
+  readonly showManualToggle?: boolean;
   readonly searchTestId: string;
   readonly searchPlaceholder: string;
   readonly searchLabel: string;
@@ -125,12 +133,13 @@ function MobileSlackPeoplePicker(props: {
   const [manualOpen, setManualOpen] = useState(false);
   const [manualUserId, setManualUserId] = useState("");
   const [manualDisplayName, setManualDisplayName] = useState("");
+  const showManualToggle = props.showManualToggle ?? true;
 
   const hasDirectory = props.directoryUsers.length > 0;
   const matches = hasDirectory
     ? filterSlackDirectoryUsers(props.directoryUsers, query, props.excludeUserIds, 8)
     : [];
-  const showManual = !hasDirectory || manualOpen;
+  const showManual = !hasDirectory || (showManualToggle && manualOpen);
 
   return (
     <View className="gap-2">
@@ -207,20 +216,22 @@ function MobileSlackPeoplePicker(props: {
               </Text>
             )
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setManualOpen((prev) => !prev)}
-            className="flex-row items-center gap-1.5 self-start py-0.5 active:opacity-70"
-          >
-            <SymbolView
-              name={manualOpen ? "chevron.down" : "chevron.right"}
-              size={11}
-              tintColorClassName="accent-foreground-muted"
-            />
-            <Text textRole="caption" className="text-foreground-muted">
-              <T>Enter ID manually</T>
-            </Text>
-          </Pressable>
+          {showManualToggle ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setManualOpen((prev) => !prev)}
+              className="flex-row items-center gap-1.5 self-start py-0.5 active:opacity-70"
+            >
+              <SymbolView
+                name={manualOpen ? "chevron.down" : "chevron.right"}
+                size={11}
+                tintColorClassName="accent-foreground-muted"
+              />
+              <Text textRole="caption" className="text-foreground-muted">
+                <T>Enter ID manually</T>
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -271,6 +282,14 @@ function MobileSlackPeoplePicker(props: {
   );
 }
 
+type MobileCreateSlackUserGroupOutcome =
+  | { readonly ok: true; readonly userGroup: ProjectHubSlackDirectoryUserGroup }
+  | {
+      readonly ok: false;
+      readonly errorCode: SlackUserGroupCreateErrorCode | null;
+      readonly message: string;
+    };
+
 function HubSlackConfigCard(props: {
   readonly hub: ProjectHubSlackHubConfig;
   readonly hasTagCollision: boolean;
@@ -281,10 +300,20 @@ function HubSlackConfigCard(props: {
   readonly directory: ProjectHubSlackDirectory | null;
   readonly canEdit: boolean;
   readonly canManageUsers: boolean;
+  readonly canCreateUserGroup: boolean;
+  readonly canUpgradePermissions: boolean;
   readonly saving: boolean;
+  readonly creatingUserGroup: boolean;
   readonly busyAction: string | null;
   readonly borderTop: boolean;
   readonly onSave: (input: ProjectHubSlackUpdateHubInput) => Promise<void>;
+  readonly onCreateUserGroup: (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly name: string;
+    readonly handle: string;
+  }) => Promise<MobileCreateSlackUserGroupOutcome>;
+  readonly onUpgradePermissions: () => Promise<void>;
+  readonly onRefreshDirectory: () => Promise<void>;
   readonly onAddCollaborator: (input: {
     readonly projectId: ProjectHubSlackHubConfig["projectId"];
     readonly userId: string;
@@ -308,19 +337,27 @@ function HubSlackConfigCard(props: {
   const incomingSignature = slackHubDraftSignature(hub);
   const [syncedSignature, setSyncedSignature] = useState(incomingSignature);
   const [draft, setDraft] = useState<SlackHubSettingsDraft>(() => createSlackHubDraft(hub));
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [channelQuery, setChannelQuery] = useState("");
   const [channelManualOpen, setChannelManualOpen] = useState(false);
   const [aliasGroupQuery, setAliasGroupQuery] = useState("");
-  const [aliasManualOpen, setAliasManualOpen] = useState(false);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [createHandleInput, setCreateHandleInput] = useState("");
+  const [createError, setCreateError] = useState<{
+    readonly code: SlackUserGroupCreateErrorCode | null;
+    readonly message: string;
+    readonly attemptedHandle: string;
+  } | null>(null);
   const [accessGroupQuery, setAccessGroupQuery] = useState("");
-  const [accessGroupManualOpen, setAccessGroupManualOpen] = useState(false);
   const [manualAccessGroupId, setManualAccessGroupId] = useState("");
+  const homeChannelInputRef = useRef<TextInputInstance | null>(null);
 
   if (syncedSignature !== incomingSignature) {
     setSyncedSignature(incomingSignature);
     setDraft(createSlackHubDraft(hub));
   }
 
+  const isExpanded = draft.enabled || hub.enabled;
   const normalizedHandle = draft.handle.trim().toLowerCase() || null;
   const normalizedHomeChannelId = draft.homeChannelId.trim().toUpperCase() || null;
   const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
@@ -330,6 +367,7 @@ function HubSlackConfigCard(props: {
   const sharedChannelRequired =
     draft.accessPolicyMode === "shared_channel" && normalizedHomeChannelId !== null;
   const effectiveSharedHomeChannel = resolveEffectiveSharedHomeChannel(draft);
+  const emptySharedHomeChannelWarning = isExpanded && hasEmptySharedHomeChannelWarning(draft);
 
   const directoryChannels = props.directory?.channels ?? [];
   const directoryGroups = props.directory?.userGroups ?? [];
@@ -353,14 +391,97 @@ function HubSlackConfigCard(props: {
   );
   const existingCollaboratorIds = new Set((hub.users ?? []).map((u) => u.userId));
   const hubConflicts = findHubRoutingConflicts(hub, props.routingConflicts);
+  const suggestedGroupHandle =
+    deriveSlackUserGroupHandle(aliasGroupQuery) ?? suggestSlackUserGroupHandle(hub, draft.handle);
+  const hasUserGroupsWrite = !props.isRelayMode || props.capabilities?.userGroupsWrite === true;
+  const normalizedCreateHandle = createHandleInput.trim().replace(/^@+/, "").toLowerCase();
+  const canSubmitCreateGroup =
+    props.canCreateUserGroup &&
+    !props.saving &&
+    !props.creatingUserGroup &&
+    props.busyAction === null &&
+    isValidSlackUserGroupHandle(normalizedCreateHandle);
+
   const showCollaboratorsSection =
     props.hasWorkspace &&
     hub.users !== undefined &&
-    (draft.accessPolicyMode !== "owner_only" ||
+    (draft.accessPolicyMode === "selected" ||
       hub.users.length > 0 ||
       hub.accessPolicy === undefined) &&
     (hub.enabled || draft.enabled || hub.users.length > 0);
-  const showAdvancedErgonomics = props.hasWorkspace && (hub.enabled || draft.enabled);
+  const showAccessSubgroup =
+    props.hasWorkspace &&
+    isExpanded &&
+    (draft.accessPolicyMode === "selected" || showCollaboratorsSection || hub.users === undefined);
+
+  const advancedSummaryParts: Array<string> = [];
+  if (normalizedHomeChannelId !== null) {
+    advancedSummaryParts.push(
+      selectedChannel ? `#${selectedChannel.name}` : normalizedHomeChannelId,
+    );
+  }
+  if (normalizedHandle !== null) {
+    advancedSummaryParts.push(gt`prefix: ${{ handle: normalizedHandle }}`);
+  }
+  if (draft.mirrorOutboxMode !== "correlated_only") {
+    advancedSummaryParts.push(
+      gt`Outbox: ${{ mode: m(SLACK_MIRROR_OUTBOX_MODE_LABELS[draft.mirrorOutboxMode]) }}`,
+    );
+  }
+  if (draft.personaName.trim().length > 0 || draft.personaEmoji.trim().length > 0) {
+    advancedSummaryParts.push(
+      [draft.personaEmoji.trim(), draft.personaName.trim()].filter(Boolean).join(" "),
+    );
+  }
+
+  const headerTriggerLabel =
+    normalizedAliasGroupId !== null
+      ? selectedAliasGroup
+        ? `@${selectedAliasGroup.handle}`
+        : normalizedAliasGroupId
+      : activeTag !== null
+        ? `${activeTag}:`
+        : null;
+
+  const focusHomeChannelInAdvanced = () => {
+    setAdvancedOpen(true);
+    setTimeout(() => {
+      homeChannelInputRef.current?.focus();
+    }, 0);
+  };
+
+  const handleOpenCreateGroup = () => {
+    setCreateError(null);
+    setCreateHandleInput(suggestedGroupHandle);
+    setCreateGroupOpen(true);
+  };
+
+  const handleSubmitCreateGroup = async () => {
+    if (!canSubmitCreateGroup) return;
+    setCreateError(null);
+    const outcome = await props.onCreateUserGroup({
+      projectId: hub.projectId,
+      name: hub.projectTitle,
+      handle: normalizedCreateHandle,
+    });
+    if (outcome.ok) {
+      setCreateGroupOpen(false);
+      setCreateHandleInput("");
+      setAliasGroupQuery("");
+      setCreateError(null);
+    } else {
+      setCreateError({
+        code: outcome.errorCode,
+        message: outcome.message,
+        attemptedHandle: normalizedCreateHandle,
+      });
+    }
+  };
+
+  const existingMatchForConflict =
+    createError?.code === "handle_already_exists"
+      ? directoryGroups.find((g) => g.handle.toLowerCase() === createError.attemptedHandle)
+      : undefined;
 
   return (
     <View
@@ -368,6 +489,7 @@ function HubSlackConfigCard(props: {
       className="gap-3 border-border-subtle px-4 py-3.5"
       style={props.borderTop ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined}
     >
+      {/* Header row — always visible, compact when disabled */}
       <View className="flex-row items-center justify-between gap-3">
         <View className="min-w-0 flex-1 gap-1">
           <View className="flex-row flex-wrap items-center gap-1.5">
@@ -378,12 +500,10 @@ function HubSlackConfigCard(props: {
             >
               {hub.projectTitle}
             </Text>
-            {activeTag !== null ? (
-              <View className="rounded-md bg-subtle px-2 py-0.5">
-                <Text textRole="micro" className="font-mono text-foreground-secondary">
-                  {`${activeTag}:`}
-                </Text>
-              </View>
+            {isExpanded && headerTriggerLabel !== null ? (
+              <Text textRole="micro" className="font-mono text-foreground-muted">
+                {headerTriggerLabel}
+              </Text>
             ) : null}
           </View>
           <View className="flex-row flex-wrap items-center gap-1.5">
@@ -395,7 +515,7 @@ function HubSlackConfigCard(props: {
                 textClassName="text-foreground-secondary"
               />
             ) : null}
-            {props.hasTagCollision && activeTag === savedEffectiveTag ? (
+            {isExpanded && props.hasTagCollision && activeTag === savedEffectiveTag ? (
               <StatusPill
                 size="compact"
                 label={gt`Name collision: set a custom handle`}
@@ -403,7 +523,7 @@ function HubSlackConfigCard(props: {
                 textClassName="text-warning-foreground"
               />
             ) : null}
-            {hubConflicts.length > 0 ? (
+            {isExpanded && hubConflicts.length > 0 ? (
               <StatusPill
                 size="compact"
                 label={gt`Conflict`}
@@ -411,9 +531,33 @@ function HubSlackConfigCard(props: {
                 textClassName="text-warning-foreground"
               />
             ) : null}
+            {emptySharedHomeChannelWarning ? (
+              <StatusPill
+                size="compact"
+                label={gt`Needs home channel`}
+                pillClassName="bg-warning"
+                textClassName="text-warning-foreground"
+              />
+            ) : null}
           </View>
         </View>
         <View className="flex-row items-center gap-2">
+          {isDirty ? (
+            <Button
+              label={gt`Save`}
+              accessibilityLabel={gt`Save Slack settings for ${{ project: hub.projectTitle }}`}
+              size="compact"
+              tone="primary"
+              loading={props.saving}
+              disabled={
+                !props.canEdit ||
+                props.saving ||
+                props.creatingUserGroup ||
+                props.busyAction !== null
+              }
+              onPress={() => void props.onSave(buildSlackHubUpdatePayload(hub, draft))}
+            />
+          ) : null}
           <Text textRole="caption" className="text-foreground-muted">
             <T>Enable Slack</T>
           </Text>
@@ -426,698 +570,900 @@ function HubSlackConfigCard(props: {
         </View>
       </View>
 
-      {hubConflicts.length > 0 ? (
-        <NoticeBanner
-          tone="warning"
-          title={gt`Routing conflict`}
-          body={hubConflicts.map((conflict) => conflict.reason).join(" ")}
-        />
-      ) : null}
-
-      <View className="gap-2.5">
-        <View className="gap-1">
-          <Text textRole="caption" className="text-foreground-muted">
-            <T>Custom handle (optional)</T>
-          </Text>
-          <AppTextInput
-            testID={`slack-hub-handle-${hub.projectId}`}
-            accessibilityLabel={gt`Slack handle for ${{ project: hub.projectTitle }}`}
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={props.canEdit && !props.saving}
-            value={draft.handle}
-            onChangeText={(value) => setDraft((prev) => ({ ...prev, handle: value }))}
-            placeholder={derivedSlug ? gt`Default: ${{ slug: derivedSlug }}` : gt`e.g. t3code`}
-            className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
-            style={{ borderWidth: StyleSheet.hairlineWidth }}
-          />
-        </View>
-
-        <View className="gap-1.5">
-          <Text textRole="caption" className="text-foreground-muted">
-            <T>Home channel (optional)</T>
-          </Text>
-          {directoryChannels.length > 0 ? (
-            <View className="gap-1.5">
-              {normalizedHomeChannelId !== null ? (
-                <View className="flex-row items-center justify-between gap-2 rounded-xl bg-subtle px-3 py-2">
-                  <Text
-                    textRole="footnote"
-                    numberOfLines={1}
-                    className="font-t3-medium text-foreground"
-                  >
-                    {selectedChannel
-                      ? selectedChannel.isPrivate
-                        ? `🔒 #${selectedChannel.name}`
-                        : `#${selectedChannel.name}`
-                      : normalizedHomeChannelId}
-                  </Text>
-                  <Chip
-                    size="small"
-                    label={gt`Clear`}
-                    disabled={!props.canEdit || props.saving}
-                    onPress={() =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        homeChannelId: "",
-                        sharedHomeChannel: false,
-                      }))
-                    }
-                  />
-                </View>
-              ) : (
-                <AppTextInput
-                  testID={`slack-hub-channel-search-${hub.projectId}`}
-                  accessibilityLabel={gt`Search home channel for ${{ project: hub.projectTitle }}`}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  editable={props.canEdit && !props.saving}
-                  value={channelQuery}
-                  onChangeText={setChannelQuery}
-                  placeholder={gt`Search channels…`}
-                  className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
-                  style={{ borderWidth: StyleSheet.hairlineWidth }}
-                />
-              )}
-              {normalizedHomeChannelId === null && channelQuery.trim().length > 0 ? (
-                <View
-                  className="border-border-subtle"
-                  style={{
-                    borderTopWidth: StyleSheet.hairlineWidth,
-                    borderBottomWidth: StyleSheet.hairlineWidth,
-                  }}
-                >
-                  {filteredChannels.length > 0 ? (
-                    filteredChannels.map((channel, index) => (
-                      <Pressable
-                        key={channel.id}
-                        accessibilityRole="button"
-                        disabled={!props.canEdit || props.saving}
-                        onPress={() => {
-                          setDraft((prev) => ({ ...prev, homeChannelId: channel.id }));
-                          setChannelQuery("");
-                        }}
-                        className="border-border-subtle px-2 py-2 active:opacity-70"
-                        style={index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined}
-                      >
-                        <Text textRole="footnote" className="text-foreground">
-                          {channel.isPrivate ? `🔒 #${channel.name}` : `#${channel.name}`}
-                        </Text>
-                      </Pressable>
-                    ))
-                  ) : (
-                    <Text textRole="caption" className="px-2 py-1.5 text-foreground-muted">
-                      <T>No matching channels where the bot is a member.</T>
-                    </Text>
-                  )}
-                </View>
-              ) : null}
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setChannelManualOpen((prev) => !prev)}
-                className="flex-row items-center gap-1.5 self-start py-0.5 active:opacity-70"
-              >
-                <SymbolView
-                  name={channelManualOpen ? "chevron.down" : "chevron.right"}
-                  size={11}
-                  tintColorClassName="accent-foreground-muted"
-                />
-                <Text textRole="caption" className="text-foreground-muted">
-                  <T>Enter ID manually</T>
-                </Text>
-              </Pressable>
-              {channelManualOpen ? (
-                <AppTextInput
-                  testID={`slack-hub-channel-${hub.projectId}`}
-                  accessibilityLabel={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
-                  autoCapitalize="characters"
-                  autoCorrect={false}
-                  editable={props.canEdit && !props.saving}
-                  value={draft.homeChannelId}
-                  onChangeText={(value) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      homeChannelId: value,
-                      ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
-                    }))
-                  }
-                  placeholder="C0123456789"
-                  className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
-                  style={{ borderWidth: StyleSheet.hairlineWidth }}
-                />
-              ) : null}
-            </View>
-          ) : (
-            <AppTextInput
-              testID={`slack-hub-channel-${hub.projectId}`}
-              accessibilityLabel={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
-              autoCapitalize="characters"
-              autoCorrect={false}
-              editable={props.canEdit && !props.saving}
-              value={draft.homeChannelId}
-              onChangeText={(value) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  homeChannelId: value,
-                  ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
-                }))
-              }
-              placeholder="C0123456789"
-              className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
-              style={{ borderWidth: StyleSheet.hairlineWidth }}
+      {isExpanded ? (
+        <>
+          {hubConflicts.length > 0 ? (
+            <NoticeBanner
+              tone="warning"
+              title={gt`Routing conflict`}
+              body={hubConflicts.map((conflict) => conflict.reason).join(" ")}
             />
-          )}
-        </View>
+          ) : null}
 
-        {normalizedHomeChannelId !== null ? (
-          <View className="flex-row items-center justify-between gap-3">
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text textRole="caption" className="font-t3-medium text-foreground">
-                <T>Shared Hub channel</T>
-              </Text>
-              <Text textRole="micro" className="text-foreground-muted">
-                <T>Route mentions in this home channel directly to this Hub.</T>
-              </Text>
-            </View>
-            <ThemedSwitch
-              accessibilityLabel={gt`Shared Hub channel for ${{ project: hub.projectTitle }}`}
-              value={effectiveSharedHomeChannel}
-              disabled={!props.canEdit || props.saving || sharedChannelRequired}
-              onValueChange={(nextValue) =>
-                setDraft((prev) => ({ ...prev, sharedHomeChannel: nextValue }))
-              }
-            />
-          </View>
-        ) : null}
-
-        <View className="gap-1.5">
-          <Text textRole="caption" className="text-foreground-muted">
-            <T>Outbox mirroring</T>
-          </Text>
-          <View className="flex-row flex-wrap gap-1.5">
-            {SLACK_MIRROR_OUTBOX_MODES.map((mode) => (
-              <Chip
-                key={mode}
-                size="small"
-                label={m(SLACK_MIRROR_OUTBOX_MODE_LABELS[mode])}
-                accessibilityLabel={gt`Outbox mirroring for ${{ project: hub.projectTitle }}: ${{ mode: m(SLACK_MIRROR_OUTBOX_MODE_LABELS[mode]) }}`}
-                selected={draft.mirrorOutboxMode === mode}
-                disabled={!props.canEdit || props.saving}
-                onPress={() => setDraft((prev) => ({ ...prev, mirrorOutboxMode: mode }))}
-              />
-            ))}
-          </View>
-        </View>
-
-        {showAdvancedErgonomics ? (
-          <View
-            className="gap-3 border-border-subtle pt-3"
-            style={{ borderTopWidth: StyleSheet.hairlineWidth }}
-          >
-            <View className="gap-1.5">
-              <Text textRole="caption" className="text-foreground-muted">
-                <T>Who can message this Hub</T>
-              </Text>
-              <View className="flex-row flex-wrap gap-1.5">
-                {SLACK_ACCESS_POLICY_MODES.map((mode) => (
-                  <Chip
-                    key={mode}
-                    size="small"
-                    label={m(SLACK_ACCESS_POLICY_MODE_LABELS[mode])}
-                    accessibilityLabel={gt`Who can message ${{ project: hub.projectTitle }}: ${{ mode: m(SLACK_ACCESS_POLICY_MODE_LABELS[mode]) }}`}
-                    selected={draft.accessPolicyMode === mode}
-                    disabled={!props.canEdit || props.saving}
-                    onPress={() =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        accessPolicyMode: mode,
-                        ...(mode === "shared_channel" && prev.homeChannelId.trim().length > 0
-                          ? { sharedHomeChannel: true }
-                          : {}),
-                      }))
-                    }
-                  />
-                ))}
-              </View>
-            </View>
-
-            {draft.accessPolicyMode === "shared_channel" ||
-            draft.accessPolicyMode === "workspace_members" ? (
-              <View className="flex-row items-center justify-between gap-3">
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <Text textRole="caption" className="font-t3-medium text-foreground">
-                    <T>Include Slack guests</T>
-                  </Text>
-                  <Text textRole="micro" className="text-foreground-muted">
-                    <T>Off by default. External Slack Connect users are always blocked.</T>
-                  </Text>
-                </View>
-                <ThemedSwitch
-                  accessibilityLabel={gt`Include Slack guests for ${{ project: hub.projectTitle }}`}
-                  value={draft.includeGuests}
-                  disabled={!props.canEdit || props.saving}
-                  onValueChange={(nextValue) =>
-                    setDraft((prev) => ({ ...prev, includeGuests: nextValue }))
-                  }
-                />
-              </View>
-            ) : null}
-
-            {draft.accessPolicyMode === "selected" ? (
-              <View className="gap-2">
+          {props.hasWorkspace ? (
+            <View className="gap-3">
+              {/* Section 1: Trigger (@group trigger — primary recommended) */}
+              <View className="gap-1.5">
                 <Text textRole="caption" className="font-t3-medium text-foreground">
-                  <T>Allowed user groups (chat only)</T>
+                  <T>@group trigger</T>
                 </Text>
-                {draft.accessUserGroupIds.length > 0 ? (
-                  <View className="flex-row flex-wrap gap-1.5">
-                    {draft.accessUserGroupIds.map((groupId) => {
-                      const matched = directoryGroups.find((g) => g.id === groupId);
-                      return (
-                        <Chip
-                          key={groupId}
-                          size="small"
-                          label={matched ? `@${matched.handle} ×` : `${groupId} ×`}
-                          accessibilityLabel={gt`Remove user group ${{ groupId }} from ${{ project: hub.projectTitle }}`}
-                          disabled={!props.canEdit || props.saving}
-                          onPress={() =>
-                            setDraft((prev) => ({
-                              ...prev,
-                              accessUserGroupIds: prev.accessUserGroupIds.filter(
-                                (id) => id !== groupId,
-                              ),
-                            }))
-                          }
-                        />
-                      );
-                    })}
-                  </View>
-                ) : null}
-                {directoryGroups.length > 0 ? (
-                  <View className="gap-1.5">
-                    <AppTextInput
-                      testID={`slack-hub-access-group-search-${hub.projectId}`}
-                      accessibilityLabel={gt`Search allowed user groups for ${{ project: hub.projectTitle }}`}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      editable={props.canEdit && !props.saving}
-                      value={accessGroupQuery}
-                      onChangeText={setAccessGroupQuery}
-                      placeholder={gt`Add a Slack user group…`}
-                      className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
-                      style={{ borderWidth: StyleSheet.hairlineWidth }}
+                <Text textRole="micro" className="text-foreground-muted">
+                  <T>
+                    Invite @B3 Hub to any channel where teammates tag @
+                    <Var>{selectedAliasGroup?.handle ?? suggestedGroupHandle}</Var>.
+                  </T>
+                </Text>
+
+                {normalizedAliasGroupId !== null ? (
+                  <View className="flex-row items-center justify-between gap-2 rounded-xl bg-subtle px-3 py-2">
+                    <Text
+                      textRole="footnote"
+                      numberOfLines={1}
+                      className="font-t3-medium text-foreground"
+                    >
+                      {selectedAliasGroup
+                        ? `@${selectedAliasGroup.handle}`
+                        : normalizedAliasGroupId}
+                    </Text>
+                    <Chip
+                      size="small"
+                      label={gt`Clear`}
+                      disabled={!props.canEdit || props.saving}
+                      onPress={() => setDraft((prev) => ({ ...prev, aliasSubteamId: "" }))}
                     />
-                    {accessGroupQuery.trim().length > 0 ? (
-                      <View
-                        className="border-border-subtle"
-                        style={{
-                          borderTopWidth: StyleSheet.hairlineWidth,
-                          borderBottomWidth: StyleSheet.hairlineWidth,
-                        }}
-                      >
-                        {filteredAccessGroups.length > 0 ? (
-                          filteredAccessGroups.map((group, index) => (
-                            <Pressable
-                              key={group.id}
-                              accessibilityRole="button"
-                              disabled={!props.canEdit || props.saving}
-                              onPress={() => {
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  accessUserGroupIds: [...prev.accessUserGroupIds, group.id],
-                                }));
-                                setAccessGroupQuery("");
-                              }}
-                              className="border-border-subtle px-2 py-2 active:opacity-70"
-                              style={
-                                index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined
-                              }
-                            >
-                              <Text textRole="footnote" className="text-foreground">
-                                {`@${group.handle} · ${group.name}`}
+                  </View>
+                ) : (
+                  <View className="gap-2">
+                    {directoryGroups.length > 0 ? (
+                      <View className="gap-1.5">
+                        <AppTextInput
+                          testID={`slack-hub-alias-search-${hub.projectId}`}
+                          accessibilityLabel={gt`Search @group trigger for ${{ project: hub.projectTitle }}`}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          editable={props.canEdit && !props.saving && !props.creatingUserGroup}
+                          value={aliasGroupQuery}
+                          onChangeText={(value) => {
+                            setAliasGroupQuery(value);
+                            setCreateError(null);
+                          }}
+                          placeholder={gt`Search Slack user groups…`}
+                          className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
+                          style={{ borderWidth: StyleSheet.hairlineWidth }}
+                        />
+                        {aliasGroupQuery.trim().length > 0 ? (
+                          <View
+                            className="border-border-subtle"
+                            style={{
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderBottomWidth: StyleSheet.hairlineWidth,
+                            }}
+                          >
+                            {filteredAliasGroups.length > 0 ? (
+                              filteredAliasGroups.map((group, index) => (
+                                <Pressable
+                                  key={group.id}
+                                  accessibilityRole="button"
+                                  disabled={!props.canEdit || props.saving}
+                                  onPress={() => {
+                                    setDraft((prev) => ({ ...prev, aliasSubteamId: group.id }));
+                                    setAliasGroupQuery("");
+                                    setCreateGroupOpen(false);
+                                    setCreateError(null);
+                                  }}
+                                  className="border-border-subtle px-2 py-2 active:opacity-70"
+                                  style={
+                                    index > 0
+                                      ? { borderTopWidth: StyleSheet.hairlineWidth }
+                                      : undefined
+                                  }
+                                >
+                                  <Text textRole="footnote" className="text-foreground">
+                                    {`@${group.handle} · ${group.name}`}
+                                  </Text>
+                                </Pressable>
+                              ))
+                            ) : (
+                              <Text
+                                textRole="caption"
+                                className="px-2 py-1.5 text-foreground-muted"
+                              >
+                                <T>No matching user groups.</T>
                               </Text>
-                            </Pressable>
-                          ))
-                        ) : (
-                          <Text textRole="caption" className="px-2 py-1.5 text-foreground-muted">
-                            <T>No matching user groups.</T>
-                          </Text>
-                        )}
+                            )}
+                          </View>
+                        ) : null}
                       </View>
                     ) : null}
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => setAccessGroupManualOpen((prev) => !prev)}
-                      className="flex-row items-center gap-1.5 self-start py-0.5 active:opacity-70"
-                    >
-                      <SymbolView
-                        name={accessGroupManualOpen ? "chevron.down" : "chevron.right"}
-                        size={11}
-                        tintColorClassName="accent-foreground-muted"
-                      />
-                      <Text textRole="caption" className="text-foreground-muted">
-                        <T>Enter ID manually</T>
-                      </Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-                {directoryGroups.length === 0 || accessGroupManualOpen ? (
-                  <View className="gap-2">
-                    <AppTextInput
-                      testID={`slack-hub-access-group-id-${hub.projectId}`}
-                      accessibilityLabel={gt`Allowed Slack User Group ID for ${{ project: hub.projectTitle }}`}
-                      autoCapitalize="characters"
-                      autoCorrect={false}
-                      editable={props.canEdit && !props.saving}
-                      value={manualAccessGroupId}
-                      onChangeText={setManualAccessGroupId}
-                      placeholder={gt`Slack User Group ID (e.g. S0123456789)`}
-                      className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
-                      style={{ borderWidth: StyleSheet.hairlineWidth }}
-                    />
-                    <Button
-                      label={gt`Add group`}
-                      size="compact"
-                      tone="secondary"
-                      disabled={
-                        !props.canEdit || props.saving || manualAccessGroupId.trim().length === 0
-                      }
-                      onPress={() => {
-                        const nextId = manualAccessGroupId.trim().toUpperCase();
-                        if (nextId.length === 0 || draft.accessUserGroupIds.includes(nextId)) {
-                          return;
-                        }
-                        setDraft((prev) => ({
-                          ...prev,
-                          accessUserGroupIds: [...prev.accessUserGroupIds, nextId],
-                        }));
-                        setManualAccessGroupId("");
-                      }}
-                    />
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
 
-            <View className="gap-1.5">
-              <Text textRole="caption" className="text-foreground-muted">
-                <T>@group trigger (optional)</T>
-              </Text>
-              {directoryGroups.length > 0 ? (
-                <View className="gap-1.5">
-                  {normalizedAliasGroupId !== null ? (
-                    <View className="flex-row items-center justify-between gap-2 rounded-xl bg-subtle px-3 py-2">
-                      <Text
-                        textRole="footnote"
-                        numberOfLines={1}
-                        className="font-t3-medium text-foreground"
-                      >
-                        {selectedAliasGroup
-                          ? `@${selectedAliasGroup.handle}`
-                          : normalizedAliasGroupId}
-                      </Text>
-                      <Chip
-                        size="small"
-                        label={gt`Clear`}
-                        disabled={!props.canEdit || props.saving}
-                        onPress={() => setDraft((prev) => ({ ...prev, aliasSubteamId: "" }))}
-                      />
-                    </View>
-                  ) : (
-                    <AppTextInput
-                      testID={`slack-hub-alias-search-${hub.projectId}`}
-                      accessibilityLabel={gt`Search @group trigger for ${{ project: hub.projectTitle }}`}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      editable={props.canEdit && !props.saving}
-                      value={aliasGroupQuery}
-                      onChangeText={setAliasGroupQuery}
-                      placeholder={gt`Search Slack user groups…`}
-                      className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
-                      style={{ borderWidth: StyleSheet.hairlineWidth }}
-                    />
-                  )}
-                  {normalizedAliasGroupId === null && aliasGroupQuery.trim().length > 0 ? (
-                    <View
-                      className="border-border-subtle"
-                      style={{
-                        borderTopWidth: StyleSheet.hairlineWidth,
-                        borderBottomWidth: StyleSheet.hairlineWidth,
-                      }}
-                    >
-                      {filteredAliasGroups.length > 0 ? (
-                        filteredAliasGroups.map((group, index) => (
-                          <Pressable
-                            key={group.id}
-                            accessibilityRole="button"
-                            disabled={!props.canEdit || props.saving}
-                            onPress={() => {
-                              setDraft((prev) => ({ ...prev, aliasSubteamId: group.id }));
-                              setAliasGroupQuery("");
-                            }}
-                            className="border-border-subtle px-2 py-2 active:opacity-70"
-                            style={
-                              index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined
+                    {hasUserGroupsWrite ? (
+                      !createGroupOpen ? (
+                        <View className="flex-row flex-wrap items-center gap-2">
+                          <Button
+                            label={gt`Create @${{ handle: suggestedGroupHandle }}`}
+                            size="compact"
+                            tone="secondary"
+                            disabled={
+                              !props.canCreateUserGroup ||
+                              props.saving ||
+                              props.creatingUserGroup ||
+                              props.busyAction !== null
                             }
-                          >
-                            <Text textRole="footnote" className="text-foreground">
-                              {`@${group.handle} · ${group.name}`}
-                            </Text>
-                          </Pressable>
-                        ))
+                            onPress={handleOpenCreateGroup}
+                          />
+                        </View>
                       ) : (
-                        <Text textRole="caption" className="px-2 py-1.5 text-foreground-muted">
-                          <T>No matching user groups.</T>
-                        </Text>
-                      )}
-                    </View>
-                  ) : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setAliasManualOpen((prev) => !prev)}
-                    className="flex-row items-center gap-1.5 self-start py-0.5 active:opacity-70"
-                  >
-                    <SymbolView
-                      name={aliasManualOpen ? "chevron.down" : "chevron.right"}
-                      size={11}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                    <Text textRole="caption" className="text-foreground-muted">
-                      <T>Enter ID manually</T>
-                    </Text>
-                  </Pressable>
-                  {aliasManualOpen ? (
-                    <AppTextInput
-                      testID={`slack-hub-alias-${hub.projectId}`}
-                      accessibilityLabel={gt`Slack User Group ID for ${{ project: hub.projectTitle }}`}
-                      autoCapitalize="characters"
-                      autoCorrect={false}
-                      editable={props.canEdit && !props.saving}
-                      value={draft.aliasSubteamId}
-                      onChangeText={(value) =>
-                        setDraft((prev) => ({ ...prev, aliasSubteamId: value }))
-                      }
-                      placeholder="S0123456789"
-                      className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
-                      style={{ borderWidth: StyleSheet.hairlineWidth }}
-                    />
-                  ) : null}
-                </View>
-              ) : (
-                <View className="gap-1">
-                  <AppTextInput
-                    testID={`slack-hub-alias-${hub.projectId}`}
-                    accessibilityLabel={gt`Slack User Group ID for ${{ project: hub.projectTitle }}`}
-                    autoCapitalize="characters"
-                    autoCorrect={false}
-                    editable={props.canEdit && !props.saving}
-                    value={draft.aliasSubteamId}
-                    onChangeText={(value) =>
-                      setDraft((prev) => ({ ...prev, aliasSubteamId: value }))
-                    }
-                    placeholder="S0123456789"
-                    className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
-                    style={{ borderWidth: StyleSheet.hairlineWidth }}
-                  />
-                  {props.isRelayMode && props.capabilities?.userGroups === false ? (
-                    <Text textRole="micro" className="text-foreground-muted">
-                      <T>Upgrade Slack permissions above to browse User Groups.</T>
-                    </Text>
-                  ) : null}
-                </View>
-              )}
-            </View>
+                        <View className="gap-2">
+                          <AppTextInput
+                            testID={`slack-hub-create-group-handle-${hub.projectId}`}
+                            accessibilityLabel={gt`New Slack @group handle for ${{ project: hub.projectTitle }}`}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            editable={!props.creatingUserGroup && !props.saving}
+                            value={createHandleInput}
+                            onChangeText={(value) => {
+                              setCreateHandleInput(value);
+                              setCreateError(null);
+                            }}
+                            placeholder={suggestedGroupHandle}
+                            className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
+                            style={{ borderWidth: StyleSheet.hairlineWidth }}
+                          />
+                          <View className="flex-row flex-wrap items-center gap-2">
+                            <Button
+                              label={props.creatingUserGroup ? gt`Creating…` : gt`Create group`}
+                              size="compact"
+                              tone="primary"
+                              loading={props.creatingUserGroup}
+                              disabled={!canSubmitCreateGroup}
+                              onPress={() => void handleSubmitCreateGroup()}
+                            />
+                            <Button
+                              label={gt`Cancel`}
+                              size="compact"
+                              tone="secondary"
+                              disabled={props.creatingUserGroup}
+                              onPress={() => {
+                                setCreateGroupOpen(false);
+                                setCreateError(null);
+                              }}
+                            />
+                          </View>
+                        </View>
+                      )
+                    ) : (
+                      <View className="flex-row flex-wrap items-center gap-2">
+                        <Button
+                          label={gt`Upgrade permissions to create @group`}
+                          size="compact"
+                          tone="secondary"
+                          disabled={!props.canUpgradePermissions || props.busyAction !== null}
+                          onPress={() => void props.onUpgradePermissions()}
+                        />
+                      </View>
+                    )}
 
-            <View className="gap-1">
-              <Text textRole="caption" className="text-foreground-muted">
-                <T>Reply display name (optional)</T>
-              </Text>
-              <AppTextInput
-                testID={`slack-hub-persona-name-${hub.projectId}`}
-                accessibilityLabel={gt`Slack display name for ${{ project: hub.projectTitle }}`}
-                editable={props.canEdit && !props.saving}
-                value={draft.personaName}
-                onChangeText={(value) => setDraft((prev) => ({ ...prev, personaName: value }))}
-                placeholder={hub.projectTitle}
-                className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
-                style={{ borderWidth: StyleSheet.hairlineWidth }}
-              />
-            </View>
-
-            <View className="gap-1">
-              <Text textRole="caption" className="text-foreground-muted">
-                <T>Reply emoji (optional)</T>
-              </Text>
-              <AppTextInput
-                testID={`slack-hub-persona-emoji-${hub.projectId}`}
-                accessibilityLabel={gt`Slack emoji for ${{ project: hub.projectTitle }}`}
-                autoCapitalize="none"
-                autoCorrect={false}
-                editable={props.canEdit && !props.saving}
-                value={draft.personaEmoji}
-                onChangeText={(value) => setDraft((prev) => ({ ...prev, personaEmoji: value }))}
-                placeholder=":rocket:"
-                className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
-                style={{ borderWidth: StyleSheet.hairlineWidth }}
-              />
-              {props.isRelayMode && props.capabilities?.customPersona === false ? (
-                <Text textRole="micro" className="text-foreground-muted">
-                  <T>Upgrade Slack permissions above to customize reply display name and emoji.</T>
-                </Text>
-              ) : null}
-            </View>
-          </View>
-        ) : null}
-
-        <Button
-          label={gt`Save`}
-          accessibilityLabel={gt`Save Slack settings for ${{ project: hub.projectTitle }}`}
-          size="compact"
-          tone={isDirty ? "primary" : "secondary"}
-          loading={props.saving}
-          disabled={!props.canEdit || props.saving || props.busyAction !== null || !isDirty}
-          onPress={() => void props.onSave(buildSlackHubUpdatePayload(hub, draft))}
-        />
-      </View>
-
-      {props.hasWorkspace && hub.users === undefined && hub.enabled ? (
-        <View
-          className="gap-1 border-border-subtle pt-3"
-          style={{ borderTopWidth: StyleSheet.hairlineWidth }}
-        >
-          <Text textRole="caption" className="font-t3-semibold text-foreground">
-            <T>Project collaborators</T>
-          </Text>
-          <Text textRole="caption" className="text-foreground-muted">
-            <T>Update this environment to manage project collaborators.</T>
-          </Text>
-        </View>
-      ) : null}
-
-      {showCollaboratorsSection && hub.users !== undefined ? (
-        <View
-          testID={`slack-hub-collaborators-${hub.projectId}`}
-          className="gap-2.5 border-border-subtle pt-3"
-          style={{ borderTopWidth: StyleSheet.hairlineWidth }}
-        >
-          <View className="gap-0.5">
-            <Text textRole="caption" className="font-t3-semibold text-foreground">
-              <T>Project collaborators</T>
-            </Text>
-            <Text textRole="caption" className="text-foreground-muted">
-              <T>
-                Chat collaborators can message this Hub. Operators can also click ordinary Outbox
-                buttons for this Hub.
-              </T>
-            </Text>
-          </View>
-
-          {hub.users.length > 0 ? (
-            <View className="gap-1.5">
-              {hub.users.map((user) => (
-                <View
-                  key={user.userId}
-                  testID={`slack-hub-collaborator-${hub.projectId}-${user.userId}`}
-                  className="gap-2 rounded-xl bg-subtle px-3 py-2"
-                >
-                  <View className="flex-row items-center justify-between gap-2">
-                    <View className="min-w-0 flex-1">
-                      <Text
-                        textRole="footnote"
-                        numberOfLines={1}
-                        className="font-t3-medium text-foreground"
+                    {createError !== null ? (
+                      <View
+                        testID={`slack-hub-create-group-error-${hub.projectId}`}
+                        className="gap-1.5"
                       >
-                        {user.displayName || user.userId}
-                      </Text>
-                      <Text textRole="micro" className="font-mono text-foreground-muted">
-                        {user.userId}
-                      </Text>
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Remove collaborator ${{ userId: user.userId }} from ${{ project: hub.projectTitle }}`}
-                      disabled={!props.canManageUsers || props.busyAction !== null}
-                      hitSlop={8}
-                      onPress={() => void props.onRemoveCollaborator(hub.projectId, user.userId)}
-                      className="p-1 active:opacity-70 disabled:opacity-40"
-                    >
-                      <SymbolView
-                        name="trash"
-                        size={16}
-                        tintColorClassName="accent-danger-foreground"
-                      />
-                    </Pressable>
+                        <Text textRole="caption" className="text-danger-foreground">
+                          {createError.code === "paid_teams_only" ? (
+                            <T>Slack User Groups require a paid Slack plan.</T>
+                          ) : createError.code === "permission_denied" ||
+                            createError.code === "not_allowed_token_type" ? (
+                            <T>
+                              Your Slack workspace restricts User Group creation. Ask a Slack admin
+                              to create it or pick an existing group.
+                            </T>
+                          ) : createError.code === "handle_already_exists" ? (
+                            <T>
+                              A Slack User Group named @<Var>{createError.attemptedHandle}</Var>{" "}
+                              already exists. Pick the existing group or try another handle.
+                            </T>
+                          ) : createError.code === "name_already_exists" ? (
+                            <T>
+                              A Slack User Group with that name already exists. Try a different
+                              handle.
+                            </T>
+                          ) : createError.code === "missing_scope" ? (
+                            <T>
+                              Upgrade Slack permissions to create User Groups directly from B3
+                              Settings.
+                            </T>
+                          ) : createError.code === "invalid_arguments" ? (
+                            <T>
+                              Use 1–21 lowercase letters, digits, dots, hyphens, or underscores.
+                            </T>
+                          ) : createError.code === "rate_limited" ? (
+                            <T>Too many requests. Wait a moment and try again.</T>
+                          ) : (
+                            createError.message
+                          )}
+                        </Text>
+                        {createError.code === "handle_already_exists" ? (
+                          existingMatchForConflict ? (
+                            <View className="flex-row">
+                              <Chip
+                                size="small"
+                                label={gt`Use @${{ handle: existingMatchForConflict.handle }}`}
+                                onPress={() => {
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    aliasSubteamId: existingMatchForConflict.id,
+                                  }));
+                                  setCreateGroupOpen(false);
+                                  setCreateError(null);
+                                }}
+                              />
+                            </View>
+                          ) : (
+                            <View className="flex-row">
+                              <Chip
+                                size="small"
+                                label={gt`Pick existing`}
+                                onPress={() => {
+                                  setAliasGroupQuery(createError.attemptedHandle);
+                                  setCreateGroupOpen(false);
+                                  setCreateError(null);
+                                  void props.onRefreshDirectory();
+                                }}
+                              />
+                            </View>
+                          )
+                        ) : createError.code === "missing_scope" ? (
+                          <View className="flex-row">
+                            <Chip
+                              size="small"
+                              label={gt`Upgrade permissions`}
+                              disabled={!props.canUpgradePermissions || props.busyAction !== null}
+                              onPress={() => void props.onUpgradePermissions()}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
                   </View>
+                )}
+              </View>
+
+              {/* Section 2: Access (Who can message this Hub) — clearly separated from routing trigger */}
+              <View
+                className="gap-2.5 border-border-subtle pt-3"
+                style={{ borderTopWidth: StyleSheet.hairlineWidth }}
+              >
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="font-t3-medium text-foreground">
+                    <T>Who can message this Hub</T>
+                  </Text>
                   <View className="flex-row flex-wrap gap-1.5">
-                    {SLACK_HUB_USER_ROLES.map((role) => (
+                    {SLACK_ACCESS_POLICY_MODES.map((mode) => (
                       <Chip
-                        key={role}
+                        key={mode}
                         size="small"
-                        label={m(SLACK_HUB_USER_ROLE_LABELS[role])}
-                        accessibilityLabel={gt`Set role ${{ role: m(SLACK_HUB_USER_ROLE_LABELS[role]) }} for collaborator ${{ userId: user.userId }} in ${{ project: hub.projectTitle }}`}
-                        selected={user.role === role}
-                        disabled={!props.canManageUsers || props.busyAction !== null}
-                        onPress={() => {
-                          if (user.role !== role) {
-                            void props.onChangeCollaboratorRole({
-                              projectId: hub.projectId,
-                              userId: user.userId,
-                              displayName: user.displayName,
-                              role,
-                            });
-                          }
-                        }}
+                        label={m(SLACK_ACCESS_POLICY_MODE_LABELS[mode])}
+                        accessibilityLabel={gt`Who can message ${{ project: hub.projectTitle }}: ${{ mode: m(SLACK_ACCESS_POLICY_MODE_LABELS[mode]) }}`}
+                        selected={draft.accessPolicyMode === mode}
+                        disabled={!props.canEdit || props.saving}
+                        onPress={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            accessPolicyMode: mode,
+                            ...(mode === "shared_channel" && prev.homeChannelId.trim().length > 0
+                              ? { sharedHomeChannel: true }
+                              : {}),
+                          }))
+                        }
                       />
                     ))}
                   </View>
                 </View>
-              ))}
+
+                {emptySharedHomeChannelWarning ? (
+                  <View testID={`slack-hub-empty-home-warning-${hub.projectId}`} className="gap-2">
+                    <NoticeBanner
+                      tone="warning"
+                      title={gt`Home channel required`}
+                      body={gt`Pick a Home channel for this Hub, or switch access to Anyone in workspace.`}
+                    />
+                    <View className="flex-row">
+                      <Button
+                        label={gt`Set home channel`}
+                        size="compact"
+                        tone="secondary"
+                        onPress={focusHomeChannelInAdvanced}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+
+                {showAccessSubgroup ? (
+                  <View
+                    className="gap-3 border-border-subtle pl-3"
+                    style={{ borderLeftWidth: StyleSheet.hairlineWidth }}
+                  >
+                    {draft.accessPolicyMode === "selected" ? (
+                      <View className="gap-2">
+                        <Text textRole="caption" className="font-t3-medium text-foreground">
+                          <T>Allowed user groups (chat only)</T>
+                        </Text>
+                        {draft.accessUserGroupIds.length > 0 ? (
+                          <View className="flex-row flex-wrap gap-1.5">
+                            {draft.accessUserGroupIds.map((groupId) => {
+                              const matched = directoryGroups.find((g) => g.id === groupId);
+                              return (
+                                <Chip
+                                  key={groupId}
+                                  size="small"
+                                  label={matched ? `@${matched.handle} ×` : `${groupId} ×`}
+                                  accessibilityLabel={gt`Remove user group ${{ groupId }} from ${{ project: hub.projectTitle }}`}
+                                  disabled={!props.canEdit || props.saving}
+                                  onPress={() =>
+                                    setDraft((prev) => ({
+                                      ...prev,
+                                      accessUserGroupIds: prev.accessUserGroupIds.filter(
+                                        (id) => id !== groupId,
+                                      ),
+                                    }))
+                                  }
+                                />
+                              );
+                            })}
+                          </View>
+                        ) : null}
+                        {directoryGroups.length > 0 ? (
+                          <View className="gap-1.5">
+                            <AppTextInput
+                              testID={`slack-hub-access-group-search-${hub.projectId}`}
+                              accessibilityLabel={gt`Search allowed user groups for ${{ project: hub.projectTitle }}`}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              editable={props.canEdit && !props.saving}
+                              value={accessGroupQuery}
+                              onChangeText={setAccessGroupQuery}
+                              placeholder={gt`Add a Slack user group…`}
+                              className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
+                              style={{ borderWidth: StyleSheet.hairlineWidth }}
+                            />
+                            {accessGroupQuery.trim().length > 0 ? (
+                              <View
+                                className="border-border-subtle"
+                                style={{
+                                  borderTopWidth: StyleSheet.hairlineWidth,
+                                  borderBottomWidth: StyleSheet.hairlineWidth,
+                                }}
+                              >
+                                {filteredAccessGroups.length > 0 ? (
+                                  filteredAccessGroups.map((group, index) => (
+                                    <Pressable
+                                      key={group.id}
+                                      accessibilityRole="button"
+                                      disabled={!props.canEdit || props.saving}
+                                      onPress={() => {
+                                        setDraft((prev) => ({
+                                          ...prev,
+                                          accessUserGroupIds: [
+                                            ...prev.accessUserGroupIds,
+                                            group.id,
+                                          ],
+                                        }));
+                                        setAccessGroupQuery("");
+                                      }}
+                                      className="border-border-subtle px-2 py-2 active:opacity-70"
+                                      style={
+                                        index > 0
+                                          ? { borderTopWidth: StyleSheet.hairlineWidth }
+                                          : undefined
+                                      }
+                                    >
+                                      <Text textRole="footnote" className="text-foreground">
+                                        {`@${group.handle} · ${group.name}`}
+                                      </Text>
+                                    </Pressable>
+                                  ))
+                                ) : (
+                                  <Text
+                                    textRole="caption"
+                                    className="px-2 py-1.5 text-foreground-muted"
+                                  >
+                                    <T>No matching user groups.</T>
+                                  </Text>
+                                )}
+                              </View>
+                            ) : null}
+                          </View>
+                        ) : (
+                          <View className="gap-2">
+                            <AppTextInput
+                              testID={`slack-hub-access-group-id-${hub.projectId}`}
+                              accessibilityLabel={gt`Allowed Slack User Group ID for ${{ project: hub.projectTitle }}`}
+                              autoCapitalize="characters"
+                              autoCorrect={false}
+                              editable={props.canEdit && !props.saving}
+                              value={manualAccessGroupId}
+                              onChangeText={setManualAccessGroupId}
+                              placeholder={gt`Slack User Group ID (e.g. S0123456789)`}
+                              className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
+                              style={{ borderWidth: StyleSheet.hairlineWidth }}
+                            />
+                            <Button
+                              label={gt`Add group`}
+                              size="compact"
+                              tone="secondary"
+                              disabled={
+                                !props.canEdit ||
+                                props.saving ||
+                                manualAccessGroupId.trim().length === 0
+                              }
+                              onPress={() => {
+                                const nextId = manualAccessGroupId.trim().toUpperCase();
+                                if (
+                                  nextId.length === 0 ||
+                                  draft.accessUserGroupIds.includes(nextId)
+                                ) {
+                                  return;
+                                }
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  accessUserGroupIds: [...prev.accessUserGroupIds, nextId],
+                                }));
+                                setManualAccessGroupId("");
+                              }}
+                            />
+                          </View>
+                        )}
+                      </View>
+                    ) : null}
+
+                    {hub.users === undefined && hub.enabled ? (
+                      <View className="gap-1">
+                        <Text textRole="caption" className="font-t3-semibold text-foreground">
+                          <T>Project collaborators</T>
+                        </Text>
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>Update this environment to manage project collaborators.</T>
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    {showCollaboratorsSection && hub.users !== undefined ? (
+                      <View testID={`slack-hub-collaborators-${hub.projectId}`} className="gap-2.5">
+                        <View className="gap-0.5">
+                          <Text textRole="caption" className="font-t3-semibold text-foreground">
+                            <T>Project collaborators</T>
+                          </Text>
+                          <Text textRole="caption" className="text-foreground-muted">
+                            <T>
+                              Chat collaborators can message this Hub. Operators can also click
+                              ordinary Outbox buttons for this Hub.
+                            </T>
+                          </Text>
+                        </View>
+
+                        {hub.users.length > 0 ? (
+                          <View className="gap-1.5">
+                            {hub.users.map((user) => (
+                              <View
+                                key={user.userId}
+                                testID={`slack-hub-collaborator-${hub.projectId}-${user.userId}`}
+                                className="gap-2 rounded-xl bg-subtle px-3 py-2"
+                              >
+                                <View className="flex-row items-center justify-between gap-2">
+                                  <Text
+                                    textRole="footnote"
+                                    numberOfLines={1}
+                                    className="min-w-0 flex-1 font-t3-medium text-foreground"
+                                  >
+                                    {user.displayName || user.userId}
+                                  </Text>
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={gt`Remove collaborator ${{ userId: user.userId }} from ${{ project: hub.projectTitle }}`}
+                                    disabled={!props.canManageUsers || props.busyAction !== null}
+                                    hitSlop={8}
+                                    onPress={() =>
+                                      void props.onRemoveCollaborator(hub.projectId, user.userId)
+                                    }
+                                    className="p-1 active:opacity-70 disabled:opacity-40"
+                                  >
+                                    <SymbolView
+                                      name="trash"
+                                      size={16}
+                                      tintColorClassName="accent-danger-foreground"
+                                    />
+                                  </Pressable>
+                                </View>
+                                <View className="flex-row flex-wrap gap-1.5">
+                                  {SLACK_HUB_USER_ROLES.map((role) => (
+                                    <Chip
+                                      key={role}
+                                      size="small"
+                                      label={m(SLACK_HUB_USER_ROLE_LABELS[role])}
+                                      accessibilityLabel={gt`Set role ${{ role: m(SLACK_HUB_USER_ROLE_LABELS[role]) }} for collaborator ${{ userId: user.userId }} in ${{ project: hub.projectTitle }}`}
+                                      selected={user.role === role}
+                                      disabled={!props.canManageUsers || props.busyAction !== null}
+                                      onPress={() => {
+                                        if (user.role !== role) {
+                                          void props.onChangeCollaboratorRole({
+                                            projectId: hub.projectId,
+                                            userId: user.userId,
+                                            displayName: user.displayName,
+                                            role,
+                                          });
+                                        }
+                                      }}
+                                    />
+                                  ))}
+                                </View>
+                              </View>
+                            ))}
+                          </View>
+                        ) : null}
+
+                        <MobileSlackPeoplePicker
+                          directoryUsers={directoryUsers}
+                          excludeUserIds={existingCollaboratorIds}
+                          disabled={!props.canManageUsers || props.busyAction !== null}
+                          showManualToggle={false}
+                          searchTestId={`slack-hub-collab-search-${hub.projectId}`}
+                          searchPlaceholder={gt`Search workspace people to add…`}
+                          searchLabel={gt`Search collaborators for ${{ project: hub.projectTitle }}`}
+                          manualUserIdTestId={`slack-hub-collab-userid-${hub.projectId}`}
+                          manualNameTestId={`slack-hub-collab-name-${hub.projectId}`}
+                          manualUserIdLabel={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
+                          manualNameLabel={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
+                          manualSubmitLabel={gt`Add collaborator`}
+                          manualSubmitAccessibilityLabel={gt`Add collaborator to ${{ project: hub.projectTitle }}`}
+                          onAdd={(picked) =>
+                            props.onAddCollaborator({
+                              projectId: hub.projectId,
+                              userId: picked.userId,
+                              displayName: picked.displayName,
+                            })
+                          }
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
             </View>
           ) : null}
 
-          {hub.enabled || draft.enabled ? (
-            <MobileSlackPeoplePicker
-              directoryUsers={directoryUsers}
-              excludeUserIds={existingCollaboratorIds}
-              disabled={!props.canManageUsers || props.busyAction !== null}
-              searchTestId={`slack-hub-collab-search-${hub.projectId}`}
-              searchPlaceholder={gt`Search workspace people to add…`}
-              searchLabel={gt`Search collaborators for ${{ project: hub.projectTitle }}`}
-              manualUserIdTestId={`slack-hub-collab-userid-${hub.projectId}`}
-              manualNameTestId={`slack-hub-collab-name-${hub.projectId}`}
-              manualUserIdLabel={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
-              manualNameLabel={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
-              manualSubmitLabel={gt`Add collaborator`}
-              manualSubmitAccessibilityLabel={gt`Add collaborator to ${{ project: hub.projectTitle }}`}
-              onAdd={(picked) =>
-                props.onAddCollaborator({
-                  projectId: hub.projectId,
-                  userId: picked.userId,
-                  displayName: picked.displayName,
-                })
-              }
-            />
-          ) : null}
-        </View>
+          {/* Collapsed Advanced disclosure */}
+          <View
+            className="gap-3 border-border-subtle pt-2.5"
+            style={{ borderTopWidth: StyleSheet.hairlineWidth }}
+          >
+            <Pressable
+              testID={`slack-hub-advanced-toggle-${hub.projectId}`}
+              accessibilityRole="button"
+              accessibilityLabel={gt`Advanced settings for ${{ project: hub.projectTitle }}`}
+              accessibilityState={{ expanded: advancedOpen }}
+              onPress={() => setAdvancedOpen((prev) => !prev)}
+              className="flex-row items-center justify-between gap-2 py-0.5 active:opacity-70"
+            >
+              <View className="flex-row items-center gap-1.5">
+                <SymbolView
+                  name={advancedOpen ? "chevron.down" : "chevron.right"}
+                  size={12}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                  <T>Advanced</T>
+                </Text>
+              </View>
+              {!advancedOpen && advancedSummaryParts.length > 0 ? (
+                <Text
+                  textRole="micro"
+                  numberOfLines={1}
+                  className="min-w-0 flex-1 text-right text-foreground-muted"
+                >
+                  {advancedSummaryParts.join(" · ")}
+                </Text>
+              ) : null}
+            </Pressable>
+
+            {advancedOpen ? (
+              <View className="gap-3">
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="text-foreground-muted">
+                    <T>Home channel (optional)</T>
+                  </Text>
+                  {directoryChannels.length > 0 ? (
+                    <View className="gap-1.5">
+                      {normalizedHomeChannelId !== null ? (
+                        <View className="flex-row items-center justify-between gap-2 rounded-xl bg-subtle px-3 py-2">
+                          <Text
+                            textRole="footnote"
+                            numberOfLines={1}
+                            className="font-t3-medium text-foreground"
+                          >
+                            {selectedChannel
+                              ? selectedChannel.isPrivate
+                                ? `🔒 #${selectedChannel.name}`
+                                : `#${selectedChannel.name}`
+                              : normalizedHomeChannelId}
+                          </Text>
+                          <Chip
+                            size="small"
+                            label={gt`Clear`}
+                            disabled={!props.canEdit || props.saving}
+                            onPress={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                homeChannelId: "",
+                                sharedHomeChannel: false,
+                              }))
+                            }
+                          />
+                        </View>
+                      ) : (
+                        <AppTextInput
+                          ref={homeChannelInputRef}
+                          testID={`slack-hub-channel-search-${hub.projectId}`}
+                          accessibilityLabel={gt`Search home channel for ${{ project: hub.projectTitle }}`}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          editable={props.canEdit && !props.saving}
+                          value={channelQuery}
+                          onChangeText={setChannelQuery}
+                          placeholder={gt`Search channels…`}
+                          className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
+                          style={{ borderWidth: StyleSheet.hairlineWidth }}
+                        />
+                      )}
+                      {normalizedHomeChannelId === null && channelQuery.trim().length > 0 ? (
+                        <View
+                          className="border-border-subtle"
+                          style={{
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                          }}
+                        >
+                          {filteredChannels.length > 0 ? (
+                            filteredChannels.map((channel, index) => (
+                              <Pressable
+                                key={channel.id}
+                                accessibilityRole="button"
+                                disabled={!props.canEdit || props.saving}
+                                onPress={() => {
+                                  setDraft((prev) => ({ ...prev, homeChannelId: channel.id }));
+                                  setChannelQuery("");
+                                }}
+                                className="border-border-subtle px-2 py-2 active:opacity-70"
+                                style={
+                                  index > 0
+                                    ? { borderTopWidth: StyleSheet.hairlineWidth }
+                                    : undefined
+                                }
+                              >
+                                <Text textRole="footnote" className="text-foreground">
+                                  {channel.isPrivate ? `🔒 #${channel.name}` : `#${channel.name}`}
+                                </Text>
+                              </Pressable>
+                            ))
+                          ) : (
+                            <Text textRole="caption" className="px-2 py-1.5 text-foreground-muted">
+                              <T>No matching channels where the bot is a member.</T>
+                            </Text>
+                          )}
+                        </View>
+                      ) : null}
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setChannelManualOpen((prev) => !prev)}
+                        className="flex-row items-center gap-1.5 self-start py-0.5 active:opacity-70"
+                      >
+                        <SymbolView
+                          name={channelManualOpen ? "chevron.down" : "chevron.right"}
+                          size={11}
+                          tintColorClassName="accent-foreground-muted"
+                        />
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>Enter ID manually</T>
+                        </Text>
+                      </Pressable>
+                      {channelManualOpen ? (
+                        <AppTextInput
+                          testID={`slack-hub-channel-${hub.projectId}`}
+                          accessibilityLabel={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
+                          autoCapitalize="characters"
+                          autoCorrect={false}
+                          editable={props.canEdit && !props.saving}
+                          value={draft.homeChannelId}
+                          onChangeText={(value) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              homeChannelId: value,
+                              ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
+                            }))
+                          }
+                          placeholder="C0123456789"
+                          className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
+                          style={{ borderWidth: StyleSheet.hairlineWidth }}
+                        />
+                      ) : null}
+                    </View>
+                  ) : (
+                    <AppTextInput
+                      ref={homeChannelInputRef}
+                      testID={`slack-hub-channel-${hub.projectId}`}
+                      accessibilityLabel={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
+                      autoCapitalize="characters"
+                      autoCorrect={false}
+                      editable={props.canEdit && !props.saving}
+                      value={draft.homeChannelId}
+                      onChangeText={(value) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          homeChannelId: value,
+                          ...(value.trim().length === 0 ? { sharedHomeChannel: false } : {}),
+                        }))
+                      }
+                      placeholder="C0123456789"
+                      className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
+                      style={{ borderWidth: StyleSheet.hairlineWidth }}
+                    />
+                  )}
+                </View>
+
+                {normalizedHomeChannelId !== null ? (
+                  <View className="flex-row items-center justify-between gap-3">
+                    <View className="min-w-0 flex-1 gap-0.5">
+                      <Text textRole="caption" className="font-t3-medium text-foreground">
+                        <T>Shared Hub channel</T>
+                      </Text>
+                      <Text textRole="micro" className="text-foreground-muted">
+                        <T>Route mentions in this home channel directly to this Hub.</T>
+                      </Text>
+                    </View>
+                    <ThemedSwitch
+                      accessibilityLabel={gt`Shared Hub channel for ${{ project: hub.projectTitle }}`}
+                      value={effectiveSharedHomeChannel}
+                      disabled={!props.canEdit || props.saving || sharedChannelRequired}
+                      onValueChange={(nextValue) =>
+                        setDraft((prev) => ({ ...prev, sharedHomeChannel: nextValue }))
+                      }
+                    />
+                  </View>
+                ) : null}
+
+                <View className="gap-1">
+                  <Text textRole="caption" className="text-foreground-muted">
+                    <T>Custom prefix handle (optional)</T>
+                  </Text>
+                  <AppTextInput
+                    testID={`slack-hub-handle-${hub.projectId}`}
+                    accessibilityLabel={gt`Slack handle for ${{ project: hub.projectTitle }}`}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={props.canEdit && !props.saving}
+                    value={draft.handle}
+                    onChangeText={(value) => setDraft((prev) => ({ ...prev, handle: value }))}
+                    placeholder={
+                      derivedSlug ? gt`Default: ${{ slug: derivedSlug }}` : gt`e.g. t3code`
+                    }
+                    className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
+                    style={{ borderWidth: StyleSheet.hairlineWidth }}
+                  />
+                </View>
+
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="text-foreground-muted">
+                    <T>Outbox mirroring</T>
+                  </Text>
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {SLACK_MIRROR_OUTBOX_MODES.map((mode) => (
+                      <Chip
+                        key={mode}
+                        size="small"
+                        label={m(SLACK_MIRROR_OUTBOX_MODE_LABELS[mode])}
+                        accessibilityLabel={gt`Outbox mirroring for ${{ project: hub.projectTitle }}: ${{ mode: m(SLACK_MIRROR_OUTBOX_MODE_LABELS[mode]) }}`}
+                        selected={draft.mirrorOutboxMode === mode}
+                        disabled={!props.canEdit || props.saving}
+                        onPress={() => setDraft((prev) => ({ ...prev, mirrorOutboxMode: mode }))}
+                      />
+                    ))}
+                  </View>
+                </View>
+
+                {props.hasWorkspace ? (
+                  <>
+                    <View className="gap-1">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        <T>Manual @group ID (optional)</T>
+                      </Text>
+                      <AppTextInput
+                        testID={`slack-hub-alias-${hub.projectId}`}
+                        accessibilityLabel={gt`Slack User Group ID for ${{ project: hub.projectTitle }}`}
+                        autoCapitalize="characters"
+                        autoCorrect={false}
+                        editable={props.canEdit && !props.saving}
+                        value={draft.aliasSubteamId}
+                        onChangeText={(value) =>
+                          setDraft((prev) => ({ ...prev, aliasSubteamId: value }))
+                        }
+                        placeholder="S0123456789"
+                        className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
+                        style={{ borderWidth: StyleSheet.hairlineWidth }}
+                      />
+                    </View>
+
+                    <View className="gap-1">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        <T>Reply display name (optional)</T>
+                      </Text>
+                      <AppTextInput
+                        testID={`slack-hub-persona-name-${hub.projectId}`}
+                        accessibilityLabel={gt`Slack display name for ${{ project: hub.projectTitle }}`}
+                        editable={props.canEdit && !props.saving}
+                        value={draft.personaName}
+                        onChangeText={(value) =>
+                          setDraft((prev) => ({ ...prev, personaName: value }))
+                        }
+                        placeholder={hub.projectTitle}
+                        className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 text-sm text-foreground"
+                        style={{ borderWidth: StyleSheet.hairlineWidth }}
+                      />
+                    </View>
+
+                    <View className="gap-1">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        <T>Reply emoji (optional)</T>
+                      </Text>
+                      <AppTextInput
+                        testID={`slack-hub-persona-emoji-${hub.projectId}`}
+                        accessibilityLabel={gt`Slack emoji for ${{ project: hub.projectTitle }}`}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={props.canEdit && !props.saving}
+                        value={draft.personaEmoji}
+                        onChangeText={(value) =>
+                          setDraft((prev) => ({ ...prev, personaEmoji: value }))
+                        }
+                        placeholder=":rocket:"
+                        className="min-h-10 rounded-xl border-border-subtle bg-card px-3 py-2 font-mono text-sm text-foreground"
+                        style={{ borderWidth: StyleSheet.hairlineWidth }}
+                      />
+                      {props.isRelayMode && props.capabilities?.customPersona === false ? (
+                        <Text textRole="micro" className="text-foreground-muted">
+                          <T>
+                            Upgrade Slack permissions above to customize reply display name and
+                            emoji.
+                          </T>
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    {draft.accessPolicyMode === "shared_channel" ||
+                    draft.accessPolicyMode === "workspace_members" ? (
+                      <View className="flex-row items-center justify-between gap-3">
+                        <View className="min-w-0 flex-1 gap-0.5">
+                          <Text textRole="caption" className="font-t3-medium text-foreground">
+                            <T>Include Slack guests</T>
+                          </Text>
+                          <Text textRole="micro" className="text-foreground-muted">
+                            <T>Off by default. External Slack Connect users are always blocked.</T>
+                          </Text>
+                        </View>
+                        <ThemedSwitch
+                          accessibilityLabel={gt`Include Slack guests for ${{ project: hub.projectTitle }}`}
+                          value={draft.includeGuests}
+                          disabled={!props.canEdit || props.saving}
+                          onValueChange={(nextValue) =>
+                            setDraft((prev) => ({ ...prev, includeGuests: nextValue }))
+                          }
+                        />
+                      </View>
+                    ) : null}
+                  </>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        </>
       ) : null}
     </View>
   );
@@ -1153,6 +1499,9 @@ export function SettingsProjectHubSlackSection(props: { readonly environmentId: 
   const canUpdateHub = useAtomValue(
     serverEnvironment.projectHubSlackUpdateHub.permissionAtom(environmentId),
   );
+  const canCreateUserGroup = useAtomValue(
+    serverEnvironment.projectHubSlackCreateUserGroup.permissionAtom(environmentId),
+  );
 
   const runGetStatus = useAtomCommand(serverEnvironment.projectHubSlackGetStatus, {
     reportFailure: false,
@@ -1176,6 +1525,9 @@ export function SettingsProjectHubSlackSection(props: { readonly environmentId: 
     reportFailure: false,
   });
   const runUpdateHub = useAtomCommand(serverEnvironment.projectHubSlackUpdateHub, {
+    reportFailure: false,
+  });
+  const runCreateUserGroup = useAtomCommand(serverEnvironment.projectHubSlackCreateUserGroup, {
     reportFailure: false,
   });
 
@@ -1289,7 +1641,7 @@ export function SettingsProjectHubSlackSection(props: { readonly environmentId: 
     status.policyDeniedBy === null;
   const isDirectoryResetState = !status?.configured || status.connectionState === "disconnected";
   const capabilitiesKey = status?.capabilities
-    ? `${status.capabilities.customPersona ? 1 : 0}:${status.capabilities.userGroups ? 1 : 0}:${status.capabilities.channelPicker ? 1 : 0}`
+    ? `${status.capabilities.customPersona ? 1 : 0}:${status.capabilities.userGroups ? 1 : 0}:${status.capabilities.userGroupsWrite ? 1 : 0}:${status.capabilities.channelPicker ? 1 : 0}`
     : null;
   const prevDirectoryCapabilitiesRef = useRef<{
     readonly environmentId: EnvironmentId;
@@ -1649,6 +2001,46 @@ export function SettingsProjectHubSlackSection(props: { readonly environmentId: 
     } else {
       reportError(gt`Could not save Hub settings.`, squashAtomCommandFailure(result));
     }
+  };
+
+  const handleCreateUserGroup = async (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly name: string;
+    readonly handle: string;
+  }): Promise<MobileCreateSlackUserGroupOutcome> => {
+    setBusyAction(`create-group:${input.projectId}`);
+    setActionError(null);
+    setNotice(null);
+    const result = await runCreateUserGroup({
+      environmentId,
+      input,
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      applyStatus(result.value.status);
+      const created = result.value.userGroup;
+      setDirectory((prev) => {
+        if (prev === null) {
+          return {
+            users: [],
+            userGroups: [created],
+            channels: [],
+            fetchedAt: new Date().toISOString(),
+          };
+        }
+        const merged = [
+          ...prev.userGroups.filter((group) => group.id !== created.id),
+          created,
+        ].sort((a, b) => a.handle.localeCompare(b.handle));
+        return { ...prev, userGroups: merged };
+      });
+      setNotice(gt`Created @${{ handle: created.handle }}.`);
+      return { ok: true, userGroup: created };
+    }
+    const failure = squashAtomCommandFailure(result);
+    const errorCode = resolveSlackUserGroupCreateErrorCode(failure);
+    const detail = thrownErrorMessage(failure, m) ?? gt`Could not create Slack User Group.`;
+    return { ok: false, errorCode, message: detail };
   };
 
   if (!canRead) {
@@ -2359,10 +2751,16 @@ export function SettingsProjectHubSlackSection(props: { readonly environmentId: 
                 directory={directory}
                 canEdit={canUpdateHub}
                 canManageUsers={canManageUsers}
+                canCreateUserGroup={canCreateUserGroup}
+                canUpgradePermissions={canTriggerOAuth}
                 saving={busyAction === `hub:${hub.projectId}`}
+                creatingUserGroup={busyAction === `create-group:${hub.projectId}`}
                 busyAction={busyAction}
                 borderTop
                 onSave={handleSaveHub}
+                onCreateUserGroup={handleCreateUserGroup}
+                onUpgradePermissions={handleStartOAuth}
+                onRefreshDirectory={() => refreshDirectory(true)}
                 onAddCollaborator={handleAddHubCollaborator}
                 onChangeCollaboratorRole={handleChangeCollaboratorRole}
                 onRemoveCollaborator={handleRemoveHubCollaborator}

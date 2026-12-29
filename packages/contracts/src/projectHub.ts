@@ -2909,6 +2909,7 @@ export type ProjectHubSlackAccessPolicy = typeof ProjectHubSlackAccessPolicy.Typ
 export const ProjectHubSlackCapabilities = Schema.Struct({
   customPersona: Schema.Boolean,
   userGroups: Schema.Boolean,
+  userGroupsWrite: Schema.optional(Schema.Boolean),
   channelPicker: Schema.Boolean,
 });
 export type ProjectHubSlackCapabilities = typeof ProjectHubSlackCapabilities.Type;
@@ -2992,6 +2993,41 @@ export type ProjectHubSlackHubConfig = typeof ProjectHubSlackHubConfig.Type;
 
 const SLACK_DERIVED_HANDLE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const SLACK_RESERVED_HANDLES: ReadonlySet<string> = new Set(["help", "hubs", "home", "link"]);
+
+export const SLACK_USERGROUP_HANDLE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,20}$/;
+export const SLACK_USERGROUP_NAME_MAX_LENGTH = 80;
+export const SLACK_USERGROUP_DESCRIPTION_MAX_LENGTH = 140;
+export const SLACK_USERGROUP_RESERVED_HANDLES: ReadonlySet<string> = new Set([
+  "here",
+  "channel",
+  "everyone",
+  "slackbot",
+  "all",
+  "group",
+]);
+
+export function isValidSlackUserGroupHandle(raw: string): boolean {
+  const normalized = raw.trim().replace(/^@+/, "").toLowerCase();
+  if (!SLACK_USERGROUP_HANDLE_PATTERN.test(normalized)) return false;
+  return !SLACK_USERGROUP_RESERVED_HANDLES.has(normalized);
+}
+
+export function deriveSlackUserGroupHandle(raw: string): string | null {
+  const ascii = raw
+    .normalize("NFKD")
+    .replaceAll(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const slug = ascii
+    .replaceAll(/[^a-z0-9._-]+/g, "-")
+    .replaceAll(/-{2,}/g, "-")
+    .replaceAll(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 21)
+    .replaceAll(/[._-]+$/g, "");
+  if (slug.length === 0) return null;
+  if (!SLACK_USERGROUP_HANDLE_PATTERN.test(slug)) return null;
+  if (SLACK_USERGROUP_RESERVED_HANDLES.has(slug)) return null;
+  return slug;
+}
 
 export function deriveSlackHandleFromProjectTitle(projectTitle: string): string | null {
   const ascii = projectTitle
@@ -3130,6 +3166,22 @@ export const ProjectHubSlackUpdateHubInput = Schema.Struct({
   personaEmoji: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type ProjectHubSlackUpdateHubInput = typeof ProjectHubSlackUpdateHubInput.Type;
+
+export const ProjectHubSlackCreateUserGroupInput = Schema.Struct({
+  projectId: ProjectId,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(SLACK_USERGROUP_NAME_MAX_LENGTH)),
+  handle: TrimmedNonEmptyString.check(Schema.isMaxLength(22)),
+  description: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(SLACK_USERGROUP_DESCRIPTION_MAX_LENGTH)),
+  ),
+});
+export type ProjectHubSlackCreateUserGroupInput = typeof ProjectHubSlackCreateUserGroupInput.Type;
+
+export const ProjectHubSlackCreateUserGroupResult = Schema.Struct({
+  userGroup: ProjectHubSlackDirectoryUserGroup,
+  status: ProjectHubSlackStatus,
+});
+export type ProjectHubSlackCreateUserGroupResult = typeof ProjectHubSlackCreateUserGroupResult.Type;
 
 export const ProjectHubPrStacksScope = Schema.Literals(["mine", "all"]);
 export type ProjectHubPrStacksScope = typeof ProjectHubPrStacksScope.Type;

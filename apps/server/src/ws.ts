@@ -4861,6 +4861,12 @@ export const layerWsRpc = (
                 svc.updateHub(input).pipe(Effect.mapError(toProjectHubRequestError)),
               ),
             ),
+          [WS_METHODS.projectHubSlackCreateUserGroup]: (input) =>
+            requireProjectHubSlack().pipe(
+              Effect.flatMap((svc) =>
+                svc.createSlackUserGroup(input).pipe(Effect.mapError(toProjectHubRequestError)),
+              ),
+            ),
           [WS_METHODS.projectHubVoiceOpen]: (input) =>
             requireProjectHubVoiceCalls().pipe(
               Effect.flatMap((svc) =>
