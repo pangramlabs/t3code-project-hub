@@ -3363,6 +3363,13 @@ export const layerCanvasRoomWsHandlers = Layer.effect(
         return HttpServerResponse.empty({ status: 403 });
       }
 
+      const tokenHashBuffer = yield* Effect.promise(() =>
+        crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawToken)),
+      );
+      const shareTokenHash = Array.from(new Uint8Array(tokenHashBuffer), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("");
+
       return yield* canvasRoomsOpt.value
         .upgradeWebSocket({
           shareId: claims.shareId,
@@ -3379,6 +3386,7 @@ export const layerCanvasRoomWsHandlers = Layer.effect(
             grantEpoch: claims.grantEpoch,
             jti: claims.jti,
             expMs: claims.exp * 1_000,
+            shareTokenHash,
           },
           selectedSubprotocol,
         })

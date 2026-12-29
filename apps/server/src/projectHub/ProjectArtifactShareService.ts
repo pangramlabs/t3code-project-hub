@@ -943,6 +943,65 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapCanvasDomainError));
   });
 
+  // Before unfreezing/re-seeding a canvas stuck in "handing_back" (e.g. after a previous freeze
+  // response was lost with 503), repeat the idempotent frozen pull and apply it fail-closed so
+  // accepted edits on the frozen DO are never overwritten by stale pre-freeze Hub state.
+  const resumeRelayFromHandback = Effect.fn("ProjectArtifactShareService.resumeRelayFromHandback")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly environmentId: EnvironmentId;
+    }) {
+      if (Option.isNone(canvasRoomsOpt) || Option.isNone(canvasRelayBridgeOpt)) {
+        return yield* new ProjectHubValidationError({
+          field: "share",
+          reason: "Canvas live relay bridge is unavailable on this server.",
+        });
+      }
+      yield* freezeAndCaptureRelayHandback({
+        projectId: input.projectId,
+        artifactId: input.artifactId,
+        shareId: input.shareId,
+        environmentId: input.environmentId,
+        stopReason: "resume_handback_capture",
+      });
+      const handbackState = yield* canvasRoomsOpt.value
+        .loadRelayBridgeYjsState({
+          projectId: input.projectId,
+          artifactId: input.artifactId,
+          shareId: input.shareId,
+          allowHandingBack: true,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+      if (handbackState === null) {
+        return yield* new ProjectHubValidationError({
+          field: "share",
+          reason:
+            "Canvas handback state is unavailable; complete demotion or revoke this share before re-enabling editing.",
+        });
+      }
+      const reseeded = yield* canvasRelayBridgeOpt.value
+        .seedRelayRoom({
+          environmentId: input.environmentId,
+          shareId: input.shareId,
+          yjsState: handbackState.yjsState,
+          baseVersion: handbackState.lastCheckpointVersion,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+      yield* canvasRoomsOpt.value
+        .commitRelayAuthority({
+          projectId: input.projectId,
+          artifactId: input.artifactId,
+          shareId: input.shareId,
+          localSeedYjsState: handbackState.yjsState,
+          returnedRelayYjsState: reseeded.yjsState,
+          checkpointVersion: handbackState.lastCheckpointVersion,
+        })
+        .pipe(Effect.mapError(mapCanvasDomainError));
+    },
+  );
+
   const requireNonCopiedState = (operation: string) =>
     Option.isSome(stateOwnershipOpt) && stateOwnershipOpt.value.copiedFrom !== null
       ? Effect.fail(
@@ -1344,15 +1403,15 @@ const make = Effect.gen(function* () {
         ? input.ownerDisplayName.trim().slice(0, 128)
         : null;
 
-    // Demoting an existing relay-owned canvas via republish: freeze & pull final Relay edits BEFORE
-    // scanning and publishing the non-editor snapshot so no external edits are dropped.
-    if (demotingFromEditor && prevAuthority?.relayShareId) {
+    // Demoting or resuming an existing relay-owned canvas from handing_back via republish:
+    // repeat the idempotent freeze+pull BEFORE scanning/publishing so no frozen external edits are lost.
+    if ((demotingFromEditor || resumingFromHandback) && prevAuthority?.relayShareId) {
       yield* freezeAndCaptureRelayHandback({
         projectId: input.projectId,
         artifactId: loaded.artifact.id,
         shareId: prevAuthority.relayShareId,
         environmentId,
-        stopReason: "editor_disabled",
+        stopReason: demotingFromEditor ? "editor_disabled" : "resume_handback_capture",
       });
       loaded = yield* artifacts.read(input.projectId, loaded.artifact.id, undefined, {
         maxBytes: MAX_SHARE_READ_BYTES,
@@ -1571,34 +1630,12 @@ const make = Effect.gen(function* () {
       Option.isSome(canvasRelayBridgeOpt) &&
       Option.isSome(canvasRoomsOpt)
     ) {
-      const handbackState = yield* canvasRoomsOpt.value
-        .loadRelayBridgeYjsState({
-          projectId: input.projectId,
-          artifactId: loaded.artifact.id,
-          shareId: published.shareId,
-          allowHandingBack: true,
-        })
-        .pipe(Effect.mapError(mapCanvasDomainError));
-      if (handbackState !== null) {
-        const reseeded = yield* canvasRelayBridgeOpt.value
-          .seedRelayRoom({
-            environmentId,
-            shareId: published.shareId,
-            yjsState: handbackState.yjsState,
-            baseVersion: handbackState.lastCheckpointVersion,
-          })
-          .pipe(Effect.mapError(mapCanvasDomainError));
-        yield* canvasRoomsOpt.value
-          .commitRelayAuthority({
-            projectId: input.projectId,
-            artifactId: loaded.artifact.id,
-            shareId: published.shareId,
-            localSeedYjsState: handbackState.yjsState,
-            returnedRelayYjsState: reseeded.yjsState,
-            checkpointVersion: handbackState.lastCheckpointVersion,
-          })
-          .pipe(Effect.mapError(mapCanvasDomainError));
-      }
+      yield* resumeRelayFromHandback({
+        projectId: input.projectId,
+        artifactId: loaded.artifact.id,
+        shareId: published.shareId,
+        environmentId,
+      });
     } else if (demotingFromEditor && prevAuthority?.relayShareId && Option.isSome(canvasRoomsOpt)) {
       yield* canvasRoomsOpt.value
         .commitLocalAuthority({
@@ -1849,13 +1886,13 @@ const make = Effect.gen(function* () {
       }
     }
 
-    if (demotingFromEditor) {
+    if (demotingFromEditor || resumingFromHandback) {
       yield* freezeAndCaptureRelayHandback({
         projectId: input.projectId,
         artifactId: existing.artifactId,
         shareId: existing.shareId,
         environmentId,
-        stopReason: "editor_disabled",
+        stopReason: demotingFromEditor ? "editor_disabled" : "resume_handback_capture",
       });
     }
 
@@ -2029,41 +2066,12 @@ const make = Effect.gen(function* () {
       Option.isSome(canvasRelayBridgeOpt) &&
       Option.isSome(canvasRoomsOpt)
     ) {
-      // Canceled demotion (e.g., viewer republish returned secret_warning after freezing the DO):
-      // re-seed/unfreeze the DO from the captured handback Yjs state and restore relay authority.
-      const handbackState = yield* canvasRoomsOpt.value
-        .loadRelayBridgeYjsState({
-          projectId: input.projectId,
-          artifactId: existing.artifactId,
-          shareId: existing.shareId,
-          allowHandingBack: true,
-        })
-        .pipe(Effect.mapError(mapCanvasDomainError));
-      if (handbackState === null) {
-        return yield* new ProjectHubValidationError({
-          field: "share",
-          reason:
-            "Canvas handback state is unavailable; complete demotion or revoke this share before re-enabling editing.",
-        });
-      }
-      const reseeded = yield* canvasRelayBridgeOpt.value
-        .seedRelayRoom({
-          environmentId,
-          shareId: existing.shareId,
-          yjsState: handbackState.yjsState,
-          baseVersion: handbackState.lastCheckpointVersion,
-        })
-        .pipe(Effect.mapError(mapCanvasDomainError));
-      yield* canvasRoomsOpt.value
-        .commitRelayAuthority({
-          projectId: input.projectId,
-          artifactId: existing.artifactId,
-          shareId: existing.shareId,
-          localSeedYjsState: handbackState.yjsState,
-          returnedRelayYjsState: reseeded.yjsState,
-          checkpointVersion: handbackState.lastCheckpointVersion,
-        })
-        .pipe(Effect.mapError(mapCanvasDomainError));
+      yield* resumeRelayFromHandback({
+        projectId: input.projectId,
+        artifactId: existing.artifactId,
+        shareId: existing.shareId,
+        environmentId,
+      });
     }
 
     if (demotingFromEditor && Option.isSome(canvasRoomsOpt)) {

@@ -1473,4 +1473,114 @@ describe("CanvasRelayBridge & Single-Authority Handoff", () => {
         }
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.live(
+    "R3-3: resuming editor grants after a lost freeze 503 repeats the idempotent frozen pull first so accepted external edits are never overwritten",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bridge-r3-3-" });
+        const harness = makeInMemoryRelayCanvasHarness();
+        let wakeCount = 0;
+
+        try {
+          yield* Effect.gen(function* () {
+            const hub = yield* ProjectHubService;
+            const shares = yield* ProjectArtifactShareService.ProjectArtifactShareService;
+            const rooms = yield* CanvasRoomService.CanvasRoomService;
+            const bridge = yield* CanvasRelayBridge.CanvasRelayBridge;
+            const canvasService = yield* ProjectCanvasService.ProjectCanvasService;
+
+            yield* hub.enable({ projectId, goal: "R3-3 lost freeze resume" });
+            const created = yield* hub.publishArtifact({
+              projectId,
+              slug: "r3-3-board",
+              title: "R3-3 Board",
+              kind: "canvas",
+              content: JSON.stringify(makeBaseCanvas("Start")),
+              sourceThreadId: ThreadId.make("author"),
+            });
+
+            const c1 = yield* harness.awaitNextConnect();
+            yield* shares.publishShare({
+              projectId,
+              artifactId: created.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+              showOwnerName: true,
+            });
+            yield* Deferred.await(c1).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+
+            // External editor applies an edit on Relay that has NOT yet reached the Hub.
+            yield* harness.applyExternalEditOnRelay(() => makeBaseCanvas("Unsynced edit"), false);
+
+            // Owner starts demotion; Relay freezes the DO with "Unsynced edit" then response is lost (503).
+            harness.setFailNextPull(true);
+            const failedDemote = yield* shares
+              .updateShare({
+                projectId,
+                artifactId: created.artifact.id,
+                grants: [{ grantType: "email", principal: "alice@pangram.com", role: "viewer" }],
+              })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(failedDemote)).toBe(true);
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe(
+              "handing_back",
+            );
+
+            // If frozen pull STILL fails while trying to resume editor grants, fail closed without
+            // overwriting the frozen Relay edit!
+            harness.setFailNextPull(true);
+            const failedResume = yield* shares
+              .updateShare({
+                projectId,
+                artifactId: created.artifact.id,
+                grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+              })
+              .pipe(Effect.exit);
+            expect(Exit.isFailure(failedResume)).toBe(true);
+            const relayDocStillPreserved = harness.getRelayDoc();
+            const preservedFirstNode = Object.values(relayDocStillPreserved?.elements ?? {}).find(
+              (el) => el.type === "node",
+            );
+            expect(preservedFirstNode?.type === "node" ? preservedFirstNode.title : null).toBe(
+              "Unsynced edit",
+            );
+
+            // Once Relay recovers, retaining editor grants repeats the frozen pull FIRST, merges
+            // "Unsynced edit" into Hub, unfreezes DO with "Unsynced edit", and restores Live bridge!
+            const c2 = yield* harness.awaitNextConnect();
+            const resumed = yield* shares.updateShare({
+              projectId,
+              artifactId: created.artifact.id,
+              grants: [{ grantType: "email", principal: "alice@pangram.com", role: "editor" }],
+            });
+            expect(resumed.status).toBe("updated");
+            expect((yield* rooms.getRoomAuthority(created.artifact.id))?.authority).toBe("relay");
+            yield* Deferred.await(c2).pipe(Effect.timeout(Duration.seconds(5)));
+            yield* harness.flushBridge();
+            expect((yield* bridge.getBridgeState(created.artifact.id))._tag).toBe("Live");
+
+            // BOTH Relay DO and MCP inspect MUST show "Unsynced edit" (never stale "Start")!
+            const relayDocAfterResume = harness.getRelayDoc();
+            const resumedFirstNode = Object.values(relayDocAfterResume?.elements ?? {}).find(
+              (el) => el.type === "node",
+            );
+            expect(resumedFirstNode?.type === "node" ? resumedFirstNode.title : null).toBe(
+              "Unsynced edit",
+            );
+            const inspectedAfterResume = yield* canvasService.inspect({
+              projectId,
+              artifactIdOrSlug: created.artifact.id,
+            });
+            expect(inspectedAfterResume.inspection.nodes[0]?.title).toBe("Unsynced edit");
+            expect(wakeCount).toBe(0);
+          }).pipe(Effect.provide(makeTestHubLayer(root, harness, () => (wakeCount += 1))));
+        } finally {
+          harness.destroy();
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

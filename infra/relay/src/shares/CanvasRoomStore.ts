@@ -98,12 +98,13 @@ export interface CanvasRoomHostAdapter {
 }
 
 export interface CanvasRoomAccessPolicy {
-  readonly reason: "config_updated" | "token_rotated";
+  readonly reason: "config_updated" | "token_rotated" | "kind_change_pending";
   readonly kind: string;
   readonly ownerUserId: string;
   readonly accessMode: ActiveShareAccessMode;
   readonly defaultRole: ShareRole;
   readonly grants: ReadonlyArray<ArtifactShareGrant>;
+  readonly expectedShareTokenHash?: string | undefined;
 }
 
 export interface CanvasRoomBridgeProofReplayCheck {
@@ -159,6 +160,7 @@ export interface CanvasRoomConnectRequest {
   readonly grantEpoch: number;
   readonly jti: string;
   readonly expMs: number;
+  readonly shareTokenHash?: string | undefined;
 }
 
 export type CanvasRoomConnectResult =
@@ -948,6 +950,12 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         if (decodedPolicy === null || !shareHasEditorAccess(decodedPolicy)) {
           return { ok: false, status: 403, reason: "Live editing is disabled for this canvas." };
         }
+        if (
+          decodedPolicy.expectedShareTokenHash !== undefined &&
+          req.shareTokenHash !== decodedPolicy.expectedShareTokenHash
+        ) {
+          return { ok: false, status: 403, reason: "Share link was rotated." };
+        }
         const allowedRole = evaluateCanvasPolicyRoleForAttachment(decodedPolicy, req);
         if (allowedRole === null || allowedRole !== req.role) {
           return { ok: false, status: 403, reason: "Canvas room access grant has changed." };
@@ -1359,7 +1367,7 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
         updated_at = excluded.updated_at
     `.pipe(Effect.orDie);
     if (row !== null) {
-      if (!editorEnabled && policy.reason !== "token_rotated") {
+      if (!editorEnabled && policy.reason === "config_updated") {
         // Clear DO state when editor access is disabled so future re-promotion starts from Hub's
         // single authoritative Yjs lineage without resurrecting deleted nodes.
         if (hydratedDoc !== null) {
@@ -1386,6 +1394,8 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
           updated_at: updatedAt,
         };
       } else {
+        // For token_rotated and reversible kind_change_pending fences, bump grant_epoch and
+        // persist the enforced policy while preserving yjs_state and terminated_reason IS NULL.
         yield* sql`
           UPDATE canvas_room_state
           SET grant_epoch = ${nextEpoch}, updated_at = ${updatedAt}
@@ -1414,16 +1424,31 @@ export const makeCanvasRoomEngine = Effect.fn("CanvasRoomStore.makeEngine")(func
       }
       if (att.role === "hub_bridge") {
         if (!editorEnabled && policy.reason !== "token_rotated") {
+          const bridgeReason =
+            policy.reason === "kind_change_pending" ? "kind_change_pending" : "editor_disabled";
           yield* sendSafe(
             socket,
             encodeCanvasRoomFrame(
-              { type: "room_closed", payload: { reason: "editor_disabled" } },
+              { type: "room_closed", payload: { reason: bridgeReason } },
               maxFrameBytes,
             ),
           );
           yield* closeSafe(socket, CANVAS_ROOM_CLOSE_CODES.NORMAL, "Live editing disabled");
           evictedCount += 1;
         }
+        continue;
+      }
+
+      if (policy.reason === "kind_change_pending") {
+        yield* sendErrorFrame(
+          socket,
+          "revoked",
+          "Canvas share is being updated; reconnect if editing remains enabled.",
+          true,
+          CANVAS_ROOM_CLOSE_CODES.REVOKED,
+        );
+        ephemeralPresence.delete(att.peerId);
+        evictedCount += 1;
         continue;
       }
 

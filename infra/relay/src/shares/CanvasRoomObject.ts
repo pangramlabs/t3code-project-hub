@@ -31,6 +31,7 @@ export const CanvasRoomDoConnectHeaderPayload = Schema.Struct({
   grantEpoch: Schema.Int,
   jti: Schema.String,
   expMs: Schema.Number,
+  shareTokenHash: Schema.optional(Schema.String),
 });
 export type CanvasRoomDoConnectHeaderPayload = typeof CanvasRoomDoConnectHeaderPayload.Type;
 

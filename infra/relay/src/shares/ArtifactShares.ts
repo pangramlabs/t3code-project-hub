@@ -247,6 +247,7 @@ export interface ViewerShareBlob {
 
 export interface ViewerCanvasRoomAuthorization {
   readonly shareId: string;
+  readonly shareTokenHash: string;
   readonly ownerUserId: string;
   readonly effectiveRole: ShareEffectiveRole;
   readonly actorId: string;
@@ -682,50 +683,6 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
 
-  const ROLE_RANK: Record<ShareRole, number> = { viewer: 0, commenter: 1, editor: 2 };
-
-  const isPolicyRestriction = (
-    prev: {
-      readonly kind: string;
-      readonly accessMode: string;
-      readonly defaultRole: ShareRole;
-      readonly grants: ReadonlyArray<{
-        readonly grantType: string;
-        readonly principal: string;
-        readonly role: ShareRole;
-      }>;
-    },
-    next: {
-      readonly kind: string;
-      readonly accessMode: string;
-      readonly defaultRole: ShareRole;
-      readonly grants: ReadonlyArray<{
-        readonly grantType: string;
-        readonly principal: string;
-        readonly role: ShareRole;
-      }>;
-    },
-  ): boolean => {
-    if (prev.kind === "canvas" && next.kind !== "canvas") return true;
-    if (prev.accessMode !== next.accessMode) return true;
-    if (ROLE_RANK[next.defaultRole] < ROLE_RANK[prev.defaultRole]) return true;
-    const nextMap = new Map(
-      next.grants.map((grant) => [
-        `${grant.grantType}:${grant.principal.trim().toLowerCase()}`,
-        grant.role,
-      ]),
-    );
-    for (const prevGrant of prev.grants) {
-      const nextRole = nextMap.get(
-        `${prevGrant.grantType}:${prevGrant.principal.trim().toLowerCase()}`,
-      );
-      if (nextRole === undefined || ROLE_RANK[nextRole] < ROLE_RANK[prevGrant.role]) {
-        return true;
-      }
-    }
-    return false;
-  };
-
   // Re-reads latest committed share + grants before pushing to CanvasRoomObject so concurrent
   // policy updates can never apply stale grants out of order. Fails closed on DB or DO error.
   const syncLatestAccessPolicyToCanvasRoom = Effect.fn(
@@ -765,6 +722,7 @@ const make = Effect.gen(function* () {
         accessMode: latest.share.accessMode as ActiveShareAccessMode,
         defaultRole: latest.share.defaultRole,
         grants: latest.grants,
+        expectedShareTokenHash: latest.share.shareTokenHash,
       })
       .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
   });
@@ -1043,64 +1001,7 @@ const make = Effect.gen(function* () {
     const { shareToken, shareTokenHash } = yield* generateShareToken;
     const uploadedKeys: Array<string> = [];
     let bodyCompleted = false;
-
-    // Pre-commit fence: if an existing canvas share is being republished (which rotates its token
-    // and may restrict grants or change kind), fence the DO BEFORE committing Postgres so a DO
-    // RPC failure never leaves existing sockets writable after the DB downgrade/rotation commits.
-    let preFencedPublish: {
-      readonly shareId: string;
-      readonly updatedAt: string;
-      readonly terminated: boolean;
-    } | null = null;
-    if (Option.isSome(canvasRoomClientOpt)) {
-      const preRows = yield* db
-        .select({
-          shareId: relayArtifactShares.shareId,
-          kind: relayArtifactShares.kind,
-          updatedAt: relayArtifactShares.updatedAt,
-        })
-        .from(relayArtifactShares)
-        .where(
-          and(
-            eq(relayArtifactShares.ownerUserId, input.ownerUserId),
-            eq(relayArtifactShares.environmentId, input.caller.environmentId),
-            eq(relayArtifactShares.environmentPublicKey, input.caller.environmentPublicKey),
-            eq(relayArtifactShares.sourceArtifactId, input.payload.sourceArtifactId),
-            isNull(relayArtifactShares.revokedAt),
-          ),
-        )
-        .limit(1)
-        .pipe(Effect.mapError(mapPersistenceError("publish.precheck")));
-      const preExisting = preRows[0];
-      if (preExisting !== undefined && preExisting.kind === "canvas") {
-        if (input.payload.kind !== "canvas") {
-          yield* canvasRoomClientOpt.value
-            .terminate(preExisting.shareId, "artifact_kind_changed")
-            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
-          preFencedPublish = {
-            shareId: preExisting.shareId,
-            updatedAt: preExisting.updatedAt,
-            terminated: true,
-          };
-        } else {
-          yield* canvasRoomClientOpt.value
-            .enforceAccessUpdate(preExisting.shareId, {
-              reason: "token_rotated",
-              kind: input.payload.kind,
-              ownerUserId: input.ownerUserId,
-              accessMode: input.payload.accessMode,
-              defaultRole: input.payload.defaultRole,
-              grants,
-            })
-            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
-          preFencedPublish = {
-            shareId: preExisting.shareId,
-            updatedAt: preExisting.updatedAt,
-            terminated: false,
-          };
-        }
-      }
-    }
+    let fencedCanvasShareId: string | null = null;
 
     const committed = yield* transactions
       .withTransaction(
@@ -1119,6 +1020,7 @@ const make = Effect.gen(function* () {
                 isNull(relayArtifactShares.revokedAt),
               ),
             )
+            .for("update")
             .limit(1);
           const existing = existingRows[0] ?? null;
 
@@ -1201,13 +1103,34 @@ const make = Effect.gen(function* () {
             });
           }
           yield* replaceShareGrants(shareId, grants, nowIso);
+
+          // Serialize DO fencing inside the owner + FOR UPDATE lock AFTER R2 put & DB writes,
+          // BEFORE commit. Kind conversions use a reversible fence until Postgres commits.
+          if (
+            existing !== null &&
+            existing.kind === "canvas" &&
+            Option.isSome(canvasRoomClientOpt)
+          ) {
+            yield* canvasRoomClientOpt.value
+              .enforceAccessUpdate(shareId, {
+                reason: input.payload.kind !== "canvas" ? "kind_change_pending" : "token_rotated",
+                kind: input.payload.kind,
+                ownerUserId: input.ownerUserId,
+                accessMode: input.payload.accessMode,
+                defaultRole: input.payload.defaultRole,
+                grants,
+                expectedShareTokenHash: shareTokenHash,
+              })
+              .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
+            fencedCanvasShareId = shareId;
+          }
+
           bodyCompleted = true;
 
           return {
             shareId,
             existed: existing !== null,
             previousKind: existing?.kind ?? null,
-            previousUpdatedAt: existing?.updatedAt ?? null,
             snapshotSeq,
             createdAt,
             finalR2Key,
@@ -1217,11 +1140,19 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.onExit((exit) =>
-          // Preserve uploaded R2 objects once the tx body finishes and enters COMMIT so an
-          // interrupt or uncertain commit outcome never deletes a snapshot pointed to by Postgres.
-          Exit.isSuccess(exit) || bodyCompleted || uploadedKeys.length === 0
-            ? Effect.void
-            : objects.delete(uploadedKeys).pipe(Effect.ignore),
+          Effect.gen(function* () {
+            if (!Exit.isSuccess(exit)) {
+              if (!bodyCompleted && uploadedKeys.length > 0) {
+                yield* objects.delete(uploadedKeys).pipe(Effect.ignore);
+              }
+              if (fencedCanvasShareId !== null) {
+                yield* syncLatestAccessPolicyToCanvasRoom(
+                  fencedCanvasShareId,
+                  "config_updated",
+                ).pipe(Effect.ignore);
+              }
+            }
+          }),
         ),
         Effect.mapError((error) =>
           isArtifactShareQuotaExceededError(error) ||
@@ -1236,27 +1167,16 @@ const make = Effect.gen(function* () {
       yield* objects.delete([committed.previousR2ObjectKey]).pipe(Effect.ignore);
     }
 
-    if (committed.existed) {
-      const alreadyFencedUncontended =
-        preFencedPublish !== null &&
-        preFencedPublish.shareId === committed.shareId &&
-        preFencedPublish.updatedAt === committed.previousUpdatedAt;
-      if (committed.previousKind === "canvas" && input.payload.kind !== "canvas") {
-        if (
-          Option.isSome(canvasRoomClientOpt) &&
-          !(alreadyFencedUncontended && preFencedPublish?.terminated === true)
-        ) {
-          yield* canvasRoomClientOpt.value
-            .terminate(committed.shareId, "artifact_kind_changed")
-            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
-        }
-      } else if (
-        (committed.previousKind === "canvas" || input.payload.kind === "canvas") &&
-        !(alreadyFencedUncontended && preFencedPublish?.terminated === false)
-      ) {
-        // Republishing an existing share always rotates shareTokenHash; evict all existing room sockets.
-        yield* syncLatestAccessPolicyToCanvasRoom(committed.shareId, "token_rotated");
-      }
+    // Only permanently terminate the DO AFTER Postgres commits the canvas -> non-canvas conversion.
+    if (
+      committed.existed &&
+      committed.previousKind === "canvas" &&
+      input.payload.kind !== "canvas" &&
+      Option.isSome(canvasRoomClientOpt)
+    ) {
+      yield* canvasRoomClientOpt.value
+        .terminate(committed.shareId, "artifact_kind_changed")
+        .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
     }
 
     return {
@@ -1278,11 +1198,13 @@ const make = Effect.gen(function* () {
     readonly caller: EnvironmentShareCaller;
     readonly ownerUserId: string;
     readonly shareId: string;
+    readonly forUpdate?: boolean | undefined;
   }) {
-    const rows = yield* db
+    const baseQuery = db
       .select()
       .from(relayArtifactShares)
-      .where(eq(relayArtifactShares.shareId, input.shareId))
+      .where(eq(relayArtifactShares.shareId, input.shareId));
+    const rows = yield* (input.forUpdate === true ? baseQuery.for("update") : baseQuery)
       .limit(1)
       .pipe(Effect.mapError(mapPersistenceError("loadOwnedActiveShare")));
     const row = rows[0];
@@ -1333,72 +1255,14 @@ const make = Effect.gen(function* () {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const uploadedKeys: Array<string> = [];
     let bodyCompleted = false;
-
-    // Pre-commit fence for restrictive snapshot updates or kind changes on active canvas shares.
-    let preFencedSnapshot: {
-      readonly updatedAt: string;
-      readonly terminated: boolean;
-    } | null = null;
-    if (Option.isSome(canvasRoomClientOpt)) {
-      const preExisting = yield* loadOwnedActiveShare(input).pipe(
-        Effect.mapError(mapTxError("updateSnapshot.precheck")),
-      );
-      if (preExisting.kind === "canvas") {
-        const prevGrants = yield* listShareGrants(preExisting.shareId).pipe(
-          Effect.mapError(mapPersistenceError("updateSnapshot.precheckGrants")),
-        );
-        const nextAccessMode =
-          input.payload.accessMode ?? (preExisting.accessMode as ActiveShareAccessMode);
-        const nextDefaultRole = input.payload.defaultRole ?? preExisting.defaultRole;
-        const effectiveGrants = nextGrants !== undefined ? nextGrants : prevGrants;
-        yield* validateRolesForShareTarget({
-          kind: input.payload.kind,
-          accessMode: nextAccessMode,
-          defaultRole: nextDefaultRole,
-          grants: effectiveGrants,
-        });
-        if (input.payload.kind !== "canvas") {
-          yield* canvasRoomClientOpt.value
-            .terminate(preExisting.shareId, "artifact_kind_changed")
-            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
-          preFencedSnapshot = { updatedAt: preExisting.updatedAt, terminated: true };
-        } else if (
-          isPolicyRestriction(
-            {
-              kind: preExisting.kind,
-              accessMode: preExisting.accessMode,
-              defaultRole: preExisting.defaultRole,
-              grants: prevGrants,
-            },
-            {
-              kind: input.payload.kind,
-              accessMode: nextAccessMode,
-              defaultRole: nextDefaultRole,
-              grants: effectiveGrants,
-            },
-          )
-        ) {
-          yield* canvasRoomClientOpt.value
-            .enforceAccessUpdate(preExisting.shareId, {
-              reason: "config_updated",
-              kind: input.payload.kind,
-              ownerUserId: preExisting.ownerUserId,
-              accessMode: nextAccessMode,
-              defaultRole: nextDefaultRole,
-              grants: effectiveGrants,
-            })
-            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
-          preFencedSnapshot = { updatedAt: preExisting.updatedAt, terminated: false };
-        }
-      }
-    }
+    let fencedCanvasShareId: string | null = null;
 
     const committed = yield* transactions
       .withTransaction(
         Effect.gen(function* () {
           yield* acquireArtifactShareOwnerLock(db, input.ownerUserId);
 
-          const existing = yield* loadOwnedActiveShare(input);
+          const existing = yield* loadOwnedActiveShare({ ...input, forUpdate: true });
 
           yield* enforceUserQuotas({
             ownerUserId: input.ownerUserId,
@@ -1468,12 +1332,47 @@ const make = Effect.gen(function* () {
 
           const finalGrants =
             nextGrants !== undefined ? nextGrants : yield* listShareGrants(existing.shareId);
+
+          // Enforce on DO inside the owner + FOR UPDATE lock AFTER R2 put & DB updates, BEFORE commit.
+          if (existing.kind === "canvas" && Option.isSome(canvasRoomClientOpt)) {
+            if (input.payload.kind !== "canvas") {
+              yield* canvasRoomClientOpt.value
+                .enforceAccessUpdate(existing.shareId, {
+                  reason: "kind_change_pending",
+                  kind: input.payload.kind,
+                  ownerUserId: existing.ownerUserId,
+                  accessMode: nextAccessMode,
+                  defaultRole: nextDefaultRole,
+                  grants: finalGrants,
+                  expectedShareTokenHash: existing.shareTokenHash,
+                })
+                .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
+              fencedCanvasShareId = existing.shareId;
+            } else if (
+              input.payload.accessMode !== undefined ||
+              input.payload.defaultRole !== undefined ||
+              input.payload.grants !== undefined
+            ) {
+              yield* canvasRoomClientOpt.value
+                .enforceAccessUpdate(existing.shareId, {
+                  reason: "config_updated",
+                  kind: input.payload.kind,
+                  ownerUserId: existing.ownerUserId,
+                  accessMode: nextAccessMode,
+                  defaultRole: nextDefaultRole,
+                  grants: finalGrants,
+                  expectedShareTokenHash: existing.shareTokenHash,
+                })
+                .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
+              fencedCanvasShareId = existing.shareId;
+            }
+          }
+
           bodyCompleted = true;
 
           return {
             shareId: existing.shareId,
             previousKind: existing.kind,
-            previousUpdatedAt: existing.updatedAt,
             accessMode: nextAccessMode,
             defaultRole: nextDefaultRole,
             grants: finalGrants,
@@ -1485,9 +1384,19 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.onExit((exit) =>
-          Exit.isSuccess(exit) || bodyCompleted || uploadedKeys.length === 0
-            ? Effect.void
-            : objects.delete(uploadedKeys).pipe(Effect.ignore),
+          Effect.gen(function* () {
+            if (!Exit.isSuccess(exit)) {
+              if (!bodyCompleted && uploadedKeys.length > 0) {
+                yield* objects.delete(uploadedKeys).pipe(Effect.ignore);
+              }
+              if (fencedCanvasShareId !== null) {
+                yield* syncLatestAccessPolicyToCanvasRoom(
+                  fencedCanvasShareId,
+                  "config_updated",
+                ).pipe(Effect.ignore);
+              }
+            }
+          }),
         ),
         Effect.mapError(mapTxError("updateSnapshot.db")),
       );
@@ -1496,25 +1405,15 @@ const make = Effect.gen(function* () {
       yield* objects.delete([committed.previousR2ObjectKey]).pipe(Effect.ignore);
     }
 
-    const snapshotAlreadyFenced =
-      preFencedSnapshot !== null && preFencedSnapshot.updatedAt === committed.previousUpdatedAt;
-    if (committed.previousKind === "canvas" && input.payload.kind !== "canvas") {
-      if (
-        Option.isSome(canvasRoomClientOpt) &&
-        !(snapshotAlreadyFenced && preFencedSnapshot?.terminated === true)
-      ) {
-        yield* canvasRoomClientOpt.value
-          .terminate(committed.shareId, "artifact_kind_changed")
-          .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
-      }
-    } else if (
-      input.payload.kind === "canvas" &&
-      (input.payload.accessMode !== undefined ||
-        input.payload.defaultRole !== undefined ||
-        input.payload.grants !== undefined) &&
-      !(snapshotAlreadyFenced && preFencedSnapshot?.terminated === false)
+    // Only permanently terminate the DO AFTER Postgres commits the canvas -> non-canvas conversion.
+    if (
+      committed.previousKind === "canvas" &&
+      input.payload.kind !== "canvas" &&
+      Option.isSome(canvasRoomClientOpt)
     ) {
-      yield* syncLatestAccessPolicyToCanvasRoom(committed.shareId, "config_updated");
+      yield* canvasRoomClientOpt.value
+        .terminate(committed.shareId, "artifact_kind_changed")
+        .pipe(Effect.mapError(mapPersistenceError("canvasRoom.terminate")));
     }
 
     return {
@@ -1543,61 +1442,15 @@ const make = Effect.gen(function* () {
       explicitDisplayName: input.payload.ownerDisplayName,
     });
     const nowIso = DateTime.formatIso(yield* DateTime.now);
+    let fencedCanvasShareId: string | null = null;
 
-    // Pre-commit fence: when restricting access on an active canvas share (downgrading a role,
-    // removing a grant, or changing accessMode), enforce on CanvasRoomObject BEFORE committing
-    // Postgres so a failed DO RPC can never leave a downgraded socket open and writable.
-    let preFencedConfigUpdatedAt: string | null = null;
-    if (Option.isSome(canvasRoomClientOpt)) {
-      const preExisting = yield* loadOwnedActiveShare(input).pipe(
-        Effect.mapError(mapTxError("updateConfig.precheck")),
-      );
-      yield* validateRolesForShareTarget({
-        kind: preExisting.kind,
-        accessMode: input.payload.accessMode,
-        defaultRole: input.payload.defaultRole,
-        grants,
-      });
-      if (preExisting.kind === "canvas") {
-        const prevGrants = yield* listShareGrants(preExisting.shareId).pipe(
-          Effect.mapError(mapPersistenceError("updateConfig.precheckGrants")),
-        );
-        if (
-          isPolicyRestriction(
-            {
-              kind: preExisting.kind,
-              accessMode: preExisting.accessMode,
-              defaultRole: preExisting.defaultRole,
-              grants: prevGrants,
-            },
-            {
-              kind: preExisting.kind,
-              accessMode: input.payload.accessMode,
-              defaultRole: input.payload.defaultRole,
-              grants,
-            },
-          )
-        ) {
-          yield* canvasRoomClientOpt.value
-            .enforceAccessUpdate(preExisting.shareId, {
-              reason: "config_updated",
-              kind: preExisting.kind,
-              ownerUserId: preExisting.ownerUserId,
-              accessMode: input.payload.accessMode,
-              defaultRole: input.payload.defaultRole,
-              grants,
-            })
-            .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
-          preFencedConfigUpdatedAt = preExisting.updatedAt;
-        }
-      }
-    }
-
+    // Serialize DO enforcement inside the owner + FOR UPDATE transaction BEFORE commit so
+    // overlapping config saves cannot interleave or undo the fence, and a failed DO RPC rolls back.
     const updated = yield* transactions
       .withTransaction(
         Effect.gen(function* () {
           yield* acquireArtifactShareOwnerLock(db, input.ownerUserId);
-          const existing = yield* loadOwnedActiveShare(input);
+          const existing = yield* loadOwnedActiveShare({ ...input, forUpdate: true });
           yield* validateRolesForShareTarget({
             kind: existing.kind,
             accessMode: input.payload.accessMode,
@@ -1614,23 +1467,38 @@ const make = Effect.gen(function* () {
             })
             .where(eq(relayArtifactShares.shareId, existing.shareId));
           yield* replaceShareGrants(existing.shareId, grants, nowIso);
+          if (existing.kind === "canvas" && Option.isSome(canvasRoomClientOpt)) {
+            yield* canvasRoomClientOpt.value
+              .enforceAccessUpdate(existing.shareId, {
+                reason: "config_updated",
+                kind: existing.kind,
+                ownerUserId: existing.ownerUserId,
+                accessMode: input.payload.accessMode,
+                defaultRole: input.payload.defaultRole,
+                grants,
+                expectedShareTokenHash: existing.shareTokenHash,
+              })
+              .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
+            fencedCanvasShareId = existing.shareId;
+          }
           return {
             shareId: existing.shareId,
             kind: existing.kind,
-            previousUpdatedAt: existing.updatedAt,
             r2ObjectKey: existing.r2ObjectKey,
             publishedVersion: existing.publishedVersion,
           };
         }),
       )
-      .pipe(Effect.mapError(mapTxError("updateConfig.db")));
-
-    if (
-      updated.kind === "canvas" &&
-      (preFencedConfigUpdatedAt === null || preFencedConfigUpdatedAt !== updated.previousUpdatedAt)
-    ) {
-      yield* syncLatestAccessPolicyToCanvasRoom(updated.shareId, "config_updated");
-    }
+      .pipe(
+        Effect.onExit((exit) =>
+          !Exit.isSuccess(exit) && fencedCanvasShareId !== null
+            ? syncLatestAccessPolicyToCanvasRoom(fencedCanvasShareId, "config_updated").pipe(
+                Effect.ignore,
+              )
+            : Effect.void,
+        ),
+        Effect.mapError(mapTxError("updateConfig.db")),
+      );
 
     return {
       shareId: updated.shareId,
@@ -1648,39 +1516,15 @@ const make = Effect.gen(function* () {
   }) {
     const { shareToken, shareTokenHash } = yield* generateShareToken;
     const nowIso = DateTime.formatIso(yield* DateTime.now);
+    let fencedCanvasShareId: string | null = null;
 
-    let preFencedRotateUpdatedAt: string | null = null;
-    if (Option.isSome(canvasRoomClientOpt)) {
-      const preExisting = yield* loadOwnedActiveShare(input).pipe(
-        Effect.mapError((error) =>
-          isArtifactShareNotFoundError(error) || isArtifactShareForbiddenError(error)
-            ? error
-            : mapPersistenceError("rotateToken.precheck")(error),
-        ),
-      );
-      if (preExisting.kind === "canvas") {
-        const prevGrants = yield* listShareGrants(preExisting.shareId).pipe(
-          Effect.mapError(mapPersistenceError("rotateToken.precheckGrants")),
-        );
-        yield* canvasRoomClientOpt.value
-          .enforceAccessUpdate(preExisting.shareId, {
-            reason: "token_rotated",
-            kind: preExisting.kind,
-            ownerUserId: preExisting.ownerUserId,
-            accessMode: preExisting.accessMode as ActiveShareAccessMode,
-            defaultRole: preExisting.defaultRole,
-            grants: prevGrants,
-          })
-          .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
-        preFencedRotateUpdatedAt = preExisting.updatedAt;
-      }
-    }
-
+    // Serialize token rotation with DO enforcement inside the owner + FOR UPDATE transaction,
+    // pinning the new expectedShareTokenHash before commit so old-token reconnects are rejected.
     const rotated = yield* transactions
       .withTransaction(
         Effect.gen(function* () {
           yield* acquireArtifactShareOwnerLock(db, input.ownerUserId);
-          const existing = yield* loadOwnedActiveShare(input);
+          const existing = yield* loadOwnedActiveShare({ ...input, forUpdate: true });
           yield* db
             .update(relayArtifactShares)
             .set({
@@ -1688,27 +1532,43 @@ const make = Effect.gen(function* () {
               updatedAt: nowIso,
             })
             .where(eq(relayArtifactShares.shareId, existing.shareId));
+          if (existing.kind === "canvas" && Option.isSome(canvasRoomClientOpt)) {
+            const prevGrants = yield* listShareGrants(existing.shareId);
+            yield* canvasRoomClientOpt.value
+              .enforceAccessUpdate(existing.shareId, {
+                reason: "token_rotated",
+                kind: existing.kind,
+                ownerUserId: existing.ownerUserId,
+                accessMode: existing.accessMode as ActiveShareAccessMode,
+                defaultRole: existing.defaultRole,
+                grants: prevGrants,
+                expectedShareTokenHash: shareTokenHash,
+              })
+              .pipe(Effect.mapError(mapPersistenceError("canvasRoom.enforceAccessUpdate")));
+            fencedCanvasShareId = existing.shareId;
+          }
           return {
             shareId: existing.shareId,
             kind: existing.kind,
-            previousUpdatedAt: existing.updatedAt,
           };
         }),
       )
       .pipe(
+        Effect.onExit((exit) =>
+          !Exit.isSuccess(exit) && fencedCanvasShareId !== null
+            ? syncLatestAccessPolicyToCanvasRoom(fencedCanvasShareId, "config_updated").pipe(
+                Effect.ignore,
+              )
+            : Effect.void,
+        ),
         Effect.mapError((error) =>
-          isArtifactShareNotFoundError(error) || isArtifactShareForbiddenError(error)
+          isArtifactShareNotFoundError(error) ||
+          isArtifactShareForbiddenError(error) ||
+          isArtifactSharePersistenceError(error)
             ? error
             : mapPersistenceError("rotateToken.db")(error),
         ),
       );
-
-    if (
-      rotated.kind === "canvas" &&
-      (preFencedRotateUpdatedAt === null || preFencedRotateUpdatedAt !== rotated.previousUpdatedAt)
-    ) {
-      yield* syncLatestAccessPolicyToCanvasRoom(rotated.shareId, "token_rotated");
-    }
 
     return {
       shareId: rotated.shareId,
@@ -3107,6 +2967,7 @@ const make = Effect.gen(function* () {
       const activeIdentity = snapshot.identity;
       return {
         shareId: snapshot.share.shareId,
+        shareTokenHash: snapshot.share.shareTokenHash,
         ownerUserId: snapshot.share.ownerUserId,
         effectiveRole: snapshot.effectiveRole,
         actorId: activeIdentity.userId,
