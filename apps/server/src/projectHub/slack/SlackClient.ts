@@ -988,7 +988,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     const rawUserCount = group?.user_count;
     const rawUsers = group?.users;
     const hasZeroMembers =
-      (rawUserCount === undefined || rawUserCount === 0) &&
+      (rawUserCount === undefined || rawUserCount === 0 || rawUserCount === "0") &&
       (rawUsers === undefined ||
         rawUsers === null ||
         (Array.isArray(rawUsers) && rawUsers.length === 0));

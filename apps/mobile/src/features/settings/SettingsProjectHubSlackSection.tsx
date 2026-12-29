@@ -633,7 +633,7 @@ function HubSlackConfigCard(props: {
                   label={gt`Retry sync`}
                   size="compact"
                   tone="secondary"
-                  disabled={rowEditDisabled || props.busyAction !== null}
+                  disabled={rowEditDisabled || isDirty || props.busyAction !== null}
                   onPress={() => void handleSaveHubCard()}
                 />
               </View>

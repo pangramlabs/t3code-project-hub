@@ -1357,7 +1357,7 @@ const makeWithCache = Effect.fnUntraced(function* (
         const rawUserCount = createdGroup?.user_count;
         const rawUsers = createdGroup?.users;
         const hasZeroMembers =
-          (rawUserCount === undefined || rawUserCount === 0) &&
+          (rawUserCount === undefined || rawUserCount === 0 || rawUserCount === "0") &&
           (rawUsers === undefined ||
             rawUsers === null ||
             (Array.isArray(rawUsers) && rawUsers.length === 0));

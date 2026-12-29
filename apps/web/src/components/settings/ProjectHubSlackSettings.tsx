@@ -672,7 +672,7 @@ function HubSlackConfigRow({
                   <Button
                     size="xs"
                     variant="outline"
-                    disabled={rowEditDisabled || busyAction !== null}
+                    disabled={rowEditDisabled || isDirty || busyAction !== null}
                     onClick={() => void handleSaveHubRow()}
                   >
                     <T>Retry sync</T>

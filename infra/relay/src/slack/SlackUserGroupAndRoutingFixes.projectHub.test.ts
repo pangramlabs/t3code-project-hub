@@ -19,7 +19,11 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { RELAY_HTTP_ROUTER_CONFIG } from "../http/Api.ts";
-import { relaySlackThreadGrants, relaySlackThreadRoutes } from "../persistence/schema.ts";
+import {
+  relaySlackInstallations,
+  relaySlackThreadGrants,
+  relaySlackThreadRoutes,
+} from "../persistence/schema.ts";
 import * as SlackApiProxy from "./SlackApiProxy.ts";
 import { SlackDeliveryQueueSender } from "./SlackDeliveryQueue.ts";
 import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
@@ -144,6 +148,7 @@ describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
               handle: "t3code",
               name: "T3 Code",
               description: "Project Hub trigger",
+              user_count: "0",
             },
           };
           let usergroupsListCount = 0;
@@ -268,6 +273,10 @@ describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
             {
               ok: true,
               usergroup: { id: "S09NEWGRP2", handle: "t3code", name: "T3 Code", user_count: 2 },
+            },
+            {
+              ok: true,
+              usergroup: { id: "S09NEWGRP2", handle: "t3code", name: "T3 Code", user_count: "1" },
             },
             {
               ok: true,
@@ -629,6 +638,186 @@ describe("R-81 Relay Slack usergroups.create & routing fixes", () => {
             (g) => g.threadTs === "1700000000.0009" && g.installationId === "inst-other",
           );
           expect(otherGrant?.expiresAt).toBe(originalExpiresAt);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "completeOAuth transfers unexpired thread routes and grants from reauth_required same-owner predecessors after unlink-first host migration",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-29T20:20:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const sentJobs: Array<{ readonly kind: string; readonly environmentId: string }> = [];
+
+          const testLayer = SlackOAuth.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) =>
+                  Effect.sync(() => {
+                    sentJobs.push({ kind: job.envelope.kind, environmentId: job.environmentId });
+                  }),
+              }),
+            ),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(
+              makeMockHttpClientLayer((req) => {
+                if (req.url.endsWith("/oauth.v2.access")) {
+                  return new Response(
+                    JSON.stringify({
+                      ok: true,
+                      app_id: TEST_SLACK_APP_ID,
+                      access_token: "xoxb-relinked-after-unlink",
+                      scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+                      bot_user_id: "U_BOT_1",
+                      is_enterprise_install: false,
+                      team: { id: "T_UNLINK", name: "Pangram Labs" },
+                      authed_user: { id: "U_BEN" },
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  );
+                }
+                if (req.url.includes("/users.info?")) {
+                  return new Response(
+                    JSON.stringify({
+                      ok: true,
+                      user: { id: "U_BEN", profile: { display_name: "Ben" } },
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  );
+                }
+                return new Response("{}", { status: 200 });
+              }),
+            ),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben-old",
+            environmentPublicKey: "pub-ben-old",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben-new",
+            environmentPublicKey: "pub-ben-new",
+          });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_other",
+            environmentId: "env-other",
+            environmentPublicKey: "pub-other",
+          });
+
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_UNLINK",
+            installationId: "inst-ben-old",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben-old",
+            environmentPublicKey: "pub-ben-old",
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_UNLINK",
+            installationId: "inst-other-inactive",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_other",
+            environmentId: "env-other",
+            environmentPublicKey: "pub-other",
+            status: "reauth_required",
+          }).pipe(Effect.provide(testLayer));
+
+          // Simulate EnvironmentLinks.revokeForUser marking Ben's old installation reauth_required.
+          yield* db
+            .update(relaySlackInstallations)
+            .set({ status: "reauth_required" })
+            .where(eq(relaySlackInstallations.installationId, "inst-ben-old"));
+
+          const originalExpiresAt = "2027-01-18T12:00:00.000Z";
+          const originalLastInboundAt = "2026-12-28T12:00:00.000Z";
+          yield* db.insert(relaySlackThreadRoutes).values([
+            {
+              teamId: "T_UNLINK",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0051",
+              installationId: "inst-ben-old",
+              environmentId: "env-ben-old",
+              authorizedMessageTsJson: ["1700000000.0051"],
+              confirmedAt: originalLastInboundAt,
+              lastInboundAt: originalLastInboundAt,
+              lastOfflineNoticeAt: null,
+              expiresAt: originalExpiresAt,
+            },
+            {
+              teamId: "T_UNLINK",
+              channelId: "C01TEAM001",
+              threadTs: "1700000000.0052",
+              installationId: "inst-other-inactive",
+              environmentId: "env-other",
+              authorizedMessageTsJson: ["1700000000.0052"],
+              confirmedAt: originalLastInboundAt,
+              lastInboundAt: originalLastInboundAt,
+              lastOfflineNoticeAt: null,
+              expiresAt: originalExpiresAt,
+            },
+          ]);
+          yield* db.insert(relaySlackThreadGrants).values({
+            teamId: "T_UNLINK",
+            channelId: "C01TEAM001",
+            threadTs: "1700000000.0059",
+            installationId: "inst-ben-old",
+            authorizedMessageTsJson: ["1700000000.0059"],
+            lastInboundAt: originalLastInboundAt,
+            expiresAt: originalExpiresAt,
+          });
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const started = yield* oauth.startOAuth({
+            caller: { environmentId: "env-ben-new", environmentPublicKey: "pub-ben-new" },
+            userId: "user_ben",
+            clientAttemptId: "attempt-after-unlink",
+            returnSurface: "web",
+          });
+          const launchToken = new URL(started.authorizeUrl).searchParams.get("t") ?? "";
+          const auth = yield* oauth.authorize({ launchToken });
+          const state = new URL(auth.redirectUrl).searchParams.get("state") ?? "";
+          const completed = yield* oauth.callback({
+            code: "code-after-unlink",
+            state,
+            csrfNonce: auth.csrfNonce,
+            error: undefined,
+          });
+          expect(completed.outcome).toBe("connected");
+
+          const newStatus = yield* oauth.getStatus({
+            caller: { environmentId: "env-ben-new", environmentPublicKey: "pub-ben-new" },
+          });
+          const newInstId = newStatus.installation?.installationId;
+          expect(newInstId).toBeDefined();
+
+          const routes = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.teamId, "T_UNLINK"));
+          const byTs = new Map(routes.map((row) => [row.threadTs, row]));
+          expect(byTs.get("1700000000.0051")?.installationId).toBe(newInstId);
+          expect(byTs.get("1700000000.0051")?.environmentId).toBe("env-ben-new");
+          expect(byTs.get("1700000000.0051")?.expiresAt).toBe(originalExpiresAt);
+          // Other owner's inactive row is NEVER transferred.
+          expect(byTs.get("1700000000.0052")?.installationId).toBe("inst-other-inactive");
+
+          const grants = yield* db
+            .select()
+            .from(relaySlackThreadGrants)
+            .where(eq(relaySlackThreadGrants.teamId, "T_UNLINK"));
+          expect(grants).toHaveLength(1);
+          expect(grants[0]?.installationId).toBe(newInstId);
+          expect(grants[0]?.expiresAt).toBe(originalExpiresAt);
+
+          // Already-inactive predecessor does not receive a redundant superseded webhook.
+          expect(sentJobs.some((job) => job.kind === "superseded")).toBe(false);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

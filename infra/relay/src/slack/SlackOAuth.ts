@@ -1037,22 +1037,28 @@ const make = Effect.gen(function* () {
               });
 
             // Re-check after workspace lock in case a teammate committed concurrently for the same Slack user.
+            // Select both active and reauth_required rows so same-owner unlink-first re-links transfer
+            // unexpired thread routes/grants while cross-owner conflict checks remain strictly on active rows.
             const lockedExistingForUser = yield* db
               .select({
                 installationId: relaySlackInstallations.installationId,
                 ownerUserId: relaySlackInstallations.ownerUserId,
                 environmentId: relaySlackInstallations.environmentId,
                 environmentPublicKey: relaySlackInstallations.environmentPublicKey,
+                status: relaySlackInstallations.status,
               })
               .from(relaySlackInstallations)
               .where(
                 and(
                   eq(relaySlackInstallations.teamId, teamId),
                   eq(relaySlackInstallations.slackUserId, slackUserId),
-                  eq(relaySlackInstallations.status, "active"),
                 ),
               );
-            if (lockedExistingForUser.some((prior) => prior.ownerUserId !== stateRow.ownerUserId)) {
+            if (
+              lockedExistingForUser.some(
+                (prior) => prior.status === "active" && prior.ownerUserId !== stateRow.ownerUserId,
+              )
+            ) {
               return yield* new SlackOAuthConflictError({
                 reason:
                   "This Slack account is already connected to another B3 account. Disconnect it there first.",
@@ -1064,21 +1070,33 @@ const make = Effect.gen(function* () {
               readonly ownerUserId: string;
               readonly environmentId: string;
               readonly environmentPublicKey: string;
+              readonly wasActive: boolean;
             }> = [];
             for (const prior of lockedExistingForUser) {
+              if (prior.ownerUserId !== stateRow.ownerUserId) {
+                continue;
+              }
               if (
                 prior.environmentId === stateRow.environmentId &&
                 prior.environmentPublicKey === stateRow.environmentPublicKey
               ) {
                 continue;
               }
-              // Deactivate before inserting/activating the successor row so the partial active-team-user
-              // unique index is free while FK-cascaded thread routes/grants stay alive for re-parenting.
-              yield* db
-                .update(relaySlackInstallations)
-                .set({ status: "reauth_required", updatedAt: nowIso })
-                .where(eq(relaySlackInstallations.installationId, prior.installationId));
-              superseded.push(prior);
+              // Deactivate active predecessors before inserting/activating the successor row so the partial
+              // active-team-user unique index is free while FK-cascaded thread routes/grants stay alive for re-parenting.
+              if (prior.status === "active") {
+                yield* db
+                  .update(relaySlackInstallations)
+                  .set({ status: "reauth_required", updatedAt: nowIso })
+                  .where(eq(relaySlackInstallations.installationId, prior.installationId));
+              }
+              superseded.push({
+                installationId: prior.installationId,
+                ownerUserId: prior.ownerUserId,
+                environmentId: prior.environmentId,
+                environmentPublicKey: prior.environmentPublicKey,
+                wasActive: prior.status === "active",
+              });
             }
 
             let installationId: string;
@@ -1275,8 +1293,9 @@ const make = Effect.gen(function* () {
         ),
       );
 
-      // Notify any superseded environment (best-effort via queue).
+      // Notify any active superseded environment (best-effort via queue).
       for (const prior of persisted.superseded) {
+        if (!prior.wasActive) continue;
         const supersededDeliveryId = yield* random.uuidV4();
         yield* queueSender
           .send({

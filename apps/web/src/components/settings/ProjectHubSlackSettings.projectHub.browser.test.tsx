@@ -886,6 +886,15 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
     });
     await expect.element(screen.getByText("@alpha-team").first()).toBeVisible();
     await expect.element(screen.getByText("Routing sync incomplete")).toBeVisible();
+
+    // P2-1: Dirtying the Hub disables Retry sync so it never implicitly saves unsaved access/config changes.
+    const prefixInput = screen.getByLabelText("Slack handle for Alpha Hub");
+    await userEvent.type(prefixInput, "-unsaved");
+    await expect.element(screen.getByRole("button", { name: "Retry sync" })).toBeDisabled();
+    await userEvent.clear(prefixInput);
+    await userEvent.type(prefixInput, "alpha");
+    await expect.element(screen.getByRole("button", { name: "Retry sync" })).toBeEnabled();
+
     await screen.getByRole("button", { name: "Retry sync" }).click();
     await expect.poll(() => state.calls.some((c) => c.name === "updateHub")).toBe(true);
     await expect.element(screen.getByText("Routing sync incomplete")).not.toBeInTheDocument();

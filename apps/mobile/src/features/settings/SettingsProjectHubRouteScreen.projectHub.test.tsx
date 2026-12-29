@@ -1436,6 +1436,22 @@ describe("SettingsProjectHubRouteScreen", () => {
         `[data-testid="slack-hub-routing-sync-warning-${PROJECT_ID}"]`,
       ),
     ).not.toBeNull();
+
+    // P2-1: Dirtying the Hub disables Retry sync so it never implicitly saves unsaved edits.
+    const prefixInput = screen.container.querySelector<HTMLInputElement>(
+      `[data-testid="slack-hub-handle-${PROJECT_ID}"]`,
+    );
+    await act(async () => {
+      setInputValue(prefixInput!, "t3-unsaved");
+    });
+    const retryBtnDirty = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Retry sync",
+    );
+    expect(retryBtnDirty?.disabled).toBe(true);
+    await act(async () => {
+      setInputValue(prefixInput!, "t3");
+    });
+
     await screen.clickButton("Retry sync");
     expect(
       screen.container.querySelector(

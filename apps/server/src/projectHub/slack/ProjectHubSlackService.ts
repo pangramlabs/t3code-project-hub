@@ -620,6 +620,7 @@ const parseGrantedScopesJson = (raw: string | null | undefined): ReadonlyArray<s
 const deriveSlackCapabilities = (
   transportMode: ProjectHubSlackTransportMode,
   grantedScopes: ReadonlyArray<string> | null,
+  relaySupportsUserGroupsWrite: boolean | null = null,
 ): {
   readonly capabilities: ProjectHubSlackCapabilities;
   readonly needsScopeUpgrade: boolean;
@@ -640,7 +641,7 @@ const deriveSlackCapabilities = (
       capabilities: {
         customPersona: false,
         userGroups: false,
-        userGroupsWrite: false,
+        ...(relaySupportsUserGroupsWrite === true ? { userGroupsWrite: false } : {}),
         channelPicker: false,
       },
       needsScopeUpgrade: true,
@@ -649,15 +650,21 @@ const deriveSlackCapabilities = (
   const scopeSet = new Set(grantedScopes);
   const customPersona = scopeSet.has("chat:write.customize");
   const userGroups = scopeSet.has("usergroups:read");
-  const userGroupsWrite = scopeSet.has("usergroups:write");
+  const hasWriteScope = scopeSet.has("usergroups:write");
+  const includeUserGroupsWrite = hasWriteScope || relaySupportsUserGroupsWrite === true;
   const channelPicker = scopeSet.has("channels:read") && scopeSet.has("groups:read");
   const filesRead = scopeSet.has("files:read");
   return {
-    capabilities: { customPersona, userGroups, userGroupsWrite, channelPicker },
+    capabilities: {
+      customPersona,
+      userGroups,
+      ...(includeUserGroupsWrite ? { userGroupsWrite: hasWriteScope } : {}),
+      channelPicker,
+    },
     needsScopeUpgrade: !(
       customPersona &&
       userGroups &&
-      userGroupsWrite &&
+      (!includeUserGroupsWrite || hasWriteScope) &&
       channelPicker &&
       filesRead
     ),
@@ -861,6 +868,7 @@ const make = Effect.gen(function* () {
   const pendingLinkCodeRef = yield* Ref.make<PendingLinkCodeState | null>(null);
   const pendingOAuthAttemptRef = yield* Ref.make<PendingOAuthAttempt | null>(null);
   const routingConflictsRef = yield* Ref.make<ReadonlyArray<ProjectHubSlackRoutingConflict>>([]);
+  const relaySupportsUserGroupsWriteRef = yield* Ref.make<boolean | null>(null);
   const socketFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
 
   const clearWorkspaceCaches = () => {
@@ -3925,6 +3933,7 @@ const make = Effect.gen(function* () {
       readonly slackUserId: string;
       readonly slackUserDisplayName: string | null;
       readonly grantedScopes?: ReadonlyArray<string> | undefined;
+      readonly relaySupportsUserGroupsWrite?: boolean | null | undefined;
       readonly relayConfig: RelayConfigSnapshot | null;
     }) {
       const existingWorkspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
@@ -4040,6 +4049,10 @@ const make = Effect.gen(function* () {
       if (switchedTeam) {
         clearWorkspaceCaches();
         yield* Ref.set(routingConflictsRef, []);
+        yield* Ref.set(relaySupportsUserGroupsWriteRef, null);
+      }
+      if (input.relaySupportsUserGroupsWrite !== undefined) {
+        yield* Ref.set(relaySupportsUserGroupsWriteRef, input.relaySupportsUserGroupsWrite);
       }
       yield* hydrateBoundThreads();
       yield* Ref.update(connectionStateRef, (prev) => ({
@@ -4113,6 +4126,9 @@ const make = Effect.gen(function* () {
             ...(installation.grantedScopes !== undefined
               ? { grantedScopes: installation.grantedScopes }
               : {}),
+            relaySupportsUserGroupsWrite:
+              installation.capabilities?.userGroupsWrite !== undefined ||
+              installation.grantedScopes?.includes("usergroups:write") === true,
             relayConfig,
           }).pipe(Effect.ignore);
         }),
@@ -4122,6 +4138,11 @@ const make = Effect.gen(function* () {
 
     if (isActiveRelayWorkspace && workspace !== null) {
       if (installation !== null && installation.status === "active") {
+        yield* Ref.set(
+          relaySupportsUserGroupsWriteRef,
+          installation.capabilities?.userGroupsWrite !== undefined ||
+            installation.grantedScopes?.includes("usergroups:write") === true,
+        );
         if (installation.grantedScopes !== undefined) {
           const nextScopesJson = encodeJson(installation.grantedScopes);
           if (workspace.granted_scopes_json !== nextScopesJson) {
@@ -4173,6 +4194,7 @@ const make = Effect.gen(function* () {
               yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
               yield* Ref.set(pendingLinkCodeRef, null);
               yield* Ref.set(routingConflictsRef, []);
+              yield* Ref.set(relaySupportsUserGroupsWriteRef, null);
               clearWorkspaceCaches();
               yield* Ref.update(connectionStateRef, (prev) => ({
                 ...prev,
@@ -4301,7 +4323,12 @@ const make = Effect.gen(function* () {
     }
 
     const grantedScopes = parseGrantedScopesJson(workspace?.granted_scopes_json);
-    const derivedCaps = deriveSlackCapabilities(transportMode, grantedScopes);
+    const relaySupportsUserGroupsWrite = yield* Ref.get(relaySupportsUserGroupsWriteRef);
+    const derivedCaps = deriveSlackCapabilities(
+      transportMode,
+      grantedScopes,
+      relaySupportsUserGroupsWrite,
+    );
     const routingConflicts = yield* Ref.get(routingConflictsRef);
 
     return {
@@ -4390,7 +4417,12 @@ const make = Effect.gen(function* () {
         ? workspace.reauth_reason === null
         : runtime.state === "connected");
     const grantedScopes = parseGrantedScopesJson(workspace?.granted_scopes_json);
-    const derivedCaps = deriveSlackCapabilities(transportMode, grantedScopes);
+    const relaySupportsUserGroupsWrite = yield* Ref.get(relaySupportsUserGroupsWriteRef);
+    const derivedCaps = deriveSlackCapabilities(
+      transportMode,
+      grantedScopes,
+      relaySupportsUserGroupsWrite,
+    );
 
     return {
       connected,
@@ -4853,6 +4885,9 @@ const make = Effect.gen(function* () {
             ...(envelope.grantedScopes !== undefined
               ? { grantedScopes: envelope.grantedScopes }
               : {}),
+            relaySupportsUserGroupsWrite:
+              envelope.capabilities?.userGroupsWrite !== undefined ||
+              envelope.grantedScopes?.includes("usergroups:write") === true,
             relayConfig,
           }).pipe(
             Effect.as(true),

@@ -252,7 +252,7 @@ it.effect(
       const requests: Array<{ readonly url: string; readonly body: Record<string, unknown> }> = [];
       let nextUsergroupResponse: Record<string, unknown> = {
         ok: true,
-        usergroup: { id: "S09NEWGRP1", handle: "growth", name: "Growth Hub" },
+        usergroup: { id: "S09NEWGRP1", handle: "growth", name: "Growth Hub", user_count: "0" },
       };
       const clientLayer = SlackClient.layer.pipe(
         Layer.provide(
@@ -309,6 +309,10 @@ it.effect(
         {
           ok: true,
           usergroup: { id: "S09NEWGRP1", handle: "growth", name: "Growth Hub", user_count: 1 },
+        },
+        {
+          ok: true,
+          usergroup: { id: "S09NEWGRP1", handle: "growth", name: "Growth Hub", user_count: "1" },
         },
         {
           ok: true,
@@ -666,4 +670,101 @@ it.effect(
       );
       expect(authorizedResult).toBe("ok");
     }),
+);
+
+it.effect(
+  "preserves omitted capabilities.userGroupsWrite and needsScopeUpgrade: false when connected to an older Relay (P2-2)",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const twelveLegacyScopes = [
+          "app_mentions:read",
+          "channels:history",
+          "channels:read",
+          "chat:write",
+          "chat:write.customize",
+          "files:read",
+          "groups:history",
+          "groups:read",
+          "im:history",
+          "im:read",
+          "reactions:write",
+          "usergroups:read",
+        ];
+        let relayAdvertisesWrite = false;
+
+        const layer = makeHarness({
+          suffix: "older-relay-caps",
+          httpHandler: (req) => {
+            if (req.url.endsWith("/v1/server/slack/status")) {
+              return new Response(
+                JSON.stringify({
+                  connected: true,
+                  installation: {
+                    installationId: "inst-legacy",
+                    teamId: "T01TEAM",
+                    teamName: "Pangram Labs",
+                    appId: "A01APP",
+                    botUserId: "U01BOT",
+                    slackUserId: "U01BEN",
+                    status: "active",
+                    dmChannelId: null,
+                    homeChannelIds: [],
+                    completedAttemptId: null,
+                    updatedAt: "2026-12-29T20:00:00.000Z",
+                    grantedScopes: twelveLegacyScopes,
+                    capabilities: {
+                      customPersona: true,
+                      userGroups: true,
+                      ...(relayAdvertisesWrite ? { userGroupsWrite: false } : {}),
+                      channelPicker: true,
+                    },
+                    needsScopeUpgrade: relayAdvertisesWrite,
+                  },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                hasEnabledHubs: false,
+                homeChannelIds: [],
+                sharedChannelIds: [],
+                subteamAliases: [],
+                conflicts: [],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          yield* seedRelaySecrets;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const slackSvc = yield* ProjectHubSlackService.ProjectHubSlackService;
+          const now = "2026-12-29T20:00:00.000Z";
+          yield* db.sql`
+            INSERT INTO hub_slack_workspace (
+              team_id, team_name, app_id, bot_user_id, enabled, transport_mode,
+              installed_by_user_id, reauth_reason, granted_scopes_json, updated_at
+            ) VALUES (
+              'T01TEAM', 'Pangram Labs', 'A01APP', 'U01BOT', 1, 'relay',
+              'U01BEN', NULL, ${JSON.stringify(twelveLegacyScopes)}, ${now}
+            )
+          `;
+
+          // Older Relay omits capabilities.userGroupsWrite -> server preserves undefined and needsScopeUpgrade: false.
+          const olderStatus = yield* slackSvc.getStatus();
+          expect(olderStatus.capabilities?.userGroupsWrite).toBeUndefined();
+          expect(olderStatus.needsScopeUpgrade).toBe(false);
+
+          // Upgraded Relay advertises capabilities.userGroupsWrite: false -> server exposes false and needsScopeUpgrade: true.
+          relayAdvertisesWrite = true;
+          const upgradedStatus = yield* slackSvc.getStatus();
+          expect(upgradedStatus.capabilities?.userGroupsWrite).toBe(false);
+          expect(upgradedStatus.needsScopeUpgrade).toBe(true);
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
 );
