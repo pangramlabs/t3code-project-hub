@@ -7,9 +7,11 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  areB3CanvasDocumentsEqual,
   b3DocumentToExcalidrawElements,
   createQuickStickyInDocument,
   excalidrawElementsToB3Document,
+  excalidrawElementsToB3DocumentWithMeta,
   getSelectedB3ElementId,
   parseCanvasAnchorSelector,
   prepareRestoredCanvasDocument,
@@ -361,5 +363,245 @@ describe("canvasExcalidrawAdapter", () => {
       expect(created.frameId).toBe("frame-ingest");
       expect(created.status).toBe("draft");
     }
+  });
+
+  it("P1-3: prefers originalText over Excalidraw word-wrapped text so card titles and stickies never truncate", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "freeform",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-long": {
+          id: "node-long",
+          type: "node",
+          shape: "card",
+          title: "Distributed Training Pipeline Controller",
+          body: "Keep batch size stable",
+          x: 40,
+          y: 40,
+          w: 220,
+          h: 110,
+        },
+        "sticky-long": {
+          id: "sticky-long",
+          type: "sticky",
+          text: "Check memory spikes across all four workers before shipping",
+          color: "yellow",
+          attachedToId: null,
+          frameId: null,
+          linkedAnchorId: null,
+          status: "draft",
+          authorLabel: "You",
+          authorKind: "user",
+          x: 300,
+          y: 40,
+          w: 180,
+          h: 100,
+        },
+      },
+      zOrder: ["node-long", "sticky-long"],
+    };
+
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" }).map((el) => {
+      if (el.containerId === "node-long") {
+        // Simulate Excalidraw wrapping text across 3 lines on card resize while keeping originalText intact.
+        return {
+          ...el,
+          text: "Distributed\nTraining\nPipeline\nController",
+          originalText: "Distributed Training Pipeline Controller",
+        };
+      }
+      if (el.containerId === "sticky-long") {
+        return {
+          ...el,
+          text: "Check memory\nspikes across\nall four workers\nbefore shipping",
+          originalText: "Check memory spikes across all four workers before shipping",
+        };
+      }
+      return el;
+    });
+
+    const synced = excalidrawElementsToB3Document(ex, doc, { mode: "edit" });
+    const node = synced.elements["node-long"];
+    const sticky = synced.elements["sticky-long"];
+    expect(node?.type === "node" ? node.title : null).toBe(
+      "Distributed Training Pipeline Controller",
+    );
+    expect(sticky?.type === "sticky" ? sticky.text : null).toBe(
+      "Check memory spikes across all four workers before shipping",
+    );
+    expect(areB3CanvasDocumentsEqual(doc, synced)).toBe(true);
+  });
+
+  it("P1-4: protects canonical nodes and edges in Propose Mode (delete -> proposal, drag reverts, text edit -> proposedPatch)", () => {
+    const doc = createCanvasTemplate("dag");
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" });
+
+    // 1) Deleting canonical node-extract in Propose Mode keeps it intact with a draft delete proposal.
+    const afterDelete = ex.map((el) =>
+      el.id === "node-extract" || el.containerId === "node-extract"
+        ? { ...el, isDeleted: true }
+        : el,
+    );
+    const deleteRes = excalidrawElementsToB3DocumentWithMeta(afterDelete, doc, {
+      mode: "propose",
+      nowIso: "2026-12-29T12:00:00.000Z",
+      nextProposalId: () => "prop-del-1",
+    });
+    expect(deleteRes.requiresSurfaceResync).toBe(true);
+    const deletedNode = deleteRes.document.elements["node-extract"];
+    expect(deletedNode?.type).toBe("node");
+    if (deletedNode?.type === "node") {
+      expect(deletedNode.title).toBe("Input Parser");
+      expect(deletedNode.proposal).toEqual(
+        expect.objectContaining({
+          proposalId: "prop-del-1",
+          state: "draft",
+          action: "delete",
+          targetElementId: "node-extract",
+        }),
+      );
+    }
+
+    // 2) Dragging/resizing canonical node-extract in Propose Mode reverts geometry and requests surface resync.
+    const origNode = doc.elements["node-extract"]!;
+    const afterDrag = ex.map((el) =>
+      el.id === "node-extract" ? { ...el, x: el.x + 150, width: el.width + 40 } : el,
+    );
+    const dragRes = excalidrawElementsToB3DocumentWithMeta(afterDrag, doc, {
+      mode: "propose",
+      nowIso: "2026-12-29T12:00:00.000Z",
+    });
+    expect(dragRes.requiresSurfaceResync).toBe(true);
+    const draggedNode = dragRes.document.elements["node-extract"];
+    if (draggedNode?.type === "node" && origNode.type === "node") {
+      expect(draggedNode.x).toBe(origNode.x);
+      expect(draggedNode.w).toBe(origNode.w);
+    }
+
+    // 3) Editing canonical node text in Propose Mode writes proposedPatch.title without mutating canonical title.
+    const afterTextEdit = ex.map((el) =>
+      el.containerId === "node-extract"
+        ? { ...el, text: "Extract v2", originalText: "Extract v2" }
+        : el,
+    );
+    const editRes = excalidrawElementsToB3DocumentWithMeta(afterTextEdit, doc, {
+      mode: "propose",
+      nowIso: "2026-12-29T12:00:00.000Z",
+      nextProposalId: () => "prop-mod-1",
+    });
+    const editedNode = editRes.document.elements["node-extract"];
+    if (editedNode?.type === "node") {
+      expect(editedNode.title).toBe("Input Parser");
+      expect(editedNode.proposal?.action).toBe("modify");
+      expect(editedNode.proposal?.proposedPatch?.title).toBe("Extract v2");
+    }
+  });
+
+  it("P2-1: preserves original zOrder when a node appears after an edge so opening an agent canvas stays clean", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "n-1": {
+          id: "n-1",
+          type: "node",
+          shape: "card",
+          title: "Step 1",
+          x: 40,
+          y: 40,
+          w: 200,
+          h: 90,
+        },
+        "n-2": {
+          id: "n-2",
+          type: "node",
+          shape: "card",
+          title: "Step 2",
+          x: 320,
+          y: 40,
+          w: 200,
+          h: 90,
+        },
+        "e-1": {
+          id: "e-1",
+          type: "edge",
+          fromId: "n-1",
+          toId: "n-2",
+          lineStyle: "solid",
+          directed: true,
+        },
+        "n-3": {
+          id: "n-3",
+          type: "node",
+          shape: "card",
+          title: "Agent Added Later",
+          x: 600,
+          y: 40,
+          w: 200,
+          h: 90,
+        },
+      },
+      // Node added after an edge in zOrder (common for agent canvas_patch appends).
+      zOrder: ["n-1", "n-2", "e-1", "n-3"],
+    };
+
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" });
+    const roundTripped = excalidrawElementsToB3Document(ex, doc, { mode: "edit" });
+    expect(roundTripped.zOrder).toEqual(["n-1", "n-2", "e-1", "n-3"]);
+    expect(areB3CanvasDocumentsEqual(doc, roundTripped)).toBe(true);
+  });
+
+  it("strips proposal metadata when an external proposal element is pasted or duplicated (no authorKind laundering)", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "freeform",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-ext": {
+          id: "node-ext",
+          type: "node",
+          shape: "rounded",
+          title: "External Idea",
+          x: 40,
+          y: 40,
+          w: 220,
+          h: 100,
+          proposal: {
+            proposalId: "prop-ext-1",
+            state: "draft",
+            action: "add",
+            targetElementId: null,
+            authorLabel: "Guest",
+            authorKind: "external",
+            createdAt: "2026-12-29T12:00:00.000Z",
+          },
+        },
+      },
+      zOrder: ["node-ext"],
+    };
+
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" });
+    const origShape = ex.find((el) => el.id === "node-ext")!;
+    const pastedCopy: ExcalidrawElementLike = {
+      ...origShape,
+      id: "node-ext-copy",
+      x: origShape.x + 260,
+      boundElements: null,
+    };
+
+    const synced = excalidrawElementsToB3Document([...ex, pastedCopy], doc, {
+      mode: "edit",
+      nowIso: "2026-12-29T12:00:00.000Z",
+    });
+    expect(validateCanvasDocument(synced).ok).toBe(true);
+    expect(validateCanvasSubmissionProvenance(doc, synced).ok).toBe(true);
+
+    // Original keeps external provenance; pasted duplicate never launders external proposal into user.
+    const orig = synced.elements["node-ext"];
+    const copy = synced.elements["node-ext-copy"];
+    expect(orig?.type === "node" ? orig.proposal?.authorKind : null).toBe("external");
+    expect(copy?.type === "node" ? copy.proposal : "missing").toBeUndefined();
   });
 });

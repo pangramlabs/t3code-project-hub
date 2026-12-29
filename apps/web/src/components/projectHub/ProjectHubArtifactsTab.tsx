@@ -280,6 +280,7 @@ export function ProjectHubArtifactsTab({
   const [loadingContent, setLoadingContent] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [contentReloadNonce, setContentReloadNonce] = useState(0);
+  const canvasFlushRef = useRef<(() => void) | null>(null);
   const [pinningArtifactId, setPinningArtifactId] = useState<string | null>(null);
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
   const [blockedPreviewState, setBlockedPreviewState] = useState<{
@@ -581,10 +582,15 @@ export function ProjectHubArtifactsTab({
       };
     });
   };
+  const latestKnownVersion = Math.max(
+    selectedMeta?.currentVersion ?? 0,
+    loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : 0,
+  );
   const effectiveVersion =
     selectedVersion === null
-      ? (selectedMeta?.currentVersion ??
-        (loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : null))
+      ? latestKnownVersion > 0
+        ? latestKnownVersion
+        : null
       : selectedVersion;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
@@ -694,6 +700,9 @@ export function ProjectHubArtifactsTab({
   ]);
 
   const handleSelectArtifact = (artifactId: string) => {
+    if (artifactId !== selectedArtifactId) {
+      canvasFlushRef.current?.();
+    }
     const nextMeta =
       collectionArtifacts.find((a) => a.id === artifactId) ??
       activeArtifacts.find((a) => a.id === artifactId) ??
@@ -956,6 +965,7 @@ export function ProjectHubArtifactsTab({
     if (versionStr === null) return;
     const parsed = Number.parseInt(versionStr, 10);
     if (Number.isNaN(parsed)) return;
+    canvasFlushRef.current?.();
     setLoadingContent(true);
     setSelectedVersion(parsed);
     setBlockedPreviewState(null);
@@ -2020,6 +2030,7 @@ export function ProjectHubArtifactsTab({
                         size="xs"
                         variant="ghost"
                         onClick={() => {
+                          if (!rawView) canvasFlushRef.current?.();
                           setCommentState({ mode: "interact" });
                           setRawView((prev) => !prev);
                         }}
@@ -2241,6 +2252,7 @@ export function ProjectHubArtifactsTab({
                           displayArtifact.kind === "canvas" ? (
                             <MenuItem
                               onClick={() => {
+                                if (!rawView) canvasFlushRef.current?.();
                                 setCommentState({ mode: "interact" });
                                 setRawView((prev) => !prev);
                               }}
@@ -2394,10 +2406,14 @@ export function ProjectHubArtifactsTab({
                     }
                     syncingShareComments={syncingShareComments}
                     onSyncShareComments={handleSyncShareComments}
+                    flushRef={canvasFlushRef}
                     onArtifactUpdated={(nextLoaded) => {
                       setLoaded(nextLoaded);
+                      setVersions((prev) => [
+                        nextLoaded.version,
+                        ...prev.filter((ver) => ver.version !== nextLoaded.version.version),
+                      ]);
                       setSelectedVersion(null);
-                      setContentReloadNonce((prev) => prev + 1);
                       setCommentsRefreshNonce((prev) => prev + 1);
                     }}
                     onRequestReload={() => {

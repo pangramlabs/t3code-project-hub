@@ -180,6 +180,7 @@ const STICKY_COLOR_SET: ReadonlySet<string> = new Set<B3CanvasStickyColor>([
 
 const BOUND_TEXT_SUFFIX = "__b3text";
 const DELETE_PREFIX = "[DELETE] ";
+const PROPOSED_PREFIX = "[PROPOSED] ";
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 function deterministicSeed(id: string): number {
@@ -216,21 +217,49 @@ function isHiddenInactiveProposalElement(el: B3CanvasElement): boolean {
 
 function buildNodeDisplayText(node: B3CanvasNodeElement): string {
   const activeProposal = isActiveProposal(node.proposal) ? node.proposal : undefined;
-  const titlePrefix = activeProposal?.action === "delete" ? DELETE_PREFIX : "";
-  const lines: Array<string> = [`${titlePrefix}${node.title || "Untitled"}`];
-  if (node.status) {
-    lines.push(`[${node.status}]`);
+  const proposedPatch = activeProposal?.proposedPatch;
+  const effectiveTitle =
+    activeProposal?.action === "modify" && proposedPatch?.title !== undefined
+      ? proposedPatch.title
+      : node.title;
+  const titlePrefix =
+    activeProposal?.action === "delete"
+      ? DELETE_PREFIX
+      : activeProposal?.action === "modify" && proposedPatch !== undefined
+        ? PROPOSED_PREFIX
+        : "";
+  const lines: Array<string> = [`${titlePrefix}${effectiveTitle || "Untitled"}`];
+  const effectiveStatus =
+    activeProposal?.action === "modify" && proposedPatch?.status !== undefined
+      ? (proposedPatch.status ?? undefined)
+      : node.status;
+  if (effectiveStatus) {
+    lines.push(`[${effectiveStatus}]`);
   }
-  if (node.body && node.body.trim().length > 0) {
+  const effectiveBody =
+    activeProposal?.action === "modify" && proposedPatch?.body !== undefined
+      ? (proposedPatch.body ?? undefined)
+      : node.body;
+  if (effectiveBody && effectiveBody.trim().length > 0) {
     const clippedBody =
-      node.body.trim().length > 84 ? `${node.body.trim().slice(0, 83)}…` : node.body.trim();
+      effectiveBody.trim().length > 84
+        ? `${effectiveBody.trim().slice(0, 83)}…`
+        : effectiveBody.trim();
     lines.push(clippedBody);
   }
-  if (node.fields) {
-    const entries = Object.entries(node.fields).slice(0, 3);
-    for (const [k, v] of entries) {
-      lines.push(`${k}: ${String(v)}`);
+  const effectiveFields: Record<string, B3CanvasFieldValue> = { ...node.fields };
+  if (activeProposal?.action === "modify" && proposedPatch?.fields !== undefined) {
+    for (const [k, v] of Object.entries(proposedPatch.fields)) {
+      if (v === null) {
+        delete effectiveFields[k];
+      } else {
+        effectiveFields[k] = v;
+      }
     }
+  }
+  const entries = Object.entries(effectiveFields).slice(0, 3);
+  for (const [k, v] of entries) {
+    lines.push(`${k}: ${String(v)}`);
   }
   return lines.join("\n");
 }
@@ -241,16 +270,21 @@ function extractEditedNodeTitle(
 ): string {
   // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical fallback title stored in b3.canvas.v1 document JSON.
   if (boundText === undefined) return previousNode?.title ?? "Untitled";
+  if (previousNode !== undefined && boundText === buildNodeDisplayText(previousNode)) {
+    const activeProposal = isActiveProposal(previousNode.proposal)
+      ? previousNode.proposal
+      : undefined;
+    if (activeProposal?.action === "modify" && activeProposal.proposedPatch?.title !== undefined) {
+      return activeProposal.proposedPatch.title;
+    }
+    return previousNode.title;
+  }
   const firstLine = boundText.split(/\r?\n/, 1)[0] ?? "";
   const cleaned = firstLine.startsWith(DELETE_PREFIX)
     ? firstLine.slice(DELETE_PREFIX.length)
-    : firstLine;
-  if (previousNode !== undefined) {
-    // If the bound text still matches our rendered multi-line preview verbatim, preserve exact title.
-    if (boundText === buildNodeDisplayText(previousNode)) {
-      return previousNode.title;
-    }
-  }
+    : firstLine.startsWith(PROPOSED_PREFIX)
+      ? firstLine.slice(PROPOSED_PREFIX.length)
+      : firstLine;
   return cleaned.trim();
 }
 
@@ -749,18 +783,39 @@ export interface ExcalidrawToB3Options {
   readonly nextProposalId?: (() => string) | undefined;
 }
 
+export interface ExcalidrawToB3Result {
+  readonly document: B3CanvasDocumentV1;
+  readonly requiresSurfaceResync: boolean;
+}
+
 function defaultProposalId(): string {
   return `prop-${randomUUID()}`;
+}
+
+function isCanonicalProtectedElement(
+  el: B3CanvasElement | undefined,
+): el is B3CanvasNodeElement | B3CanvasEdgeElement {
+  if (el === undefined) return false;
+  if (el.type !== "node" && el.type !== "edge") return false;
+  return el.proposal?.action !== "add";
 }
 
 function sanitizeProposalForCanvasSync(params: {
   readonly candidate: B3CanvasProposalMeta | undefined;
   readonly previousElement: B3CanvasElement | undefined;
   readonly seenProposalIds: Set<string>;
+  readonly prevExternalProposalIds: ReadonlySet<string>;
   readonly nextProposalId: () => string;
   readonly nowIso: string;
 }): B3CanvasProposalMeta | undefined {
-  const { candidate, previousElement, seenProposalIds, nextProposalId, nowIso } = params;
+  const {
+    candidate,
+    previousElement,
+    seenProposalIds,
+    prevExternalProposalIds,
+    nextProposalId,
+    nowIso,
+  } = params;
   if (candidate === undefined) return undefined;
 
   const prevCarrier =
@@ -770,9 +825,19 @@ function sanitizeProposalForCanvasSync(params: {
       : undefined;
   const prevSameProposal =
     prevCarrier?.proposal?.proposalId === candidate.proposalId ? prevCarrier.proposal : undefined;
+  const isExternalOrigin =
+    candidate.authorKind === "external" ||
+    prevCarrier?.proposal?.authorKind === "external" ||
+    prevExternalProposalIds.has(candidate.proposalId);
 
-  // Duplicate proposalId (e.g. copy/paste in Excalidraw) must get a fresh draft ID and clear server fields.
-  if (seenProposalIds.has(candidate.proposalId)) {
+  // Duplicate/pasted proposalId (e.g. copy/paste in Excalidraw): never launder external proposals into user proposals.
+  if (
+    seenProposalIds.has(candidate.proposalId) ||
+    (prevCarrier === undefined && isExternalOrigin)
+  ) {
+    if (isExternalOrigin) {
+      return undefined;
+    }
     const freshId = nextProposalId();
     seenProposalIds.add(freshId);
     return {
@@ -780,7 +845,7 @@ function sanitizeProposalForCanvasSync(params: {
       proposalId: freshId,
       state: "draft",
       linkedAnchorId: null,
-      authorKind: prevCarrier?.proposal?.authorKind === "external" ? "external" : "user",
+      authorKind: "user",
       createdAt: nowIso,
     };
   }
@@ -794,8 +859,7 @@ function sanitizeProposalForCanvasSync(params: {
       : candidate.state;
   const preservedLinkedAnchorId =
     prevSameProposal !== undefined ? (prevSameProposal.linkedAnchorId ?? null) : null;
-  const preservedAuthorKind =
-    prevCarrier?.proposal?.authorKind === "external" ? "external" : candidate.authorKind;
+  const preservedAuthorKind = isExternalOrigin ? "external" : candidate.authorKind;
 
   return {
     ...candidate,
@@ -820,11 +884,11 @@ function stickyColorFromString(raw: string | undefined): B3CanvasStickyColor {
   return "yellow";
 }
 
-export function excalidrawElementsToB3Document(
+export function excalidrawElementsToB3DocumentWithMeta(
   excalidrawElements: ReadonlyArray<ExcalidrawElementLike>,
   previousDoc: B3CanvasDocumentV1,
   opts?: ExcalidrawToB3Options,
-): B3CanvasDocumentV1 {
+): ExcalidrawToB3Result {
   const mode = opts?.mode ?? "edit";
   const authorLabel = opts?.authorLabel?.trim() || "You";
   const nowIso = opts?.nowIso ?? new Date().toISOString();
@@ -832,18 +896,29 @@ export function excalidrawElementsToB3Document(
 
   const live = excalidrawElements.filter((el) => !el.isDeleted && el.type !== "selection");
 
-  // Map bound text elements by their containerId so text edits update owning nodes/stickies/edges.
+  const prevExternalProposalIds = new Set<string>();
+  for (const prevEl of Object.values(previousDoc.elements)) {
+    if (
+      (prevEl.type === "node" || prevEl.type === "edge") &&
+      prevEl.proposal?.authorKind === "external"
+    ) {
+      prevExternalProposalIds.add(prevEl.proposal.proposalId);
+    }
+  }
+
+  // Prefer Excalidraw's unwrapped originalText over visually wrapped text so resizing never truncates titles or stickies.
   const boundTextByContainer = new Map<string, string>();
   for (const el of live) {
     if (el.type === "text" && el.containerId) {
-      boundTextByContainer.set(el.containerId, el.text ?? el.originalText ?? "");
+      boundTextByContainer.set(el.containerId, el.originalText ?? el.text ?? "");
     }
   }
 
   const nextElements: Record<string, B3CanvasElement> = {};
-  const zOrder: Array<string> = [];
+  const sceneOrder: Array<string> = [];
   const seenIds = new Set<string>();
   const seenProposalIds = new Set<string>();
+  let requiresSurfaceResync = false;
   const pendingEdges: Array<{
     readonly raw: ExcalidrawElementLike;
     readonly b3: B3CustomDataPayload | null;
@@ -886,7 +961,7 @@ export function excalidrawElementsToB3Document(
             : {}),
       };
       nextElements[id] = frame;
-      zOrder.push(id);
+      sceneOrder.push(id);
       continue;
     }
 
@@ -901,13 +976,23 @@ export function excalidrawElementsToB3Document(
         type: "sticky",
         text,
         color: stickyColorFromString(b3?.color ?? prevSticky?.color),
-        attachedToId: prevSticky?.attachedToId ?? b3?.attachedToId ?? null,
-        frameId: el.frameId ?? null,
-        linkedAnchorId: prevSticky?.linkedAnchorId ?? null,
+        ...(prevSticky?.attachedToId !== undefined
+          ? { attachedToId: prevSticky.attachedToId }
+          : b3?.attachedToId !== undefined
+            ? { attachedToId: b3.attachedToId }
+            : {}),
+        ...((el.frameId ?? null) !== null
+          ? { frameId: el.frameId! }
+          : prevSticky?.frameId === null
+            ? { frameId: null }
+            : {}),
+        ...(prevSticky?.linkedAnchorId !== undefined
+          ? { linkedAnchorId: prevSticky.linkedAnchorId }
+          : {}),
         status: candidateStatus,
         authorLabel: prevSticky?.authorLabel ?? b3?.authorLabel ?? authorLabel,
         authorKind:
-          prevSticky?.authorKind === "external"
+          prevSticky?.authorKind === "external" || b3?.authorKind === "external"
             ? "external"
             : (prevSticky?.authorKind ?? b3?.authorKind ?? "user"),
         x: clampCoordinate(el.x),
@@ -916,7 +1001,7 @@ export function excalidrawElementsToB3Document(
         h: clampDimension(el.height, prevSticky?.h ?? 120),
       };
       nextElements[id] = sticky;
-      zOrder.push(id);
+      sceneOrder.push(id);
       continue;
     }
 
@@ -934,30 +1019,38 @@ export function excalidrawElementsToB3Document(
               .slice(0, MAX_FREEHAND_POINTS)
               .map(([px, py]) => [clampCoordinate(px), clampCoordinate(py)] as const)
           : prevAnn?.points;
+      const color =
+        prevAnn !== undefined && prevAnn.color === undefined && b3?.color === undefined
+          ? undefined
+          : (b3?.color ?? prevAnn?.color ?? el.strokeColor);
+      const strokeWidth =
+        prevAnn !== undefined && prevAnn.strokeWidth === undefined && el.strokeWidth === 1.5
+          ? undefined
+          : (prevAnn?.strokeWidth ?? (el.strokeWidth > 0 ? el.strokeWidth : undefined));
       const ann: B3CanvasAnnotationElement = {
         id,
         type: "annotation",
         subtype,
-        frameId: el.frameId ?? null,
+        ...((el.frameId ?? null) !== null
+          ? { frameId: el.frameId! }
+          : prevAnn?.frameId === null
+            ? { frameId: null }
+            : {}),
         x: clampCoordinate(el.x),
         y: clampCoordinate(el.y),
         w: clampDimension(el.width, prevAnn?.w ?? 120),
         h: clampDimension(el.height, prevAnn?.h ?? 36),
         ...(subtype === "text"
-          ? { text: el.text ?? el.originalText ?? prevAnn?.text ?? "" }
+          ? { text: el.originalText ?? el.text ?? prevAnn?.text ?? "" }
           : prevAnn?.text !== undefined
             ? { text: prevAnn.text }
             : {}),
         ...(points ? { points } : {}),
-        ...((b3?.color ?? prevAnn?.color ?? el.strokeColor)
-          ? { color: b3?.color ?? prevAnn?.color ?? el.strokeColor }
-          : {}),
-        ...((prevAnn?.strokeWidth ?? (el.strokeWidth > 0 ? el.strokeWidth : undefined))
-          ? { strokeWidth: prevAnn?.strokeWidth ?? el.strokeWidth }
-          : {}),
+        ...(color !== undefined ? { color } : {}),
+        ...(strokeWidth !== undefined ? { strokeWidth } : {}),
       };
       nextElements[id] = ann;
-      zOrder.push(id);
+      sceneOrder.push(id);
       continue;
     }
 
@@ -965,7 +1058,71 @@ export function excalidrawElementsToB3Document(
     const prevNode = prev?.type === "node" ? prev : undefined;
     const isBrandNew = prevNode === undefined;
     const boundText = boundTextByContainer.get(id);
-    const title = extractEditedNodeTitle(boundText, prevNode);
+    const editedTitle = extractEditedNodeTitle(boundText, prevNode);
+
+    // P1-4: In Propose Mode, canonical nodes stay intact; geometry moves/resizes revert and text edits become proposedPatch.
+    if (mode === "propose" && isCanonicalProtectedElement(prevNode)) {
+      const nextX = clampCoordinate(el.x);
+      const nextY = clampCoordinate(el.y);
+      const nextW = clampDimension(el.width, prevNode.w);
+      const nextH = clampDimension(el.height, prevNode.h);
+      const nextFrameId = el.frameId ?? null;
+      const prevFrameId = prevNode.frameId ?? null;
+      const geometryOrFrameChanged =
+        nextX !== prevNode.x ||
+        nextY !== prevNode.y ||
+        nextW !== prevNode.w ||
+        nextH !== prevNode.h ||
+        nextFrameId !== prevFrameId;
+
+      const currentEffectiveTitle =
+        prevNode.proposal?.action === "modify" &&
+        prevNode.proposal.proposedPatch?.title !== undefined
+          ? prevNode.proposal.proposedPatch.title
+          : prevNode.title;
+      const titleEdited =
+        boundText !== undefined && editedTitle.length > 0 && editedTitle !== currentEffectiveTitle;
+
+      let nextProposal = prevNode.proposal;
+      if (titleEdited) {
+        nextProposal = {
+          proposalId: prevNode.proposal?.proposalId ?? nextProposalId(),
+          state: "draft",
+          action: "modify",
+          targetElementId: prevNode.id,
+          rationale: prevNode.proposal?.rationale ?? "",
+          proposedPatch: {
+            ...prevNode.proposal?.proposedPatch,
+            title: editedTitle,
+          },
+          linkedAnchorId: prevNode.proposal?.linkedAnchorId ?? null,
+          authorLabel: prevNode.proposal?.authorLabel ?? authorLabel,
+          authorKind: prevNode.proposal?.authorKind === "external" ? "external" : "user",
+          createdAt: prevNode.proposal?.createdAt ?? nowIso,
+        };
+      }
+
+      const sanitizedProposal = sanitizeProposalForCanvasSync({
+        candidate: nextProposal,
+        previousElement: prevNode,
+        seenProposalIds,
+        prevExternalProposalIds,
+        nextProposalId,
+        nowIso,
+      });
+
+      if (geometryOrFrameChanged || titleEdited) {
+        requiresSurfaceResync = true;
+      }
+
+      nextElements[id] = {
+        ...prevNode,
+        ...(sanitizedProposal !== undefined ? { proposal: sanitizedProposal } : {}),
+      };
+      sceneOrder.push(id);
+      continue;
+    }
+
     const rawProposal: B3CanvasProposalMeta | undefined =
       prevNode?.proposal ??
       b3?.proposal ??
@@ -984,6 +1141,7 @@ export function excalidrawElementsToB3Document(
       candidate: rawProposal,
       previousElement: prevNode,
       seenProposalIds,
+      prevExternalProposalIds,
       nextProposalId,
       nowIso,
     });
@@ -992,7 +1150,7 @@ export function excalidrawElementsToB3Document(
       type: "node",
       shape: shapeFromExcalidraw(el, prevNode?.shape ?? b3?.shape),
       // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical fallback node title stored in b3.canvas.v1 document JSON.
-      title: title || prevNode?.title || "Untitled",
+      title: editedTitle || prevNode?.title || "Untitled",
       ...(prevNode?.body !== undefined
         ? { body: prevNode.body }
         : b3?.body !== undefined
@@ -1016,7 +1174,11 @@ export function excalidrawElementsToB3Document(
         : b3?.codeRef !== undefined
           ? { codeRef: { ...b3.codeRef } }
           : {}),
-      frameId: el.frameId ?? null,
+      ...((el.frameId ?? null) !== null
+        ? { frameId: el.frameId! }
+        : prevNode?.frameId === null
+          ? { frameId: null }
+          : {}),
       x: clampCoordinate(el.x),
       y: clampCoordinate(el.y),
       w: clampDimension(el.width, prevNode?.w ?? 220),
@@ -1029,10 +1191,45 @@ export function excalidrawElementsToB3Document(
       ...(proposal !== undefined ? { proposal } : {}),
     };
     nextElements[id] = node;
-    zOrder.push(id);
+    sceneOrder.push(id);
   }
 
-  // Re-attach preserved hidden inactive proposal elements if any existed in previousDoc? No — inactive proposals are already resolved/rejected in canonical doc only if still there; preserve rejected non-add proposals naturally above since they weren't hidden.
+  // P1-4: In Propose Mode, deleting a canonical node preserves it on the board with a draft delete proposal.
+  if (mode === "propose") {
+    for (const prevId of previousDoc.zOrder) {
+      if (seenIds.has(prevId)) continue;
+      const prevEl = previousDoc.elements[prevId];
+      if (prevEl?.type !== "node" || !isCanonicalProtectedElement(prevEl)) continue;
+      seenIds.add(prevId);
+      const deleteProposal: B3CanvasProposalMeta =
+        prevEl.proposal !== undefined && isActiveProposal(prevEl.proposal)
+          ? prevEl.proposal
+          : {
+              proposalId: nextProposalId(),
+              state: "draft",
+              action: "delete",
+              targetElementId: prevEl.id,
+              rationale: "",
+              authorLabel,
+              authorKind: "user",
+              createdAt: nowIso,
+            };
+      const sanitized = sanitizeProposalForCanvasSync({
+        candidate: deleteProposal,
+        previousElement: prevEl,
+        seenProposalIds,
+        prevExternalProposalIds,
+        nextProposalId,
+        nowIso,
+      });
+      nextElements[prevId] = {
+        ...prevEl,
+        ...(sanitized !== undefined ? { proposal: sanitized } : {}),
+      };
+      sceneOrder.push(prevId);
+      requiresSurfaceResync = true;
+    }
+  }
 
   // Process edges after non-edge elements so endpoint validity is known.
   for (const { raw: el, b3, prev } of pendingEdges) {
@@ -1068,13 +1265,55 @@ export function excalidrawElementsToB3Document(
         color: el.strokeColor,
         strokeWidth: el.strokeWidth > 0 ? el.strokeWidth : 1.5,
       };
-      zOrder.push(id);
+      sceneOrder.push(id);
       continue;
     }
 
     seenIds.add(id);
-    const isBrandNew = prevEdge === undefined;
     const boundLabel = boundTextByContainer.get(id);
+
+    // P1-4: In Propose Mode, canonical edges stay intact; rewires/label edits become draft proposals.
+    if (mode === "propose" && isCanonicalProtectedElement(prevEdge)) {
+      const endpointsChanged = fromId !== prevEdge.fromId || toId !== prevEdge.toId;
+      const trimmedLabel = boundLabel?.trim();
+      const labelChanged = boundLabel !== undefined && trimmedLabel !== (prevEdge.label ?? "");
+      let nextProposal = prevEdge.proposal;
+      if (endpointsChanged || labelChanged) {
+        nextProposal = {
+          proposalId: prevEdge.proposal?.proposalId ?? nextProposalId(),
+          state: "draft",
+          action: endpointsChanged ? "rewire" : "modify",
+          targetElementId: prevEdge.id,
+          rationale: prevEdge.proposal?.rationale ?? "",
+          proposedPatch: {
+            ...prevEdge.proposal?.proposedPatch,
+            ...(endpointsChanged ? { fromId, toId } : {}),
+            ...(labelChanged ? { label: trimmedLabel || null } : {}),
+          },
+          linkedAnchorId: prevEdge.proposal?.linkedAnchorId ?? null,
+          authorLabel: prevEdge.proposal?.authorLabel ?? authorLabel,
+          authorKind: prevEdge.proposal?.authorKind === "external" ? "external" : "user",
+          createdAt: prevEdge.proposal?.createdAt ?? nowIso,
+        };
+        requiresSurfaceResync = true;
+      }
+      const sanitized = sanitizeProposalForCanvasSync({
+        candidate: nextProposal,
+        previousElement: prevEdge,
+        seenProposalIds,
+        prevExternalProposalIds,
+        nextProposalId,
+        nowIso,
+      });
+      nextElements[id] = {
+        ...prevEdge,
+        ...(sanitized !== undefined ? { proposal: sanitized } : {}),
+      };
+      sceneOrder.push(id);
+      continue;
+    }
+
+    const isBrandNew = prevEdge === undefined;
     const label = boundLabel !== undefined ? boundLabel.trim() : prevEdge?.label;
     const rawProposal: B3CanvasProposalMeta | undefined =
       prevEdge?.proposal ??
@@ -1094,6 +1333,7 @@ export function excalidrawElementsToB3Document(
       candidate: rawProposal,
       previousElement: prevEdge,
       seenProposalIds,
+      prevExternalProposalIds,
       nextProposalId,
       nowIso,
     });
@@ -1123,7 +1363,66 @@ export function excalidrawElementsToB3Document(
       ...(proposal !== undefined ? { proposal } : {}),
     };
     nextElements[id] = edge;
-    zOrder.push(id);
+    sceneOrder.push(id);
+  }
+
+  // P1-4: In Propose Mode, deleting a canonical edge preserves it with a draft delete proposal (if endpoints still exist).
+  if (mode === "propose") {
+    for (const prevId of previousDoc.zOrder) {
+      if (seenIds.has(prevId)) continue;
+      const prevEl = previousDoc.elements[prevId];
+      if (prevEl?.type !== "edge" || !isCanonicalProtectedElement(prevEl)) continue;
+      if (
+        !Object.hasOwn(nextElements, prevEl.fromId) ||
+        !Object.hasOwn(nextElements, prevEl.toId)
+      ) {
+        continue;
+      }
+      seenIds.add(prevId);
+      const deleteProposal: B3CanvasProposalMeta =
+        prevEl.proposal !== undefined && isActiveProposal(prevEl.proposal)
+          ? prevEl.proposal
+          : {
+              proposalId: nextProposalId(),
+              state: "draft",
+              action: "delete",
+              targetElementId: prevEl.id,
+              rationale: "",
+              authorLabel,
+              authorKind: "user",
+              createdAt: nowIso,
+            };
+      const sanitized = sanitizeProposalForCanvasSync({
+        candidate: deleteProposal,
+        previousElement: prevEl,
+        seenProposalIds,
+        prevExternalProposalIds,
+        nextProposalId,
+        nowIso,
+      });
+      nextElements[prevId] = {
+        ...prevEl,
+        ...(sanitized !== undefined ? { proposal: sanitized } : {}),
+      };
+      sceneOrder.push(prevId);
+      requiresSurfaceResync = true;
+    }
+  }
+
+  // P2-1: Preserve original zOrder for existing elements so opening an agent-authored canvas never triggers phantom dirty state.
+  const zOrder: Array<string> = [];
+  const placedInZOrder = new Set<string>();
+  for (const prevId of previousDoc.zOrder) {
+    if (Object.hasOwn(nextElements, prevId) && !placedInZOrder.has(prevId)) {
+      zOrder.push(prevId);
+      placedInZOrder.add(prevId);
+    }
+  }
+  for (const id of sceneOrder) {
+    if (Object.hasOwn(nextElements, id) && !placedInZOrder.has(id)) {
+      zOrder.push(id);
+      placedInZOrder.add(id);
+    }
   }
 
   // Final referential integrity pass: clean dangling frameId, attachedToId, and proposal.targetElementId.
@@ -1161,12 +1460,23 @@ export function excalidrawElementsToB3Document(
   }
 
   return {
-    schemaVersion: CANVAS_SCHEMA_VERSION,
-    preset: previousDoc.preset,
-    styleDefaults: previousDoc.styleDefaults,
-    elements: nextElements,
-    zOrder,
+    document: {
+      schemaVersion: CANVAS_SCHEMA_VERSION,
+      preset: previousDoc.preset,
+      styleDefaults: previousDoc.styleDefaults,
+      elements: nextElements,
+      zOrder,
+    },
+    requiresSurfaceResync,
   };
+}
+
+export function excalidrawElementsToB3Document(
+  excalidrawElements: ReadonlyArray<ExcalidrawElementLike>,
+  previousDoc: B3CanvasDocumentV1,
+  opts?: ExcalidrawToB3Options,
+): B3CanvasDocumentV1 {
+  return excalidrawElementsToB3DocumentWithMeta(excalidrawElements, previousDoc, opts).document;
 }
 
 export function getSelectedB3ElementId(
@@ -1184,8 +1494,33 @@ export function getSelectedB3ElementId(
   return el.id;
 }
 
+function deepEqualCanonical(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualCanonical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (typeof a === "object" && typeof b === "object") {
+    const recA = a as Record<string, unknown>;
+    const recB = b as Record<string, unknown>;
+    const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined);
+    const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined);
+    if (keysA.length !== keysB.length) return false;
+    for (const k of keysA) {
+      if (!Object.hasOwn(recB, k)) return false;
+      if (!deepEqualCanonical(recA[k], recB[k])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function areB3CanvasDocumentsEqual(a: B3CanvasDocumentV1, b: B3CanvasDocumentV1): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return deepEqualCanonical(a, b);
 }
 
 /**

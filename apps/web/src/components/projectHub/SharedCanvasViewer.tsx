@@ -6,7 +6,6 @@ import { MaximizeIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useTheme } from "../../hooks/useTheme";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import type { ElementComments } from "./artifactElementComments";
 import { parseCanvasAnchorSelector } from "./canvasExcalidrawAdapter";
@@ -178,10 +177,7 @@ export default function SharedCanvasViewer({ content, title, comments }: SharedC
       className="flex min-h-0 flex-1 flex-col bg-background"
     >
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/50 px-3 py-1.5 text-xs">
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" size="sm">
-            <T>Read-only canvas</T>
-          </Badge>
+        <div className="flex min-w-0 items-center gap-2">
           {commentMode ? (
             <span className="text-primary">
               <T>Click any card, frame, or sticky note to attach a comment.</T>

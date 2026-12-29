@@ -8,14 +8,19 @@ import type {
   B3CanvasEdgeElement,
   B3CanvasEdgeLineStyle,
   B3CanvasElement,
+  B3CanvasElementType,
   B3CanvasFieldValue,
   B3CanvasFrameElement,
   B3CanvasNodeElement,
   B3CanvasNodeShape,
   B3CanvasNodeStatus,
+  B3CanvasProposalAction,
   B3CanvasProposalDecision,
   B3CanvasProposalMeta,
+  B3CanvasProposalState,
+  B3CanvasProposedPatch,
   B3CanvasStickyColor,
+  B3CanvasStickyStatus,
 } from "@t3tools/contracts/projectHubCanvas";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -87,6 +92,83 @@ const EDGE_LINE_STYLE_OPTIONS: ReadonlyArray<{
   { value: "dashed", label: msg({ context: "canvas edge line style" })`Dashed` },
   { value: "dotted", label: msg({ context: "canvas edge line style" })`Dotted` },
 ];
+
+const ELEMENT_TYPE_LABELS: Readonly<Record<B3CanvasElementType, string | Msg>> = {
+  frame: msg({ context: "canvas element type" })`Frame`,
+  node: msg({ context: "canvas element type" })`Card`,
+  sticky: msg({ context: "canvas element type" })`Sticky note`,
+  edge: msg({ context: "canvas element type" })`Connection`,
+  annotation: msg({ context: "canvas element type" })`Annotation`,
+};
+
+const PROPOSAL_ACTION_LABELS: Readonly<Record<B3CanvasProposalAction, string | Msg>> = {
+  add: msg({ context: "canvas proposal action" })`Add`,
+  modify: msg({ context: "canvas proposal action" })`Edit`,
+  delete: msg({ context: "canvas proposal action" })`Delete`,
+  rewire: msg({ context: "canvas proposal action" })`Rewire`,
+};
+
+const PROPOSAL_STATE_LABELS: Readonly<Record<B3CanvasProposalState, string | Msg>> = {
+  draft: msg({ context: "canvas proposal state" })`Draft`,
+  submitted: msg({ context: "canvas proposal state" })`Sent to Coordinator`,
+  accepted: msg({ context: "canvas proposal state" })`Accepted`,
+  rejected: msg({ context: "canvas proposal state" })`Rejected`,
+};
+
+const STICKY_STATUS_LABELS: Readonly<Record<B3CanvasStickyStatus, string | Msg>> = {
+  draft: msg({ context: "canvas sticky status" })`Draft`,
+  sent_to_agent: msg({ context: "canvas sticky status" })`Sent to Coordinator`,
+  resolved: msg({ context: "canvas sticky status" })`Resolved`,
+};
+
+function mergeDraftModifyProposal(
+  element: B3CanvasNodeElement | B3CanvasEdgeElement,
+  patchDelta: Partial<B3CanvasProposedPatch>,
+): B3CanvasProposalMeta {
+  const existingDraft = element.proposal?.state === "draft" ? element.proposal : undefined;
+  const mergedFields =
+    patchDelta.fields !== undefined
+      ? {
+          ...existingDraft?.proposedPatch?.fields,
+          ...patchDelta.fields,
+        }
+      : existingDraft?.proposedPatch?.fields;
+  const nextPatch: B3CanvasProposedPatch = {
+    ...existingDraft?.proposedPatch,
+    ...patchDelta,
+    ...(mergedFields !== undefined ? { fields: mergedFields } : {}),
+  };
+  return {
+    proposalId: existingDraft?.proposalId ?? defaultProposalId(),
+    state: "draft",
+    action: "modify",
+    targetElementId: element.id,
+    rationale: existingDraft?.rationale ?? "",
+    proposedPatch: nextPatch,
+    linkedAnchorId: existingDraft?.linkedAnchorId ?? null,
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical authorLabel stored in b3.canvas.v1 proposal JSON.
+    authorLabel: existingDraft?.authorLabel ?? "You",
+    authorKind: existingDraft?.authorKind === "external" ? "external" : "user",
+    createdAt: existingDraft?.createdAt ?? new Date().toISOString(),
+  };
+}
+
+function getEffectiveNodeFields(
+  node: B3CanvasNodeElement,
+  patch: B3CanvasProposedPatch | undefined,
+): Record<string, B3CanvasFieldValue> {
+  const result: Record<string, B3CanvasFieldValue> = { ...node.fields };
+  if (patch?.fields) {
+    for (const [k, v] of Object.entries(patch.fields)) {
+      if (v === null) {
+        delete result[k];
+      } else {
+        result[k] = v;
+      }
+    }
+  }
+  return result;
+}
 
 function parseFieldValue(raw: string): B3CanvasFieldValue {
   const trimmed = raw.trim();
@@ -169,19 +251,21 @@ export interface ArtifactCanvasInspectorProps {
 }
 
 function NodeFieldsEditor({
-  node,
+  fields,
   readOnly,
-  onChangeFields,
+  onSetField,
+  onRemoveField,
 }: {
-  readonly node: B3CanvasNodeElement;
+  readonly fields: Readonly<Record<string, B3CanvasFieldValue>>;
   readonly readOnly: boolean;
-  readonly onChangeFields: (nextFields: Record<string, B3CanvasFieldValue> | undefined) => void;
+  readonly onSetField: (key: string, value: B3CanvasFieldValue) => void;
+  readonly onRemoveField: (key: string) => void;
 }) {
   const gt = useGT();
   const [newKey, setNewKey] = useState("");
   const [newVal, setNewVal] = useState("");
 
-  const entries = Object.entries(node.fields ?? {}).toSorted(([a], [b]) => a.localeCompare(b));
+  const entries = Object.entries(fields).toSorted(([a], [b]) => a.localeCompare(b));
 
   const handleAddField = () => {
     const trimmedKey = newKey.trim();
@@ -193,29 +277,17 @@ function NodeFieldsEditor({
     ) {
       return;
     }
-    const next: Record<string, B3CanvasFieldValue> = {
-      ...node.fields,
-      [trimmedKey]: parseFieldValue(newVal),
-    };
-    onChangeFields(next);
+    onSetField(trimmedKey, parseFieldValue(newVal));
     setNewKey("");
     setNewVal("");
   };
 
   const handleUpdateField = (key: string, rawVal: string) => {
-    const next: Record<string, B3CanvasFieldValue> = {
-      ...node.fields,
-      [key]: parseFieldValue(rawVal),
-    };
-    onChangeFields(next);
+    onSetField(key, parseFieldValue(rawVal));
   };
 
   const handleRemoveField = (key: string) => {
-    const next: Record<string, B3CanvasFieldValue> = {};
-    for (const [k, v] of Object.entries(node.fields ?? {})) {
-      if (k !== key) next[k] = v;
-    }
-    onChangeFields(Object.keys(next).length > 0 ? next : undefined);
+    onRemoveField(key);
   };
 
   return (
@@ -386,7 +458,6 @@ function NodeCodeRefEditor({
 }
 
 function ProposalPanel({
-  element,
   proposal,
   readOnly,
   canResolveProposal,
@@ -395,7 +466,6 @@ function ProposalPanel({
   onDiscardDraftProposal,
   onResolveProposal,
 }: {
-  readonly element: B3CanvasNodeElement | B3CanvasEdgeElement;
   readonly proposal: B3CanvasProposalMeta;
   readonly readOnly: boolean;
   readonly canResolveProposal: boolean;
@@ -409,6 +479,7 @@ function ProposalPanel({
   ) => Promise<void>;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const [replyBody, setReplyBody] = useState("");
   const isResolving = resolvingProposalId === proposal.proposalId;
   const isExternal = proposal.authorKind === "external";
@@ -428,10 +499,10 @@ function ProposalPanel({
         </div>
         <div className="flex flex-wrap items-center gap-1">
           <Badge variant={proposal.action === "delete" ? "destructive" : "info"} size="sm">
-            {proposal.action}
+            {resolveMessage(PROPOSAL_ACTION_LABELS[proposal.action])}
           </Badge>
           <Badge variant="outline" size="sm">
-            {proposal.state}
+            {resolveMessage(PROPOSAL_STATE_LABELS[proposal.state])}
           </Badge>
           {isExternal ? (
             <Badge variant="warning" size="sm">
@@ -504,13 +575,7 @@ function ProposalPanel({
         <div>
           <Button size="xs" variant="ghost" onClick={onDiscardDraftProposal}>
             <Trash2Icon />
-            {proposal.action === "add" ? (
-              <T>Remove draft element</T>
-            ) : (
-              <T>
-                Cancel proposal on <Var>{element.type}</Var>
-              </T>
-            )}
+            {proposal.action === "add" ? <T>Remove draft element</T> : <T>Cancel proposal</T>}
           </Button>
         </div>
       ) : null}
@@ -698,7 +763,7 @@ export function ArtifactCanvasInspector({
                 <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <Badge variant="secondary" size="sm">
-                      {selectedElement.type}
+                      {resolveMessage(ELEMENT_TYPE_LABELS[selectedElement.type])}
                     </Badge>
                     <span className="truncate font-mono text-2xs text-muted-foreground">
                       {selectedElement.id}
@@ -761,178 +826,310 @@ export function ArtifactCanvasInspector({
                   </div>
                 ) : null}
 
-                {selectedElement.type === "node" ? (
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Title</T>
-                      </span>
-                      <Input
-                        size="sm"
-                        disabled={readOnly}
-                        value={selectedElement.title}
-                        aria-label={gt`Element title`}
-                        onChange={(event) =>
-                          onUpdateElement(selectedElement.id, (el) =>
-                            el.type === "node" ? { ...el, title: event.target.value } : el,
-                          )
-                        }
-                      />
-                    </div>
+                {selectedElement.type === "node"
+                  ? (() => {
+                      // P1-4: In Propose Mode on a canonical node, edits go into proposal.proposedPatch without mutating canonical fields.
+                      const isProposeCanonical =
+                        editorMode === "propose" && selectedElement.proposal?.action !== "add";
+                      const activePatch =
+                        isProposeCanonical &&
+                        (selectedElement.proposal?.state === "draft" ||
+                          selectedElement.proposal?.state === "submitted")
+                          ? selectedElement.proposal.proposedPatch
+                          : undefined;
+                      const fieldsReadOnly =
+                        readOnly ||
+                        (isProposeCanonical && selectedElement.proposal?.state === "submitted");
+                      const effectiveTitle = activePatch?.title ?? selectedElement.title;
+                      const effectiveBody =
+                        activePatch?.body !== undefined
+                          ? (activePatch.body ?? "")
+                          : (selectedElement.body ?? "");
+                      const effectiveStatus =
+                        activePatch?.status !== undefined
+                          ? activePatch.status
+                          : (selectedElement.status ?? null);
+                      const effectiveFrameId =
+                        activePatch?.frameId !== undefined
+                          ? activePatch.frameId
+                          : (selectedElement.frameId ?? null);
+                      const effectiveCodeRef =
+                        activePatch?.codeRef !== undefined
+                          ? (activePatch.codeRef ?? undefined)
+                          : selectedElement.codeRef;
+                      const effectiveFields = getEffectiveNodeFields(selectedElement, activePatch);
 
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Notes</T>
-                      </span>
-                      <Textarea
-                        rows={3}
-                        size="sm"
-                        disabled={readOnly}
-                        value={selectedElement.body ?? ""}
-                        placeholder={gt`Add details or context...`}
-                        aria-label={gt`Element body`}
-                        onChange={(event) =>
-                          onUpdateElement(selectedElement.id, (el) =>
-                            el.type === "node" ? { ...el, body: event.target.value } : el,
-                          )
-                        }
-                      />
-                    </div>
+                      return (
+                        <div className="flex flex-col gap-2.5">
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs font-medium text-foreground">
+                              <T>Title</T>
+                            </span>
+                            <Input
+                              size="sm"
+                              disabled={fieldsReadOnly}
+                              value={effectiveTitle}
+                              aria-label={gt`Element title`}
+                              onChange={(event) => {
+                                const val = event.target.value;
+                                onUpdateElement(selectedElement.id, (el) => {
+                                  if (el.type !== "node") return el;
+                                  if (isProposeCanonical) {
+                                    return {
+                                      ...el,
+                                      proposal: mergeDraftModifyProposal(el, { title: val }),
+                                    };
+                                  }
+                                  return { ...el, title: val };
+                                });
+                              }}
+                            />
+                          </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="flex flex-col gap-1">
-                        <span className="text-xs font-medium text-foreground">
-                          <T>Status</T>
-                        </span>
-                        <Select
-                          value={selectedElement.status ?? "__none__"}
-                          disabled={readOnly}
-                          onValueChange={(value) => {
-                            if (value === null) return;
-                            onUpdateElement(selectedElement.id, (el) => {
-                              if (el.type !== "node") return el;
-                              if (value === "__none__") {
-                                const { status: _removed, ...rest } = el;
-                                return rest;
-                              }
-                              return { ...el, status: value as B3CanvasNodeStatus };
-                            });
-                          }}
-                        >
-                          <SelectTrigger size="xs" aria-label={gt`Node status`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {NODE_STATUS_OPTIONS.map((opt) => (
-                              <SelectItem key={opt.value} value={opt.value}>
-                                {resolveMessage(opt.label)}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                      </div>
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs font-medium text-foreground">
+                              <T>Notes</T>
+                            </span>
+                            <Textarea
+                              rows={3}
+                              size="sm"
+                              disabled={fieldsReadOnly}
+                              value={effectiveBody}
+                              placeholder={gt`Add details or context...`}
+                              aria-label={gt`Element body`}
+                              onChange={(event) => {
+                                const val = event.target.value;
+                                onUpdateElement(selectedElement.id, (el) => {
+                                  if (el.type !== "node") return el;
+                                  if (isProposeCanonical) {
+                                    return {
+                                      ...el,
+                                      proposal: mergeDraftModifyProposal(el, {
+                                        body: val.length > 0 ? val : null,
+                                      }),
+                                    };
+                                  }
+                                  return { ...el, body: val };
+                                });
+                              }}
+                            />
+                          </div>
 
-                      <div className="flex flex-col gap-1">
-                        <span className="text-xs font-medium text-foreground">
-                          <T>Shape</T>
-                        </span>
-                        <Select
-                          value={selectedElement.shape}
-                          disabled={readOnly}
-                          onValueChange={(value) => {
-                            if (value === null) return;
-                            onUpdateElement(selectedElement.id, (el) =>
-                              el.type === "node"
-                                ? { ...el, shape: value as B3CanvasNodeShape }
-                                : el,
-                            );
-                          }}
-                        >
-                          <SelectTrigger size="xs" aria-label={gt`Node shape`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {NODE_SHAPE_OPTIONS.map((opt) => (
-                              <SelectItem key={opt.value} value={opt.value}>
-                                {resolveMessage(opt.label)}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                      </div>
-                    </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="flex flex-col gap-1">
+                              <span className="text-xs font-medium text-foreground">
+                                <T>Status</T>
+                              </span>
+                              <Select
+                                value={effectiveStatus ?? "__none__"}
+                                disabled={fieldsReadOnly}
+                                onValueChange={(value) => {
+                                  if (value === null) return;
+                                  onUpdateElement(selectedElement.id, (el) => {
+                                    if (el.type !== "node") return el;
+                                    if (isProposeCanonical) {
+                                      return {
+                                        ...el,
+                                        proposal: mergeDraftModifyProposal(el, {
+                                          status:
+                                            value === "__none__"
+                                              ? null
+                                              : (value as B3CanvasNodeStatus),
+                                        }),
+                                      };
+                                    }
+                                    if (value === "__none__") {
+                                      const { status: _removed, ...rest } = el;
+                                      return rest;
+                                    }
+                                    return { ...el, status: value as B3CanvasNodeStatus };
+                                  });
+                                }}
+                              >
+                                <SelectTrigger size="xs" aria-label={gt`Node status`}>
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectPopup>
+                                  {NODE_STATUS_OPTIONS.map((opt) => (
+                                    <SelectItem key={opt.value} value={opt.value}>
+                                      {resolveMessage(opt.label)}
+                                    </SelectItem>
+                                  ))}
+                                </SelectPopup>
+                              </Select>
+                            </div>
 
-                    {frames.length > 0 ? (
-                      <div className="flex flex-col gap-1">
-                        <span className="text-xs font-medium text-foreground">
-                          <T>Frame</T>
-                        </span>
-                        <Select
-                          value={selectedElement.frameId ?? "__none__"}
-                          disabled={readOnly}
-                          onValueChange={(value) => {
-                            if (value === null) return;
-                            onUpdateElement(selectedElement.id, (el) =>
-                              el.type === "node"
-                                ? { ...el, frameId: value === "__none__" ? null : value }
-                                : el,
-                            );
-                          }}
-                        >
-                          <SelectTrigger size="xs" aria-label={gt`Parent frame`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectPopup>
-                            <SelectItem value="__none__">
-                              <T>Ungrouped</T>
-                            </SelectItem>
-                            {frames.map((frame) => (
-                              <SelectItem key={frame.id} value={frame.id}>
-                                {frame.title || frame.id}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                      </div>
-                    ) : null}
+                            <div className="flex flex-col gap-1">
+                              <span className="text-xs font-medium text-foreground">
+                                <T>Shape</T>
+                              </span>
+                              <Select
+                                value={selectedElement.shape}
+                                disabled={fieldsReadOnly || isProposeCanonical}
+                                onValueChange={(value) => {
+                                  if (value === null || isProposeCanonical) return;
+                                  onUpdateElement(selectedElement.id, (el) =>
+                                    el.type === "node"
+                                      ? { ...el, shape: value as B3CanvasNodeShape }
+                                      : el,
+                                  );
+                                }}
+                              >
+                                <SelectTrigger size="xs" aria-label={gt`Node shape`}>
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectPopup>
+                                  {NODE_SHAPE_OPTIONS.map((opt) => (
+                                    <SelectItem key={opt.value} value={opt.value}>
+                                      {resolveMessage(opt.label)}
+                                    </SelectItem>
+                                  ))}
+                                </SelectPopup>
+                              </Select>
+                            </div>
+                          </div>
 
-                    <NodeFieldsEditor
-                      node={selectedElement}
-                      readOnly={readOnly}
-                      onChangeFields={(nextFields) =>
-                        onUpdateElement(selectedElement.id, (el) => {
-                          if (el.type !== "node") return el;
-                          if (nextFields === undefined) {
-                            const { fields: _removed, ...rest } = el;
-                            return rest;
-                          }
-                          return { ...el, fields: nextFields };
-                        })
-                      }
-                    />
+                          {frames.length > 0 ? (
+                            <div className="flex flex-col gap-1">
+                              <span className="text-xs font-medium text-foreground">
+                                <T>Frame</T>
+                              </span>
+                              <Select
+                                value={effectiveFrameId ?? "__none__"}
+                                disabled={fieldsReadOnly}
+                                onValueChange={(value) => {
+                                  if (value === null) return;
+                                  const nextFrameId = value === "__none__" ? null : value;
+                                  onUpdateElement(selectedElement.id, (el) => {
+                                    if (el.type !== "node") return el;
+                                    if (isProposeCanonical) {
+                                      return {
+                                        ...el,
+                                        proposal: mergeDraftModifyProposal(el, {
+                                          frameId: nextFrameId,
+                                        }),
+                                      };
+                                    }
+                                    return { ...el, frameId: nextFrameId };
+                                  });
+                                }}
+                              >
+                                <SelectTrigger size="xs" aria-label={gt`Parent frame`}>
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectPopup>
+                                  <SelectItem value="__none__">
+                                    <T>Ungrouped</T>
+                                  </SelectItem>
+                                  {frames.map((frame) => (
+                                    <SelectItem key={frame.id} value={frame.id}>
+                                      {frame.title || frame.id}
+                                    </SelectItem>
+                                  ))}
+                                </SelectPopup>
+                              </Select>
+                            </div>
+                          ) : null}
 
-                    <NodeCodeRefEditor
-                      codeRef={selectedElement.codeRef}
-                      readOnly={readOnly}
-                      onChangeCodeRef={(nextRef) =>
-                        onUpdateElement(selectedElement.id, (el) => {
-                          if (el.type !== "node") return el;
-                          if (nextRef === undefined) {
-                            const { codeRef: _removed, ...rest } = el;
-                            return rest;
-                          }
-                          return { ...el, codeRef: nextRef };
-                        })
-                      }
-                    />
-                  </div>
-                ) : null}
+                          <NodeFieldsEditor
+                            fields={effectiveFields}
+                            readOnly={fieldsReadOnly}
+                            onSetField={(key, value) =>
+                              onUpdateElement(selectedElement.id, (el) => {
+                                if (el.type !== "node") return el;
+                                if (isProposeCanonical) {
+                                  return {
+                                    ...el,
+                                    proposal: mergeDraftModifyProposal(el, {
+                                      fields: { [key]: value },
+                                    }),
+                                  };
+                                }
+                                return {
+                                  ...el,
+                                  fields: { ...el.fields, [key]: value },
+                                };
+                              })
+                            }
+                            onRemoveField={(key) =>
+                              onUpdateElement(selectedElement.id, (el) => {
+                                if (el.type !== "node") return el;
+                                if (isProposeCanonical) {
+                                  const hasCanonicalKey = Object.hasOwn(el.fields ?? {}, key);
+                                  if (hasCanonicalKey) {
+                                    return {
+                                      ...el,
+                                      proposal: mergeDraftModifyProposal(el, {
+                                        fields: { [key]: null },
+                                      }),
+                                    };
+                                  }
+                                  const existingDraft =
+                                    el.proposal?.state === "draft" ? el.proposal : undefined;
+                                  if (!existingDraft?.proposedPatch?.fields) return el;
+                                  const nextPatchFields: Record<string, B3CanvasFieldValue | null> =
+                                    {};
+                                  for (const [k, v] of Object.entries(
+                                    existingDraft.proposedPatch.fields,
+                                  )) {
+                                    if (k !== key) nextPatchFields[k] = v;
+                                  }
+                                  return {
+                                    ...el,
+                                    proposal: {
+                                      ...existingDraft,
+                                      proposedPatch: {
+                                        ...existingDraft.proposedPatch,
+                                        fields: nextPatchFields,
+                                      },
+                                    },
+                                  };
+                                }
+                                const next: Record<string, B3CanvasFieldValue> = {};
+                                for (const [k, v] of Object.entries(el.fields ?? {})) {
+                                  if (k !== key) next[k] = v;
+                                }
+                                if (Object.keys(next).length === 0) {
+                                  const { fields: _removed, ...rest } = el;
+                                  return rest;
+                                }
+                                return { ...el, fields: next };
+                              })
+                            }
+                          />
+
+                          <NodeCodeRefEditor
+                            codeRef={effectiveCodeRef}
+                            readOnly={fieldsReadOnly}
+                            onChangeCodeRef={(nextRef) =>
+                              onUpdateElement(selectedElement.id, (el) => {
+                                if (el.type !== "node") return el;
+                                if (isProposeCanonical) {
+                                  return {
+                                    ...el,
+                                    proposal: mergeDraftModifyProposal(el, {
+                                      codeRef: nextRef ?? null,
+                                    }),
+                                  };
+                                }
+                                if (nextRef === undefined) {
+                                  const { codeRef: _removed, ...rest } = el;
+                                  return rest;
+                                }
+                                return { ...el, codeRef: nextRef };
+                              })
+                            }
+                          />
+                        </div>
+                      );
+                    })()
+                  : null}
 
                 {selectedElement.type === "sticky" ? (
                   <div className="flex flex-col gap-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="outline" size="sm">
-                        {selectedElement.status}
+                        {resolveMessage(STICKY_STATUS_LABELS[selectedElement.status])}
                       </Badge>
                       {selectedElement.authorKind === "external" ? (
                         <Badge variant="warning" size="sm">
@@ -989,78 +1186,117 @@ export function ArtifactCanvasInspector({
                   </div>
                 ) : null}
 
-                {selectedElement.type === "edge" ? (
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Edge label</T>
-                      </span>
-                      <Input
-                        size="sm"
-                        disabled={readOnly}
-                        value={selectedElement.label ?? ""}
-                        placeholder={gt`Optional label...`}
-                        aria-label={gt`Edge label`}
-                        onChange={(event) =>
-                          onUpdateElement(selectedElement.id, (el) => {
-                            if (el.type !== "edge") return el;
-                            const val = event.target.value;
-                            if (!val) {
-                              const { label: _removed, ...rest } = el;
-                              return rest;
-                            }
-                            return { ...el, label: val };
-                          })
-                        }
-                      />
-                    </div>
+                {selectedElement.type === "edge"
+                  ? (() => {
+                      const isProposeCanonical =
+                        editorMode === "propose" && selectedElement.proposal?.action !== "add";
+                      const activePatch =
+                        isProposeCanonical &&
+                        (selectedElement.proposal?.state === "draft" ||
+                          selectedElement.proposal?.state === "submitted")
+                          ? selectedElement.proposal.proposedPatch
+                          : undefined;
+                      const fieldsReadOnly =
+                        readOnly ||
+                        (isProposeCanonical && selectedElement.proposal?.state === "submitted");
+                      const effectiveLabel =
+                        activePatch?.label !== undefined
+                          ? (activePatch.label ?? "")
+                          : (selectedElement.label ?? "");
+                      const effectiveLineStyle =
+                        activePatch?.lineStyle ?? selectedElement.lineStyle;
 
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Line style</T>
-                      </span>
-                      <Select
-                        value={selectedElement.lineStyle}
-                        disabled={readOnly}
-                        onValueChange={(value) => {
-                          if (value === null) return;
-                          onUpdateElement(selectedElement.id, (el) =>
-                            el.type === "edge"
-                              ? { ...el, lineStyle: value as B3CanvasEdgeLineStyle }
-                              : el,
-                          );
-                        }}
-                      >
-                        <SelectTrigger size="xs" aria-label={gt`Edge line style`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {EDGE_LINE_STYLE_OPTIONS.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>
-                              {resolveMessage(opt.label)}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                    </div>
+                      return (
+                        <div className="flex flex-col gap-2.5">
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs font-medium text-foreground">
+                              <T>Edge label</T>
+                            </span>
+                            <Input
+                              size="sm"
+                              disabled={fieldsReadOnly}
+                              value={effectiveLabel}
+                              placeholder={gt`Optional label...`}
+                              aria-label={gt`Edge label`}
+                              onChange={(event) => {
+                                const val = event.target.value;
+                                onUpdateElement(selectedElement.id, (el) => {
+                                  if (el.type !== "edge") return el;
+                                  if (isProposeCanonical) {
+                                    return {
+                                      ...el,
+                                      proposal: mergeDraftModifyProposal(el, {
+                                        label: val.length > 0 ? val : null,
+                                      }),
+                                    };
+                                  }
+                                  if (!val) {
+                                    const { label: _removed, ...rest } = el;
+                                    return rest;
+                                  }
+                                  return { ...el, label: val };
+                                });
+                              }}
+                            />
+                          </div>
 
-                    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs">
-                      <span className="text-muted-foreground">
-                        <T>Directed arrow</T>
-                      </span>
-                      <Switch
-                        size="sm"
-                        disabled={readOnly}
-                        checked={selectedElement.directed}
-                        onCheckedChange={(checked) =>
-                          onUpdateElement(selectedElement.id, (el) =>
-                            el.type === "edge" ? { ...el, directed: checked } : el,
-                          )
-                        }
-                      />
-                    </label>
-                  </div>
-                ) : null}
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs font-medium text-foreground">
+                              <T>Line style</T>
+                            </span>
+                            <Select
+                              value={effectiveLineStyle}
+                              disabled={fieldsReadOnly}
+                              onValueChange={(value) => {
+                                if (value === null) return;
+                                const nextStyle = value as B3CanvasEdgeLineStyle;
+                                onUpdateElement(selectedElement.id, (el) => {
+                                  if (el.type !== "edge") return el;
+                                  if (isProposeCanonical) {
+                                    return {
+                                      ...el,
+                                      proposal: mergeDraftModifyProposal(el, {
+                                        lineStyle: nextStyle,
+                                      }),
+                                    };
+                                  }
+                                  return { ...el, lineStyle: nextStyle };
+                                });
+                              }}
+                            >
+                              <SelectTrigger size="xs" aria-label={gt`Edge line style`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectPopup>
+                                {EDGE_LINE_STYLE_OPTIONS.map((opt) => (
+                                  <SelectItem key={opt.value} value={opt.value}>
+                                    {resolveMessage(opt.label)}
+                                  </SelectItem>
+                                ))}
+                              </SelectPopup>
+                            </Select>
+                          </div>
+
+                          <label className="flex cursor-pointer items-center justify-between gap-2 text-xs">
+                            <span className="text-muted-foreground">
+                              <T>Directed arrow</T>
+                            </span>
+                            <Switch
+                              size="sm"
+                              disabled={fieldsReadOnly || isProposeCanonical}
+                              checked={selectedElement.directed}
+                              onCheckedChange={(checked) => {
+                                if (isProposeCanonical) return;
+                                onUpdateElement(selectedElement.id, (el) =>
+                                  el.type === "edge" ? { ...el, directed: checked } : el,
+                                );
+                              }}
+                            />
+                          </label>
+                        </div>
+                      );
+                    })()
+                  : null}
 
                 {selectedElement.type === "annotation" ? (
                   <div className="flex flex-col gap-2">
@@ -1087,7 +1323,6 @@ export function ArtifactCanvasInspector({
                 {(selectedElement.type === "node" || selectedElement.type === "edge") &&
                 selectedElement.proposal ? (
                   <ProposalPanel
-                    element={selectedElement}
                     proposal={selectedElement.proposal}
                     readOnly={readOnly}
                     canResolveProposal={canResolveProposal}

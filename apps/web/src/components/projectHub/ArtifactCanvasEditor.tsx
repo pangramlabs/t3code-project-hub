@@ -1,4 +1,5 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { ResolvedArtifactCommentAnchor } from "@t3tools/contracts/artifactCommentAnchors";
 import type { ShareCommentModerationAction } from "@t3tools/contracts/artifactShares";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -11,6 +12,7 @@ import {
   PROJECT_ARTIFACT_CANVAS_MIME_TYPE,
   type B3CanvasDocumentV1,
   type B3CanvasElement,
+  type B3CanvasProposalAction,
   type B3CanvasProposalDecision,
   type B3CanvasProposalMeta,
   type B3CanvasStickyElement,
@@ -18,7 +20,7 @@ import {
 } from "@t3tools/contracts/projectHubCanvas";
 import { validateCanvasDocument } from "@t3tools/shared/canvasSchema";
 import { renderCanvasToSvg } from "@t3tools/shared/canvasSvg";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
   GitBranchIcon,
@@ -32,10 +34,11 @@ import {
   SendIcon,
   StickyNoteIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, type RefObject, Suspense, useContext, useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useTheme } from "../../hooks/useTheme";
+import { randomUUID } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -52,6 +55,7 @@ import type { ArtifactDraftSelector } from "./artifactElementComments";
 import { ArtifactCanvasDiffBar } from "./ArtifactCanvasDiffBar";
 import { ArtifactCanvasInspector } from "./ArtifactCanvasInspector";
 import {
+  areB3CanvasDocumentsEqual,
   createQuickStickyInDocument,
   parseCanvasAnchorSelector,
   prepareRestoredCanvasDocument,
@@ -62,14 +66,34 @@ const LazyExcalidrawCanvasSurface = lazy(() => import("./ExcalidrawCanvasSurface
 
 const CANVAS_IDLE_AUTOSAVE_MS = 120_000;
 
+const EXTERNAL_PROPOSAL_ACTION_LABELS: Readonly<Record<B3CanvasProposalAction, string | Msg>> = {
+  add: msg({ context: "canvas proposal action" })`Add`,
+  modify: msg({ context: "canvas proposal action" })`Edit`,
+  delete: msg({ context: "canvas proposal action" })`Delete`,
+  rewire: msg({ context: "canvas proposal action" })`Rewire`,
+};
+
 export type CanvasEditorMode = "edit" | "propose" | "diff";
 
-export type CanvasSaveState =
-  | { readonly kind: "clean" }
-  | { readonly kind: "dirty" }
-  | { readonly kind: "saving" }
-  | { readonly kind: "conflict"; readonly message: string }
+type CanvasSavePhase =
+  | { readonly kind: "idle" }
+  | { readonly kind: "saving"; readonly savingRevision: number }
+  | {
+      readonly kind: "conflict";
+      readonly remoteVersion: number | null;
+      readonly remoteDoc: B3CanvasDocumentV1 | null;
+      readonly message: string;
+    }
   | { readonly kind: "error"; readonly message: string };
+
+interface CanvasDocState {
+  readonly baseVersion: number;
+  readonly baseDoc: B3CanvasDocumentV1;
+  readonly draftDoc: B3CanvasDocumentV1;
+  readonly editRevision: number;
+  readonly dirty: boolean;
+  readonly savePhase: CanvasSavePhase;
+}
 
 interface DraftProposalEntry {
   readonly elementId: string;
@@ -127,6 +151,19 @@ function isVersionConflictError(message: string): boolean {
   return /conflict|expected version|version mismatch|409/i.test(message);
 }
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.tagName === "SELECT" ||
+    target.isContentEditable
+  ) {
+    return true;
+  }
+  return target.closest(".excalidraw-wysiwyg, [contenteditable='true']") !== null;
+}
+
 export interface ArtifactCanvasEditorProps {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -163,6 +200,7 @@ export interface ArtifactCanvasEditorProps {
   readonly onSyncShareComments?: (() => Promise<void>) | undefined;
   readonly onArtifactUpdated: (nextLoaded: ProjectArtifactContent) => void;
   readonly onRequestReload: () => void;
+  readonly flushRef?: RefObject<(() => void) | null> | undefined;
   readonly idleAutoSaveMs?: number | undefined;
   readonly SurfaceComponent?: React.ComponentType<ExcalidrawCanvasSurfaceProps> | undefined;
 }
@@ -195,13 +233,9 @@ function StaticFallbackSvg({
   );
 }
 
+// Key strictly by artifactId so version updates never remount the editor, drop unsaved edits, or reset Propose Mode / Inspector.
 export function ArtifactCanvasEditor(props: ArtifactCanvasEditorProps) {
-  return (
-    <ArtifactCanvasEditorInner
-      key={`${props.loaded.artifact.id}:${props.loaded.version.version}`}
-      {...props}
-    />
-  );
+  return <ArtifactCanvasEditorInner key={props.loaded.artifact.id} {...props} />;
 }
 
 function ArtifactCanvasEditorInner({
@@ -238,11 +272,13 @@ function ArtifactCanvasEditorInner({
   onSyncShareComments,
   onArtifactUpdated,
   onRequestReload,
+  flushRef,
   idleAutoSaveMs = CANVAS_IDLE_AUTOSAVE_MS,
   SurfaceComponent,
 }: ArtifactCanvasEditorProps) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const registry = useContext(RegistryContext);
   const { resolvedTheme } = useTheme();
   const theme = resolvedTheme === "light" ? "light" : "dark";
 
@@ -272,14 +308,26 @@ function ArtifactCanvasEditorInner({
     reportFailure: false,
   });
 
-  const validatedInitial = validateCanvasDocument(loaded.content);
-  const [doc, setDoc] = useState<B3CanvasDocumentV1 | null>(
-    validatedInitial.ok ? validatedInitial.document : null,
+  const validatedRemote = validateCanvasDocument(loaded.content);
+  const remoteDoc = validatedRemote.ok ? validatedRemote.document : null;
+
+  const [docState, setDocState] = useState<CanvasDocState | null>(() =>
+    remoteDoc
+      ? {
+          baseVersion: loaded.version.version,
+          baseDoc: remoteDoc,
+          draftDoc: remoteDoc,
+          editRevision: 0,
+          dirty: false,
+          savePhase: { kind: "idle" },
+        }
+      : null,
+  );
+  const [observedRemoteVersion, setObservedRemoteVersion] = useState<number>(
+    loaded.version.version,
   );
   const [externalSyncKey, setExternalSyncKey] = useState(0);
   const [mode, setMode] = useState<CanvasEditorMode>("edit");
-  const [saveState, setSaveState] = useState<CanvasSaveState>({ kind: "clean" });
-  const [dirtyRevision, setDirtyRevision] = useState(0);
 
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -304,24 +352,151 @@ function ArtifactCanvasEditorInner({
   const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
   const [restoringVersion, setRestoringVersion] = useState(false);
 
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastFlushedRevisionRef = useRef<number>(-1);
+
+  // Explicit transition when a different remote version arrives for the same artifactId.
+  if (remoteDoc !== null && loaded.version.version !== observedRemoteVersion) {
+    setObservedRemoteVersion(loaded.version.version);
+    if (docState === null) {
+      setDocState({
+        baseVersion: loaded.version.version,
+        baseDoc: remoteDoc,
+        draftDoc: remoteDoc,
+        editRevision: 0,
+        dirty: false,
+        savePhase: { kind: "idle" },
+      });
+      setExternalSyncKey((prev) => prev + 1);
+    } else if (loaded.version.version !== docState.baseVersion) {
+      if (!docState.dirty && docState.savePhase.kind !== "saving") {
+        // Clean local state: smoothly adopt remote version without losing mode or Inspector state.
+        setDocState({
+          baseVersion: loaded.version.version,
+          baseDoc: remoteDoc,
+          draftDoc: remoteDoc,
+          editRevision: docState.editRevision,
+          dirty: false,
+          savePhase: { kind: "idle" },
+        });
+        setExternalSyncKey((prev) => prev + 1);
+      } else if (loaded.version.version > docState.baseVersion) {
+        // Unsaved local edits present: keep draftDoc intact and surface explicit conflict state.
+        setDocState({
+          ...docState,
+          savePhase: {
+            kind: "conflict",
+            remoteVersion: loaded.version.version,
+            remoteDoc,
+            message: gt`Updated to v${{ version: loaded.version.version }} while you had unsaved edits.`,
+          },
+        });
+      } else {
+        // User explicitly switched to an older historical version after flushing: display that snapshot read-only.
+        setDocState({
+          baseVersion: loaded.version.version,
+          baseDoc: remoteDoc,
+          draftDoc: remoteDoc,
+          editRevision: docState.editRevision,
+          dirty: false,
+          savePhase: { kind: "idle" },
+        });
+        setExternalSyncKey((prev) => prev + 1);
+      }
+    }
+  }
+
   const isViewingLatest = loaded.version.version === loaded.artifact.currentVersion;
   const canEdit = supportsCanvas && canPublish && isViewingLatest;
 
-  const docRef = useRef(doc);
-  const saveStateRef = useRef(saveState);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps current draft document and save state readable from timers and keyboard shortcuts.
+  const docStateRef = useRef(docState);
+  const flushContextRef = useRef({
+    registry,
+    environmentId,
+    projectId,
+    artifact: loaded.artifact,
+    canEdit,
+    docState,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps current state snapshot readable from timers, keyboard shortcuts, and unmount flush without re-arming unmount listeners.
   useEffect(() => {
-    docRef.current = doc;
-    saveStateRef.current = saveState;
-  }, [doc, saveState]);
+    docStateRef.current = docState;
+    flushContextRef.current = {
+      registry,
+      environmentId,
+      projectId,
+      artifact: loaded.artifact,
+      canEdit,
+      docState,
+    };
+  }, [canEdit, docState, environmentId, loaded.artifact, projectId, registry]);
+
+  const flushDirtyOnLeave = useStableCallback(() => {
+    const ctx = flushContextRef.current;
+    const state = ctx.docState;
+    if (
+      !ctx.canEdit ||
+      !state ||
+      !state.dirty ||
+      state.savePhase.kind === "saving" ||
+      state.savePhase.kind === "conflict" ||
+      lastFlushedRevisionRef.current === state.editRevision
+    ) {
+      return;
+    }
+    lastFlushedRevisionRef.current = state.editRevision;
+    void runAtomCommand(
+      ctx.registry,
+      serverEnvironment.projectHubArtifactPublish,
+      {
+        environmentId: ctx.environmentId,
+        input: {
+          projectId: ctx.projectId,
+          slug: ctx.artifact.slug,
+          title: ctx.artifact.title,
+          kind: "canvas",
+          mimeType: PROJECT_ARTIFACT_CANVAS_MIME_TYPE,
+          summary: ctx.artifact.summary,
+          tags: [...ctx.artifact.tags],
+          pinned: ctx.artifact.pinned,
+          content: JSON.stringify(state.draftDoc),
+          changeNote: "Auto-checkpoint on leave",
+          expectedVersion: state.baseVersion,
+        },
+      },
+      { reportFailure: false },
+    );
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Exposes leave-flush handle to parent tab and guarantees dirty edits flush on unmount without writing to a different artifact.
+  useEffect(() => {
+    if (flushRef) {
+      flushRef.current = flushDirtyOnLeave;
+    }
+    return () => {
+      if (flushRef && flushRef.current === flushDirtyOnLeave) {
+        flushRef.current = null;
+      }
+      flushDirtyOnLeave();
+    };
+  }, [flushDirtyOnLeave, flushRef]);
 
   const applyLocalMutation = (nextDoc: B3CanvasDocumentV1, syncToSurface: boolean) => {
-    setDoc(nextDoc);
+    setDocState((prev) => {
+      if (!prev) return prev;
+      const nextDirty = !areB3CanvasDocumentsEqual(prev.baseDoc, nextDoc);
+      return {
+        ...prev,
+        draftDoc: nextDoc,
+        editRevision: prev.editRevision + 1,
+        dirty: nextDirty,
+        savePhase: prev.savePhase.kind === "error" ? { kind: "idle" } : prev.savePhase,
+      };
+    });
     if (syncToSurface) {
       setExternalSyncKey((prev) => prev + 1);
     }
-    setSaveState({ kind: "dirty" });
-    setDirtyRevision((prev) => prev + 1);
   };
 
   const persistDocument = useStableCallback(
@@ -330,7 +505,15 @@ function ArtifactCanvasEditorInner({
       changeNote: string,
       opts?: { readonly silentSuccess?: boolean; readonly expectedVersion?: number },
     ): Promise<ProjectArtifactContent | null> => {
-      setSaveState({ kind: "saving" });
+      const snapshotBefore = docStateRef.current;
+      if (!snapshotBefore) return null;
+      const savingRevision = snapshotBefore.editRevision;
+      const expectedVersion = opts?.expectedVersion ?? snapshotBefore.baseVersion;
+
+      setDocState((prev) =>
+        prev ? { ...prev, savePhase: { kind: "saving", savingRevision } } : prev,
+      );
+
       const result = await publishArtifactCmd({
         environmentId,
         input: {
@@ -344,25 +527,57 @@ function ArtifactCanvasEditorInner({
           pinned: loaded.artifact.pinned,
           content: JSON.stringify(targetDoc),
           changeNote,
-          expectedVersion: opts?.expectedVersion ?? loaded.version.version,
+          expectedVersion,
         },
       });
+
       if (result._tag === "Success") {
-        setSaveState({ kind: "clean" });
-        onArtifactUpdated(result.value);
+        const saved = result.value;
+        const parsedSaved = validateCanvasDocument(saved.content);
+        const savedDoc = parsedSaved.ok ? parsedSaved.document : targetDoc;
+        lastFlushedRevisionRef.current = savingRevision;
+        setDocState((prev) => {
+          if (!prev) return prev;
+          const editedWhileSaving =
+            prev.editRevision !== savingRevision &&
+            !areB3CanvasDocumentsEqual(savedDoc, prev.draftDoc);
+          return {
+            baseVersion: saved.version.version,
+            baseDoc: savedDoc,
+            draftDoc: editedWhileSaving ? prev.draftDoc : savedDoc,
+            editRevision: prev.editRevision,
+            dirty: editedWhileSaving,
+            savePhase: { kind: "idle" },
+          };
+        });
+        onArtifactUpdated(saved);
         if (!opts?.silentSuccess) {
           toastManager.add({
             type: "success",
-            title: gt`Saved canvas version v${{ version: result.value.version.version }}`,
+            title: gt`Saved canvas version v${{ version: saved.version.version }}`,
           });
         }
-        return result.value;
+        return saved;
       }
+
       const message = formatEnvironmentQueryError(result.cause, resolveMessage);
       if (isVersionConflictError(message)) {
-        setSaveState({ kind: "conflict", message });
+        setDocState((prev) =>
+          prev
+            ? {
+                ...prev,
+                savePhase: {
+                  kind: "conflict",
+                  remoteVersion:
+                    prev.savePhase.kind === "conflict" ? prev.savePhase.remoteVersion : null,
+                  remoteDoc: prev.savePhase.kind === "conflict" ? prev.savePhase.remoteDoc : null,
+                  message,
+                },
+              }
+            : prev,
+        );
       } else {
-        setSaveState({ kind: "error", message });
+        setDocState((prev) => (prev ? { ...prev, savePhase: { kind: "error", message } } : prev));
         toastManager.add({
           type: "error",
           title: gt`Failed to save canvas`,
@@ -374,20 +589,25 @@ function ArtifactCanvasEditorInner({
   );
 
   // Decision 4A: 2-minute idle auto-checkpoint when dirty.
+  const isDirtyIdle =
+    canEdit && docState !== null && docState.dirty && docState.savePhase.kind === "idle";
+  const currentEditRevision = docState?.editRevision ?? 0;
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Schedules and cancels the 2-minute idle auto-checkpoint timer whenever local canvas edits occur.
   useEffect(() => {
-    if (!canEdit || saveState.kind !== "dirty" || dirtyRevision === 0) return;
+    if (!isDirtyIdle || currentEditRevision === 0) return;
     const timer = window.setTimeout(() => {
-      const current = docRef.current;
-      if (!current || saveStateRef.current.kind !== "dirty") return;
-      void persistDocument(current, "Auto-checkpoint", { silentSuccess: true });
+      const current = docStateRef.current;
+      if (!current || !current.dirty || current.savePhase.kind !== "idle") return;
+      void persistDocument(current.draftDoc, "Auto-checkpoint", { silentSuccess: true });
     }, idleAutoSaveMs);
     return () => window.clearTimeout(timer);
-  }, [canEdit, dirtyRevision, idleAutoSaveMs, persistDocument, saveState.kind]);
+  }, [currentEditRevision, idleAutoSaveMs, isDirtyIdle, persistDocument]);
 
   const handleQuickAddSticky = useStableCallback(() => {
-    if (!canEdit || !docRef.current) return;
-    const { document: nextDoc, stickyId } = createQuickStickyInDocument(docRef.current, {
+    const current = docStateRef.current;
+    if (!canEdit || !current) return;
+    const { document: nextDoc, stickyId } = createQuickStickyInDocument(current.draftDoc, {
       attachedToId: selectedElementId,
     });
     applyLocalMutation(nextDoc, true);
@@ -397,19 +617,20 @@ function ArtifactCanvasEditorInner({
     setFocusElementRequest((prev) => ({ elementId: stickyId, nonce: (prev?.nonce ?? 0) + 1 }));
   });
 
-  // Keyboard shortcuts: P (toggle Propose mode), N (drop quick sticky).
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers canvas keyboard shortcuts (P for Propose Mode, N for Quick Sticky) when focus is outside editable text inputs.
+  // P2-3: Capture-phase keydown listener on window so P/N work reliably even when Excalidraw's canvas has focus.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers capture-phase keyboard shortcuts (P for Propose Mode, N for Quick Sticky) before Excalidraw's own bubbling handlers consume keys.
   useEffect(() => {
     if (!canEdit || mode === "diff") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (isEditableKeyboardTarget(event.target)) return;
+      const container = editorContainerRef.current;
+      if (!container) return;
       if (
-        target !== null &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
+        event.target instanceof Node &&
+        event.target !== document.body &&
+        event.target !== document.documentElement &&
+        !container.contains(event.target)
       ) {
         return;
       }
@@ -423,26 +644,30 @@ function ArtifactCanvasEditorInner({
       const key = event.key.toLowerCase();
       if (key === "p") {
         event.preventDefault();
+        event.stopPropagation();
         setMode((prev) => (prev === "propose" ? "edit" : "propose"));
       } else if (key === "n") {
         event.preventDefault();
+        event.stopPropagation();
         handleQuickAddSticky();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [canEdit, handleQuickAddSticky, mode]);
 
-  if (!validatedInitial.ok || doc === null) {
+  if (!validatedRemote.ok || docState === null) {
     return (
       <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive-foreground">
         <T>
           This canvas artifact could not be parsed (
-          <Var>{validatedInitial.ok ? "" : validatedInitial.message}</Var>).
+          <Var>{validatedRemote.ok ? "" : validatedRemote.message}</Var>).
         </T>
       </div>
     );
   }
+
+  const doc = docState.draftDoc;
 
   if (!supportsCanvas) {
     return (
@@ -464,28 +689,61 @@ function ArtifactCanvasEditorInner({
     );
   }
 
+  const flushDirtyBeforeRpc = async (changeNote: string): Promise<number | null> => {
+    const current = docStateRef.current;
+    if (!current) return null;
+    if (!current.dirty) return current.baseVersion;
+    const saved = await persistDocument(current.draftDoc, changeNote, {
+      silentSuccess: true,
+    });
+    return saved ? saved.version.version : null;
+  };
+
   const handleManualCheckpoint = async () => {
     const note = checkpointNote.trim() || "Manual checkpoint";
+    setSavePopoverOpen(false);
     const saved = await persistDocument(doc, note);
     if (saved) {
       setCheckpointNote("");
-      setSavePopoverOpen(false);
     }
+  };
+
+  const handleReloadFromConflict = () => {
+    if (docState.savePhase.kind === "conflict" && docState.savePhase.remoteDoc !== null) {
+      const nextVersion = docState.savePhase.remoteVersion ?? loaded.version.version;
+      const nextDoc = docState.savePhase.remoteDoc;
+      setDocState({
+        baseVersion: nextVersion,
+        baseDoc: nextDoc,
+        draftDoc: nextDoc,
+        editRevision: docState.editRevision + 1,
+        dirty: false,
+        savePhase: { kind: "idle" },
+      });
+      setExternalSyncKey((prev) => prev + 1);
+      return;
+    }
+    setDocState((prev) => (prev ? { ...prev, dirty: false, savePhase: { kind: "idle" } } : prev));
+    onRequestReload();
+  };
+
+  const handleOverwriteFromConflict = async () => {
+    const conflictRemoteVersion =
+      docState.savePhase.kind === "conflict" && docState.savePhase.remoteVersion !== null
+        ? docState.savePhase.remoteVersion
+        : loaded.artifact.currentVersion;
+    await persistDocument(doc, "Overwrite after conflict", {
+      expectedVersion: conflictRemoteVersion,
+    });
   };
 
   const handleAutoLayout = async (algorithm: CanvasLayoutAlgorithm) => {
     if (!canLayout || layingOut) return;
     setLayingOut(true);
-    let expectedVersion = loaded.version.version;
-    if (saveState.kind === "dirty") {
-      const saved = await persistDocument(doc, "Checkpoint before auto-layout", {
-        silentSuccess: true,
-      });
-      if (!saved) {
-        setLayingOut(false);
-        return;
-      }
-      expectedVersion = saved.version.version;
+    const expectedVersion = await flushDirtyBeforeRpc("Checkpoint before auto-layout");
+    if (expectedVersion === null) {
+      setLayingOut(false);
+      return;
     }
 
     const result = await canvasLayoutCmd({
@@ -548,16 +806,10 @@ function ArtifactCanvasEditorInner({
     }
 
     setSubmittingFeedback(true);
-    let expectedVersion = loaded.version.version;
-    if (saveState.kind === "dirty") {
-      const saved = await persistDocument(doc, "Save draft canvas feedback before submit", {
-        silentSuccess: true,
-      });
-      if (!saved) {
-        setSubmittingFeedback(false);
-        return;
-      }
-      expectedVersion = saved.version.version;
+    const expectedVersion = await flushDirtyBeforeRpc("Save draft canvas feedback before submit");
+    if (expectedVersion === null) {
+      setSubmittingFeedback(false);
+      return;
     }
 
     const result = await submitProposalsCmd({
@@ -599,16 +851,10 @@ function ArtifactCanvasEditorInner({
   ) => {
     if (!canResolveProposal || resolvingProposalId !== null) return;
     setResolvingProposalId(proposalId);
-    let expectedVersion = loaded.version.version;
-    if (saveState.kind === "dirty") {
-      const saved = await persistDocument(doc, "Save draft edits before resolving proposal", {
-        silentSuccess: true,
-      });
-      if (!saved) {
-        setResolvingProposalId(null);
-        return;
-      }
-      expectedVersion = saved.version.version;
+    const expectedVersion = await flushDirtyBeforeRpc("Save draft edits before resolving proposal");
+    if (expectedVersion === null) {
+      setResolvingProposalId(null);
+      return;
     }
 
     const result = await resolveProposalCmd({
@@ -638,17 +884,64 @@ function ArtifactCanvasEditorInner({
     }
   };
 
+  // P2-2: Restore fetches/uses the latest live server document (never the currently viewed old version) for provenance checks.
   const handleRestoreVersion = async (versionNumber: number, historicalDoc: B3CanvasDocumentV1) => {
     if (!canPublish || restoringVersion) return;
     setRestoringVersion(true);
-    const prepared = prepareRestoredCanvasDocument(historicalDoc, doc);
+
+    let liveDoc: B3CanvasDocumentV1 = docState.baseDoc;
+    let expectedVersion: number = docState.baseVersion;
+
+    if (isViewingLatest && docState.dirty) {
+      const saved = await persistDocument(docState.draftDoc, "Checkpoint before restore", {
+        silentSuccess: true,
+      });
+      if (!saved) {
+        setRestoringVersion(false);
+        return;
+      }
+      const parsedSaved = validateCanvasDocument(saved.content);
+      liveDoc = parsedSaved.ok ? parsedSaved.document : docState.draftDoc;
+      expectedVersion = saved.version.version;
+    } else if (!isViewingLatest) {
+      const latestRes = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactRead,
+        {
+          environmentId,
+          input: {
+            projectId,
+            artifactIdOrSlug: loaded.artifact.id,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (latestRes._tag !== "Success") {
+        setRestoringVersion(false);
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to load latest canvas version before restore`,
+          description: formatEnvironmentQueryError(latestRes.cause, resolveMessage),
+        });
+        return;
+      }
+      const parsedLatest = validateCanvasDocument(latestRes.value.content);
+      if (!parsedLatest.ok) {
+        setRestoringVersion(false);
+        return;
+      }
+      liveDoc = parsedLatest.document;
+      expectedVersion = latestRes.value.version.version;
+    }
+
+    const prepared = prepareRestoredCanvasDocument(historicalDoc, liveDoc);
     const saved = await persistDocument(prepared, `Restored from v${versionNumber}`, {
-      expectedVersion: loaded.artifact.currentVersion,
+      expectedVersion,
     });
     setRestoringVersion(false);
     if (saved) {
+      setExternalSyncKey((prev) => prev + 1);
       setMode("edit");
-      onRequestReload();
     }
   };
 
@@ -674,6 +967,39 @@ function ArtifactCanvasEditorInner({
 
   const handleDeleteElement = (elementId: string) => {
     if (!canEdit || !Object.hasOwn(doc.elements, elementId)) return;
+    const target = doc.elements[elementId]!;
+    // P1-4: In Propose Mode, deleting a canonical node/edge keeps it intact with a draft delete proposal.
+    if (
+      mode === "propose" &&
+      (target.type === "node" || target.type === "edge") &&
+      target.proposal?.action !== "add"
+    ) {
+      const existingDraft = target.proposal?.state === "draft" ? target.proposal : undefined;
+      const deleteProposal: B3CanvasProposalMeta = {
+        proposalId: existingDraft?.proposalId ?? `prop-${randomUUID()}`,
+        state: "draft",
+        action: "delete",
+        targetElementId: target.id,
+        rationale: existingDraft?.rationale ?? "",
+        linkedAnchorId: existingDraft?.linkedAnchorId ?? null,
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical authorLabel stored in b3.canvas.v1 proposal JSON.
+        authorLabel: existingDraft?.authorLabel ?? "You",
+        authorKind: existingDraft?.authorKind === "external" ? "external" : "user",
+        createdAt: existingDraft?.createdAt ?? new Date().toISOString(),
+      };
+      applyLocalMutation(
+        {
+          ...doc,
+          elements: {
+            ...doc.elements,
+            [elementId]: { ...target, proposal: deleteProposal },
+          },
+        },
+        true,
+      );
+      return;
+    }
+
     const nextElements: Record<string, B3CanvasElement> = {};
     for (const [key, el] of Object.entries(doc.elements)) {
       if (key === elementId) continue;
@@ -724,7 +1050,7 @@ function ArtifactCanvasEditorInner({
   const CanvasSurface = SurfaceComponent ?? LazyExcalidrawCanvasSurface;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={editorContainerRef} className="flex min-h-0 flex-1 flex-col">
       {/* Compact single-row canvas toolbar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -773,23 +1099,23 @@ function ArtifactCanvasEditorInner({
             </Button>
           ) : null}
 
-          {/* Omit normal-state telemetry pill when clean; show only dirty/saving/conflict/error */}
-          {saveState.kind === "dirty" ? (
-            <Badge variant="warning" size="sm">
-              <T>Unsaved changes</T>
-            </Badge>
-          ) : saveState.kind === "saving" ? (
+          {/* Omit normal-state telemetry pill when clean; show only saving/conflict/error/dirty */}
+          {docState.savePhase.kind === "saving" ? (
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <Spinner size="sm" />
               <T>Saving...</T>
             </span>
-          ) : saveState.kind === "conflict" ? (
+          ) : docState.savePhase.kind === "conflict" ? (
             <Badge variant="destructive" size="sm">
               <T>Version conflict</T>
             </Badge>
-          ) : saveState.kind === "error" ? (
+          ) : docState.savePhase.kind === "error" ? (
             <Badge variant="destructive" size="sm">
               <T>Save failed</T>
+            </Badge>
+          ) : docState.dirty ? (
+            <Badge variant="warning" size="sm">
+              <T>Unsaved changes</T>
             </Badge>
           ) : null}
 
@@ -809,8 +1135,8 @@ function ArtifactCanvasEditorInner({
                 render={
                   <Button
                     size="xs"
-                    variant={saveState.kind === "dirty" ? "default" : "outline"}
-                    disabled={saveState.kind === "saving"}
+                    variant={docState.dirty ? "default" : "outline"}
+                    disabled={docState.savePhase.kind === "saving"}
                   />
                 }
               >
@@ -841,7 +1167,7 @@ function ArtifactCanvasEditorInner({
                     </Button>
                     <Button
                       size="xs"
-                      disabled={saveState.kind === "saving"}
+                      disabled={docState.savePhase.kind === "saving"}
                       onClick={() => void handleManualCheckpoint()}
                     >
                       <T>Save</T>
@@ -894,21 +1220,33 @@ function ArtifactCanvasEditorInner({
         </div>
       </div>
 
-      {saveState.kind === "conflict" ? (
+      {docState.savePhase.kind === "conflict" ? (
         <div
           role="alert"
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-foreground"
         >
           <span>
             <T>
-              This canvas was updated elsewhere (<Var>{saveState.message}</Var>). Reload to see the
-              latest version.
+              This canvas was updated elsewhere (<Var>{docState.savePhase.message}</Var>). Reload to
+              adopt remote changes or keep your local edits.
             </T>
           </span>
-          <Button size="xs" variant="outline" onClick={onRequestReload}>
-            <RefreshCwIcon />
-            <T>Reload latest</T>
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button size="xs" variant="outline" onClick={handleReloadFromConflict}>
+              <RefreshCwIcon />
+              <T>Reload latest</T>
+            </Button>
+            {canEdit ? (
+              <Button
+                size="xs"
+                variant="default"
+                onClick={() => void handleOverwriteFromConflict()}
+              >
+                <SaveIcon />
+                <T>Keep mine &amp; save</T>
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -943,9 +1281,7 @@ function ArtifactCanvasEditorInner({
                 readOnly={!canEdit}
                 focusElementRequest={focusElementRequest}
                 onDocumentChange={(nextDoc) => {
-                  setDoc(nextDoc);
-                  setSaveState({ kind: "dirty" });
-                  setDirtyRevision((prev) => prev + 1);
+                  applyLocalMutation(nextDoc, false);
                 }}
                 onSelectElement={(elementId) => {
                   setSelectedElementId(elementId);
@@ -1026,7 +1362,11 @@ function ArtifactCanvasEditorInner({
                               />
                               <span className="min-w-0 flex-1">
                                 <span className="font-medium text-foreground">
-                                  {entry.proposal.authorLabel} ({entry.proposal.action}):{" "}
+                                  {entry.proposal.authorLabel} (
+                                  {resolveMessage(
+                                    EXTERNAL_PROPOSAL_ACTION_LABELS[entry.proposal.action],
+                                  )}
+                                  ):{" "}
                                 </span>
                                 <span className="text-muted-foreground">{entry.label}</span>
                               </span>

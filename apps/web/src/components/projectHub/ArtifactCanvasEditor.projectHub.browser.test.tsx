@@ -8,9 +8,10 @@ import { computeCanvasDiff } from "@t3tools/shared/canvasDiff";
 import { createCanvasTemplate, validateCanvasDocument } from "@t3tools/shared/canvasSchema";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import type { ReactNode } from "react";
+import * as Schema from "effect/Schema";
+import { type ReactNode, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { useEnvironments } from "~/state/environments";
@@ -42,6 +43,11 @@ vi.mock(
 );
 
 const NOW = "2026-12-29T16:00:00.000Z";
+
+class TransientNetworkError extends Schema.TaggedError<TransientNetworkError>()(
+  "TransientNetworkError",
+  { message: Schema.String },
+) {}
 
 function ConnectedCanvasHarness({ children }: { readonly children: ReactNode }) {
   useEnvironments();
@@ -627,10 +633,575 @@ describe("ArtifactCanvasEditor & Canvas UI", () => {
       />,
     );
 
-    await expect.element(sharedScreen.getByText("Read-only canvas")).toBeVisible();
+    // Normal-state "Read-only canvas" pill is omitted per Promoted Law; picking works in comment mode.
+    expect(sharedScreen.getByText("Read-only canvas").query()).toBeNull();
     await userEvent.click(
       sharedScreen.getByRole("button", { name: /Comment on Primary Backbone/ }),
     );
     expect(onPick).toHaveBeenCalledWith("canvas:el:node-backbone", "Primary Backbone");
+  });
+
+  it("P1-1 + P2-4: preserves unsaved edits, Propose Mode, and Inspector across background version bump and flushes after prior save error", async () => {
+    using _env = installFakeEnvironment([]);
+    const publishedInputs: Array<{
+      readonly content: string;
+      readonly expectedVersion?: number;
+      readonly changeNote?: string;
+    }> = [];
+    let failFirstSave = true;
+
+    const docV1 = createCanvasTemplate("dag");
+    const docV2: B3CanvasDocumentV1 = {
+      ...docV1,
+      elements: {
+        ...docV1.elements,
+        "node-plan": {
+          id: "node-plan",
+          type: "node",
+          shape: "card",
+          title: "Coordinator Added Node",
+          x: 720,
+          y: 120,
+          w: 220,
+          h: 100,
+        },
+      },
+      zOrder: [...docV1.zOrder, "node-plan"],
+    };
+    const loadedV1 = makeLoadedArtifact(JSON.stringify(docV1), 1);
+    const loadedV2 = makeLoadedArtifact(JSON.stringify(docV2), 2);
+
+    using _publishRpc = answerRpc(WS_METHODS.projectHubArtifactPublish, (input) => {
+      const payload = input as {
+        readonly content: string;
+        readonly expectedVersion?: number;
+        readonly slug: string;
+        readonly title: string;
+        readonly changeNote?: string;
+      };
+      publishedInputs.push(payload);
+      if (failFirstSave) {
+        failFirstSave = false;
+        return Effect.fail(new TransientNetworkError({ message: "Transient network failure" }));
+      }
+      return Effect.succeed(
+        makeLoadedArtifact(
+          payload.content,
+          (payload.expectedVersion ?? 2) + 1,
+          payload.slug,
+          payload.title,
+        ),
+      );
+    });
+
+    const layoutInputs: Array<Record<string, unknown>> = [];
+    using _layoutRpc = answerRpc(WS_METHODS.projectHubCanvasLayout, (input) => {
+      layoutInputs.push(input as Record<string, unknown>);
+      return Effect.succeed({
+        artifact: loadedV2.artifact,
+        version: loadedV2.version,
+      });
+    });
+
+    function BumpHarness() {
+      const [currentLoaded, setCurrentLoaded] = useState(loadedV1);
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="simulate-remote-v2"
+            onClick={() => setCurrentLoaded(loadedV2)}
+          >
+            Push remote v2
+          </button>
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot={undefined}
+            loaded={currentLoaded}
+            versions={[currentLoaded.version]}
+            supportsCanvas={true}
+            commentThreads={[]}
+            resolvedAnchors={new Map()}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={() => {}}
+            activeCommentId={null}
+            onSelectCommentThread={() => {}}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={() => {}}
+            onCancelDraft={() => {}}
+            onSubmitDraft={async () => true}
+            onSubmitDocumentComment={async () => true}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={async () => true}
+            onToggleResolveComment={async () => {}}
+            onArtifactUpdated={setCurrentLoaded}
+            onRequestReload={() => {}}
+            SurfaceComponent={FakeCanvasSurface}
+          />
+        </>
+      );
+    }
+
+    await using screen = await render(withRegistry(<BumpHarness />));
+
+    await expect.element(screen.getByRole("button", { name: "Save Version" })).toBeVisible();
+    // Switch to Propose Mode, open Inspector, and edit a canonical node title -> writes proposedPatch.
+    await userEvent.click(screen.getByRole("button", { name: "Propose" }));
+    await userEvent.click(screen.getByTestId("fake-el-node-extract"));
+    await userEvent.click(screen.getByRole("button", { name: /^Inspector/ }));
+    const titleInput = screen.getByLabelText("Element title");
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "Extract Refined");
+    await expect.element(screen.getByText("Unsaved changes")).toBeVisible();
+
+    // Background Coordinator pushes v2 while user has unsaved edits.
+    await userEvent.click(screen.getByTestId("simulate-remote-v2"));
+    await expect.element(screen.getByText("Version conflict")).toBeVisible();
+    // Propose Mode, Inspector, and unsaved title edit all survive intact!
+    await expect
+      .element(screen.getByRole("button", { name: "Propose" }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(screen.getByLabelText("Element title")).toHaveValue("Extract Refined");
+
+    // Clicking "Keep mine & save" fails once (error phase), then Auto-Layout flushes dirty edits anyway (P2-4).
+    await userEvent.click(screen.getByRole("button", { name: "Keep mine & save" }));
+    await expect.element(screen.getByText("Save failed")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Auto-Layout" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Grid" }));
+    await vi.waitFor(() => expect(layoutInputs).toHaveLength(1));
+    expect(publishedInputs).toHaveLength(2);
+    // Verify P1-4: canonical node.title stayed "Input Parser" while proposal.proposedPatch.title holds "Extract Refined".
+    const savedDoc = JSON.parse(publishedInputs[1]!.content) as B3CanvasDocumentV1;
+    const node = savedDoc.elements["node-extract"];
+    expect(node?.type === "node" ? node.title : null).toBe("Input Parser");
+    expect(node?.type === "node" ? node.proposal?.proposedPatch?.title : null).toBe(
+      "Extract Refined",
+    );
+  });
+
+  it("P1-2: flushes dirty canvas edits on unmount without losing work", async () => {
+    using _env = installFakeEnvironment([]);
+    const publishedInputs: Array<{
+      readonly slug: string;
+      readonly expectedVersion?: number;
+      readonly changeNote?: string;
+    }> = [];
+    const doc = createCanvasTemplate("freeform");
+    const loaded = makeLoadedArtifact(JSON.stringify(doc), 1, "planning-board", "Planning Board");
+
+    using _publishRpc = answerRpc(WS_METHODS.projectHubArtifactPublish, (input) => {
+      const payload = input as {
+        readonly slug: string;
+        readonly title: string;
+        readonly content: string;
+        readonly expectedVersion?: number;
+        readonly changeNote?: string;
+      };
+      publishedInputs.push(payload);
+      return Effect.succeed(makeLoadedArtifact(payload.content, 2, payload.slug, payload.title));
+    });
+
+    function ToggleMountHarness() {
+      const [mounted, setMounted] = useState(true);
+      return (
+        <>
+          <button type="button" data-testid="unmount-canvas" onClick={() => setMounted(false)}>
+            Leave canvas
+          </button>
+          {mounted ? (
+            <ArtifactCanvasEditor
+              environmentId={ENVIRONMENT_ID}
+              projectId={PROJECT_ID}
+              workspaceRoot={undefined}
+              loaded={loaded}
+              versions={[loaded.version]}
+              supportsCanvas={true}
+              commentThreads={[]}
+              resolvedAnchors={new Map()}
+              loadingComments={false}
+              showResolvedComments={false}
+              onToggleShowResolvedComments={() => {}}
+              activeCommentId={null}
+              onSelectCommentThread={() => {}}
+              pendingDraftAnchor={null}
+              submittingDraft={false}
+              onStartElementComment={() => {}}
+              onCancelDraft={() => {}}
+              onSubmitDraft={async () => true}
+              onSubmitDocumentComment={async () => true}
+              submittingReplyAnchorId={null}
+              resolvingAnchorId={null}
+              canCreateComment={true}
+              canReplyComment={true}
+              canResolveComment={true}
+              onSubmitReply={async () => true}
+              onToggleResolveComment={async () => {}}
+              onArtifactUpdated={() => {}}
+              onRequestReload={() => {}}
+              SurfaceComponent={FakeCanvasSurface}
+            />
+          ) : null}
+        </>
+      );
+    }
+
+    await using screen = await render(withRegistry(<ToggleMountHarness />));
+    await expect.element(screen.getByRole("button", { name: "Sticky" })).toBeVisible();
+    // Create a quick sticky to mark the canvas dirty, then unmount without saving manually.
+    await userEvent.click(screen.getByRole("button", { name: "Sticky" }));
+    await expect.element(screen.getByText("Unsaved changes")).toBeVisible();
+
+    await userEvent.click(screen.getByTestId("unmount-canvas"));
+    await vi.waitFor(() => expect(publishedInputs).toHaveLength(1));
+    expect(publishedInputs[0]).toEqual(
+      expect.objectContaining({
+        slug: "planning-board",
+        expectedVersion: 1,
+        changeNote: "Auto-checkpoint on leave",
+      }),
+    );
+  });
+
+  it("P2-2: restores an older version cleanly while viewing historical v1 by fetching live v2 first", async () => {
+    using _env = installFakeEnvironment([]);
+    const readVersionsRequested: Array<number | undefined> = [];
+    const publishedInputs: Array<Record<string, unknown>> = [];
+
+    const docV1 = createCanvasTemplate("dag");
+    const docV2: B3CanvasDocumentV1 = {
+      ...docV1,
+      elements: {
+        ...docV1.elements,
+        "sticky-live": {
+          id: "sticky-live",
+          type: "sticky",
+          text: "Live note",
+          color: "yellow",
+          attachedToId: null,
+          frameId: null,
+          linkedAnchorId: null,
+          status: "draft",
+          authorLabel: "You",
+          authorKind: "user",
+          x: 40,
+          y: 340,
+          w: 180,
+          h: 90,
+        },
+      },
+      zOrder: [...docV1.zOrder, "sticky-live"],
+    };
+    // Viewing historical v1 while artifact.currentVersion is 2!
+    const loadedV1 = {
+      ...makeLoadedArtifact(JSON.stringify(docV1), 1),
+      artifact: {
+        ...makeLoadedArtifact(JSON.stringify(docV1), 1).artifact,
+        currentVersion: 2,
+      },
+    };
+    const loadedV2 = makeLoadedArtifact(JSON.stringify(docV2), 2);
+
+    using _readRpc = answerRpc(WS_METHODS.projectHubArtifactRead, (input) => {
+      const payload = input as { readonly version?: number };
+      readVersionsRequested.push(payload.version);
+      if (payload.version === 1) return Effect.succeed(loadedV1);
+      return Effect.succeed(loadedV2);
+    });
+    using _diffRpc = answerRpc(WS_METHODS.projectHubCanvasDiff, (input) => {
+      const payload = input as {
+        readonly artifactId: string;
+        readonly fromVersion: number;
+        readonly toVersion: number;
+      };
+      return Effect.succeed({
+        artifactId: payload.artifactId,
+        fromVersion: payload.fromVersion,
+        toVersion: payload.toVersion,
+        diff: computeCanvasDiff(docV1, docV2),
+      });
+    });
+    using _publishRpc = answerRpc(WS_METHODS.projectHubArtifactPublish, (input) => {
+      const payload = input as {
+        readonly content: string;
+        readonly expectedVersion?: number;
+        readonly slug: string;
+        readonly title: string;
+        readonly changeNote?: string;
+      };
+      publishedInputs.push(payload);
+      return Effect.succeed(makeLoadedArtifact(payload.content, 3, payload.slug, payload.title));
+    });
+
+    await using screen = await render(
+      withRegistry(
+        <ArtifactCanvasEditor
+          environmentId={ENVIRONMENT_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot={undefined}
+          loaded={loadedV1}
+          versions={[loadedV2.version, loadedV1.version]}
+          supportsCanvas={true}
+          commentThreads={[]}
+          resolvedAnchors={new Map()}
+          loadingComments={false}
+          showResolvedComments={false}
+          onToggleShowResolvedComments={() => {}}
+          activeCommentId={null}
+          onSelectCommentThread={() => {}}
+          pendingDraftAnchor={null}
+          submittingDraft={false}
+          onStartElementComment={() => {}}
+          onCancelDraft={() => {}}
+          onSubmitDraft={async () => true}
+          onSubmitDocumentComment={async () => true}
+          submittingReplyAnchorId={null}
+          resolvingAnchorId={null}
+          canCreateComment={true}
+          canReplyComment={true}
+          canResolveComment={true}
+          onSubmitReply={async () => true}
+          onToggleResolveComment={async () => {}}
+          onArtifactUpdated={() => {}}
+          onRequestReload={() => {}}
+          SurfaceComponent={FakeCanvasSurface}
+        />,
+      ),
+    );
+
+    await expect.element(screen.getByText("Read-only · v1")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Diff" }));
+    await userEvent.click(screen.getByRole("button", { name: "Restore v1" }));
+
+    await vi.waitFor(() => expect(publishedInputs).toHaveLength(1));
+    // Fetched latest live version (version: undefined) before publishing with expectedVersion: 2.
+    expect(readVersionsRequested).toContain(undefined);
+    expect(publishedInputs[0]).toEqual(
+      expect.objectContaining({
+        expectedVersion: 2,
+        changeNote: "Restored from v1",
+      }),
+    );
+  });
+
+  it("mounts real ExcalidrawCanvasSurface cleanly (P2-1 no phantom dirty, P2-3 P toggles Propose on focused canvas, P2-5 plain localized labels)", async () => {
+    using _env = installFakeEnvironment([]);
+    // Agent-authored canvas where a node appears AFTER an edge in zOrder (P2-1 regression).
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "dag",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "n-1": {
+          id: "n-1",
+          type: "node",
+          shape: "card",
+          title: "Distributed Training Pipeline Controller",
+          x: 40,
+          y: 40,
+          w: 220,
+          h: 100,
+        },
+        "n-2": {
+          id: "n-2",
+          type: "node",
+          shape: "card",
+          title: "Evaluation Gate",
+          x: 340,
+          y: 40,
+          w: 220,
+          h: 100,
+        },
+        "e-1": {
+          id: "e-1",
+          type: "edge",
+          fromId: "n-1",
+          toId: "n-2",
+          lineStyle: "solid",
+          directed: true,
+        },
+        "n-3": {
+          id: "n-3",
+          type: "node",
+          shape: "card",
+          title: "Release Summary",
+          x: 640,
+          y: 40,
+          w: 220,
+          h: 100,
+        },
+        "s-1": {
+          id: "s-1",
+          type: "sticky",
+          text: "Double check latency",
+          color: "yellow",
+          attachedToId: null,
+          frameId: null,
+          linkedAnchorId: null,
+          status: "sent_to_agent",
+          authorLabel: "You",
+          authorKind: "user",
+          x: 40,
+          y: 200,
+          w: 180,
+          h: 100,
+        },
+      },
+      zOrder: ["n-1", "n-2", "e-1", "n-3", "s-1"],
+    };
+    const loaded = makeLoadedArtifact(JSON.stringify(doc), 1);
+
+    await using screen = await render(
+      withRegistry(
+        <div className="flex h-[700px] w-[1100px] flex-col">
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot={undefined}
+            loaded={loaded}
+            versions={[loaded.version]}
+            supportsCanvas={true}
+            commentThreads={[]}
+            resolvedAnchors={new Map()}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={() => {}}
+            activeCommentId={null}
+            onSelectCommentThread={() => {}}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={() => {}}
+            onCancelDraft={() => {}}
+            onSubmitDraft={async () => true}
+            onSubmitDocumentComment={async () => true}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={async () => true}
+            onToggleResolveComment={async () => {}}
+            onArtifactUpdated={() => {}}
+            onRequestReload={() => {}}
+          />
+        </div>,
+      ),
+    );
+
+    // Wait for the real lazy-loaded Excalidraw canvas surface and its rendered <canvas> to mount.
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector(".excalidraw canvas")).not.toBeNull();
+      },
+      { timeout: 10_000 },
+    );
+    await expect.element(screen.getByRole("button", { name: "Save Version" })).toBeVisible();
+
+    // P2-1: Editor must stay clean once Excalidraw finishes mounting and syncing initial elements.
+    expect(screen.getByText("Unsaved changes").query()).toBeNull();
+
+    // P2-3: Focus inside the real Excalidraw surface and press `p` -> Propose Mode activates!
+    const excalidrawContainer = document.querySelector<HTMLElement>(".excalidraw")!;
+    excalidrawContainer.tabIndex = 0;
+    excalidrawContainer.focus();
+    await userEvent.keyboard("p");
+    await expect
+      .element(screen.getByRole("button", { name: "Propose" }))
+      .toHaveAttribute("aria-pressed", "true");
+
+    // Pressing `n` while Excalidraw is focused drops a quick sticky, opens Inspector with plain localized labels (P2-5).
+    await userEvent.keyboard("n");
+    await expect.element(screen.getByText("Unsaved changes")).toBeVisible();
+    await expect.element(screen.getByText("Sticky note").first()).toBeVisible();
+    await expect.element(screen.getByText("Draft")).toBeVisible();
+    // Never leaks raw enum tokens like "sent_to_agent" or "sticky".
+    expect(screen.getByText("sent_to_agent").query()).toBeNull();
+  });
+
+  it("P1-1: keeps dirty state when a new edit happens while a save is already in flight", async () => {
+    using _env = installFakeEnvironment([]);
+    let resolveFirstSave!: (value: ProjectArtifactContent) => void;
+    let firstSavedContent = "";
+    let publishCount = 0;
+
+    const doc = createCanvasTemplate("freeform");
+    const loaded = makeLoadedArtifact(JSON.stringify(doc), 1);
+
+    using _publishRpc = answerRpc(WS_METHODS.projectHubArtifactPublish, (input) => {
+      const payload = input as {
+        readonly content: string;
+        readonly slug: string;
+        readonly title: string;
+      };
+      publishCount += 1;
+      if (publishCount === 1) {
+        firstSavedContent = payload.content;
+        return Effect.promise(
+          () =>
+            new Promise<ProjectArtifactContent>((resolve) => {
+              resolveFirstSave = resolve;
+            }),
+        );
+      }
+      return Effect.succeed(makeLoadedArtifact(payload.content, 3, payload.slug, payload.title));
+    });
+
+    await using screen = await render(
+      withRegistry(
+        <ArtifactCanvasEditor
+          environmentId={ENVIRONMENT_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot={undefined}
+          loaded={loaded}
+          versions={[loaded.version]}
+          supportsCanvas={true}
+          commentThreads={[]}
+          resolvedAnchors={new Map()}
+          loadingComments={false}
+          showResolvedComments={false}
+          onToggleShowResolvedComments={() => {}}
+          activeCommentId={null}
+          onSelectCommentThread={() => {}}
+          pendingDraftAnchor={null}
+          submittingDraft={false}
+          onStartElementComment={() => {}}
+          onCancelDraft={() => {}}
+          onSubmitDraft={async () => true}
+          onSubmitDocumentComment={async () => true}
+          submittingReplyAnchorId={null}
+          resolvingAnchorId={null}
+          canCreateComment={true}
+          canReplyComment={true}
+          canResolveComment={true}
+          onSubmitReply={async () => true}
+          onToggleResolveComment={async () => {}}
+          onArtifactUpdated={() => {}}
+          onRequestReload={() => {}}
+          SurfaceComponent={FakeCanvasSurface}
+        />,
+      ),
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Sticky" })).toBeVisible();
+    // Edit #1 -> start Save Version (held in flight).
+    await userEvent.click(screen.getByRole("button", { name: "Sticky" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Version" }));
+    await userEvent.click(page.getByRole("button", { name: "Save", exact: true }));
+    await expect.element(screen.getByText("Saving...")).toBeVisible();
+
+    // Edit #2 while Save #1 is still in flight.
+    await userEvent.click(screen.getByRole("button", { name: "Sticky" }));
+
+    // Resolve Save #1 -> editor advances baseVersion to v2, yet stays dirty because Edit #2 was not in v2!
+    resolveFirstSave(makeLoadedArtifact(firstSavedContent, 2));
+    await expect.element(screen.getByText("Unsaved changes")).toBeVisible();
+    await expect.element(screen.getByText(/3 draft stickies/)).toBeVisible();
   });
 });

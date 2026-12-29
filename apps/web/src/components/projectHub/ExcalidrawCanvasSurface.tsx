@@ -10,7 +10,7 @@ import {
   areB3CanvasDocumentsEqual,
   b3DocumentToExcalidrawElements,
   EXCALIDRAW_FONT_FAMILY,
-  excalidrawElementsToB3Document,
+  excalidrawElementsToB3DocumentWithMeta,
   getSelectedB3ElementId,
   type CanvasThemeMode,
   type ExcalidrawElementLike,
@@ -121,9 +121,20 @@ export default function ExcalidrawCanvasSurface({
       if (readOnly) return;
 
       const prevDoc = latestDocRef.current;
-      const nextDoc = excalidrawElementsToB3Document(elements, prevDoc, {
-        mode: modeRef.current,
-      });
+      const { document: nextDoc, requiresSurfaceResync } = excalidrawElementsToB3DocumentWithMeta(
+        elements,
+        prevDoc,
+        {
+          mode: modeRef.current,
+        },
+      );
+      if (requiresSurfaceResync && apiRef.current) {
+        latestDocRef.current = nextDoc;
+        const syncedElements = b3DocumentToExcalidrawElements(nextDoc, { theme });
+        apiRef.current.updateScene({
+          elements: syncedElements as never,
+        });
+      }
       if (!areB3CanvasDocumentsEqual(prevDoc, nextDoc)) {
         latestDocRef.current = nextDoc;
         onDocumentChange(nextDoc);
