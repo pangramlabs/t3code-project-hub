@@ -27,8 +27,10 @@ const NOW = "2026-12-29T22:00:00.000Z";
 const mockState = {
   supportsCanvas: true,
   supportsCanvasLive: true,
+  relaySession: null as { readonly accountId: string } | null,
   injectedScripts: [] as Array<string>,
   publishCalls: [] as Array<Record<string, unknown>>,
+  lastWebViewOnLoadEnd: null as (() => void) | null,
 };
 
 /* oxlint-disable t3code/no-mock-soup-in-tests -- React Native jsdom tests stub Flow-typed RN/Expo native modules unavailable in Node. */
@@ -78,9 +80,14 @@ vi.mock("react-native", () => {
 vi.mock("react-native-webview", () => {
   const ReactLib = require("react") as typeof React;
   const WebView = ReactLib.forwardRef(function MockWebView(
-    props: { readonly testID?: string; readonly source?: { readonly html?: string } },
+    props: {
+      readonly testID?: string;
+      readonly source?: { readonly html?: string };
+      readonly onLoadEnd?: () => void;
+    },
     ref: React.ForwardedRef<{ readonly injectJavaScript: (script: string) => void }>,
   ) {
+    mockState.lastWebViewOnLoadEnd = props.onLoadEnd ?? null;
     useImperativeHandle(ref, () => ({
       injectJavaScript: (script: string) => {
         mockState.injectedScripts.push(script);
@@ -188,6 +195,9 @@ vi.mock("../../lib/copyTextWithHaptic", () => ({
 vi.mock("../../state/session", () => ({
   usePreparedConnection: () => Option.some({ httpBaseUrl: "https://hub.example" }),
 }));
+vi.mock("@t3tools/client-runtime/relay", () => ({
+  managedRelaySessionAtom: { __kind: "relay-session" },
+}));
 vi.mock("@effect/atom-react", () => ({
   RegistryContext: React.createContext({}),
   useAtomValue: (atom: { readonly __kind?: string }) => {
@@ -201,6 +211,9 @@ vi.mock("@effect/atom-react", () => ({
           },
         },
       };
+    }
+    if (atom?.__kind === "relay-session") {
+      return mockState.relaySession;
     }
     return true;
   },
@@ -343,8 +356,10 @@ describe("Mobile ProjectHubCanvasViewer live presence & ArtifactShareModal Edito
   beforeEach(() => {
     mockState.supportsCanvas = true;
     mockState.supportsCanvasLive = true;
+    mockState.relaySession = null;
     mockState.injectedScripts = [];
     mockState.publishCalls = [];
+    mockState.lastWebViewOnLoadEnd = null;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -478,7 +493,56 @@ describe("Mobile ProjectHubCanvasViewer live presence & ArtifactShareModal Edito
       ),
     ).toBe(true);
 
+    // P2-5: after WebView load/restart/theme change, onLoadEnd re-injects the latest live SVG (not stale snapshot).
+    mockState.injectedScripts = [];
+    await act(async () => {
+      mockState.lastWebViewOnLoadEnd?.();
+    });
+    expect(
+      mockState.injectedScripts.some(
+        (script) => script.includes("updateSvg") && script.includes("Live Updated Card Title"),
+      ),
+    ).toBe(true);
+
     serverYDoc.destroy();
+  });
+
+  it("P2-4: stays cleanly in snapshot_only without local 409 reconnect storm on Relay-owned Editor share when Relay session is absent", async () => {
+    const doc = makeDoc();
+    const createWs = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <ProjectHubCanvasViewer
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          loaded={makeLoaded(doc)}
+          versions={[makeLoaded(doc).version]}
+          comments={[]}
+          activeShare={{
+            shareId: "share-editor-1",
+            artifactId: "art-mobile-1",
+            shareUrl: "https://app.b3hub.dev/s/tok-editor-1",
+            accessMode: "email_list",
+            defaultRole: "editor",
+            grants: [],
+            publishedVersion: 1,
+            snapshotSeq: 1,
+            notifyMode: "digest",
+            showOwnerName: false,
+            createdAt: NOW,
+            updatedAt: NOW,
+          }}
+          onCanvasMutated={() => {}}
+          onCommentsChanged={() => {}}
+          onOpenThread={() => {}}
+          createLiveWebSocket={createWs}
+        />,
+      );
+    });
+
+    expect(createWs).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="canvas-mobile-reconnecting-pill"]')).toBeNull();
   });
 
   it("gates Editor role in Mobile ArtifactShareModal to canvas + email_list only and downgrades on switch to public", async () => {

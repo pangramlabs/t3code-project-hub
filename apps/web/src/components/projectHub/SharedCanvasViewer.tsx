@@ -18,9 +18,12 @@ import {
   GitBranchIcon,
   MaximizeIcon,
   PencilIcon,
+  Redo2Icon,
   RefreshCwIcon,
   StickyNoteIcon,
+  Undo2Icon,
   WifiOffIcon,
+  XIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from "lucide-react";
@@ -112,6 +115,8 @@ function computeCanvasSvgMetrics(doc: B3CanvasDocumentV1): {
 
 export interface SharedCanvasLiveAuth {
   readonly isSignedIn: boolean;
+  readonly userId?: string | null | undefined;
+  readonly displayName?: string | null | undefined;
   readonly sessionKey?: string | null | undefined;
   readonly getToken: () => Promise<string | null>;
 }
@@ -198,6 +203,7 @@ export default function SharedCanvasViewer({
   const [editorMode, setEditorMode] = useState<"edit" | "propose">("edit");
   const [externalSyncKey, setExternalSyncKey] = useState(0);
   const [localActorId] = useState(() => `ext-${randomUUID().slice(0, 8)}`);
+  const [rejectedEditNotice, setRejectedEditNotice] = useState<string | null>(null);
 
   const validated = validateCanvasDocument(content);
   const snapshotDoc = validated.ok ? validated.document : null;
@@ -216,11 +222,19 @@ export default function SharedCanvasViewer({
   const canAttemptLiveRoom = Boolean(
     snapshotDoc !== null && shareToken && relayUrl && auth?.isSignedIn,
   );
-  const authSessionKey = auth?.isSignedIn ? (auth.sessionKey ?? "signed-in") : "anon";
+  const authSessionKey = auth?.isSignedIn
+    ? (auth.sessionKey ?? auth.userId ?? "signed-in")
+    : "anon";
+  const resolvedActorId = auth?.userId?.trim() || localActorId;
+  const resolvedControllerLabel =
+    auth?.displayName?.trim() || (effectiveRole === "owner" ? gt`Owner` : undefined);
+  const authorDisplayLabel =
+    auth?.displayName?.trim() || (effectiveRole === "owner" ? gt`Owner` : gt`Collaborator`);
+  const undoConflictNotice = gt`Undo could not be applied cleanly because another collaborator linked to that element. Resynced with the room.`;
+  const editRejectedNotice = gt`That edit could not be applied and the canvas was resynced with the room.`;
   const liveSessionKey = canAttemptLiveRoom
     ? `${relayUrl ?? ""}:${shareId ?? ""}:${shareToken ?? ""}:${authSessionKey}:${effectiveRole}`
     : null;
-  const presenceLabel = effectiveRole === "owner" ? gt`Owner` : gt`Collaborator`;
 
   const [liveSyncEntry, setLiveSyncEntry] = useState<{
     readonly sessionKey: string;
@@ -277,7 +291,7 @@ export default function SharedCanvasViewer({
         protocols: buildRelayCanvasRoomSubprotocols(ticketRes.ticket.ticket),
         canWrite,
         role: ticketRes.ticket.role,
-        localActorId: auth.sessionKey ?? localActorId,
+        localActorId: resolvedActorId,
       };
     },
   );
@@ -296,8 +310,8 @@ export default function SharedCanvasViewer({
     const controller = createCanvasLiveRoomController({
       authority: "relay",
       initialDocument: seedDoc,
-      localActorId: auth?.sessionKey ?? localActorId,
-      localLabel: presenceLabel,
+      localActorId: resolvedActorId,
+      localLabel: resolvedControllerLabel,
       localColor: effectiveRole === "owner" ? "#3b82f6" : "#10b981",
       localTrustLevel: effectiveRole === "owner" ? "trusted_owner" : "untrusted_external",
       resolveConnection: resolveRelayConnection,
@@ -307,7 +321,9 @@ export default function SharedCanvasViewer({
         if (
           !isEditorCapable &&
           next.kind === "conflict_fallback" &&
-          (next.reason === "room_closed" || next.reason === "role_downgraded")
+          (next.reason === "room_closed" ||
+            next.reason === "role_downgraded" ||
+            next.reason === "revoked")
         ) {
           setLiveSyncEntry({
             sessionKey: liveSessionKey,
@@ -326,6 +342,13 @@ export default function SharedCanvasViewer({
         });
         setExternalSyncKey((prev) => prev + 1);
       },
+      onEditRejected: ({ code }) => {
+        setRejectedEditNotice(
+          code === "undo_conflict" || code === "redo_conflict"
+            ? undoConflictNotice
+            : editRejectedNotice,
+        );
+      },
     });
     controllerRef.current = controller;
     controller.start();
@@ -337,20 +360,25 @@ export default function SharedCanvasViewer({
       controller.stop("inactive");
     };
   }, [
-    auth?.sessionKey,
     createWebSocket,
+    editRejectedNotice,
     effectiveRole,
     isEditorCapable,
     liveSessionKey,
-    localActorId,
-    presenceLabel,
     resolveRelayConnection,
+    resolvedActorId,
+    resolvedControllerLabel,
+    undoConflictNotice,
   ]);
 
   const handleLiveUndo = useStableCallback((): boolean => {
     const controller = controllerRef.current;
     const current = liveSyncStateRef.current;
-    if (!controller || (current.kind !== "synced_live" && current.kind !== "reconnecting")) {
+    const writable =
+      (current.kind === "synced_live" && current.canWrite) ||
+      current.kind === "reconnecting" ||
+      (current.kind === "connecting" && current.hydrated);
+    if (!controller || !writable) {
       return false;
     }
     return controller.undo();
@@ -359,21 +387,36 @@ export default function SharedCanvasViewer({
   const handleLiveRedo = useStableCallback((): boolean => {
     const controller = controllerRef.current;
     const current = liveSyncStateRef.current;
-    if (!controller || (current.kind !== "synced_live" && current.kind !== "reconnecting")) {
+    const writable =
+      (current.kind === "synced_live" && current.canWrite) ||
+      current.kind === "reconnecting" ||
+      (current.kind === "connecting" && current.hydrated);
+    if (!controller || !writable) {
       return false;
     }
     return controller.redo();
   });
 
   const applyLocalEditorDoc = useStableCallback(
-    (nextDoc: B3CanvasDocumentV1, syncToSurface: boolean) => {
-      setLiveDocState((prev) => ({ ...prev, doc: nextDoc }));
+    (nextDoc: B3CanvasDocumentV1, syncToSurface: boolean, baseDoc?: B3CanvasDocumentV1) => {
+      setRejectedEditNotice(null);
       const controller = controllerRef.current;
       const current = liveSyncStateRef.current;
-      if (controller && (current.kind === "synced_live" || current.kind === "reconnecting")) {
-        controller.applyLocalDocument(nextDoc);
+      const writable =
+        (current.kind === "synced_live" && current.canWrite) ||
+        current.kind === "reconnecting" ||
+        (current.kind === "connecting" && current.hydrated);
+      let resolvedDoc = nextDoc;
+      let needsResyncFromMerge = false;
+      if (controller && writable) {
+        const effectiveBase = baseDoc ?? activeDocRef.current ?? undefined;
+        if (controller.applyLocalDocument(nextDoc, effectiveBase)) {
+          resolvedDoc = controller.getDocument();
+          needsResyncFromMerge = !areB3CanvasDocumentsEqual(resolvedDoc, nextDoc);
+        }
       }
-      if (syncToSurface) {
+      setLiveDocState((prev) => ({ ...prev, doc: resolvedDoc }));
+      if (syncToSurface || needsResyncFromMerge) {
         setExternalSyncKey((prev) => prev + 1);
       }
     },
@@ -387,7 +430,8 @@ export default function SharedCanvasViewer({
   const isLiveSurfaceWritable =
     isEditorCapable &&
     ((liveSyncState.kind === "synced_live" && liveSyncState.canWrite) ||
-      liveSyncState.kind === "reconnecting");
+      liveSyncState.kind === "reconnecting" ||
+      (liveSyncState.kind === "connecting" && liveSyncState.hydrated));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Intercepts Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z on the shared editor container for per-actor Y.UndoManager isolation.
   useEffect(() => {
@@ -443,9 +487,9 @@ export default function SharedCanvasViewer({
       attachedToId: selectedElementId,
       // Decision 3A: external editors always create draft external stickies.
       authorKind: effectiveRole === "owner" ? "user" : "external",
-      authorLabel: presenceLabel,
+      authorLabel: authorDisplayLabel,
     });
-    applyLocalEditorDoc(nextDoc, true);
+    applyLocalEditorDoc(nextDoc, true, doc);
     setSelectedElementId(stickyId);
   };
 
@@ -493,6 +537,29 @@ export default function SharedCanvasViewer({
               <T>Sticky</T>
             </Button>
 
+            {isLiveSurfaceWritable ? (
+              <div className="flex items-center gap-0.5" role="group" aria-label={gt`History`}>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Undo`}
+                  data-testid="shared-canvas-live-undo-button"
+                  onClick={() => handleLiveUndo()}
+                >
+                  <Undo2Icon />
+                </Button>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Redo`}
+                  data-testid="shared-canvas-live-redo-button"
+                  onClick={() => handleLiveRedo()}
+                >
+                  <Redo2Icon />
+                </Button>
+              </div>
+            ) : null}
+
             {liveSyncState.kind === "connecting" ? (
               <span className="inline-flex items-center gap-1 text-muted-foreground">
                 <Spinner size="sm" />
@@ -517,6 +584,24 @@ export default function SharedCanvasViewer({
           ) : null}
         </div>
 
+        {rejectedEditNotice !== null ? (
+          <div
+            role="status"
+            data-testid="canvas-edit-rejected-notice"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-warning/15 px-3 py-1.5 text-xs text-foreground"
+          >
+            <span>{rejectedEditNotice}</span>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`Dismiss`}
+              onClick={() => setRejectedEditNotice(null)}
+            >
+              <XIcon />
+            </Button>
+          </div>
+        ) : null}
+
         <div className="relative flex min-h-0 flex-1 flex-col">
           <Suspense
             fallback={
@@ -533,10 +618,10 @@ export default function SharedCanvasViewer({
               mode={editorMode}
               readOnly={!isLiveSurfaceWritable}
               authorKind={effectiveRole === "owner" ? "user" : "external"}
-              authorLabel={presenceLabel}
+              authorLabel={authorDisplayLabel}
               peers={livePeers}
-              onDocumentChange={(nextDoc) => {
-                applyLocalEditorDoc(nextDoc, false);
+              onDocumentChange={(nextDoc, baseDoc) => {
+                applyLocalEditorDoc(nextDoc, false, baseDoc);
               }}
               onSelectElement={(elementId) => {
                 setSelectedElementId(elementId);

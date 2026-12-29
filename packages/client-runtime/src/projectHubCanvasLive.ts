@@ -17,6 +17,7 @@ import type { RelayCanvasRoomTicketResponse } from "@t3tools/contracts/relay";
 import {
   CanvasChunkReassembler,
   applyCanvasDocumentDiffCapturingUpdate,
+  applyThreeWayCanvasPatchCapturingUpdate,
   applyVerifiedCanvasYjsUpdate,
   createActorUndoManager,
   createEmptyCanvasYDoc,
@@ -25,7 +26,6 @@ import {
   encodeCanvasSyncPayloadFrames,
   encodeCanvasYDocDiff,
   encodeCanvasYDocStateVector,
-  hydrateYDocFromCanvas,
   readCanvasFromYDoc,
   redoActorCanvasYDoc,
   undoActorCanvasYDoc,
@@ -77,6 +77,7 @@ export type CanvasLiveSyncMachineState =
       readonly kind: "connecting";
       readonly authority: CanvasLiveAuthority;
       readonly attempt: number;
+      readonly hydrated: boolean;
     }
   | {
       readonly kind: "synced_live";
@@ -105,6 +106,7 @@ export type CanvasLiveSyncMachineEvent =
   | {
       readonly type: "connect";
       readonly authority: CanvasLiveAuthority;
+      readonly hydrated?: boolean | undefined;
     }
   | {
       readonly type: "synced";
@@ -160,7 +162,12 @@ export function transitionCanvasLiveSyncState(
 ): CanvasLiveSyncMachineState {
   switch (event.type) {
     case "connect": {
-      if (state.kind === "connecting" && state.authority === event.authority) {
+      const nextHydrated = event.hydrated ?? false;
+      if (
+        state.kind === "connecting" &&
+        state.authority === event.authority &&
+        state.hydrated === nextHydrated
+      ) {
         return state;
       }
       const nextAttempt =
@@ -169,6 +176,7 @@ export function transitionCanvasLiveSyncState(
         kind: "connecting",
         authority: event.authority,
         attempt: nextAttempt,
+        hydrated: nextHydrated,
       };
     }
     case "synced": {
@@ -487,7 +495,7 @@ export interface CanvasLiveRoomControllerOptions {
   readonly authority: CanvasLiveAuthority;
   readonly initialDocument: B3CanvasDocumentV1;
   readonly localActorId: string;
-  readonly localLabel: string;
+  readonly localLabel?: string | undefined;
   readonly localColor: string;
   readonly localTrustLevel: B3CanvasTrustLevel;
   readonly resolveConnection: () => Promise<CanvasLiveConnectionDescriptor>;
@@ -499,6 +507,9 @@ export interface CanvasLiveRoomControllerOptions {
     document: B3CanvasDocumentV1,
     source: "remote" | "undo" | "redo",
   ) => void;
+  readonly onEditRejected?:
+    | ((reason: { readonly code: string; readonly message: string }) => void)
+    | undefined;
   readonly onAuthorityChanged?: ((reason: string) => void) | undefined;
   readonly reconnectBaseMs?: number | undefined;
   readonly reconnectMaxMs?: number | undefined;
@@ -517,7 +528,10 @@ export interface CanvasLiveRoomController {
   readonly stop: (reason?: CanvasSnapshotOnlyReason) => void;
   readonly getState: () => CanvasLiveSyncMachineState;
   readonly getDocument: () => B3CanvasDocumentV1;
-  readonly applyLocalDocument: (nextDoc: B3CanvasDocumentV1) => boolean;
+  readonly applyLocalDocument: (
+    nextDoc: B3CanvasDocumentV1,
+    baseDoc?: B3CanvasDocumentV1,
+  ) => boolean;
   readonly undo: () => boolean;
   readonly redo: () => boolean;
   readonly canUndo: () => boolean;
@@ -561,11 +575,12 @@ export function createCanvasLiveRoomController(
     options.maxReconnectAttempts ?? DEFAULT_CANVAS_MAX_RECONNECT_ATTEMPTS;
   const awarenessThrottleMs = options.awarenessThrottleMs ?? DEFAULT_CANVAS_AWARENESS_THROTTLE_MS;
 
-  const ydoc = createEmptyCanvasYDoc();
-  let lastValidDoc: B3CanvasDocumentV1 = options.initialDocument;
   const localOrigin = `local:${options.localActorId}`;
-  const undoManager = createActorUndoManager(ydoc, localOrigin, {
-    captureTimeout: options.undoCaptureTimeoutMs ?? 500,
+  const undoCaptureTimeoutMs = options.undoCaptureTimeoutMs ?? 500;
+  let ydoc = createEmptyCanvasYDoc();
+  let lastValidDoc: B3CanvasDocumentV1 = options.initialDocument;
+  let undoManager = createActorUndoManager(ydoc, localOrigin, {
+    captureTimeout: undoCaptureTimeoutMs,
   });
 
   let state: CanvasLiveSyncMachineState = { kind: "snapshot_only", reason: "inactive" };
@@ -579,10 +594,12 @@ export function createCanvasLiveRoomController(
   let activeRole: CanvasLiveRole = "viewer";
   let activeLocalActorId = options.localActorId;
   let selfServerActorId: string | null = null;
+  let selfServerLabel: string | null = null;
   let initialSynced = false;
-  let hasLocalOfflineEdits = false;
+  let docHydrated = false;
+  let everSynced = false;
   let pendingServerStateVector: Uint8Array | null = null;
-  let hydratedInitialSeed = false;
+  let pendingInitialPeers: ReadonlyArray<CanvasPresenceActor> | null = null;
 
   let lastPresenceSentAtMs = 0;
   let latestCursor: CanvasPresenceCursor | null = null;
@@ -636,6 +653,9 @@ export function createCanvasLiveRoomController(
   };
 
   const safeReadDoc = (): B3CanvasDocumentV1 => {
+    if (!docHydrated) {
+      return lastValidDoc;
+    }
     try {
       const parsed = readCanvasFromYDoc(ydoc);
       lastValidDoc = parsed;
@@ -694,29 +714,66 @@ export function createCanvasLiveRoomController(
     });
   };
 
+  const enterFallbackOrConflict = (
+    reason: CanvasConflictFallbackReason,
+    message: string,
+    downgradedToReadOnly: boolean,
+  ) => {
+    if (!everSynced) {
+      clearReconnectTimer();
+      clearAwarenessTimer();
+      detachAndCloseSocket(CANVAS_ROOM_CLOSE_CODES.NORMAL, reason);
+      activeCanWrite = false;
+      dispatch({ type: "disconnect", reason: "read_only_fallback" });
+      return;
+    }
+    enterConflict(reason, message, downgradedToReadOnly);
+  };
+
+  const rejoinFromServerState = (code: string, message: string) => {
+    if (disposed || state.kind === "snapshot_only" || state.kind === "conflict_fallback") return;
+    clearReconnectTimer();
+    clearAwarenessTimer();
+    detachAndCloseSocket(CANVAS_ROOM_CLOSE_CODES.NORMAL, "rejoin_resync");
+    undoManager.destroy();
+    ydoc.destroy();
+    ydoc = createEmptyCanvasYDoc();
+    undoManager = createActorUndoManager(ydoc, localOrigin, {
+      captureTimeout: undoCaptureTimeoutMs,
+    });
+    docHydrated = false;
+    initialSynced = false;
+    pendingServerStateVector = null;
+    pendingInitialPeers = null;
+    chunkReassembler.reset();
+    options.onEditRejected?.({ code, message });
+    void openAttempt();
+  };
+
   const filterRemotePeers = (
     actors: ReadonlyArray<CanvasPresenceActor>,
     isInitialAwareness: boolean,
   ): ReadonlyArray<CanvasPresenceActor> => {
-    if (isInitialAwareness && selfServerActorId === null) {
-      const exactMatch = actors.find(
-        (actor) => actor.actorKind === "human" && actor.actorId === activeLocalActorId,
-      );
-      if (exactMatch) {
-        selfServerActorId = exactMatch.actorId;
-      } else {
-        // Local Hub assigns an ephemeral peer:<uuid> on join and places it last in the initial snapshot.
-        for (let i = actors.length - 1; i >= 0; i -= 1) {
-          const candidate = actors[i]!;
-          if (
-            candidate.actorKind === "human" &&
-            candidate.label === options.localLabel &&
-            candidate.cursor === undefined &&
-            candidate.selectedElementId === undefined
-          ) {
-            selfServerActorId = candidate.actorId;
-            break;
-          }
+    const exactMatch = actors.find(
+      (actor) => actor.actorKind === "human" && actor.actorId === activeLocalActorId,
+    );
+    if (exactMatch) {
+      selfServerActorId = exactMatch.actorId;
+      if (exactMatch.label.trim().length > 0) {
+        selfServerLabel = exactMatch.label.trim();
+      }
+    } else if (isInitialAwareness && selfServerActorId === null && options.localLabel) {
+      // Local Hub assigns an ephemeral peer:<uuid> on join and places it last in the initial snapshot.
+      for (let i = actors.length - 1; i >= 0; i -= 1) {
+        const candidate = actors[i]!;
+        if (
+          candidate.actorKind === "human" &&
+          candidate.label === options.localLabel &&
+          candidate.cursor === undefined &&
+          candidate.selectedElementId === undefined
+        ) {
+          selfServerActorId = candidate.actorId;
+          break;
         }
       }
     }
@@ -732,10 +789,11 @@ export function createCanvasLiveRoomController(
     pendingPresenceFlush = false;
     if (state.kind !== "synced_live" || !socket || socket.readyState !== WS_OPEN) return;
     lastPresenceSentAtMs = now();
+    const effectiveLabel = options.localLabel?.trim() || selfServerLabel || "Collaborator";
     const actor: CanvasPresenceActor = {
       actorId: activeLocalActorId,
       actorKind: "human",
-      label: options.localLabel,
+      label: effectiveLabel,
       color: options.localColor,
       trustLevel: options.localTrustLevel,
       ...(latestCursor !== null ? { cursor: latestCursor } : {}),
@@ -756,7 +814,6 @@ export function createCanvasLiveRoomController(
         updateBytes,
         isSyncStep2 ? "remote:sync" : "remote:update",
       );
-      hydratedInitialSeed = true;
     } catch (error) {
       enterConflict(
         "protocol_mismatch",
@@ -771,17 +828,21 @@ export function createCanvasLiveRoomController(
       nextDoc = readCanvasFromYDoc(ydoc);
       lastValidDoc = nextDoc;
     } catch (error) {
-      enterConflict(
-        "protocol_mismatch",
-        error instanceof Error ? error.message : "invalid_canvas_document",
-        true,
-      );
+      const msg = error instanceof Error ? error.message : "invalid_canvas_document";
+      if (!isSyncStep2 && docHydrated) {
+        // Local un-acked edit conflicted with a concurrent peer update (e.g., edge to deleted node).
+        rejoinFromServerState("validation_failed", msg);
+        return;
+      }
+      enterConflict("protocol_mismatch", msg, true);
       return;
     }
 
     if (isSyncStep2 && !initialSynced) {
       initialSynced = true;
-      if (activeCanWrite && hasLocalOfflineEdits && pendingServerStateVector !== null) {
+      docHydrated = true;
+      everSynced = true;
+      if (activeCanWrite && pendingServerStateVector !== null) {
         try {
           const diff = encodeCanvasYDocDiff(ydoc, pendingServerStateVector);
           if (diff.byteLength > 2) {
@@ -790,14 +851,16 @@ export function createCanvasLiveRoomController(
         } catch {
           // Ignore malformed vector; server will request resync if needed.
         }
-        hasLocalOfflineEdits = false;
       }
       pendingServerStateVector = null;
+      const initialPeers = pendingInitialPeers ?? undefined;
+      pendingInitialPeers = null;
       dispatch({
         type: "synced",
         authority: options.authority,
         canWrite: activeCanWrite,
         role: activeRole,
+        peers: initialPeers,
       });
     }
 
@@ -860,36 +923,43 @@ export function createCanvasLiveRoomController(
         return;
       }
       case "awareness": {
-        const remotePeers = filterRemotePeers(
-          frame.snapshot.actors,
-          selfServerActorId === null && initialSynced,
-        );
-        dispatch({ type: "peers_updated", peers: remotePeers });
+        const remotePeers = filterRemotePeers(frame.snapshot.actors, selfServerActorId === null);
+        if (state.kind === "synced_live") {
+          dispatch({ type: "peers_updated", peers: remotePeers });
+        } else {
+          pendingInitialPeers = remotePeers;
+        }
         return;
       }
       case "error": {
         const { code, message, fatal } = frame.payload;
-        if (code === "pending_dependencies_resync_required") {
-          sendRaw(
-            encodeCanvasRoomFrame({
-              type: "sync_step_1",
-              stateVector: encodeCanvasYDocStateVector(ydoc),
-            }),
-          );
+        if (
+          !fatal &&
+          (code === "provenance_violation" ||
+            code === "validation_failed" ||
+            code === "read_only" ||
+            code === "invalid_frame" ||
+            code === "pending_dependencies_resync_required")
+        ) {
+          rejoinFromServerState(code, message);
           return;
         }
         const classified = classifyCanvasRoomErrorToConflict(code);
         if (classified !== null && (fatal || classified.downgradedToReadOnly)) {
-          enterConflict(classified.reason, message, classified.downgradedToReadOnly);
+          enterFallbackOrConflict(classified.reason, message, classified.downgradedToReadOnly);
         }
         return;
       }
       case "room_closed": {
         const reason = frame.payload.reason;
+        if (reason === "server_shutdown") {
+          scheduleReconnect(reason);
+          return;
+        }
         if (reason === "authority_transferred_to_relay") {
           options.onAuthorityChanged?.(reason);
         }
-        enterConflict("room_closed", reason, true);
+        enterFallbackOrConflict("room_closed", reason, true);
         return;
       }
     }
@@ -928,8 +998,9 @@ export function createCanvasLiveRoomController(
     initialSynced = false;
     selfServerActorId = null;
     pendingServerStateVector = null;
+    pendingInitialPeers = null;
     chunkReassembler.reset();
-    dispatch({ type: "connect", authority: options.authority });
+    dispatch({ type: "connect", authority: options.authority, hydrated: docHydrated });
 
     let descriptor: CanvasLiveConnectionDescriptor;
     try {
@@ -951,7 +1022,7 @@ export function createCanvasLiveRoomController(
 
     if (!descriptor.ok) {
       if (descriptor.terminal) {
-        enterConflict(
+        enterFallbackOrConflict(
           descriptor.reason,
           descriptor.message,
           descriptor.downgradedToReadOnly ?? true,
@@ -1024,7 +1095,7 @@ export function createCanvasLiveRoomController(
       const reason = event.reason ?? "";
       const terminalConflict = classifyCanvasCloseCodeToConflict(code, reason);
       if (terminalConflict !== null) {
-        enterConflict(
+        enterFallbackOrConflict(
           terminalConflict.reason,
           reason || `close_${code}`,
           terminalConflict.downgradedToReadOnly,
@@ -1040,7 +1111,7 @@ export function createCanvasLiveRoomController(
       if (disposed) return;
       if (state.kind === "connecting" || state.kind === "synced_live") return;
       clearReconnectTimer();
-      dispatch({ type: "connect", authority: options.authority });
+      dispatch({ type: "connect", authority: options.authority, hydrated: docHydrated });
       void openAttempt();
     },
     stop(reason: CanvasSnapshotOnlyReason = "inactive") {
@@ -1059,50 +1130,78 @@ export function createCanvasLiveRoomController(
     getDocument() {
       return safeReadDoc();
     },
-    applyLocalDocument(nextDoc) {
+    applyLocalDocument(nextDoc, baseDoc) {
       if (disposed) return false;
+      if (!docHydrated) return false;
       if (state.kind === "conflict_fallback" || state.kind === "snapshot_only") return false;
-      if (state.kind === "connecting" && !initialSynced) return false;
       if (state.kind === "synced_live" && !state.canWrite) return false;
-      if (state.kind === "reconnecting" && !activeCanWrite) return false;
-      if (!hydratedInitialSeed) {
-        hydrateYDocFromCanvas(ydoc, lastValidDoc, "local:seed");
-        hydratedInitialSeed = true;
+      if ((state.kind === "reconnecting" || state.kind === "connecting") && !activeCanWrite) {
+        return false;
       }
-      const update = applyCanvasDocumentDiffCapturingUpdate(ydoc, nextDoc, localOrigin);
+      const update = baseDoc
+        ? applyThreeWayCanvasPatchCapturingUpdate(ydoc, baseDoc, nextDoc, localOrigin)
+        : applyCanvasDocumentDiffCapturingUpdate(ydoc, nextDoc, localOrigin);
       if (update === null || update.byteLength === 0) return false;
-      lastValidDoc = nextDoc;
+      try {
+        lastValidDoc = readCanvasFromYDoc(ydoc);
+      } catch (error) {
+        rejoinFromServerState(
+          "validation_failed",
+          error instanceof Error ? error.message : "validation_failed",
+        );
+        return false;
+      }
       if (state.kind === "synced_live" && activeCanWrite) {
         sendYjsPayload(update, "update");
-      } else if (state.kind === "reconnecting" && activeCanWrite) {
-        hasLocalOfflineEdits = true;
       }
       return true;
     },
     undo() {
-      if (disposed || state.kind === "conflict_fallback") return false;
+      if (disposed || !docHydrated) return false;
+      if (state.kind === "conflict_fallback" || state.kind === "snapshot_only") return false;
       if (state.kind === "synced_live" && !state.canWrite) return false;
-      const result = undoActorCanvasYDoc(ydoc, undoManager);
+      if ((state.kind === "reconnecting" || state.kind === "connecting") && !activeCanWrite) {
+        return false;
+      }
+      let result: ReturnType<typeof undoActorCanvasYDoc>;
+      try {
+        result = undoActorCanvasYDoc(ydoc, undoManager);
+      } catch (error) {
+        rejoinFromServerState(
+          "undo_conflict",
+          error instanceof Error ? error.message : "undo_conflict",
+        );
+        return false;
+      }
       if (!result.applied || result.document === null) return false;
       lastValidDoc = result.document;
       if (result.update && state.kind === "synced_live" && activeCanWrite) {
         sendYjsPayload(result.update, "update");
-      } else if (state.kind === "reconnecting" && activeCanWrite) {
-        hasLocalOfflineEdits = true;
       }
       options.onDocumentSync(result.document, "undo");
       return true;
     },
     redo() {
-      if (disposed || state.kind === "conflict_fallback") return false;
+      if (disposed || !docHydrated) return false;
+      if (state.kind === "conflict_fallback" || state.kind === "snapshot_only") return false;
       if (state.kind === "synced_live" && !state.canWrite) return false;
-      const result = redoActorCanvasYDoc(ydoc, undoManager);
+      if ((state.kind === "reconnecting" || state.kind === "connecting") && !activeCanWrite) {
+        return false;
+      }
+      let result: ReturnType<typeof redoActorCanvasYDoc>;
+      try {
+        result = redoActorCanvasYDoc(ydoc, undoManager);
+      } catch (error) {
+        rejoinFromServerState(
+          "redo_conflict",
+          error instanceof Error ? error.message : "redo_conflict",
+        );
+        return false;
+      }
       if (!result.applied || result.document === null) return false;
       lastValidDoc = result.document;
       if (result.update && state.kind === "synced_live" && activeCanWrite) {
         sendYjsPayload(result.update, "update");
-      } else if (state.kind === "reconnecting" && activeCanWrite) {
-        hasLocalOfflineEdits = true;
       }
       options.onDocumentSync(result.document, "redo");
       return true;

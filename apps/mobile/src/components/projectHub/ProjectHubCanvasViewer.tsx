@@ -1,11 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  buildRelayCanvasRoomSubprotocols,
   createCanvasLiveRoomController,
+  extractShareTokenFromUrl,
+  fetchRelayCanvasRoomTicket,
+  type CanvasLiveAuthority,
   type CanvasLiveConnectionDescriptor,
   type CanvasLiveSyncMachineState,
   type CanvasRoomWebSocketLike,
 } from "@t3tools/client-runtime/project-hub-canvas-live";
-import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
+import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { shareHasEditorAccess, type ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   ProjectArtifactCommentThread,
@@ -18,6 +23,7 @@ import type {
   B3CanvasElement,
   CanvasDiffItem,
 } from "@t3tools/contracts/projectHubCanvas";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -58,7 +64,10 @@ import {
   parseCanvasWebViewMessage,
   summarizeCanvasDraftActions,
 } from "./projectHubCanvasHelpers";
-import { resolveMobileCanvasRoomUrl } from "./projectHubCanvasLiveBinding";
+import {
+  resolveMobileCanvasRelayUrl,
+  resolveMobileCanvasRoomUrl,
+} from "./projectHubCanvasLiveBinding";
 
 export type ProjectHubCanvasViewMode = "canvas" | "diffs";
 
@@ -139,6 +148,7 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
 
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
   const preparedConnection = usePreparedConnection(props.environmentId);
+  const relaySession = useAtomValue(managedRelaySessionAtom);
   const supportsCanvas = isProjectHubCanvasSupportedByConfig(serverConfig);
   const supportsCanvasLive = isProjectHubCanvasLiveSupportedByConfig(serverConfig);
 
@@ -202,9 +212,34 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
       ? liveDocOverride.doc
       : snapshotDocument;
 
+  const isRelayOwnedShare =
+    props.activeShare != null &&
+    shareHasEditorAccess({
+      kind: "canvas",
+      accessMode: props.activeShare.accessMode,
+      defaultRole: props.activeShare.defaultRole,
+      grants: props.activeShare.grants,
+    });
+  const relayShareToken =
+    isRelayOwnedShare && props.activeShare
+      ? extractShareTokenFromUrl(props.activeShare.shareUrl)
+      : null;
+  const relayUrl = isRelayOwnedShare ? resolveMobileCanvasRelayUrl() : null;
+  const canObserveRelay =
+    isRelayOwnedShare &&
+    (props.resolveLiveRoomConnection !== undefined ||
+      (relaySession !== null && relayUrl !== null && relayShareToken !== null));
+  const desiredLiveAuthority: CanvasLiveAuthority = isRelayOwnedShare ? "relay" : "local";
+
   const shouldObserveLive =
-    supportsCanvasLive && !isHistoricalVersion && mode === "canvas" && snapshotDocument !== null;
-  const liveSessionKey = shouldObserveLive ? artifactKey : null;
+    supportsCanvasLive &&
+    !isHistoricalVersion &&
+    mode === "canvas" &&
+    snapshotDocument !== null &&
+    (!isRelayOwnedShare || canObserveRelay);
+  const liveSessionKey = shouldObserveLive
+    ? `${artifactKey}:${desiredLiveAuthority}:${props.activeShare?.shareId ?? ""}`
+    : null;
   const liveSyncState: CanvasLiveSyncMachineState =
     liveSessionKey !== null && liveSyncEntry !== null && liveSyncEntry.sessionKey === liveSessionKey
       ? liveSyncEntry.state
@@ -220,18 +255,35 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
   const hostNotReadyMessage = gt`Host connection is not ready.`;
 
   const preparedRef = useRef(preparedConnection);
+  const relaySessionRef = useRef(relaySession);
   const resolveLiveOverrideRef = useRef(props.resolveLiveRoomConnection);
   const createLiveWsOverrideRef = useRef(props.createLiveWebSocket);
   const svgTheme: "dark" | "light" = colorScheme === "dark" ? "dark" : "light";
   const svgThemeRef = useRef(svgTheme);
+  const artifactKeyRef = useRef(artifactKey);
+  const latestLiveDocRef = useRef<{
+    readonly artifactKey: string;
+    readonly doc: B3CanvasDocumentV1;
+  } | null>(liveDocOverride);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps current prepared connection, theme, and optional test overrides readable inside the live observer lifecycle without reconnecting on every render.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps current prepared connection, theme, live doc, and optional test overrides readable inside the live observer and WebView load callbacks without reconnecting on every render.
   useEffect(() => {
     preparedRef.current = preparedConnection;
+    relaySessionRef.current = relaySession;
     resolveLiveOverrideRef.current = props.resolveLiveRoomConnection;
     createLiveWsOverrideRef.current = props.createLiveWebSocket;
     svgThemeRef.current = svgTheme;
-  }, [preparedConnection, props.createLiveWebSocket, props.resolveLiveRoomConnection, svgTheme]);
+    artifactKeyRef.current = artifactKey;
+    latestLiveDocRef.current = liveDocOverride;
+  }, [
+    artifactKey,
+    liveDocOverride,
+    preparedConnection,
+    props.createLiveWebSocket,
+    props.resolveLiveRoomConnection,
+    relaySession,
+    svgTheme,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to live Yjs presence and seamless canvas updates when the connected server supports projectHubCanvasLive.
   useEffect(() => {
@@ -240,15 +292,55 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
     }
 
     const controller = createCanvasLiveRoomController({
-      authority: "local",
+      authority: desiredLiveAuthority,
       initialDocument: snapshotDocument,
-      localActorId: `mobile-${props.loaded.artifact.id}`,
+      localActorId:
+        desiredLiveAuthority === "relay" && relaySessionRef.current !== null
+          ? relaySessionRef.current.accountId
+          : `mobile-${props.loaded.artifact.id}`,
       localLabel: mobileActorLabel,
       localColor: "#06b6d4",
       localTrustLevel: "trusted_owner",
       resolveConnection: async (): Promise<CanvasLiveConnectionDescriptor> => {
         if (resolveLiveOverrideRef.current) {
           return resolveLiveOverrideRef.current();
+        }
+        if (desiredLiveAuthority === "relay") {
+          const activeRelaySession = relaySessionRef.current;
+          if (!activeRelaySession || !relayUrl || !relayShareToken) {
+            return {
+              ok: false,
+              terminal: true,
+              reason: "room_closed",
+              message: hostNotReadyMessage,
+            };
+          }
+          const bearerToken = await Effect.runPromise(
+            activeRelaySession.readClerkToken().pipe(Effect.orElseSucceed(() => null)),
+          );
+          const ticketRes = await fetchRelayCanvasRoomTicket({
+            relayUrl,
+            shareToken: relayShareToken,
+            bearerToken,
+          });
+          if (!ticketRes.ok) {
+            return {
+              ok: false,
+              terminal: ticketRes.terminal,
+              reason: ticketRes.reason,
+              message: ticketRes.message,
+              downgradedToReadOnly: true,
+            };
+          }
+          return {
+            ok: true,
+            authority: "relay",
+            url: ticketRes.ticket.wsUrl,
+            protocols: buildRelayCanvasRoomSubprotocols(ticketRes.ticket.ticket),
+            canWrite: false,
+            role: ticketRes.ticket.role,
+            localActorId: activeRelaySession.accountId,
+          };
         }
         const prepared = Option.getOrNull(preparedRef.current);
         if (prepared === null) {
@@ -277,7 +369,9 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
         setLiveSyncEntry({ sessionKey: liveSessionKey, state: next });
       },
       onDocumentSync: (syncedDoc) => {
-        setLiveDocOverride({ artifactKey: liveSessionKey, doc: syncedDoc });
+        const nextOverride = { artifactKey, doc: syncedDoc };
+        latestLiveDocRef.current = nextOverride;
+        setLiveDocOverride(nextOverride);
         const nextSvg = buildCanvasInteractiveSvgMarkup({
           document: syncedDoc,
           theme: svgThemeRef.current,
@@ -292,11 +386,15 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
       controller.stop("inactive");
     };
   }, [
+    artifactKey,
+    desiredLiveAuthority,
     hostNotReadyMessage,
     liveSessionKey,
     mobileActorLabel,
     props.loaded.artifact.id,
     props.projectId,
+    relayShareToken,
+    relayUrl,
     snapshotDocument,
   ]);
 
@@ -563,6 +661,19 @@ export function ProjectHubCanvasViewer(props: ProjectHubCanvasViewerProps) {
                 }
                 onContentProcessDidTerminate={handleRestartWebView}
                 onRenderProcessGone={handleRestartWebView}
+                onLoadEnd={() => {
+                  const currentLive = latestLiveDocRef.current;
+                  if (currentLive === null || currentLive.artifactKey !== artifactKeyRef.current) {
+                    return;
+                  }
+                  const nextSvg = buildCanvasInteractiveSvgMarkup({
+                    document: currentLive.doc,
+                    theme: svgThemeRef.current,
+                  });
+                  webViewRef.current?.injectJavaScript(
+                    buildCanvasControlScript({ kind: "updateSvg", svgMarkup: nextSvg }),
+                  );
+                }}
                 onMessage={handleWebViewMessage}
                 style={{
                   flex: 1,

@@ -14547,5 +14547,9 @@
   "2a8ee33a4d61f6f6": "Clipboard API is unavailable while copying canvas JSON.",
   "2192aa3928e06479": "Failed to copy canvas JSON to the clipboard.",
   "7905a3ac04046ebd": "Sign in to B3 Connect to co-edit this externally shared canvas live.",
-  "aece7ecfcae32ad0": "Host connection is not ready yet."
+  "aece7ecfcae32ad0": "Host connection is not ready yet.",
+  "297f415036fbc412": "History",
+  "beb5e887d05e6b3a": "Redo",
+  "235f36c681535a9a": "Undo could not be applied cleanly because another collaborator linked to that element. Resynced with the room.",
+  "bbd0dd5e58e4b9ff": "That edit could not be applied and the canvas was resynced with the room."
 }

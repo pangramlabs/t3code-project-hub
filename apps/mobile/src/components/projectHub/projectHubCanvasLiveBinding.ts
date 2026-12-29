@@ -13,10 +13,21 @@ export type MobileCanvasRoomUrlResolver = (
   },
 ) => Promise<string>;
 
+export type MobileCanvasRelayUrlResolver = () => string | null;
+
 let registeredResolver: MobileCanvasRoomUrlResolver | null = null;
+let registeredRelayUrlResolver: MobileCanvasRelayUrlResolver | null = null;
 
 export function registerMobileCanvasRoomUrlResolver(resolver: MobileCanvasRoomUrlResolver): void {
   registeredResolver = resolver;
+}
+
+export function registerMobileCanvasRelayUrlResolver(resolver: MobileCanvasRelayUrlResolver): void {
+  registeredRelayUrlResolver = resolver;
+}
+
+export function resolveMobileCanvasRelayUrl(): string | null {
+  return registeredRelayUrlResolver !== null ? registeredRelayUrlResolver() : null;
 }
 
 export function resolveMobileCanvasRoomUrl(

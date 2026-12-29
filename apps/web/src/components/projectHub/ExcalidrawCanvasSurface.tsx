@@ -1,6 +1,6 @@
 import "@excalidraw/excalidraw/index.css";
 
-import { Excalidraw } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { B3CanvasAuthorKind, B3CanvasDocumentV1 } from "@t3tools/contracts/projectHubCanvas";
 import type {
@@ -58,7 +58,7 @@ export interface ExcalidrawCanvasSurfaceProps {
   readonly authorLabel?: string | undefined;
   readonly peers?: ReadonlyArray<CanvasPresenceActor> | undefined;
   readonly focusElementRequest?: { readonly elementId: string; readonly nonce: number } | null;
-  readonly onDocumentChange: (nextDoc: B3CanvasDocumentV1) => void;
+  readonly onDocumentChange: (nextDoc: B3CanvasDocumentV1, baseDoc: B3CanvasDocumentV1) => void;
   readonly onSelectElement: (elementId: string | null) => void;
   readonly onPointerMoveCanvas?: ((cursor: CanvasPresenceCursor | null) => void) | undefined;
   readonly onUndoRequest?: (() => boolean) | undefined;
@@ -206,6 +206,7 @@ export default function ExcalidrawCanvasSurface({
     const nextElements = b3DocumentToExcalidrawElements(document, { theme });
     api.updateScene({
       elements: nextElements as never,
+      captureUpdate: CaptureUpdateAction.NEVER,
       appState: {
         viewBackgroundColor: backgroundColor,
         currentItemRoughness: document.styleDefaults.roughness,
@@ -225,6 +226,7 @@ export default function ExcalidrawCanvasSurface({
     if (target) {
       api.scrollToContent(target, { fitToContent: false, animate: true });
       api.updateScene({
+        captureUpdate: CaptureUpdateAction.NEVER,
         appState: {
           selectedElementIds: { [target.id]: true },
         },
@@ -263,19 +265,26 @@ export default function ExcalidrawCanvasSurface({
         const syncedElements = b3DocumentToExcalidrawElements(nextDoc, { theme });
         apiRef.current.updateScene({
           elements: syncedElements as never,
+          captureUpdate: CaptureUpdateAction.NEVER,
         });
       }
       if (!areB3CanvasDocumentsEqual(prevDoc, nextDoc)) {
         latestDocRef.current = nextDoc;
-        onDocumentChange(nextDoc);
+        onDocumentChange(nextDoc, prevDoc);
       }
     },
   );
 
+  const hideBuiltInUndoRedo = !readOnly && Boolean(onUndoRequest || onRedoRequest);
+
   return (
     <div
       ref={containerRef}
-      className="relative h-full min-h-0 w-full flex-1"
+      className={
+        hideBuiltInUndoRedo
+          ? "relative h-full min-h-0 w-full flex-1 [&_.excalidraw_.undo-redo-buttons]:hidden!"
+          : "relative h-full min-h-0 w-full flex-1"
+      }
       onPointerDown={() => {
         userViewportEditedRef.current = true;
       }}

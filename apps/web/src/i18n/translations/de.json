@@ -15325,5 +15325,9 @@
   "2a8ee33a4d61f6f6": "Die Zwischenablage-API ist beim Kopieren des Canvas-JSON nicht verfügbar.",
   "2192aa3928e06479": "Canvas-JSON konnte nicht in die Zwischenablage kopiert werden.",
   "7905a3ac04046ebd": "Melde dich bei B3 Connect an, um diese extern geteilte Canvas live mitzubearbeiten.",
-  "aece7ecfcae32ad0": "Die Host-Verbindung ist noch nicht bereit."
+  "aece7ecfcae32ad0": "Die Host-Verbindung ist noch nicht bereit.",
+  "297f415036fbc412": "Verlauf",
+  "beb5e887d05e6b3a": "Wiederherstellen",
+  "235f36c681535a9a": "Rückgängig konnte nicht sauber angewendet werden, da ein anderer Mitarbeitender dieses Element verknüpft hat. Mit dem Raum neu synchronisiert.",
+  "bbd0dd5e58e4b9ff": "Diese Änderung konnte nicht angewendet werden und die Zeichenfläche wurde mit dem Raum neu synchronisiert."
 }

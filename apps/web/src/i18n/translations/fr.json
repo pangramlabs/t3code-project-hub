@@ -15130,5 +15130,9 @@
   "2a8ee33a4d61f6f6": "L’API du presse-papiers est indisponible lors de la copie du JSON du canevas.",
   "2192aa3928e06479": "Impossible de copier le JSON du canevas dans le presse-papiers.",
   "7905a3ac04046ebd": "Connectez-vous à B3 Connect pour coéditer en direct ce canevas partagé en externe.",
-  "aece7ecfcae32ad0": "La connexion à l’hôte n’est pas encore prête."
+  "aece7ecfcae32ad0": "La connexion à l’hôte n’est pas encore prête.",
+  "297f415036fbc412": "Historique",
+  "beb5e887d05e6b3a": "Rétablir",
+  "235f36c681535a9a": "L’annulation n’a pas pu être appliquée proprement car un autre collaborateur s’est lié à cet élément. Resynchronisé avec la salle.",
+  "bbd0dd5e58e4b9ff": "Cette modification n’a pas pu être appliquée et le canevas a été resynchronisé avec la salle."
 }

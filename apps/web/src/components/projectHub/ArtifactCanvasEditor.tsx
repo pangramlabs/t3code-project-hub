@@ -48,11 +48,14 @@ import {
   LayoutGridIcon,
   PanelRightIcon,
   PencilIcon,
+  Redo2Icon,
   RefreshCwIcon,
   SaveIcon,
   SendIcon,
   StickyNoteIcon,
+  Undo2Icon,
   WifiOffIcon,
+  XIcon,
 } from "lucide-react";
 import { lazy, type RefObject, Suspense, useContext, useEffect, useRef, useState } from "react";
 
@@ -399,6 +402,50 @@ function ArtifactCanvasEditorInner({
   const liveControllerRef = useRef<CanvasLiveRoomController | null>(null);
   const [localActorId] = useState(() => `web-${randomUUID().slice(0, 8)}`);
   const [liveReconnectNonce, setLiveReconnectNonce] = useState(0);
+  const [rejectedEditNotice, setRejectedEditNotice] = useState<string | null>(null);
+
+  const isViewingLatest = loaded.version.version === loaded.artifact.currentVersion;
+  const isRelaySharedEditor =
+    activeShare !== null &&
+    shareHasEditorAccess({
+      kind: "canvas",
+      accessMode: activeShare.accessMode,
+      defaultRole: activeShare.defaultRole,
+      grants: activeShare.grants,
+    });
+  const desiredLiveAuthority: CanvasLiveAuthority = isRelaySharedEditor ? "relay" : "local";
+  const shouldConnectLive =
+    supportsCanvas &&
+    supportsCanvasLive &&
+    isViewingLatest &&
+    mode !== "diff" &&
+    remoteDoc !== null;
+  const liveSessionKey = shouldConnectLive
+    ? `${loaded.artifact.id}:${desiredLiveAuthority}:${activeShare?.shareId ?? ""}:${activeShare?.shareUrl ?? ""}:${liveReconnectNonce}`
+    : null;
+  const [liveSyncEntry, setLiveSyncEntry] = useState<{
+    readonly sessionKey: string;
+    readonly state: CanvasLiveSyncMachineState;
+  } | null>(null);
+  const liveSyncState: CanvasLiveSyncMachineState =
+    liveSessionKey !== null && liveSyncEntry !== null && liveSyncEntry.sessionKey === liveSessionKey
+      ? liveSyncEntry.state
+      : {
+          kind: "snapshot_only",
+          reason: !supportsCanvasLive
+            ? "unsupported"
+            : !isViewingLatest
+              ? "historical"
+              : "inactive",
+        };
+  const isLiveRoomHydrated =
+    liveSyncState.kind === "synced_live" ||
+    liveSyncState.kind === "reconnecting" ||
+    (liveSyncState.kind === "connecting" && liveSyncState.hydrated);
+  const isLiveHistoryActive =
+    (liveSyncState.kind === "synced_live" && liveSyncState.canWrite) ||
+    liveSyncState.kind === "reconnecting" ||
+    (liveSyncState.kind === "connecting" && liveSyncState.hydrated);
 
   // Explicit transition when a different remote version arrives for the same artifactId.
   if (remoteDoc !== null && loaded.version.version !== observedRemoteVersion) {
@@ -414,7 +461,16 @@ function ArtifactCanvasEditorInner({
       });
       setExternalSyncKey((prev) => prev + 1);
     } else if (loaded.version.version !== docState.baseVersion) {
-      if (!docState.dirty && docState.savePhase.kind !== "saving") {
+      if (isLiveRoomHydrated && isViewingLatest && loaded.version.version > docState.baseVersion) {
+        // Room's own periodic checkpoint advanced currentVersion: update base silently without flagging a conflict or resetting Excalidraw.
+        setDocState({
+          ...docState,
+          baseVersion: loaded.version.version,
+          baseDoc: remoteDoc,
+          dirty: !areB3CanvasDocumentsEqual(remoteDoc, docState.draftDoc),
+          savePhase: docState.savePhase.kind === "conflict" ? { kind: "idle" } : docState.savePhase,
+        });
+      } else if (!docState.dirty && docState.savePhase.kind !== "saving") {
         // Clean local state: smoothly adopt remote version without losing mode or Inspector state.
         setDocState({
           baseVersion: loaded.version.version,
@@ -451,47 +507,18 @@ function ArtifactCanvasEditorInner({
     }
   }
 
-  const isViewingLatest = loaded.version.version === loaded.artifact.currentVersion;
-  const isRelaySharedEditor =
-    activeShare !== null &&
-    shareHasEditorAccess({
-      kind: "canvas",
-      accessMode: activeShare.accessMode,
-      defaultRole: activeShare.defaultRole,
-      grants: activeShare.grants,
-    });
-  const desiredLiveAuthority: CanvasLiveAuthority = isRelaySharedEditor ? "relay" : "local";
-  const shouldConnectLive =
-    supportsCanvas &&
-    supportsCanvasLive &&
-    isViewingLatest &&
-    mode !== "diff" &&
-    remoteDoc !== null;
-  const liveSessionKey = shouldConnectLive
-    ? `${loaded.artifact.id}:${desiredLiveAuthority}:${activeShare?.shareId ?? ""}:${activeShare?.shareUrl ?? ""}:${liveReconnectNonce}`
-    : null;
-  const [liveSyncEntry, setLiveSyncEntry] = useState<{
-    readonly sessionKey: string;
-    readonly state: CanvasLiveSyncMachineState;
-  } | null>(null);
-  const liveSyncState: CanvasLiveSyncMachineState =
-    liveSessionKey !== null && liveSyncEntry !== null && liveSyncEntry.sessionKey === liveSessionKey
-      ? liveSyncEntry.state
-      : {
-          kind: "snapshot_only",
-          reason: !supportsCanvasLive
-            ? "unsupported"
-            : !isViewingLatest
-              ? "historical"
-              : "inactive",
-        };
   const isLiveConflictReadOnly =
     liveSyncState.kind === "conflict_fallback" && liveSyncState.downgradedToReadOnly;
+  const isLiveInitialConnecting = liveSyncState.kind === "connecting" && !liveSyncState.hydrated;
   const isLiveReadOnly =
-    (liveSyncState.kind === "synced_live" && !liveSyncState.canWrite) || isLiveConflictReadOnly;
+    (liveSyncState.kind === "synced_live" && !liveSyncState.canWrite) ||
+    isLiveConflictReadOnly ||
+    isLiveInitialConnecting;
   const canEdit = supportsCanvas && canPublish && isViewingLatest && !isLiveReadOnly;
   const livePeers = liveSyncState.kind === "synced_live" ? liveSyncState.peers : [];
   const ownerDisplayLabel = gt`Owner`;
+  const undoConflictNotice = gt`Undo could not be applied cleanly because another collaborator linked to that element. Resynced with the room.`;
+  const editRejectedNotice = gt`That edit could not be applied and the canvas was resynced with the room.`;
 
   const docStateRef = useRef(docState);
   const remoteDocRef = useRef(remoteDoc);
@@ -644,6 +671,13 @@ function ArtifactCanvasEditorInner({
         });
         setExternalSyncKey((prev) => prev + 1);
       },
+      onEditRejected: ({ code }) => {
+        setRejectedEditNotice(
+          code === "undo_conflict" || code === "redo_conflict"
+            ? undoConflictNotice
+            : editRejectedNotice,
+        );
+      },
       onAuthorityChanged: () => {
         onRequestReload();
       },
@@ -660,11 +694,13 @@ function ArtifactCanvasEditorInner({
   }, [
     createLiveWebSocket,
     desiredLiveAuthority,
+    editRejectedNotice,
     liveSessionKey,
     localActorId,
     onRequestReload,
     ownerDisplayLabel,
     resolveDefaultLiveConnection,
+    undoConflictNotice,
   ]);
 
   const flushDirtyOnLeave = useStableCallback(() => {
@@ -721,24 +757,39 @@ function ArtifactCanvasEditorInner({
     };
   }, [flushDirtyOnLeave, flushRef]);
 
-  const applyLocalMutation = (nextDoc: B3CanvasDocumentV1, syncToSurface: boolean) => {
+  const applyLocalMutation = (
+    nextDoc: B3CanvasDocumentV1,
+    syncToSurface: boolean,
+    baseDoc?: B3CanvasDocumentV1,
+  ) => {
+    setRejectedEditNotice(null);
+    const controller = liveControllerRef.current;
+    const currentLive = liveSyncStateRef.current;
+    const liveWritable =
+      (currentLive.kind === "synced_live" && currentLive.canWrite) ||
+      currentLive.kind === "reconnecting" ||
+      (currentLive.kind === "connecting" && currentLive.hydrated);
+    let resolvedDoc = nextDoc;
+    let needsResyncFromMerge = false;
+    if (controller && liveWritable) {
+      const effectiveBase = baseDoc ?? docStateRef.current?.draftDoc;
+      if (controller.applyLocalDocument(nextDoc, effectiveBase)) {
+        resolvedDoc = controller.getDocument();
+        needsResyncFromMerge = !areB3CanvasDocumentsEqual(resolvedDoc, nextDoc);
+      }
+    }
     setDocState((prev) => {
       if (!prev) return prev;
-      const nextDirty = !areB3CanvasDocumentsEqual(prev.baseDoc, nextDoc);
+      const nextDirty = !areB3CanvasDocumentsEqual(prev.baseDoc, resolvedDoc);
       return {
         ...prev,
-        draftDoc: nextDoc,
+        draftDoc: resolvedDoc,
         editRevision: prev.editRevision + 1,
         dirty: nextDirty,
         savePhase: prev.savePhase.kind === "error" ? { kind: "idle" } : prev.savePhase,
       };
     });
-    const controller = liveControllerRef.current;
-    const currentLive = liveSyncStateRef.current;
-    if (controller && (currentLive.kind === "synced_live" || currentLive.kind === "reconnecting")) {
-      controller.applyLocalDocument(nextDoc);
-    }
-    if (syncToSurface) {
+    if (syncToSurface || needsResyncFromMerge) {
       setExternalSyncKey((prev) => prev + 1);
     }
   };
@@ -746,10 +797,11 @@ function ArtifactCanvasEditorInner({
   const handleLiveUndo = useStableCallback((): boolean => {
     const controller = liveControllerRef.current;
     const currentLive = liveSyncStateRef.current;
-    if (
-      !controller ||
-      (currentLive.kind !== "synced_live" && currentLive.kind !== "reconnecting")
-    ) {
+    const liveWritable =
+      (currentLive.kind === "synced_live" && currentLive.canWrite) ||
+      currentLive.kind === "reconnecting" ||
+      (currentLive.kind === "connecting" && currentLive.hydrated);
+    if (!controller || !liveWritable) {
       return false;
     }
     return controller.undo();
@@ -758,10 +810,11 @@ function ArtifactCanvasEditorInner({
   const handleLiveRedo = useStableCallback((): boolean => {
     const controller = liveControllerRef.current;
     const currentLive = liveSyncStateRef.current;
-    if (
-      !controller ||
-      (currentLive.kind !== "synced_live" && currentLive.kind !== "reconnecting")
-    ) {
+    const liveWritable =
+      (currentLive.kind === "synced_live" && currentLive.canWrite) ||
+      currentLive.kind === "reconnecting" ||
+      (currentLive.kind === "connecting" && currentLive.hydrated);
+    if (!controller || !liveWritable) {
       return false;
     }
     return controller.redo();
@@ -915,8 +968,12 @@ function ArtifactCanvasEditorInner({
       }
       const key = event.key.toLowerCase();
       if (event.metaKey || event.ctrlKey) {
-        const liveKind = liveSyncStateRef.current.kind;
-        if (liveKind === "synced_live" || liveKind === "reconnecting") {
+        const currentLive = liveSyncStateRef.current;
+        const liveHistoryReady =
+          (currentLive.kind === "synced_live" && currentLive.canWrite) ||
+          currentLive.kind === "reconnecting" ||
+          (currentLive.kind === "connecting" && currentLive.hydrated);
+        if (liveHistoryReady) {
           if (key === "z" && !event.shiftKey) {
             event.preventDefault();
             event.stopPropagation();
@@ -1386,6 +1443,29 @@ function ArtifactCanvasEditorInner({
             </Button>
           ) : null}
 
+          {canEdit && mode !== "diff" && isLiveHistoryActive ? (
+            <div className="flex items-center gap-0.5" role="group" aria-label={gt`History`}>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Undo`}
+                data-testid="canvas-live-undo-button"
+                onClick={() => handleLiveUndo()}
+              >
+                <Undo2Icon />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Redo`}
+                data-testid="canvas-live-redo-button"
+                onClick={() => handleLiveRedo()}
+              >
+                <Redo2Icon />
+              </Button>
+            </div>
+          ) : null}
+
           {/* Omit normal-state telemetry pills; show only abnormal states or active peers/agent */}
           {docState.savePhase.kind === "saving" ? (
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -1519,6 +1599,24 @@ function ArtifactCanvasEditorInner({
         </div>
       </div>
 
+      {rejectedEditNotice !== null ? (
+        <div
+          role="status"
+          data-testid="canvas-edit-rejected-notice"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-warning/15 px-3 py-1.5 text-xs text-foreground"
+        >
+          <span>{rejectedEditNotice}</span>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Dismiss`}
+            onClick={() => setRejectedEditNotice(null)}
+          >
+            <XIcon />
+          </Button>
+        </div>
+      ) : null}
+
       {liveSyncState.kind === "conflict_fallback" ? (
         <div
           role="alert"
@@ -1618,8 +1716,8 @@ function ArtifactCanvasEditorInner({
                 readOnly={!canEdit}
                 peers={livePeers}
                 focusElementRequest={focusElementRequest}
-                onDocumentChange={(nextDoc) => {
-                  applyLocalMutation(nextDoc, false);
+                onDocumentChange={(nextDoc, baseDoc) => {
+                  applyLocalMutation(nextDoc, false, baseDoc);
                 }}
                 onSelectElement={(elementId) => {
                   setSelectedElementId(elementId);
@@ -1632,16 +1730,8 @@ function ArtifactCanvasEditorInner({
                       }
                     : undefined
                 }
-                onUndoRequest={
-                  liveSyncState.kind === "synced_live" || liveSyncState.kind === "reconnecting"
-                    ? handleLiveUndo
-                    : undefined
-                }
-                onRedoRequest={
-                  liveSyncState.kind === "synced_live" || liveSyncState.kind === "reconnecting"
-                    ? handleLiveRedo
-                    : undefined
-                }
+                onUndoRequest={isLiveHistoryActive ? handleLiveUndo : undefined}
+                onRedoRequest={isLiveHistoryActive ? handleLiveRedo : undefined}
               />
             </Suspense>
 

@@ -15,6 +15,7 @@ import { createCanvasTemplate } from "@t3tools/shared/canvasSchema";
 import {
   applyCanvasDocumentDiffCapturingUpdate,
   createCanvasYDoc,
+  decodeCanvasRoomFrame,
   encodeCanvasRoomFrame,
   encodeCanvasYDocState,
 } from "@t3tools/shared/canvasYjs";
@@ -36,7 +37,9 @@ import "../../index.css";
 import { ArtifactCanvasEditor } from "./ArtifactCanvasEditor";
 import { ArtifactSharePopover } from "./ArtifactSharePopover";
 import { CanvasPresenceViewportOverlay } from "./CanvasPresenceOverlay";
-import type { ExcalidrawCanvasSurfaceProps } from "./ExcalidrawCanvasSurface";
+import ExcalidrawCanvasSurface, {
+  type ExcalidrawCanvasSurfaceProps,
+} from "./ExcalidrawCanvasSurface";
 import SharedCanvasViewer from "./SharedCanvasViewer";
 
 const publishShareMockCalls: Array<Record<string, unknown>> = [];
@@ -246,13 +249,16 @@ function LiveTestSurface({
         disabled={readOnly}
         onClick={() => {
           const prevA = document.elements["node-a"] as B3CanvasNodeElement;
-          onDocumentChange({
-            ...document,
-            elements: {
-              ...document.elements,
-              "node-a": { ...prevA, title: "Human Edited A" },
+          onDocumentChange(
+            {
+              ...document,
+              elements: {
+                ...document.elements,
+                "node-a": { ...prevA, title: "Human Edited A" },
+              },
             },
-          });
+            document,
+          );
         }}
       >
         Edit Card A Locally
@@ -647,6 +653,266 @@ describe("R-80 Phase 2C Web Live Co-Editing, Presence & Editor Share Gating", ()
     expect(document.querySelector('[data-testid="live-test-surface"]')).toBeNull();
     expect(wsCalls).toHaveLength(1);
     expect(ticketFetchCalls).toHaveLength(1);
+
+    serverYDoc.destroy();
+  });
+
+  it("P1-1: signed-in owner and viewer on non-Editor share (403 ticket) render full snapshot SVG with no false eviction banner", async () => {
+    const baseDoc = makeCanvasDoc();
+    const fetch403 = vi.fn(async () => new Response("Forbidden", { status: 403 }));
+
+    for (const role of ["owner", "viewer"] as const) {
+      await using _screen = await render(
+        <div className="flex h-[560px] w-[960px] flex-col">
+          <SharedCanvasViewer
+            content={JSON.stringify(baseDoc)}
+            title="Non-Editor Canvas"
+            shareId="share-readonly-1"
+            shareToken="tok-readonly"
+            relayUrl="https://relay.example.test"
+            effectiveRole={role}
+            auth={{
+              isSignedIn: true,
+              userId: "user-1",
+              sessionKey: "user-1:sess-1",
+              getToken: async () => "clerk-jwt",
+            }}
+            fetchImpl={fetch403}
+          />
+        </div>,
+      );
+
+      await expect.poll(() => fetch403.mock.calls.length).toBeGreaterThanOrEqual(1);
+      await expect
+        .poll(() => document.querySelectorAll('g[data-id="node-a"], g[data-id="node-b"]').length)
+        .toBe(2);
+      expect(document.querySelector('[data-testid="shared-canvas-downgraded-banner"]')).toBeNull();
+    }
+  });
+
+  it("P1-5: hides Excalidraw built-in undo/redo buttons while live history is controlled", async () => {
+    const baseDoc = makeCanvasDoc();
+    const onUndo = vi.fn(() => true);
+    const onRedo = vi.fn(() => true);
+
+    await using screen = await render(
+      <div className="flex h-[560px] w-[960px] flex-col">
+        <ExcalidrawCanvasSurface
+          document={baseDoc}
+          externalSyncKey={0}
+          theme="dark"
+          mode="edit"
+          readOnly={false}
+          onDocumentChange={() => {}}
+          onSelectElement={() => {}}
+          onUndoRequest={onUndo}
+          onRedoRequest={onRedo}
+        />
+      </div>,
+    );
+
+    await expect
+      .poll(() => document.querySelector(".excalidraw .undo-redo-buttons"))
+      .not.toBeNull();
+    const builtInUndoRedo = document.querySelector(".excalidraw .undo-redo-buttons") as HTMLElement;
+    expect(getComputedStyle(builtInUndoRedo).display).toBe("none");
+    expect(screen).toBeDefined();
+  });
+
+  it("P1-6: advancing artifact version from room checkpoint while synced_live does not raise a false conflict banner", async () => {
+    using _env = installFakeEnvironment([]);
+    const baseDoc = makeCanvasDoc();
+    const editedDoc: B3CanvasDocumentV1 = {
+      ...baseDoc,
+      elements: {
+        ...baseDoc.elements,
+        "node-a": {
+          ...(baseDoc.elements["node-a"] as B3CanvasNodeElement),
+          title: "Human Edited A",
+        },
+      },
+    };
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const socket = new BrowserFakeCanvasSocket();
+
+    function CheckpointHarness() {
+      const [loaded, setLoaded] = useState<ProjectArtifactContent>(() => makeLoaded(baseDoc));
+      return withRegistry(
+        <div className="flex h-[600px] w-[980px] flex-col">
+          <button
+            type="button"
+            onClick={() => {
+              const v2Content = JSON.stringify(editedDoc);
+              setLoaded((prev) => ({
+                artifact: { ...prev.artifact, currentVersion: 2 },
+                version: {
+                  ...prev.version,
+                  id: "ver-2",
+                  version: 2,
+                  sha256: "sha-2",
+                  byteSize: v2Content.length,
+                  changeNote: "Live checkpoint",
+                },
+                content: v2Content,
+              }));
+            }}
+          >
+            Simulate Room Checkpoint v2
+          </button>
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot="/tmp/repo"
+            loaded={loaded}
+            versions={[loaded.version]}
+            supportsCanvas={true}
+            supportsCanvasLive={true}
+            commentThreads={[]}
+            resolvedAnchors={new Map()}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={() => {}}
+            activeCommentId={null}
+            onSelectCommentThread={() => {}}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={() => {}}
+            onCancelDraft={() => {}}
+            onSubmitDraft={async () => true}
+            onSubmitDocumentComment={async () => true}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={async () => true}
+            onToggleResolveComment={async () => {}}
+            onArtifactUpdated={() => {}}
+            onRequestReload={() => {}}
+            SurfaceComponent={LiveTestSurface}
+            resolveLiveRoomConnection={async () => ({
+              ok: true,
+              authority: "local",
+              url: "wss://hub.test/api/project-hub/canvas-room",
+              canWrite: true,
+              role: "local_owner",
+            })}
+            createLiveWebSocket={() => socket}
+          />
+        </div>,
+      );
+    }
+
+    await using screen = await render(<CheckpointHarness />);
+    await expect.element(screen.getByTestId("live-test-surface")).toBeVisible();
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    await expect
+      .element(screen.getByTestId("live-test-surface"))
+      .toHaveAttribute("data-readonly", "false");
+
+    await userEvent.click(screen.getByRole("button", { name: "Edit Card A Locally" }));
+    await expect.element(screen.getByText("Human Edited A")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Simulate Room Checkpoint v2" }));
+    expect(document.body.textContent).not.toContain("Version conflict");
+    expect(document.body.textContent).not.toContain("Updated to v2 while you had unsaved edits");
+    await expect.element(screen.getByText("Human Edited A")).toBeVisible();
+
+    serverYDoc.destroy();
+  });
+
+  it("P2-2: filters out external editor self by userId and preserves Relay verified label instead of 'Collaborator'", async () => {
+    const baseDoc = makeCanvasDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const socket = new BrowserFakeCanvasSocket();
+
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            shareId: "share-live-2",
+            ticket: "signed-room-ticket-2",
+            wsUrl: "wss://relay.example.test/v1/shares/tok-2/canvas-room/ws",
+            role: "editor",
+            grantEpoch: 1,
+            expiresAt: "2026-12-29T23:00:00.000Z",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    function PointerSurface(props: ExcalidrawCanvasSurfaceProps) {
+      return (
+        <div data-testid="pointer-surface">
+          <button type="button" onClick={() => props.onPointerMoveCanvas?.({ x: 55, y: 75 })}>
+            Move Pointer
+          </button>
+        </div>
+      );
+    }
+
+    await using screen = await render(
+      <div className="flex h-[560px] w-[960px] flex-col">
+        <SharedCanvasViewer
+          content={JSON.stringify(baseDoc)}
+          title="Shared Architecture"
+          shareId="share-live-2"
+          shareToken="tok-2"
+          relayUrl="https://relay.example.test"
+          effectiveRole="editor"
+          auth={{
+            isSignedIn: true,
+            userId: "user-alice",
+            sessionKey: "user-alice:sess-99",
+            getToken: async () => "clerk-jwt-1",
+          }}
+          fetchImpl={fetchImpl}
+          createWebSocket={() => socket}
+          SurfaceComponent={PointerSurface}
+        />
+      </div>,
+    );
+
+    await expect.element(screen.getByTestId("pointer-surface")).toBeVisible();
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    // Relay broadcasts initial awareness using userId alone + Clerk-verified label.
+    socket.emitFrame(
+      encodeCanvasRoomFrame({
+        type: "awareness",
+        snapshot: {
+          actors: [
+            {
+              actorId: "user-alice",
+              actorKind: "human",
+              label: "Alice Verified",
+              color: "#10b981",
+              trustLevel: "untrusted_external",
+              updatedAt: NOW,
+            },
+          ],
+        },
+      }),
+    );
+
+    // Alone in room: must NOT show self as collaborator.
+    expect(document.querySelector('[data-testid="canvas-presence-strip"]')).toBeNull();
+
+    // Moving pointer sends awareness using Relay's verified label, NOT hardcoded "Collaborator".
+    await userEvent.click(screen.getByRole("button", { name: "Move Pointer" }));
+    const sentAwareness = socket.sent
+      .map((raw) => decodeCanvasRoomFrame(raw))
+      .find((r) => r.ok && r.frame.type === "awareness");
+    expect(sentAwareness?.ok && sentAwareness.frame.type === "awareness").toBe(true);
+    if (sentAwareness?.ok && sentAwareness.frame.type === "awareness") {
+      expect(sentAwareness.frame.snapshot.actors[0]?.actorId).toBe("user-alice");
+      expect(sentAwareness.frame.snapshot.actors[0]?.label).toBe("Alice Verified");
+    }
 
     serverYDoc.destroy();
   });

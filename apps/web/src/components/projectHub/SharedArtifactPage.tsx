@@ -1,5 +1,5 @@
 import type { CanvasRoomWebSocketLike } from "@t3tools/client-runtime/project-hub-canvas-live";
-import { useAuth, useClerk } from "@clerk/react";
+import { useAuth, useClerk, useUser } from "@clerk/react";
 import type { ResolvedArtifactCommentAnchor } from "@t3tools/contracts/artifactCommentAnchors";
 import type {
   ShareCommentModerationAction,
@@ -83,6 +83,8 @@ import {
 export interface SharedArtifactAuthController {
   readonly isLoaded: boolean;
   readonly isSignedIn: boolean;
+  readonly userId?: string | null | undefined;
+  readonly displayName?: string | null | undefined;
   readonly sessionKey?: string | null | undefined;
   readonly getToken: () => Promise<string | null>;
   readonly signIn: () => void;
@@ -1632,11 +1634,19 @@ export function SharedArtifactPageContent({
 
 function ClerkBackedSharedArtifactPage({ shareToken }: { readonly shareToken: string }) {
   const { isLoaded, isSignedIn, userId, sessionId } = useAuth();
+  const { user } = useUser();
   const clerk = useClerk();
   const sessionKey = isSignedIn ? `${userId ?? ""}:${sessionId ?? ""}` : "anon";
+  const displayName =
+    user?.fullName?.trim() ||
+    user?.firstName?.trim() ||
+    user?.primaryEmailAddress?.emailAddress?.trim() ||
+    null;
   const auth: SharedArtifactAuthController = {
     isLoaded,
     isSignedIn: Boolean(isSignedIn),
+    userId: userId ?? null,
+    displayName,
     sessionKey,
     getToken: async () =>
       clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null,

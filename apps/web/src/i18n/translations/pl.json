@@ -15906,5 +15906,9 @@
   "2a8ee33a4d61f6f6": "Interfejs API schowka jest niedostępny podczas kopiowania JSON kanwy.",
   "2192aa3928e06479": "Nie udało się skopiować JSON kanwy do schowka.",
   "7905a3ac04046ebd": "Zaloguj się w B3 Connect, aby współedytować na żywo tę udostępnioną zewnętrznie kanwę.",
-  "aece7ecfcae32ad0": "Połączenie z hostem nie jest jeszcze gotowe."
+  "aece7ecfcae32ad0": "Połączenie z hostem nie jest jeszcze gotowe.",
+  "297f415036fbc412": "Historia",
+  "beb5e887d05e6b3a": "Ponów",
+  "235f36c681535a9a": "Nie udało się czysto cofnąć zmiany, ponieważ inny współpracownik połączył się z tym elementem. Ponownie zsynchronizowano z pokojem.",
+  "bbd0dd5e58e4b9ff": "Nie udało się zastosować tej zmiany i kanwa została ponownie zsynchronizowana z pokojem."
 }

@@ -10,7 +10,11 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import { AppState } from "react-native";
 
-import { registerMobileCanvasRoomUrlResolver } from "../../../components/projectHub/projectHubCanvasLiveBinding";
+import {
+  registerMobileCanvasRelayUrlResolver,
+  registerMobileCanvasRoomUrlResolver,
+} from "../../../components/projectHub/projectHubCanvasLiveBinding";
+import { resolveCloudPublicConfig } from "../../cloud/publicConfig";
 import { createHubVoiceController } from "../../../../modules/t3-hub-voice";
 import { uuidv4 } from "../../../lib/uuid";
 import { appAtomRegistry } from "../../../state/atom-registry";
@@ -84,6 +88,7 @@ registerHubCallPlatformBindings({
 registerMobileCanvasRoomUrlResolver((prepared, params) =>
   runSpeech(getProjectHubCanvasRoomUrl(prepared, params)),
 );
+registerMobileCanvasRelayUrlResolver(() => resolveCloudPublicConfig().relay.url);
 
 export async function probeMobileEnvironmentSpeechReadiness(
   environmentId: EnvironmentId,
