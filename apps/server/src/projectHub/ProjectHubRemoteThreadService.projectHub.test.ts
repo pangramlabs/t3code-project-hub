@@ -13,6 +13,7 @@ import {
   ProjectHubRegisterRemoteThreadInput,
 } from "@t3tools/contracts/projectHub";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -253,22 +254,28 @@ it.effect(
       expect(current?.lastStatus).toBe("working");
 
       // Competing terminal status on the persisted task wins in makeDelegationRemoteThreadTracker.
+      const now = yield* DateTime.now;
       const tracker = ProjectHubRemoteThreadService.makeDelegationRemoteThreadTracker(
         Option.some(remoteThreads),
         LOCAL_ENV,
         () =>
           Effect.succeed({
             thread: { id: ThreadId.make("thread-coord"), projectId },
-            task: {
-              title: "Shared remote worker",
-              status: "cancelled",
-              result: "User cancelled",
-              remoteChild: {
-                environmentId: REMOTE_ENV,
-                threadId: remoteThreadId,
-                label: "MacBook Pro",
+            tasks: [
+              {
+                id: taskIdB,
+                title: "Shared remote worker",
+                status: "cancelled",
+                result: "User cancelled",
+                startedAt: now,
+                updatedAt: now,
+                remoteChild: {
+                  environmentId: REMOTE_ENV,
+                  threadId: remoteThreadId,
+                  label: "MacBook Pro",
+                },
               },
-            },
+            ],
           }),
       );
       yield* tracker.recordCompletion(
@@ -797,4 +804,171 @@ it.effect(
       });
       expect(workerCtx).not.toContain("Active remote threads:");
     }).pipe(Effect.provide(makeTestLayer("context-builder"))),
+);
+
+it.live(
+  "replayed recordStart never reclaims ownership from a newer follow-up and backfills missing rows with persisted status",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const remoteThreads = yield* ProjectHubRemoteThreadService.ProjectHubRemoteThreadService;
+      const projectId = ProjectId.make("proj-replay-fence");
+      const sourceThreadId = ThreadId.make("thread-coordinator");
+      const remoteThreadId = ThreadId.make("thread-mac-replay");
+      const taskA = "node:delegated-task:old-a";
+      const taskB = "node:delegated-task:new-b";
+      yield* config.upsert({ projectId, enabled: true, goal: "Replay fence" });
+
+      const now = yield* DateTime.now;
+      const tracker = ProjectHubRemoteThreadService.makeDelegationRemoteThreadTracker(
+        Option.some(remoteThreads),
+        LOCAL_ENV,
+        (_parentThreadId, taskIds) =>
+          Effect.succeed({
+            thread: { id: sourceThreadId, projectId },
+            tasks: taskIds.map((id) => ({
+              id,
+              title: "Worker A",
+              status: id === taskA ? "completed" : "waiting",
+              result: id === taskA ? "Done" : null,
+              startedAt: now,
+              updatedAt: now,
+              remoteChild: {
+                environmentId: REMOTE_ENV,
+                threadId: remoteThreadId,
+                label: "MacBook",
+              },
+            })),
+          }),
+      );
+
+      // B takes ownership and enters waiting.
+      yield* tracker.recordStart({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        remoteEnvironmentLabel: "MacBook",
+        title: "Worker B",
+        sourceThreadId,
+        delegatedTaskId: taskB,
+        replayed: false,
+      });
+      yield* tracker.recordWaiting(
+        projectId,
+        sourceThreadId,
+        taskB,
+        { environmentId: REMOTE_ENV, threadId: remoteThreadId, label: "MacBook" },
+        "Worker B",
+      );
+
+      // Replayed start of older completed task A must NOT reclaim ownership or flip to working.
+      yield* tracker.recordStart({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        remoteEnvironmentLabel: "MacBook",
+        title: "Worker A",
+        sourceThreadId,
+        delegatedTaskId: taskA,
+        replayed: true,
+      });
+
+      const afterReplay = (yield* remoteThreads.listRemoteThreads(projectId))[0];
+      expect(afterReplay?.delegatedTaskId).toBe(taskB);
+      expect(afterReplay?.lastStatus).toBe("waiting");
+
+      // On a separate thread with a missing row, a replayed start backfills using A's persisted completed status.
+      const missingThreadId = ThreadId.make("thread-mac-missing-replay");
+      yield* tracker.recordStart({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId: missingThreadId,
+        remoteEnvironmentLabel: "MacBook",
+        title: "Worker A",
+        sourceThreadId,
+        delegatedTaskId: taskA,
+        replayed: true,
+      });
+      const backfilled = (yield* remoteThreads.listRemoteThreads(projectId)).find(
+        (r) => r.remoteThreadId === missingThreadId,
+      );
+      expect(backfilled?.delegatedTaskId).toBe(taskA);
+      expect(backfilled?.lastStatus).toBe("completed");
+    }).pipe(Effect.provide(makeTestLayer("replay-fence"))),
+);
+
+it.live(
+  "recordRecovered establishes newest queued follow-up as owner before followers report completion",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const remoteThreads = yield* ProjectHubRemoteThreadService.ProjectHubRemoteThreadService;
+      const projectId = ProjectId.make("proj-recovery-order");
+      const sourceThreadId = ThreadId.make("thread-coordinator");
+      const remoteThreadId = ThreadId.make("thread-mac-recover");
+      const taskA = "node:delegated-task:running-a";
+      const taskB = "node:delegated-task:queued-b";
+      yield* config.upsert({ projectId, enabled: true, goal: "Recovery order" });
+
+      const startedA = yield* DateTime.now;
+      const updatedA = DateTime.add(startedA, { seconds: 30 });
+      const updatedB = DateTime.add(startedA, { seconds: 10 });
+
+      const tasksById = new Map([
+        [
+          taskA,
+          {
+            id: taskA,
+            title: "Run A",
+            status: "running",
+            result: null,
+            startedAt: startedA,
+            updatedAt: updatedA,
+            remoteChild: {
+              environmentId: REMOTE_ENV,
+              threadId: remoteThreadId,
+              label: "MacBook",
+            },
+          },
+        ],
+        [
+          taskB,
+          {
+            id: taskB,
+            title: "Queued follow-up B",
+            status: "pending",
+            result: null,
+            startedAt: null,
+            updatedAt: updatedB,
+            remoteChild: {
+              environmentId: REMOTE_ENV,
+              threadId: remoteThreadId,
+              label: "MacBook",
+            },
+          },
+        ],
+      ]);
+
+      const tracker = ProjectHubRemoteThreadService.makeDelegationRemoteThreadTracker(
+        Option.some(remoteThreads),
+        LOCAL_ENV,
+        (_parentThreadId, taskIds) =>
+          Effect.succeed({
+            thread: { id: sourceThreadId, projectId },
+            tasks: taskIds
+              .map((id) => tasksById.get(id))
+              .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined),
+          }),
+      );
+
+      // Recovery establishes queued B as owner before followers run.
+      yield* tracker.recordRecovered(sourceThreadId, [taskA, taskB]);
+
+      // Even if A completes first, the owner fence rejects A and preserves B as working.
+      yield* tracker.recordCompletion(sourceThreadId, taskA, "completed", "A finished");
+
+      const row = (yield* remoteThreads.listRemoteThreads(projectId))[0];
+      expect(row?.delegatedTaskId).toBe(taskB);
+      expect(row?.lastStatus).toBe("working");
+    }).pipe(Effect.provide(makeTestLayer("recovery-order"))),
 );

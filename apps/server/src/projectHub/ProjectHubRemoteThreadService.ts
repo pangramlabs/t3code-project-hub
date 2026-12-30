@@ -14,6 +14,7 @@ import {
   type ProjectHubSettleRemoteThreadInput,
 } from "@t3tools/contracts/projectHub";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -134,12 +135,14 @@ export interface RecordDelegatedRemoteThreadStatusInput {
   readonly localEnvironmentId?: EnvironmentId | null | undefined;
   readonly remoteEnvironmentId: EnvironmentId;
   readonly remoteThreadId: ThreadId;
+  readonly remoteProjectId?: ProjectId | null | undefined;
   readonly remoteEnvironmentLabel?: string | undefined;
   readonly title?: string | undefined;
   readonly sourceThreadId?: ThreadId | null | undefined;
   readonly delegatedTaskId: string;
   readonly lastStatus: ProjectHubRemoteThreadStatus;
   readonly lastError?: string | null | undefined;
+  readonly insertOnly?: boolean | undefined;
 }
 
 export class ProjectHubRemoteThreadService extends Context.Service<
@@ -656,8 +659,9 @@ const make = Effect.gen(function* () {
 
             if (existing !== undefined) {
               if (
-                existing.delegated_task_id !== null &&
-                existing.delegated_task_id !== delegatedTaskId
+                input.insertOnly === true ||
+                (existing.delegated_task_id !== null &&
+                  existing.delegated_task_id !== delegatedTaskId)
               ) {
                 return { _tag: "not_owner" as const };
               }
@@ -724,7 +728,7 @@ const make = Effect.gen(function* () {
                 ${input.projectId},
                 ${input.remoteEnvironmentId},
                 ${input.remoteThreadId},
-                NULL,
+                ${input.remoteProjectId ?? null},
                 ${remoteEnvironmentLabel},
                 ${title},
                 'delegate_task',
@@ -917,34 +921,76 @@ const trackRemoteThreadBestEffort = <A, E>(
     ),
   );
 
+interface TrackedDelegatedSubagent {
+  readonly id: string;
+  readonly title: string | null;
+  readonly status: string;
+  readonly result: string | null;
+  readonly startedAt: DateTime.Utc | null;
+  readonly updatedAt: DateTime.Utc;
+  readonly remoteChild?:
+    | {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly label: string;
+        readonly title?: string | undefined;
+      }
+    | undefined;
+}
+
+const persistedDelegationStatus = (
+  task: Pick<TrackedDelegatedSubagent, "status" | "result"> | undefined,
+): { readonly lastStatus: ProjectHubRemoteThreadStatus; readonly lastError: string | null } => {
+  if (task === undefined) return { lastStatus: "working", lastError: null };
+  if (task.status === "completed") return { lastStatus: "completed", lastError: null };
+  if (task.status === "failed") return { lastStatus: "failed", lastError: task.result };
+  if (task.status === "cancelled" || task.status === "interrupted") {
+    return { lastStatus: "cancelled", lastError: null };
+  }
+  if (task.status === "waiting") return { lastStatus: "waiting", lastError: null };
+  return { lastStatus: "working", lastError: null };
+};
+
+// A queued follow-up (`startedAt === null`) is strictly newer than an already-running task on the same thread.
+const isNewerDelegation = (
+  candidate: TrackedDelegatedSubagent,
+  current: TrackedDelegatedSubagent,
+): boolean => {
+  const candidateQueued = candidate.startedAt === null ? 1 : 0;
+  const currentQueued = current.startedAt === null ? 1 : 0;
+  if (candidateQueued !== currentQueued) return candidateQueued > currentQueued;
+  if (candidate.startedAt !== null && current.startedAt !== null) {
+    const startDiff =
+      DateTime.toEpochMillis(candidate.startedAt) - DateTime.toEpochMillis(current.startedAt);
+    if (startDiff !== 0) return startDiff > 0;
+  }
+  const updatedDiff =
+    DateTime.toEpochMillis(candidate.updatedAt) - DateTime.toEpochMillis(current.updatedAt);
+  if (updatedDiff !== 0) return updatedDiff > 0;
+  return candidate.id > current.id;
+};
+
 export const makeDelegationRemoteThreadTracker = <E>(
   serviceOpt: Option.Option<ProjectHubRemoteThreadService["Service"]>,
   localEnvironmentId: EnvironmentId,
-  readTask: (
+  readTasks: (
     parentThreadId: ThreadId,
-    taskId: string,
+    taskIds: ReadonlyArray<string>,
   ) => Effect.Effect<
     {
       readonly thread: { readonly id: ThreadId; readonly projectId: ProjectId };
-      readonly task:
-        | {
-            readonly title: string | null;
-            readonly status: string;
-            readonly result: string | null;
-            readonly remoteChild?:
-              | {
-                  readonly environmentId: EnvironmentId;
-                  readonly threadId: ThreadId;
-                  readonly label: string;
-                  readonly title?: string | undefined;
-                }
-              | undefined;
-          }
-        | undefined;
+      readonly tasks: ReadonlyArray<TrackedDelegatedSubagent>;
     },
     E
   >,
 ) => {
+  const readTask = (parentThreadId: ThreadId, taskId: string) =>
+    readTasks(parentThreadId, [taskId]).pipe(
+      Effect.map(({ thread, tasks }) => ({
+        thread,
+        task: tasks.find((entry) => entry.id === taskId),
+      })),
+    );
   const runBestEffort = <A, E2>(
     run: (service: ProjectHubRemoteThreadService["Service"]) => Effect.Effect<A, E2>,
   ) =>
@@ -967,15 +1013,75 @@ export const makeDelegationRemoteThreadTracker = <E>(
       readonly title: string;
       readonly sourceThreadId: ThreadId;
       readonly delegatedTaskId: string;
+      readonly replayed?: boolean | undefined;
     }) =>
       runBestEffort((svc) =>
-        svc.upsertRemoteThreadIfHubEnabled({
-          ...input,
-          sourceKind: "delegate_task",
-          lastStatus: "working",
-          localEnvironmentId,
-        }),
+        input.replayed === true
+          ? readTask(input.sourceThreadId, input.delegatedTaskId).pipe(
+              Effect.flatMap(({ task }) => {
+                const resolved = persistedDelegationStatus(task);
+                return svc.recordDelegatedThreadStatus({
+                  projectId: input.projectId,
+                  localEnvironmentId,
+                  remoteEnvironmentId: input.remoteEnvironmentId,
+                  remoteThreadId: input.remoteThreadId,
+                  remoteProjectId: input.remoteProjectId ?? null,
+                  remoteEnvironmentLabel: input.remoteEnvironmentLabel,
+                  title: input.title,
+                  sourceThreadId: input.sourceThreadId,
+                  delegatedTaskId: input.delegatedTaskId,
+                  lastStatus: resolved.lastStatus,
+                  lastError: resolved.lastError,
+                  insertOnly: true,
+                });
+              }),
+            )
+          : svc.upsertRemoteThreadIfHubEnabled({
+              ...input,
+              sourceKind: "delegate_task",
+              lastStatus: "working",
+              localEnvironmentId,
+            }),
       ),
+    recordRecovered: (parentThreadId: ThreadId, taskIds: ReadonlyArray<string>) =>
+      taskIds.length === 0
+        ? Effect.void
+        : runBestEffort((svc) =>
+            readTasks(parentThreadId, taskIds).pipe(
+              Effect.flatMap(({ thread, tasks }) => {
+                const newestByRemote = new Map<string, TrackedDelegatedSubagent>();
+                for (const task of tasks) {
+                  if (task.remoteChild === undefined || task.result !== null) continue;
+                  const key = `${task.remoteChild.environmentId}\0${task.remoteChild.threadId}`;
+                  const existing = newestByRemote.get(key);
+                  if (existing === undefined || isNewerDelegation(task, existing)) {
+                    newestByRemote.set(key, task);
+                  }
+                }
+                return Effect.forEach(
+                  newestByRemote.values(),
+                  (task) => {
+                    const remoteChild = task.remoteChild!;
+                    const resolved = persistedDelegationStatus(task);
+                    return svc.upsertRemoteThreadIfHubEnabled({
+                      projectId: thread.projectId,
+                      remoteEnvironmentId: remoteChild.environmentId,
+                      remoteThreadId: remoteChild.threadId,
+                      remoteEnvironmentLabel: remoteChild.label,
+                      title: remoteChild.title ?? task.title ?? "",
+                      sourceKind: "delegate_task",
+                      sourceThreadId: thread.id,
+                      delegatedTaskId: task.id,
+                      lastStatus: resolved.lastStatus,
+                      lastError: resolved.lastError,
+                      localEnvironmentId,
+                    });
+                  },
+                  { discard: true },
+                );
+              }),
+            ),
+          ),
     recordWaiting: (
       projectId: ProjectId,
       sourceThreadId: ThreadId,

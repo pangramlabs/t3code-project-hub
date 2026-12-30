@@ -199,7 +199,12 @@ const make = Effect.gen(function* () {
   const hubTracker = ProjectHubRemoteThreadService.makeDelegationRemoteThreadTracker(
     yield* Effect.serviceOption(ProjectHubRemoteThreadService.ProjectHubRemoteThreadService),
     hereId,
-    (parentThreadId, taskId) => readTask(parentThreadId, NodeId.make(taskId)),
+    (parentThreadId, taskIds) =>
+      threads
+        .getThreadRecords(parentThreadId, ["subagents"], {
+          subagentIds: taskIds.map((id) => NodeId.make(id)),
+        })
+        .pipe(Effect.map(({ thread, subagents }) => ({ thread, tasks: subagents }))),
   );
 
   /** The peer's project with this thread's repository, or the one the caller named. */
@@ -504,6 +509,7 @@ const make = Effect.gen(function* () {
         title,
         sourceThreadId: parent.thread.id,
         delegatedTaskId: taskId,
+        replayed: recorded.replayed,
       });
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
       return { taskId };
@@ -602,6 +608,7 @@ const make = Effect.gen(function* () {
           title: finished.title ?? "",
           sourceThreadId: parentThreadId,
           delegatedTaskId: taskId,
+          replayed: recorded.replayed,
         });
       }
       yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
@@ -1431,6 +1438,10 @@ const make = Effect.gen(function* () {
               ids.add(RuntimeRequestId.make(id));
               queued.set(key, ids);
             }
+            yield* hubTracker.recordRecovered(
+              parentThreadId,
+              tasks.map(({ taskId }) => taskId),
+            );
             yield* Effect.forEach(
               tasks,
               ({ taskId }) =>
