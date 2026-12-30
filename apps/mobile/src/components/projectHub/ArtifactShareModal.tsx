@@ -14,7 +14,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectArtifactMeta } from "@t3tools/contracts/projectHub";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useState } from "react";
-import { Modal, ScrollView, Share, View } from "react-native";
+import { Modal, Platform, ScrollView, Share, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { m } from "../../i18n/messages";
@@ -474,7 +474,7 @@ function ArtifactShareModalInner({
     >
       <View
         className="flex-1 bg-screen"
-        style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+        style={{ paddingTop: Platform.OS === "ios" ? 0 : insets.top, paddingBottom: insets.bottom }}
       >
         <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
           <View className="min-w-0 flex-1 flex-row items-center gap-2">
