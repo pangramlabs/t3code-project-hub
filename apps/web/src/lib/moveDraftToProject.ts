@@ -44,15 +44,17 @@ export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject
     return false;
   }
   const projectRef = scopeProjectRef(project.environmentId, project.id);
+  const nextLogicalProjectKey = deriveLogicalProjectKeyFromSettings(
+    project,
+    selectProjectGroupingSettings(getClientSettings()),
+    { projects: readProjects() },
+  );
   carryFanoutSelections(session, project.environmentId);
   store.setLogicalProjectDraftThreadId(
-    deriveLogicalProjectKeyFromSettings(
-      project,
-      selectProjectGroupingSettings(getClientSettings()),
-      { projects: readProjects() },
-    ),
+    nextLogicalProjectKey,
     projectRef,
     draftId,
+    nextLogicalProjectKey !== session.logicalProjectKey ? { originHub: null } : undefined,
   );
   if (session.environmentId !== project.environmentId || session.projectId !== project.id) {
     const current = { envMode: session.envMode, startFromOrigin: session.startFromOrigin };

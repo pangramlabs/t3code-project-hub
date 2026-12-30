@@ -255,13 +255,21 @@ vi.mock("./ProjectHubThreadsTab", () => ({
     onSelectThread,
   }: {
     scrollsToTop?: boolean;
-    onSelectThread: (threadId: ThreadId) => void;
+    onSelectThread: (ref: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+    }) => void;
   }) => (
     <div data-testid="hub-threads" data-scrolls-to-top={String(scrollsToTop)}>
       <button
         type="button"
         data-testid="select-worker-thread"
-        onClick={() => onSelectThread(ThreadId.make("thread-worker-99"))}
+        onClick={() =>
+          onSelectThread({
+            environmentId: ENV_ID,
+            threadId: ThreadId.make("thread-worker-99"),
+          })
+        }
       >
         Select Worker
       </button>
@@ -354,9 +362,18 @@ it("defers mounting the compact thread pane until visible, dismisses keyboard on
     horizontalSafeInsetRight: 0,
   };
 
-  const renderThreadPane = vi.fn((threadId: ThreadId, isVisible: boolean) => (
-    <div data-testid="embedded-thread" data-thread-id={threadId} data-visible={String(isVisible)} />
-  ));
+  const renderThreadPane = vi.fn(
+    (
+      ref: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+      isVisible: boolean,
+    ) => (
+      <div
+        data-testid="embedded-thread"
+        data-thread-id={ref.threadId}
+        data-visible={String(isVisible)}
+      />
+    ),
+  );
 
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -460,9 +477,18 @@ it("defaults to coordinator-left in split mode, hides the compact toggle, and sw
     horizontalSafeInsetRight: 0,
   };
 
-  const renderThreadPane = vi.fn((threadId: ThreadId, isVisible: boolean) => (
-    <div data-testid="embedded-thread" data-thread-id={threadId} data-visible={String(isVisible)} />
-  ));
+  const renderThreadPane = vi.fn(
+    (
+      ref: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+      isVisible: boolean,
+    ) => (
+      <div
+        data-testid="embedded-thread"
+        data-thread-id={ref.threadId}
+        data-visible={String(isVisible)}
+      />
+    ),
+  );
 
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -616,10 +642,10 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
           projectId={PROJECT_ID}
           snapshot={snapshotWithQuestion}
           activeWorkerCount={0}
-          renderThreadPane={(threadId, isVisible) => (
+          renderThreadPane={(ref, isVisible) => (
             <div
               data-testid="embedded-thread"
-              data-thread-id={threadId}
+              data-thread-id={ref.threadId}
               data-visible={String(isVisible)}
             />
           )}
@@ -665,10 +691,10 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
           snapshot={snapshotWithQuestion}
           activeWorkerCount={0}
           hubSettingsOpen
-          renderThreadPane={(threadId, isVisible) => (
+          renderThreadPane={(ref, isVisible) => (
             <div
               data-testid="embedded-thread"
-              data-thread-id={threadId}
+              data-thread-id={ref.threadId}
               data-visible={String(isVisible)}
             />
           )}
@@ -734,10 +760,10 @@ it("opens a worker thread in place from the Threads tab and returns via the Coor
           projectId={PROJECT_ID}
           snapshot={snapshotWithUnread}
           activeWorkerCount={3}
-          renderThreadPane={(threadId, isVisible) => (
+          renderThreadPane={(ref, isVisible) => (
             <div
               data-testid="embedded-thread"
-              data-thread-id={threadId}
+              data-thread-id={ref.threadId}
               data-visible={String(isVisible)}
             />
           )}
@@ -957,10 +983,10 @@ it("allows returning from a worker thread back to the Coordinator setup pane whe
           projectId={PROJECT_ID}
           snapshot={snapshotWithoutCoordinator}
           activeWorkerCount={1}
-          renderThreadPane={(threadId, isVisible) => (
+          renderThreadPane={(ref, isVisible) => (
             <div
               data-testid="embedded-thread"
-              data-thread-id={threadId}
+              data-thread-id={ref.threadId}
               data-visible={String(isVisible)}
             />
           )}
@@ -1023,10 +1049,10 @@ it("combines compact pane toggle and hub tabs on one row in unfolded portrait (>
           projectId={PROJECT_ID}
           snapshot={makeSnapshot()}
           activeWorkerCount={0}
-          renderThreadPane={(threadId, isVisible) => (
+          renderThreadPane={(ref, isVisible) => (
             <div
               data-testid="embedded-thread"
-              data-thread-id={threadId}
+              data-thread-id={ref.threadId}
               data-visible={String(isVisible)}
             />
           )}
@@ -1096,10 +1122,10 @@ it("collapses the compact Coordinator pane header to one inline toggle + Expand 
           snapshot={makeSnapshot()}
           activeWorkerCount={0}
           onOpenFullscreenThread={onOpenFullscreenThread}
-          renderThreadPane={(threadId, isVisible) => (
+          renderThreadPane={(ref, isVisible) => (
             <div
               data-testid="embedded-thread"
-              data-thread-id={threadId}
+              data-thread-id={ref.threadId}
               data-visible={String(isVisible)}
             />
           )}
@@ -1143,7 +1169,10 @@ it("collapses the compact Coordinator pane header to one inline toggle + Expand 
     await act(async () => {
       expandButton!.click();
     });
-    expect(onOpenFullscreenThread).toHaveBeenCalledWith(COORD_THREAD_ID);
+    expect(onOpenFullscreenThread).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      threadId: COORD_THREAD_ID,
+    });
   } finally {
     mockedCoordinatorViewMode = "for_me";
     setCoordinatorViewModeSpy.mockClear();
@@ -1181,10 +1210,10 @@ it("renders Coordinator title, inline view toggle, and Expand in one row in spli
           snapshot={makeSnapshot()}
           activeWorkerCount={1}
           onOpenFullscreenThread={onOpenFullscreenThread}
-          renderThreadPane={(threadId, isVisible) => (
+          renderThreadPane={(ref, isVisible) => (
             <div
               data-testid="embedded-thread"
-              data-thread-id={threadId}
+              data-thread-id={ref.threadId}
               data-visible={String(isVisible)}
             />
           )}
@@ -1222,7 +1251,10 @@ it("renders Coordinator title, inline view toggle, and Expand in one row in spli
     await act(async () => {
       expandButton!.click();
     });
-    expect(onOpenFullscreenThread).toHaveBeenCalledWith(COORD_THREAD_ID);
+    expect(onOpenFullscreenThread).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      threadId: COORD_THREAD_ID,
+    });
 
     // Inspecting a worker thread shows the < Coordinator back pill, worker title, and Expand button.
     await act(async () => {
@@ -1248,7 +1280,10 @@ it("renders Coordinator title, inline view toggle, and Expand in one row in spli
     await act(async () => {
       workerExpand!.click();
     });
-    expect(onOpenFullscreenThread).toHaveBeenCalledWith(ThreadId.make("thread-worker-99"));
+    expect(onOpenFullscreenThread).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      threadId: ThreadId.make("thread-worker-99"),
+    });
   } finally {
     mockedSplitOrder = "coordinator-left";
     mockedCoordinatorViewMode = "for_me";

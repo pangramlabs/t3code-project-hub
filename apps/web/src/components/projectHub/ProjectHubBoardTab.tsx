@@ -1,5 +1,9 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  indexThreadShellsByScopedKey,
+  scopedHubThreadKey,
+} from "@t3tools/client-runtime/project-hub-threads";
 import {
   computeBoardGroomingTasksFingerprint,
   resolveBoardGroomingBadgeCount,
@@ -22,7 +26,8 @@ import {
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   boardTaskDisplayStatus,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
@@ -31,6 +36,7 @@ import {
   type ProjectBoardPostKind,
   type ProjectBoardTask,
   type ProjectBoardTaskDisplayStatus,
+  type ProjectHubRemoteThread,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts/projectHub";
 import { Link } from "@tanstack/react-router";
@@ -59,7 +65,8 @@ import { useContext, useEffect, useRef, useState } from "react";
 
 import { useNowAfter } from "../../hooks/useDeadline";
 import { cn } from "../../lib/utils";
-import { useThreadTitlesForProjectRefs } from "../../state/entities";
+import { useThreadShells, useThreadTitlesForProjectRefs } from "../../state/entities";
+import { useEnvironmentIdentities } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -236,6 +243,7 @@ export function ProjectHubBoardTab({
   snapshot,
   requestedStatusFilter,
   onOpenArtifact,
+  onSelectThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -250,6 +258,7 @@ export function ProjectHubBoardTab({
     | null
     | undefined;
   readonly onOpenArtifact?: ((artifactId: string) => void) | undefined;
+  readonly onSelectThread?: ((ref: ScopedThreadRef) => void) | undefined;
 }) {
   const gt = useGT();
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
@@ -341,6 +350,62 @@ export function ProjectHubBoardTab({
   const workerThreadTitles = useThreadTitlesForProjectRefs([
     scopeProjectRef(environmentId, projectId),
   ]);
+  const hasRemoteTaskWorkers = snapshot.tasks.some(
+    (task) =>
+      task.claimedByThreadId !== null &&
+      task.targetEnvironmentId != null &&
+      task.targetEnvironmentId !== environmentId,
+  );
+  const allThreadShells = useThreadShells(hasRemoteTaskWorkers);
+  const connectedShellsByKey = hasRemoteTaskWorkers
+    ? indexThreadShellsByScopedKey(allThreadShells)
+    : null;
+  const environmentLabelById = new Map(
+    useEnvironmentIdentities().map((env) => [env.environmentId, env.label] as const),
+  );
+  const remoteThreadByKey = new Map<string, ProjectHubRemoteThread>();
+  for (const remote of snapshot.remoteThreads ?? []) {
+    remoteThreadByKey.set(
+      scopedHubThreadKey(remote.remoteEnvironmentId, remote.remoteThreadId),
+      remote,
+    );
+  }
+  const resolveTaskWorkerInfo = (task: ProjectBoardTask) => {
+    if (task.claimedByThreadId === null) return null;
+    const targetEnvId = task.targetEnvironmentId ?? environmentId;
+    const isRemoteWorker = targetEnvId !== environmentId;
+    const key = scopedHubThreadKey(targetEnvId, task.claimedByThreadId);
+    const liveShell = connectedShellsByKey?.get(key) ?? null;
+    const remoteRecord = isRemoteWorker ? (remoteThreadByKey.get(key) ?? null) : null;
+    const title = isRemoteWorker
+      ? liveShell?.title?.trim() || remoteRecord?.title?.trim() || null
+      : (workerThreadTitles.get(task.claimedByThreadId) ?? null);
+    const machineLabel = isRemoteWorker
+      ? environmentLabelById.get(targetEnvId)?.trim() ||
+        remoteRecord?.remoteEnvironmentLabel?.trim() ||
+        targetEnvId
+      : null;
+    return {
+      ref: scopeThreadRef(targetEnvId, task.claimedByThreadId),
+      targetEnvId,
+      threadId: task.claimedByThreadId,
+      isRemoteWorker,
+      hasLiveShell: !isRemoteWorker || liveShell !== null,
+      title,
+      machineLabel,
+    };
+  };
+  const combinedWorkerThreadTitles = (() => {
+    if (!hasRemoteTaskWorkers) return workerThreadTitles;
+    const merged = new Map<ThreadId, string>(workerThreadTitles);
+    for (const task of snapshot.tasks) {
+      const info = resolveTaskWorkerInfo(task);
+      if (info?.isRemoteWorker && info.title) {
+        merged.set(info.threadId, info.title);
+      }
+    }
+    return merged;
+  })();
 
   const createChannel = useAtomCommand(serverEnvironment.projectHubBoardCreateChannel);
   const createTask = useAtomCommand(serverEnvironment.projectHubBoardCreateTask);
@@ -855,7 +920,7 @@ export function ProjectHubBoardTab({
     statusFilter,
     selectedLabels,
     sortBy,
-    workerThreadTitles,
+    workerThreadTitles: combinedWorkerThreadTitles,
   });
 
   const filteredTasks = boardFilter.tasks;
@@ -1239,22 +1304,44 @@ export function ProjectHubBoardTab({
                   ? gt({ context: "close board task detail" })`Close details`
                   : gt({ context: "open board task detail" })`Details`}
               </MenuItem>
-              {task.claimedByThreadId ? (
-                <MenuItem
-                  render={
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{
-                        environmentId,
-                        threadId: task.claimedByThreadId,
-                      }}
-                    />
-                  }
-                >
-                  <ExternalLinkIcon />
-                  {workerThreadTitles.get(task.claimedByThreadId) ?? <T>Worker Thread</T>}
-                </MenuItem>
-              ) : null}
+              {(() => {
+                const worker = resolveTaskWorkerInfo(task);
+                if (!worker) return null;
+                if (worker.isRemoteWorker && !worker.hasLiveShell && onSelectThread) {
+                  return (
+                    <MenuItem onClick={() => onSelectThread(worker.ref)}>
+                      <ExternalLinkIcon />
+                      <span>{worker.title ?? <T>Worker Thread</T>}</span>
+                      {worker.machineLabel ? (
+                        <Badge variant="outline" size="sm">
+                          {worker.machineLabel}
+                        </Badge>
+                      ) : null}
+                    </MenuItem>
+                  );
+                }
+                return (
+                  <MenuItem
+                    render={
+                      <Link
+                        to="/$environmentId/$threadId"
+                        params={{
+                          environmentId: worker.targetEnvId,
+                          threadId: worker.threadId,
+                        }}
+                      />
+                    }
+                  >
+                    <ExternalLinkIcon />
+                    <span>{worker.title ?? <T>Worker Thread</T>}</span>
+                    {worker.machineLabel ? (
+                      <Badge variant="outline" size="sm">
+                        {worker.machineLabel}
+                      </Badge>
+                    ) : null}
+                  </MenuItem>
+                );
+              })()}
               {hasSecondaryMutations ? <MenuSeparator /> : null}
               {showUnassign ? (
                 <MenuItem onClick={() => void handleTaskAction(task, "release")}>
@@ -1955,9 +2042,8 @@ export function ProjectHubBoardTab({
                           ? getTaskLeaseAlert(task.leaseExpiresAt, taskLeaseNowMs)
                           : null;
                       const maxReviewRounds = baseMaxReviewRounds + (task.reviewBonusRounds ?? 0);
-                      const workerTitle = task.claimedByThreadId
-                        ? (workerThreadTitles.get(task.claimedByThreadId) ?? null)
-                        : null;
+                      const workerInfo = resolveTaskWorkerInfo(task);
+                      const workerTitle = workerInfo?.title ?? null;
                       const labelSummary =
                         task.labels.length > 0
                           ? task.labels.length > 2
@@ -2051,6 +2137,11 @@ export function ProjectHubBoardTab({
                                 {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
                                 {workerTitle ? ` · ${workerTitle}` : ""}
                               </span>
+                              {workerInfo?.machineLabel ? (
+                                <Badge variant="outline" size="sm">
+                                  {workerInfo.machineLabel}
+                                </Badge>
+                              ) : null}
                               {task.reviewRound > 0 ? (
                                 <span className="tabular-nums">
                                   {gt({
@@ -2310,26 +2401,59 @@ export function ProjectHubBoardTab({
                               );
                             })()
                           : null}
-                        {focusedTask.claimedByThreadId ? (
-                          <Button
-                            size="micro"
-                            variant="outline"
-                            render={
-                              <Link
-                                to="/$environmentId/$threadId"
-                                params={{
-                                  environmentId,
-                                  threadId: focusedTask.claimedByThreadId,
-                                }}
-                              />
-                            }
-                          >
-                            <ExternalLinkIcon />
-                            {workerThreadTitles.get(focusedTask.claimedByThreadId) ?? (
-                              <T>Worker Thread</T>
-                            )}
-                          </Button>
-                        ) : null}
+                        {(() => {
+                          const focusedWorker = resolveTaskWorkerInfo(focusedTask);
+                          if (!focusedWorker) return null;
+                          const label = focusedWorker.title ?? <T>Worker Thread</T>;
+                          if (
+                            focusedWorker.isRemoteWorker &&
+                            !focusedWorker.hasLiveShell &&
+                            onSelectThread
+                          ) {
+                            return (
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  size="micro"
+                                  variant="outline"
+                                  onClick={() => onSelectThread(focusedWorker.ref)}
+                                >
+                                  <ExternalLinkIcon />
+                                  {label}
+                                </Button>
+                                {focusedWorker.machineLabel ? (
+                                  <Badge variant="outline" size="sm">
+                                    {focusedWorker.machineLabel}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                            );
+                          }
+                          return (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                size="micro"
+                                variant="outline"
+                                render={
+                                  <Link
+                                    to="/$environmentId/$threadId"
+                                    params={{
+                                      environmentId: focusedWorker.targetEnvId,
+                                      threadId: focusedWorker.threadId,
+                                    }}
+                                  />
+                                }
+                              >
+                                <ExternalLinkIcon />
+                                {label}
+                              </Button>
+                              {focusedWorker.machineLabel ? (
+                                <Badge variant="outline" size="sm">
+                                  {focusedWorker.machineLabel}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
                       </div>
                     ) : null}
 

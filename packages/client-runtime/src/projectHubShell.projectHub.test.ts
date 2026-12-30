@@ -37,3 +37,61 @@ it("lets a ready classic host ignore an unrelated offline machine but preserves 
   expect(resolveProjectHubShell(["failed"], []).kind).toBe("unavailable");
   expect(resolveProjectHubShell(["ready", "hub-failed"], []).kind).toBe("unavailable");
 });
+
+it("hides remote Hub-owned threads from Direct threads while their originating Hub is active and restores them when inactive", () => {
+  const coordinator = ThreadId.make("coord");
+  const remoteWorker = ThreadId.make("remote-worker-1");
+  const delegatedWorker = ThreadId.make("delegated-worker-2");
+  const independentRemote = ThreadId.make("direct-mac-thread");
+  const macProject = ProjectId.make("mac-project");
+
+  const activeDirect = directThreadFilter([
+    {
+      projectRef: ref,
+      coordinatorThreadId: coordinator,
+      remoteThreads: [{ remoteEnvironmentId: remote, remoteThreadId: remoteWorker }],
+    },
+  ]);
+
+  expect(
+    activeDirect({
+      environmentId: remote,
+      projectId: macProject,
+      id: remoteWorker,
+    }),
+  ).toBe(false);
+  expect(
+    activeDirect({
+      environmentId: remote,
+      projectId: macProject,
+      id: delegatedWorker,
+      delegatedFrom: { environmentId: local, threadId: coordinator },
+    }),
+  ).toBe(false);
+  expect(
+    activeDirect({
+      environmentId: remote,
+      projectId: macProject,
+      id: independentRemote,
+    }),
+  ).toBe(true);
+
+  // When the originating Hub is disabled or archived it is omitted from active hubs,
+  // so those remote threads reappear normally in Direct threads.
+  const inactiveDirect = directThreadFilter([]);
+  expect(
+    inactiveDirect({
+      environmentId: remote,
+      projectId: macProject,
+      id: remoteWorker,
+    }),
+  ).toBe(true);
+  expect(
+    inactiveDirect({
+      environmentId: remote,
+      projectId: macProject,
+      id: delegatedWorker,
+      delegatedFrom: { environmentId: local, threadId: coordinator },
+    }),
+  ).toBe(true);
+});

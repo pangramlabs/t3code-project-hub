@@ -10226,5 +10226,15 @@
   "a9a80e06e1108417": "Wkrótce wygaśnie",
   "b3f75956c0383b83": "Wygasło",
   "515e51144f464bb3": "Nie odpowiada",
-  "a47d9e82ee1eb87b": "Wymaga uwagi"
+  "a47d9e82ee1eb87b": "Wymaga uwagi",
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " jest offline"],
+  "615445e40a3e4a95": ["Ten wątek działa na ", { "i": 1, "v": "v" }, ". Przełącz go w tryb online lub połącz się z nim, aby przeglądać i prowadzić rozmowę na żywo."],
+  "11b6971e3b6b79c1": ["Ostatni status: ", { "i": 1, "v": "v" }],
+  "97cb5c9ad6315aaa": "Nowy wątek na…",
+  "26ae99e654c28a70": "Ta maszyna",
+  "960c52b8d97eea57": ["Zaktualizowano ", { "i": 1, "v": "v" }],
+  "e1c8b70260127a8b": "Wątek utworzony, ale nie udało się go połączyć z tym Hubem",
+  "db03228afc612a1a": "Nie udało się powiązać tego wątku z Project Hubem.",
+  "4cfe7195af3e0489": "Ten wątek nie jest już dostępny."
 }

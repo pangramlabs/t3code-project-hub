@@ -1,6 +1,6 @@
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
-import type { ProjectHubSummary } from "@t3tools/contracts/projectHub";
+import type { ProjectHubRemoteThreadRef, ProjectHubSummary } from "@t3tools/contracts/projectHub";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
 import {
   buildProjectGroups,
@@ -453,6 +453,7 @@ export interface SidebarHubEntry {
   readonly unreadCount: number;
   readonly urgentCount: number;
   readonly coordinatorThreadId: ThreadId | null;
+  readonly remoteThreads: ReadonlyArray<ProjectHubRemoteThreadRef>;
 }
 
 /**
@@ -486,6 +487,7 @@ export function buildSidebarHubEntries(input: {
         unreadCount: summary.unreadOutboxCount,
         urgentCount: summary.urgentUnreadCount,
         coordinatorThreadId: summary.coordinatorThreadId,
+        remoteThreads: summary.remoteThreadRefs ?? [],
       });
     }
   }

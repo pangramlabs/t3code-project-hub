@@ -9734,5 +9734,15 @@
   "a9a80e06e1108417": "Läuft bald ab",
   "b3f75956c0383b83": "Abgelaufen",
   "515e51144f464bb3": "Antwortet nicht",
-  "a47d9e82ee1eb87b": "Handlungsbedarf"
+  "a47d9e82ee1eb87b": "Handlungsbedarf",
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " ist offline"],
+  "615445e40a3e4a95": ["Dieser Thread läuft auf ", { "i": 1, "v": "v" }, ". Bringe ihn online oder verbinde dich damit, um die Live-Unterhaltung anzusehen und zu nutzen."],
+  "11b6971e3b6b79c1": ["Letzter Status: ", { "i": 1, "v": "v" }],
+  "97cb5c9ad6315aaa": "Neuer Thread auf…",
+  "26ae99e654c28a70": "Dieses Gerät",
+  "960c52b8d97eea57": ["Aktualisiert ", { "i": 1, "v": "v" }],
+  "e1c8b70260127a8b": "Thread erstellt, konnte aber nicht mit diesem Hub verknüpft werden",
+  "db03228afc612a1a": "Dieser Thread konnte nicht mit dem Project Hub verknüpft werden.",
+  "4cfe7195af3e0489": "Dieser Thread ist nicht mehr verfügbar."
 }

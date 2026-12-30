@@ -118,6 +118,7 @@ import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { environmentPresentations } from "../../state/presentation";
+import { registerRemoteHubThreadAfterSend } from "./registerRemoteHubThread";
 import {
   approvalRedirectNotice,
   composerDraftContentChanged,
@@ -430,6 +431,9 @@ export function useComposerSend(input: ComposerSendInput) {
     reportFailure: false,
   });
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const registerRemoteThread = useAtomCommand(serverEnvironment.projectHubRegisterRemoteThread, {
     reportFailure: false,
   });
   const refreshLocalStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, {
@@ -1677,6 +1681,7 @@ export function useComposerSend(input: ComposerSendInput) {
 
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
+    const draftOriginHub = isLocalDraftThread ? (draftThread?.originHub ?? null) : null;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
@@ -1789,6 +1794,26 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (draftOriginHub !== null && environmentId !== draftOriginHub.environmentId) {
+          const targetEnvLabel =
+            readEnvironmentPresentation(environmentId)?.entry.target.label ?? environmentId;
+          void registerRemoteHubThreadAfterSend({
+            originHub: draftOriginHub,
+            targetEnvironmentId: environmentId,
+            targetProjectId: activeProject.id,
+            remoteThreadId: threadIdForSend,
+            remoteEnvironmentLabel: targetEnvLabel,
+            title,
+            registerRemoteThread,
+            onRegistrationFailure: (error) => {
+              toastManager.add({
+                type: "error",
+                title: m(msg("Thread created, but could not link it to this Hub")),
+                description: thrownErrorMessage(error, m) ?? undefined,
+              });
+            },
+          });
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

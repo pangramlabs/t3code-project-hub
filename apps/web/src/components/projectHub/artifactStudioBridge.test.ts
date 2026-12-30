@@ -23,7 +23,6 @@ import {
   buildArtifactStudioHostSrcDoc,
   buildArtifactStudioPayload,
   buildArtifactStudioSrcDoc,
-  collectAllowedProjectThreadIds,
   createArtifactStudioBridgeToken,
   createStudioRefreshGate,
   escapeJsonForInlineScript,
@@ -33,6 +32,7 @@ import {
   parseArtifactStudioSever,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
+  resolveAllowedProjectThreadRef,
   selectStudioJsonArtifacts,
 } from "./artifactStudioBridge";
 import { ARTIFACT_STUDIO_TEMPLATES } from "./artifactStudioTemplates";
@@ -502,44 +502,84 @@ describe("artifactStudioBridge", () => {
       ],
     });
 
-    const allowed = collectAllowedProjectThreadIds(
-      snapshot,
-      [
-        { id: activeWorkerThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
-        { id: deletedThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: NOW },
-        { id: peerEnvThread, environmentId: ENV_PEER_ID, projectId: PROJECT_ID, deletedAt: null },
-        {
-          id: otherProjectThread,
-          environmentId: ENV_ID,
-          projectId: OTHER_PROJECT_ID,
-          deletedAt: null,
-        },
-      ],
-      { environmentId: ENV_ID, projectId: PROJECT_ID },
-    );
+    const projectThreads = [
+      { id: activeWorkerThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
+      { id: deletedThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: NOW },
+      { id: peerEnvThread, environmentId: ENV_PEER_ID, projectId: PROJECT_ID, deletedAt: null },
+      {
+        id: otherProjectThread,
+        environmentId: ENV_ID,
+        projectId: OTHER_PROJECT_ID,
+        deletedAt: null,
+      },
+    ];
+    const scope = { environmentId: ENV_ID, projectId: PROJECT_ID };
 
-    expect(allowed.has(activeWorkerThread)).toBe(true);
+    expect(
+      resolveAllowedProjectThreadRef(
+        snapshot,
+        projectThreads,
+        { threadId: activeWorkerThread },
+        scope,
+      ),
+    ).toEqual({ environmentId: ENV_ID, threadId: activeWorkerThread });
     // Coordinator thread is NOT allowed unless present in the active environment's project thread records.
-    expect(allowed.has(coordinatorThread)).toBe(false);
+    expect(
+      resolveAllowedProjectThreadRef(
+        snapshot,
+        projectThreads,
+        { threadId: coordinatorThread },
+        scope,
+      ),
+    ).toBeNull();
     // Board task/post/artifact referenced thread IDs are rejected when absent from actual project threads.
-    expect(allowed.has(staleTaskThread)).toBe(false);
-    expect(allowed.has(peerPostThread)).toBe(false);
-    expect(allowed.has(artifactSourceThread)).toBe(false);
+    expect(
+      resolveAllowedProjectThreadRef(
+        snapshot,
+        projectThreads,
+        { threadId: staleTaskThread },
+        scope,
+      ),
+    ).toBeNull();
+    expect(
+      resolveAllowedProjectThreadRef(snapshot, projectThreads, { threadId: peerPostThread }, scope),
+    ).toBeNull();
+    expect(
+      resolveAllowedProjectThreadRef(
+        snapshot,
+        projectThreads,
+        { threadId: artifactSourceThread },
+        scope,
+      ),
+    ).toBeNull();
     // Deleted, peer-environment, and other-project threads are rejected.
-    expect(allowed.has(deletedThread)).toBe(false);
-    expect(allowed.has(peerEnvThread)).toBe(false);
-    expect(allowed.has(otherProjectThread)).toBe(false);
+    expect(
+      resolveAllowedProjectThreadRef(snapshot, projectThreads, { threadId: deletedThread }, scope),
+    ).toBeNull();
+    expect(
+      resolveAllowedProjectThreadRef(snapshot, projectThreads, { threadId: peerEnvThread }, scope),
+    ).toBeNull();
+    expect(
+      resolveAllowedProjectThreadRef(
+        snapshot,
+        projectThreads,
+        { threadId: otherProjectThread },
+        scope,
+      ),
+    ).toBeNull();
 
     // When coordinatorThread IS present in the active environment's project thread records, it is allowed.
-    const allowedWithCoordinator = collectAllowedProjectThreadIds(
-      snapshot,
-      [
-        { id: activeWorkerThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
-        { id: coordinatorThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
-      ],
-      { environmentId: ENV_ID, projectId: PROJECT_ID },
-    );
-    expect(allowedWithCoordinator.has(coordinatorThread)).toBe(true);
+    expect(
+      resolveAllowedProjectThreadRef(
+        snapshot,
+        [
+          { id: activeWorkerThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
+          { id: coordinatorThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
+        ],
+        { threadId: coordinatorThread },
+        scope,
+      ),
+    ).toEqual({ environmentId: ENV_ID, threadId: coordinatorThread });
 
     const gate = createStudioRefreshGate(1_000);
     expect(gate.tryAcquire(10_000).allowed).toBe(true);

@@ -9574,5 +9574,15 @@
   "a9a80e06e1108417": "Caduca pronto",
   "b3f75956c0383b83": "Caducado",
   "515e51144f464bb3": "No responde",
-  "a47d9e82ee1eb87b": "Requiere atención"
+  "a47d9e82ee1eb87b": "Requiere atención",
+  "186d32840600ecf7": [["machine"], " · Sin conexión"],
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " está sin conexión"],
+  "615445e40a3e4a95": ["Este hilo se ejecuta en ", { "i": 1, "v": "v" }, ". Ponlo en línea o conéctate a él para inspeccionar e interactuar con la conversación en vivo."],
+  "11b6971e3b6b79c1": ["Último estado: ", { "i": 1, "v": "v" }],
+  "97cb5c9ad6315aaa": "Nuevo hilo en…",
+  "26ae99e654c28a70": "Esta máquina",
+  "960c52b8d97eea57": ["Actualizado ", { "i": 1, "v": "v" }],
+  "e1c8b70260127a8b": "Hilo creado, pero no se pudo vincular a este Hub",
+  "db03228afc612a1a": "No se pudo vincular este hilo con el Project Hub.",
+  "4cfe7195af3e0489": "Este hilo ya no está disponible."
 }

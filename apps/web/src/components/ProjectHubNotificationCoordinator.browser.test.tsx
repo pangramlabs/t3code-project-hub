@@ -124,12 +124,20 @@ vi.mock(import("./projectHub/ProjectHubEmbeddedThread"), () => ({
 }));
 vi.mock(import("./projectHub/ProjectHubThreadsTab"), () => ({
   ProjectHubThreadsTab: ({
+    environmentId,
     onSelectThread,
   }: {
-    readonly onSelectThread: (threadId: ThreadId) => void;
+    readonly environmentId: EnvironmentId;
+    readonly onSelectThread: (ref: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+    }) => void;
   }) => (
     <div data-testid="hub-tab-threads">
-      <button type="button" onClick={() => onSelectThread(ThreadId.make("worker-1"))}>
+      <button
+        type="button"
+        onClick={() => onSelectThread({ environmentId, threadId: ThreadId.make("worker-1") })}
+      >
         Inspect worker
       </button>
     </div>

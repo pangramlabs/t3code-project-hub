@@ -1,17 +1,26 @@
 import { HubBrowserButton } from "./HubBrowser";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
-  bucketProjectHubThreads,
+  bucketProjectHubThreadEntries,
+  indexThreadShellsByScopedKey,
+  joinProjectHubThreads,
+  resolveProjectHubThreadEntryKey,
+  resolveProjectHubThreadEntryRef,
+  resolveProjectHubThreadEntryTitle,
+  resolveProjectHubThreadEntryUpdatedAt,
+  scopedHubThreadKey,
   type ProjectHubThreadBucket,
+  type ProjectHubThreadEntry,
 } from "@t3tools/client-runtime/project-hub-threads";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   ProjectArtifactMeta,
   ProjectBoardTask,
@@ -38,8 +47,16 @@ import { useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useThreadActions } from "../../hooks/useThreadActions";
-import { useServerConfigs, useThreadShellsForProjectRefs } from "../../state/entities";
-import { useEnvironmentScopeDenied } from "../../state/session";
+import {
+  useServerConfigs,
+  useThreadShells,
+  useThreadShellsForProjectRefs,
+} from "../../state/entities";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScopeDenied, useEnvironmentsWithScope } from "../../state/session";
+import { liveShellEnvironmentIdsAtom } from "../../state/shell";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -67,8 +84,7 @@ function artifactKindIcon(kind: ProjectArtifactMeta["kind"]) {
 }
 
 function ThreadRow({
-  environmentId,
-  thread,
+  entry,
   bucket,
   claimedTasks,
   artifacts,
@@ -79,23 +95,34 @@ function ThreadRow({
   onUnsettleThread,
   onOpenArtifact,
 }: {
-  readonly environmentId: EnvironmentId;
-  readonly thread: EnvironmentThreadShell;
+  readonly entry: ProjectHubThreadEntry;
   readonly bucket: ProjectHubThreadBucket;
   readonly claimedTasks: ReadonlyArray<ProjectBoardTask>;
   readonly artifacts: ReadonlyArray<ProjectArtifactMeta>;
   readonly canSettleOrUnsettle: boolean;
   readonly isSettlementBusy: boolean;
-  readonly onSelectThread: (threadId: ThreadId) => void;
-  readonly onSettleThread: (threadId: ThreadId) => void;
-  readonly onUnsettleThread: (threadId: ThreadId) => void;
+  readonly onSelectThread: (ref: ScopedThreadRef) => void;
+  readonly onSettleThread: (entry: ProjectHubThreadEntry) => void;
+  readonly onUnsettleThread: (entry: ProjectHubThreadEntry) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const showSettle = canSettleOrUnsettle && bucket !== "settled" && bucket !== "working";
-  const showUnsettle = canSettleOrUnsettle && bucket === "settled";
-  const showLabeledAction = bucket === "idle" || bucket === "settled";
+  const ref = resolveProjectHubThreadEntryRef(entry);
+  const title = resolveProjectHubThreadEntryTitle(entry);
+  const updatedAt = resolveProjectHubThreadEntryUpdatedAt(entry);
+  const liveShell = entry.kind === "local" ? entry.shell : entry.liveShell;
+  const isRemote = entry.kind === "remote";
+  const isOfflineRemote = isRemote && entry.reachability === "offline";
+  const isUnavailableRemote = isRemote && entry.reachability === "unavailable";
+  const showSettle =
+    canSettleOrUnsettle &&
+    (isUnavailableRemote
+      ? entry.record.settledAt === null
+      : bucket !== "settled" && (bucket !== "working" || isOfflineRemote));
+  const showUnsettle = canSettleOrUnsettle && bucket === "settled" && !isUnavailableRemote;
+  const showLabeledAction =
+    bucket === "idle" || bucket === "settled" || isOfflineRemote || isUnavailableRemote;
 
   const statusDotClass =
     bucket === "waiting"
@@ -110,44 +137,53 @@ function ThreadRow({
 
   return (
     <div
-      data-hub-thread-row={thread.id}
-      className="group flex flex-col gap-1.5 rounded-lg border border-transparent px-2.5 py-2 transition-colors hover:border-border/70 hover:bg-card"
+      data-hub-thread-row={ref.threadId}
+      data-hub-thread-env={ref.environmentId}
+      data-hub-thread-remote={isRemote ? "true" : "false"}
+      className="group flex flex-col gap-1.5 px-2.5 py-2 transition-colors hover:bg-card"
     >
       <div className="flex items-start justify-between gap-2">
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left"
-          onClick={() => onSelectThread(thread.id)}
+          onClick={() => onSelectThread(ref)}
         >
           <span className="mt-1 flex size-3.5 shrink-0 items-center justify-center">
-            {bucket === "working" ? (
+            {bucket === "working" && !isOfflineRemote ? (
               <Spinner size="xs" />
             ) : (
               <span className={cn("size-2 rounded-full", statusDotClass)} />
             )}
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-foreground">
-              {thread.title}
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">{title}</span>
+              {isRemote ? (
+                <Badge variant={isOfflineRemote ? "warning" : "outline"} size="sm">
+                  {isOfflineRemote
+                    ? gt`${{ machine: entry.environmentLabel }} · Offline`
+                    : entry.environmentLabel}
+                </Badge>
+              ) : null}
             </span>
-            {thread.branch ? (
+            {liveShell?.branch ? (
               <span className="mt-0.5 flex items-center gap-1 truncate text-xs text-muted-foreground">
                 <GitBranchIcon className="size-3 shrink-0" />
-                <span className="truncate font-mono">{thread.branch}</span>
+                <span className="truncate font-mono">{liveShell.branch}</span>
               </span>
             ) : null}
           </span>
         </button>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {bucket === "reminder" && thread.snoozedUntil ? (
+          {bucket === "reminder" && liveShell?.snoozedUntil ? (
             <Badge variant="info" size="sm">
               <ClockIcon className="size-2.5" />
-              {formatHubTimestamp(thread.snoozedUntil, resolveMessage)}
+              {formatHubTimestamp(liveShell.snoozedUntil, resolveMessage)}
             </Badge>
           ) : null}
           <span className="text-xs tabular-nums text-muted-foreground">
-            {formatHubTimestamp(thread.updatedAt, resolveMessage)}
+            {formatHubTimestamp(updatedAt, resolveMessage)}
           </span>
           {showSettle ? (
             <div
@@ -162,8 +198,8 @@ function ThreadRow({
                     size={showLabeledAction ? "micro" : "icon-xs"}
                     variant="ghost-muted"
                     disabled={isSettlementBusy}
-                    aria-label={gt`Settle ${{ title: thread.title }}`}
-                    onClick={() => onSettleThread(thread.id)}
+                    aria-label={gt`Settle ${{ title }}`}
+                    onClick={() => onSettleThread(entry)}
                   />
                 }
                 label={
@@ -184,8 +220,8 @@ function ThreadRow({
                     size="micro"
                     variant="ghost-muted"
                     disabled={isSettlementBusy}
-                    aria-label={gt`Un-settle ${{ title: thread.title }}`}
-                    onClick={() => onUnsettleThread(thread.id)}
+                    aria-label={gt`Un-settle ${{ title }}`}
+                    onClick={() => onUnsettleThread(entry)}
                   />
                 }
                 label={
@@ -199,34 +235,38 @@ function ThreadRow({
               </SharedTooltipTrigger>
             </div>
           ) : null}
-          <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100">
-            <HubBrowserButton threadId={thread.id} threadTitle={thread.title} />
-          </span>
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-            aria-label={gt`Open ${{ title: thread.title }} full screen`}
-            render={
-              <Link
-                to="/$environmentId/$threadId"
-                params={{ environmentId, threadId: thread.id }}
-              />
-            }
-          >
-            <ExternalLinkIcon className="size-3" />
-          </Button>
+          {!isRemote ? (
+            <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100">
+              <HubBrowserButton threadId={ref.threadId} threadTitle={title} />
+            </span>
+          ) : null}
+          {liveShell !== null ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+              aria-label={gt`Open ${{ title }} full screen`}
+              render={
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={{ environmentId: ref.environmentId, threadId: ref.threadId }}
+                />
+              }
+            >
+              <ExternalLinkIcon className="size-3" />
+            </Button>
+          ) : null}
         </div>
       </div>
 
-      {claimedTasks.length > 0 || thread.pullRequests.length > 0 ? (
+      {claimedTasks.length > 0 || (liveShell?.pullRequests.length ?? 0) > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 pl-5.5">
           {claimedTasks.map((task) => (
             <Badge key={task.id} variant="warning" size="sm">
               #{task.seq} {task.title}
             </Badge>
           ))}
-          {thread.pullRequests.slice(0, 3).map((pr) => {
+          {(liveShell?.pullRequests ?? []).slice(0, 3).map((pr) => {
             const prState = pr.snapshot?.state ?? "open";
             const checksFailed = pr.snapshot?.checksState === "failing";
             const PrIcon =
@@ -319,7 +359,7 @@ function ThreadGroupSection({
         </span>
         <span className={cn("size-1.5 rounded-full", dotClass)} />
       </button>
-      {open ? <div className="flex flex-col gap-0.5">{children}</div> : null}
+      {open ? <div className="divide-y divide-border/50">{children}</div> : null}
     </section>
   );
 }
@@ -328,6 +368,7 @@ export function ProjectHubThreadsTab({
   environmentId,
   projectId,
   snapshot,
+  threadEntries,
   onSelectThread,
   onOpenArtifact,
   onSwitchToAutomation,
@@ -335,76 +376,148 @@ export function ProjectHubThreadsTab({
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
-  readonly onSelectThread: (threadId: ThreadId) => void;
+  readonly threadEntries?: ReadonlyArray<ProjectHubThreadEntry> | undefined;
+  readonly onSelectThread: (ref: ScopedThreadRef) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
   readonly onSwitchToAutomation: () => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const { settleThread, unsettleThread } = useThreadActions();
+  const settleRemoteThread = useAtomCommand(serverEnvironment.projectHubSettleRemoteThread, {
+    reportFailure: false,
+  });
+  const hasSettleRemoteThreadPermission = useAtomValue(
+    serverEnvironment.projectHubSettleRemoteThread.permissionAtom(environmentId),
+  );
+  const canSettleRemoteRecord =
+    snapshot.supportsRemoteThreads === true && hasSettleRemoteThreadPermission;
   const serverConfigs = useServerConfigs();
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const canSettleOrUnsettle = serverConfigs.has(environmentId) && canTriageThread;
+  const canSettleLocal = serverConfigs.has(environmentId) && canTriageThread;
   const [searchQuery, setSearchQuery] = useState("");
   const [artifactsOpen, setArtifactsOpen] = useState(true);
-  const [busyThreadIds, setBusyThreadIds] = useState<ReadonlySet<ThreadId>>(() => new Set());
-  const pendingThreadIdsRef = useRef<Set<ThreadId>>(new Set());
+  const [busyThreadKeys, setBusyThreadKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingThreadKeysRef = useRef<Set<string>>(new Set());
 
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
+  const allThreadShells = useThreadShells(
+    threadEntries === undefined &&
+      snapshot.supportsRemoteThreads === true &&
+      (snapshot.remoteThreads?.length ?? 0) > 0,
+  );
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const loadedShellEnvironmentIds = useAtomValue(liveShellEnvironmentIdsAtom);
+  const environments = useEnvironmentIdentities();
+  const operableEnvironmentIds = useEnvironmentsWithScope(
+    environments,
+    AuthOrchestrationOperateScope,
+  );
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
   const query = searchQuery.trim().toLowerCase();
 
-  const handleSettleThread = async (threadId: ThreadId) => {
-    if (!canSettleOrUnsettle || pendingThreadIdsRef.current.has(threadId)) return;
-    pendingThreadIdsRef.current.add(threadId);
-    setBusyThreadIds((prev) => {
-      const next = new Set(prev);
-      next.add(threadId);
-      return next;
+  const resolvedEntries: ReadonlyArray<ProjectHubThreadEntry> =
+    threadEntries ??
+    joinProjectHubThreads({
+      hubEnvironmentId: environmentId,
+      localShells: projectThreads,
+      remoteThreads: snapshot.remoteThreads,
+      supportsRemoteThreads: snapshot.supportsRemoteThreads,
+      coordinatorThreadId,
+      connectedEnvironmentIds: new Set(connectedEnvironmentIds),
+      loadedShellEnvironmentIds,
+      connectedShellsByKey:
+        allThreadShells.length > 0 ? indexThreadShellsByScopedKey(allThreadShells) : undefined,
+      environmentLabels: new Map(
+        environments.map((environment) => [environment.environmentId, environment.label] as const),
+      ),
     });
-    const result = await settleThread(scopeThreadRef(environmentId, threadId));
-    pendingThreadIdsRef.current.delete(threadId);
-    setBusyThreadIds((prev) => {
-      if (!prev.has(threadId)) return prev;
-      const next = new Set(prev);
-      next.delete(threadId);
-      return next;
-    });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Failed to settle thread`,
-          description: thrownErrorMessage(error, resolveMessage) ?? gt`An error occurred.`,
-        }),
-      );
-    }
+
+  const canOperateRemoteLiveShell = (entry: Extract<ProjectHubThreadEntry, { kind: "remote" }>) =>
+    entry.liveShell !== null &&
+    serverConfigs.has(entry.record.remoteEnvironmentId) &&
+    operableEnvironmentIds.has(entry.record.remoteEnvironmentId);
+
+  const canSettleEntry = (entry: ProjectHubThreadEntry): boolean => {
+    if (entry.kind === "local") return canSettleLocal;
+    if (canOperateRemoteLiveShell(entry)) return true;
+    return canSettleRemoteRecord;
   };
 
-  const handleUnsettleThread = async (threadId: ThreadId) => {
-    if (!canSettleOrUnsettle || pendingThreadIdsRef.current.has(threadId)) return;
-    pendingThreadIdsRef.current.add(threadId);
-    setBusyThreadIds((prev) => {
+  const handleSettleOrUnsettleEntry = async (entry: ProjectHubThreadEntry, settled: boolean) => {
+    const entryKey = resolveProjectHubThreadEntryKey(entry);
+    if (!canSettleEntry(entry) || pendingThreadKeysRef.current.has(entryKey)) return;
+    pendingThreadKeysRef.current.add(entryKey);
+    setBusyThreadKeys((prev) => {
       const next = new Set(prev);
-      next.add(threadId);
+      next.add(entryKey);
       return next;
     });
-    const result = await unsettleThread(scopeThreadRef(environmentId, threadId));
-    pendingThreadIdsRef.current.delete(threadId);
-    setBusyThreadIds((prev) => {
-      if (!prev.has(threadId)) return prev;
+    const ref = resolveProjectHubThreadEntryRef(entry);
+    let failedCause: unknown = null;
+    if (entry.kind === "local") {
+      const result = settled ? await settleThread(ref) : await unsettleThread(ref);
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        failedCause = squashAtomCommandFailure(result);
+      }
+    } else if (canOperateRemoteLiveShell(entry)) {
+      const liveResult = settled ? await settleThread(ref) : await unsettleThread(ref);
+      if (liveResult._tag === "Failure" && !isAtomCommandInterrupted(liveResult)) {
+        if (canSettleRemoteRecord) {
+          const fallback = await settleRemoteThread({
+            environmentId,
+            input: {
+              projectId,
+              remoteEnvironmentId: entry.record.remoteEnvironmentId,
+              remoteThreadId: entry.record.remoteThreadId,
+              settled,
+            },
+          });
+          if (fallback._tag === "Failure" && !isAtomCommandInterrupted(fallback)) {
+            failedCause = squashAtomCommandFailure(fallback);
+          }
+        } else {
+          failedCause = squashAtomCommandFailure(liveResult);
+        }
+      } else if (canSettleRemoteRecord) {
+        // Keep the Hub's cached settlement state aligned if the remote machine later goes offline.
+        void settleRemoteThread({
+          environmentId,
+          input: {
+            projectId,
+            remoteEnvironmentId: entry.record.remoteEnvironmentId,
+            remoteThreadId: entry.record.remoteThreadId,
+            settled,
+          },
+        });
+      }
+    } else if (canSettleRemoteRecord) {
+      const result = await settleRemoteThread({
+        environmentId,
+        input: {
+          projectId,
+          remoteEnvironmentId: entry.record.remoteEnvironmentId,
+          remoteThreadId: entry.record.remoteThreadId,
+          settled,
+        },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        failedCause = squashAtomCommandFailure(result);
+      }
+    }
+    pendingThreadKeysRef.current.delete(entryKey);
+    setBusyThreadKeys((prev) => {
+      if (!prev.has(entryKey)) return prev;
       const next = new Set(prev);
-      next.delete(threadId);
+      next.delete(entryKey);
       return next;
     });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
+    if (failedCause !== null) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt`Failed to un-settle thread`,
-          description: thrownErrorMessage(error, resolveMessage) ?? gt`An error occurred.`,
+          title: settled ? gt`Failed to settle thread` : gt`Failed to un-settle thread`,
+          description: thrownErrorMessage(failedCause, resolveMessage) ?? gt`An error occurred.`,
         }),
       );
     }
@@ -417,8 +530,7 @@ export function ProjectHubThreadsTab({
     reminder: reminderThreads,
     settled: settledThreads,
     visible: visibleThreads,
-  } = bucketProjectHubThreads(projectThreads, {
-    coordinatorThreadId,
+  } = bucketProjectHubThreadEntries(resolvedEntries, {
     query: searchQuery,
   });
 
@@ -431,23 +543,47 @@ export function ProjectHubThreadsTab({
 
   const activeTimers = snapshot.timers.filter((timer) => timer.enabled);
 
-  const claimedTasksByThreadId = new Map<string, ProjectBoardTask[]>();
+  const claimedTasksByThreadKey = new Map<string, ProjectBoardTask[]>();
   for (const task of snapshot.tasks) {
     if (task.status === "claimed" && task.claimedByThreadId !== null) {
-      const existing = claimedTasksByThreadId.get(task.claimedByThreadId) ?? [];
+      const key = scopedHubThreadKey(
+        task.targetEnvironmentId ?? environmentId,
+        task.claimedByThreadId,
+      );
+      const existing = claimedTasksByThreadKey.get(key) ?? [];
       existing.push(task);
-      claimedTasksByThreadId.set(task.claimedByThreadId, existing);
+      claimedTasksByThreadKey.set(key, existing);
     }
   }
 
-  const artifactsByThreadId = new Map<string, ProjectArtifactMeta[]>();
+  const artifactsByThreadKey = new Map<string, ProjectArtifactMeta[]>();
   for (const artifact of activeArtifacts) {
     if (artifact.sourceThreadId !== null) {
-      const existing = artifactsByThreadId.get(artifact.sourceThreadId) ?? [];
+      const key = scopedHubThreadKey(environmentId, artifact.sourceThreadId);
+      const existing = artifactsByThreadKey.get(key) ?? [];
       existing.push(artifact);
-      artifactsByThreadId.set(artifact.sourceThreadId, existing);
+      artifactsByThreadKey.set(key, existing);
     }
   }
+
+  const renderRow = (entry: ProjectHubThreadEntry, bucket: ProjectHubThreadBucket) => {
+    const key = resolveProjectHubThreadEntryKey(entry);
+    return (
+      <ThreadRow
+        key={key}
+        entry={entry}
+        bucket={bucket}
+        claimedTasks={claimedTasksByThreadKey.get(key) ?? []}
+        artifacts={artifactsByThreadKey.get(key) ?? []}
+        canSettleOrUnsettle={canSettleEntry(entry)}
+        isSettlementBusy={busyThreadKeys.has(key)}
+        onSelectThread={onSelectThread}
+        onSettleThread={(target) => void handleSettleOrUnsettleEntry(target, true)}
+        onUnsettleThread={(target) => void handleSettleOrUnsettleEntry(target, false)}
+        onOpenArtifact={onOpenArtifact}
+      />
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -538,22 +674,7 @@ export function ProjectHubThreadsTab({
             dotClass="bg-warning"
             defaultOpen
           >
-            {waitingThreads.map((thread) => (
-              <ThreadRow
-                key={thread.id}
-                environmentId={environmentId}
-                thread={thread}
-                bucket="waiting"
-                claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
-                artifacts={artifactsByThreadId.get(thread.id) ?? []}
-                canSettleOrUnsettle={canSettleOrUnsettle}
-                isSettlementBusy={busyThreadIds.has(thread.id)}
-                onSelectThread={onSelectThread}
-                onSettleThread={(threadId) => void handleSettleThread(threadId)}
-                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
-                onOpenArtifact={onOpenArtifact}
-              />
-            ))}
+            {waitingThreads.map((entry) => renderRow(entry, "waiting"))}
           </ThreadGroupSection>
 
           <ThreadGroupSection
@@ -562,22 +683,7 @@ export function ProjectHubThreadsTab({
             dotClass="bg-info"
             defaultOpen
           >
-            {workingThreads.map((thread) => (
-              <ThreadRow
-                key={thread.id}
-                environmentId={environmentId}
-                thread={thread}
-                bucket="working"
-                claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
-                artifacts={artifactsByThreadId.get(thread.id) ?? []}
-                canSettleOrUnsettle={canSettleOrUnsettle}
-                isSettlementBusy={busyThreadIds.has(thread.id)}
-                onSelectThread={onSelectThread}
-                onSettleThread={(threadId) => void handleSettleThread(threadId)}
-                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
-                onOpenArtifact={onOpenArtifact}
-              />
-            ))}
+            {workingThreads.map((entry) => renderRow(entry, "working"))}
           </ThreadGroupSection>
 
           <ThreadGroupSection
@@ -586,22 +692,7 @@ export function ProjectHubThreadsTab({
             dotClass="bg-primary/60"
             defaultOpen
           >
-            {idleThreads.map((thread) => (
-              <ThreadRow
-                key={thread.id}
-                environmentId={environmentId}
-                thread={thread}
-                bucket="idle"
-                claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
-                artifacts={artifactsByThreadId.get(thread.id) ?? []}
-                canSettleOrUnsettle={canSettleOrUnsettle}
-                isSettlementBusy={busyThreadIds.has(thread.id)}
-                onSelectThread={onSelectThread}
-                onSettleThread={(threadId) => void handleSettleThread(threadId)}
-                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
-                onOpenArtifact={onOpenArtifact}
-              />
-            ))}
+            {idleThreads.map((entry) => renderRow(entry, "idle"))}
           </ThreadGroupSection>
 
           {reminderThreads.length > 0 || activeTimers.length > 0 ? (
@@ -611,28 +702,13 @@ export function ProjectHubThreadsTab({
               dotClass="bg-info/70"
               defaultOpen
             >
-              {reminderThreads.map((thread) => (
-                <ThreadRow
-                  key={thread.id}
-                  environmentId={environmentId}
-                  thread={thread}
-                  bucket="reminder"
-                  claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
-                  artifacts={artifactsByThreadId.get(thread.id) ?? []}
-                  canSettleOrUnsettle={canSettleOrUnsettle}
-                  isSettlementBusy={busyThreadIds.has(thread.id)}
-                  onSelectThread={onSelectThread}
-                  onSettleThread={(threadId) => void handleSettleThread(threadId)}
-                  onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
-                  onOpenArtifact={onOpenArtifact}
-                />
-              ))}
+              {reminderThreads.map((entry) => renderRow(entry, "reminder"))}
               {activeTimers.map((timer) => (
                 <button
                   key={timer.id}
                   type="button"
                   onClick={onSwitchToAutomation}
-                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors hover:border-border/70 hover:bg-card"
+                  className="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-card"
                 >
                   <div className="flex min-w-0 items-start gap-2">
                     <ClockIcon className="mt-0.5 size-3.5 shrink-0 text-info" />
@@ -663,22 +739,7 @@ export function ProjectHubThreadsTab({
             dotClass="bg-muted-foreground/40"
             defaultOpen={false}
           >
-            {settledThreads.map((thread) => (
-              <ThreadRow
-                key={thread.id}
-                environmentId={environmentId}
-                thread={thread}
-                bucket="settled"
-                claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
-                artifacts={artifactsByThreadId.get(thread.id) ?? []}
-                canSettleOrUnsettle={canSettleOrUnsettle}
-                isSettlementBusy={busyThreadIds.has(thread.id)}
-                onSelectThread={onSelectThread}
-                onSettleThread={(threadId) => void handleSettleThread(threadId)}
-                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
-                onOpenArtifact={onOpenArtifact}
-              />
-            ))}
+            {settledThreads.map((entry) => renderRow(entry, "settled"))}
           </ThreadGroupSection>
 
           {visibleThreads.length === 0 && activeTimers.length === 0 ? (

@@ -507,6 +507,12 @@ const PersistedDraftThreadState = Schema.Struct({
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   group: Schema.optionalKey(ThreadGroup),
+  originHub: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: Schema.String,
+      projectId: ProjectId,
+    }),
+  ),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -621,7 +627,14 @@ export interface DraftSessionState {
    * own draft for the project: it is never the one an ordinary New thread opens.
    */
   group?: ThreadGroup;
+  /** Originating Project Hub when launched via the Hub `+` remote machine picker. */
+  originHub?: DraftOriginHub;
   promotedTo?: ScopedThreadRef | null;
+}
+
+export interface DraftOriginHub {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
 }
 
 export type DraftThreadState = DraftSessionState;
@@ -702,6 +715,8 @@ interface ComposerDraftStoreState {
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
       /** Omitted keeps the draft's group. */
       group?: ThreadGroup | null;
+      /** Omitted keeps the draft's originHub; null clears it. */
+      originHub?: DraftOriginHub | null;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -720,6 +735,7 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      originHub?: DraftOriginHub | null;
     },
   ) => void;
   setDraftThreadContext: (
@@ -738,6 +754,7 @@ interface ComposerDraftStoreState {
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
       worktreeRepositories?: ReadonlyArray<string> | null;
+      originHub?: DraftOriginHub | null;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -1864,6 +1881,7 @@ function createDraftThreadState(
     loadBalancedEnvironmentId?: EnvironmentId | null;
     checkoutPullRequest?: DraftCheckoutPullRequest | null;
     group?: ThreadGroup | null;
+    originHub?: DraftOriginHub | null;
   },
 ): DraftThreadState {
   const projectChanged =
@@ -1894,6 +1912,8 @@ function createDraftThreadState(
     projectChanged,
   );
   const group = options?.group === undefined ? existingThread?.group : options.group;
+  const originHub =
+    options?.originHub === undefined ? existingThread?.originHub : (options.originHub ?? undefined);
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1926,6 +1946,7 @@ function createDraftThreadState(
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
     ...(group ? { group } : {}),
+    ...(originHub ? { originHub } : {}),
     promotedTo: null,
   };
 }
@@ -1954,6 +1975,16 @@ function checkoutPullRequestsEqual(
   right: DraftCheckoutPullRequest | undefined,
 ): boolean {
   return left === right || (left?.url === right?.url && left?.branch === right?.branch);
+}
+
+function draftOriginHubsEqual(
+  left: DraftOriginHub | undefined,
+  right: DraftOriginHub | undefined,
+): boolean {
+  return (
+    left === right ||
+    (left?.environmentId === right?.environmentId && left?.projectId === right?.projectId)
+  );
 }
 
 function scopedThreadRefsEqual(
@@ -1990,6 +2021,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     sameThreadGroup(left.group, right.group) &&
+    draftOriginHubsEqual(left.originHub, right.originHub) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2185,6 +2217,23 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
+        ...(candidateDraftThread.originHub &&
+        typeof candidateDraftThread.originHub === "object" &&
+        typeof (candidateDraftThread.originHub as Record<string, unknown>).environmentId ===
+          "string" &&
+        ((candidateDraftThread.originHub as Record<string, unknown>).environmentId as string)
+          .length > 0 &&
+        typeof (candidateDraftThread.originHub as Record<string, unknown>).projectId === "string" &&
+        ((candidateDraftThread.originHub as Record<string, unknown>).projectId as string).length > 0
+          ? {
+              originHub: {
+                environmentId: (candidateDraftThread.originHub as Record<string, unknown>)
+                  .environmentId as EnvironmentId,
+                projectId: (candidateDraftThread.originHub as Record<string, unknown>)
+                  .projectId as ProjectId,
+              },
+            }
+          : {}),
         promotedTo,
       };
     }
@@ -3037,6 +3086,14 @@ function toHydratedDraftThreadState(
       ? { worktreeRepositories: persistedDraftThread.worktreeRepositories }
       : {}),
     ...(persistedDraftThread.group ? { group: persistedDraftThread.group } : {}),
+    ...(persistedDraftThread.originHub
+      ? {
+          originHub: {
+            environmentId: persistedDraftThread.originHub.environmentId as EnvironmentId,
+            projectId: persistedDraftThread.originHub.projectId,
+          },
+        }
+      : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -3311,6 +3368,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.worktreeRepositories
                 : (options.worktreeRepositories ?? undefined);
+            const originHub =
+              options.originHub === undefined
+                ? existing.originHub
+                : (options.originHub ?? undefined);
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
@@ -3340,6 +3401,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
               ...(existing.group ? { group: existing.group } : {}),
+              ...(originHub ? { originHub } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -3364,6 +3426,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 nextDraftThread.worktreeRepositories,
                 existing.worktreeRepositories,
               ) &&
+              draftOriginHubsEqual(nextDraftThread.originHub, existing.originHub) &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;

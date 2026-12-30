@@ -14570,5 +14570,11 @@
   "8f1b67d21a498b48": "Re-link",
   "3e2c4f9e8248102f": "Test",
   "ecea0195303bda42": "Testing…",
-  "259995cae992aaee": ["Forget ", ["label"], "? Agents here stop working there, and their session on ", ["label"], " ends too if it answers. Only use Forget to permanently remove this link; use Re-link to refresh credentials."]
+  "259995cae992aaee": ["Forget ", ["label"], "? Agents here stop working there, and their session on ", ["label"], " ends too if it answers. Only use Forget to permanently remove this link; use Re-link to refresh credentials."],
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "e1c8b70260127a8b": "Thread created, but could not link it to this Hub",
+  "87e7ec2103ebb939": "New thread on…",
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " is offline"],
+  "615445e40a3e4a95": ["This thread runs on ", { "i": 1, "v": "v" }, ". Bring it online or connect to it to inspect and interact with the live conversation."],
+  "11b6971e3b6b79c1": ["Last status: ", { "i": 1, "v": "v" }]
 }

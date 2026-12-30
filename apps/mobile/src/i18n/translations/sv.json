@@ -9334,5 +9334,15 @@
   "a9a80e06e1108417": "Går snart ut",
   "b3f75956c0383b83": "Har gått ut",
   "515e51144f464bb3": "Svarar inte",
-  "a47d9e82ee1eb87b": "Kräver åtgärd"
+  "a47d9e82ee1eb87b": "Kräver åtgärd",
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " är offline"],
+  "615445e40a3e4a95": ["Den här tråden körs på ", { "i": 1, "v": "v" }, ". Koppla upp den eller anslut till den för att inspektera och interagera med livekonversationen."],
+  "11b6971e3b6b79c1": ["Senaste status: ", { "i": 1, "v": "v" }],
+  "97cb5c9ad6315aaa": "Ny tråd på…",
+  "26ae99e654c28a70": "Den här maskinen",
+  "960c52b8d97eea57": ["Uppdaterad ", { "i": 1, "v": "v" }],
+  "e1c8b70260127a8b": "Tråd skapad, men kunde inte länkas till den här Hubben",
+  "db03228afc612a1a": "Det gick inte att koppla den här tråden till Project Hub.",
+  "4cfe7195af3e0489": "Den här tråden är inte längre tillgänglig."
 }

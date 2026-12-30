@@ -12,9 +12,20 @@ import {
   markProjectHubCatchUpBriefAutoFocused,
   subscribeProjectHubCatchUp,
 } from "@t3tools/client-runtime/project-hub-catch-up";
-import { countActiveHubWorkers } from "@t3tools/client-runtime/project-hub-threads";
-import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import {
+  countActiveHubThreadEntries,
+  indexThreadShellsByScopedKey,
+  joinProjectHubThreads,
+  resolveProjectHubRemoteLaunchTargets,
+  scopedHubThreadKey,
+  type ProjectHubLaunchTarget,
+  type ProjectHubThreadEntry,
+} from "@t3tools/client-runtime/project-hub-threads";
+import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import { AuthAccessReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as DateTime from "effect/DateTime";
 import type {
   ProjectBoardTaskDisplayStatus,
   ProjectHubHandoffTombstone,
@@ -48,30 +59,44 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { formatFullTimestamp } from "~/timestampFormat";
 import { cn } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import {
   getSidebarProjectSettingsKey,
   resolveProjectHubEnvironmentOptions,
   type ProjectHubEnvironmentOption,
 } from "../../sidebarProjectGrouping";
+import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import {
   useProject,
   useProjects,
   useQuietThreadShell,
   useServerConfigs,
+  useThreadShells,
   useThreadShellsForProjectRefs,
 } from "../../state/entities";
 import type { Project } from "../../types";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
+import { peerLinkEnvironment, useLinkedEnvironments } from "../../state/peerLinks";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { liveShellEnvironmentIdsAtom } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemLabel,
+  MenuPopup,
+  MenuTrigger,
+} from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
@@ -86,7 +111,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
-import { collectAllowedProjectThreadIds } from "./artifactStudioBridge";
+import { resolveAllowedProjectThreadRef } from "./artifactStudioBridge";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../../workspaceTitlebar";
 import { ProjectHubIdentityPopover } from "./ProjectHubIdentityPopover";
 import { ProjectHubArtifactsTab, type ActiveArtifactContext } from "./ProjectHubArtifactsTab";
@@ -329,16 +354,21 @@ function ProjectHubOnboarding({
 }
 
 function InspectedWorkerHeader({
-  environmentId,
-  threadId,
+  hubEnvironmentId,
+  threadRef,
+  remoteEntry,
   onClose,
 }: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
+  readonly hubEnvironmentId: EnvironmentId;
+  readonly threadRef: ScopedThreadRef;
+  readonly remoteEntry: Extract<ProjectHubThreadEntry, { kind: "remote" }> | null;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const shell = useQuietThreadShell(scopeThreadRef(environmentId, threadId));
+  const shell = useQuietThreadShell(threadRef);
+  const isRemote = threadRef.environmentId !== hubEnvironmentId;
+  const title = shell?.title ?? (remoteEntry?.record.title || gt`Thread`);
+  const isOfflineRemote = isRemote && remoteEntry?.reachability === "offline";
 
   return (
     <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b px-3">
@@ -353,20 +383,34 @@ function InspectedWorkerHeader({
           <T>Threads</T>
         </Button>
         <span className="text-xs text-muted-foreground">/</span>
-        <span className="truncate text-xs font-medium text-foreground">
-          {shell?.title ?? gt`Thread`}
-        </span>
+        <span className="truncate text-xs font-medium text-foreground">{title}</span>
+        {isRemote && remoteEntry ? (
+          <Badge variant={isOfflineRemote ? "warning" : "outline"} size="sm">
+            {isOfflineRemote
+              ? gt`${{ machine: remoteEntry.environmentLabel }} · Offline`
+              : remoteEntry.environmentLabel}
+          </Badge>
+        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        <HubBrowserButton threadId={threadId} />
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Open thread full screen`}
-          render={<Link to="/$environmentId/$threadId" params={{ environmentId, threadId }} />}
-        >
-          <Maximize2Icon className="size-3.5" />
-        </Button>
+        {!isRemote ? <HubBrowserButton threadId={threadRef.threadId} /> : null}
+        {(
+          isRemote ? remoteEntry?.reachability === "connected" && shell !== null : shell !== null
+        ) ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Open thread full screen`}
+            render={
+              <Link
+                to="/$environmentId/$threadId"
+                params={{ environmentId: threadRef.environmentId, threadId: threadRef.threadId }}
+              />
+            }
+          >
+            <Maximize2Icon className="size-3.5" />
+          </Button>
+        ) : null}
         <Button
           size="icon-xs"
           variant="ghost"
@@ -501,6 +545,12 @@ export function ProjectHubSplitWorkspace({
   const canAcknowledgeVisit = useAtomValue(
     serverEnvironment.projectHubAcknowledgeVisit.permissionAtom(environmentId),
   );
+  const hasRegisterRemoteThreadPermission = useAtomValue(
+    serverEnvironment.projectHubRegisterRemoteThread.permissionAtom(environmentId),
+  );
+  const canRegisterRemoteThread =
+    snapshot.supportsRemoteThreads === true && hasRegisterRemoteThreadPermission;
+  const canReadPeerLinks = useEnvironmentScope(environmentId, AuthAccessReadScope);
   const visitKey = `${environmentId}:${projectId}`;
   const catchUpState = useSyncExternalStore(
     (listener) => subscribeProjectHubCatchUp(visitKey, listener),
@@ -532,7 +582,7 @@ export function ProjectHubSplitWorkspace({
       ? "workspace"
       : "coordinator",
   );
-  const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
+  const [inspectedThread, setInspectedThread] = useState<ScopedThreadRef | null>(null);
   const [artifactExpanded, setArtifactExpanded] = useState(false);
   const [showExpandedCoordinator, setShowExpandedCoordinator] = useState(true);
   const [expandedChatThreadId, setExpandedChatThreadId] = useState<ThreadId | null>(null);
@@ -564,7 +614,7 @@ export function ProjectHubSplitWorkspace({
   if (syncedTabNavigationKey !== tabNavigationKey) {
     setSyncedTabNavigationKey(tabNavigationKey);
     setActiveTab(resolvedTab);
-    setInspectedThreadId(null);
+    setInspectedThread(null);
     setArtifactExpanded(false);
     setExpandedChatThreadId(null);
     if (requestedArtifact !== undefined) {
@@ -582,7 +632,7 @@ export function ProjectHubSplitWorkspace({
   if (focusRequest !== null && syncedFocusSeq !== nextFocusSeq) {
     setSyncedFocusSeq(nextFocusSeq);
     setActiveTab(focusRequest.tab);
-    setInspectedThreadId(null);
+    setInspectedThread(null);
     setArtifactExpanded(false);
     setExpandedChatThreadId(null);
     setRequestedBoardStatusFilter(null);
@@ -609,7 +659,7 @@ export function ProjectHubSplitWorkspace({
     setAutoFocusedBriefAt(catchUpBrief.generatedAt);
     if (requestedTab === undefined && focusRequest === null) {
       setActiveTab("inbox");
-      setInspectedThreadId(null);
+      setInspectedThread(null);
       setRequestedBoardStatusFilter(null);
       setMobilePane("workspace");
     }
@@ -666,7 +716,97 @@ export function ProjectHubSplitWorkspace({
 
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
-  const activeWorkerThreadCount = countActiveHubWorkers(projectThreads, { coordinatorThreadId });
+  const allProjects = useProjects();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const connectedEnvironmentIdSet = new Set(connectedEnvironmentIds);
+  const loadedShellEnvironmentIds = useAtomValue(liveShellEnvironmentIdsAtom);
+  const environmentIdentities = useEnvironmentIdentities();
+  const operableEnvironmentIds = useEnvironmentsWithScope(
+    environmentIdentities,
+    AuthOrchestrationOperateScope,
+  );
+  const environmentLabelById = new Map(
+    environmentIdentities.map((env) => [env.environmentId, env.label] as const),
+  );
+  const hasRemoteThreads =
+    snapshot.supportsRemoteThreads === true && (snapshot.remoteThreads?.length ?? 0) > 0;
+  const allThreadShells = useThreadShells(hasRemoteThreads);
+  const connectedShellsByKey = hasRemoteThreads
+    ? indexThreadShellsByScopedKey(allThreadShells)
+    : undefined;
+  const hasUnconnectedRemoteThreads =
+    hasRemoteThreads &&
+    (snapshot.remoteThreads ?? []).some(
+      (record) =>
+        record.remoteEnvironmentId !== environmentId &&
+        !connectedEnvironmentIdSet.has(record.remoteEnvironmentId),
+    );
+  const linkedEnvironmentNames = useLinkedEnvironments(
+    hasUnconnectedRemoteThreads ? environmentId : null,
+  );
+  const peerLinksQuery = useEnvironmentQuery(
+    hasUnconnectedRemoteThreads && canReadPeerLinks
+      ? peerLinkEnvironment.list({ environmentId, input: {} })
+      : null,
+  );
+  const peerLinksList =
+    hasUnconnectedRemoteThreads && Array.isArray(peerLinksQuery.data?.links)
+      ? peerLinksQuery.data.links
+      : null;
+  const nowMinute = useNowMinute();
+  const reachableLinkedEnvironmentIds = (() => {
+    const reachable = new Set<EnvironmentId>();
+    if (peerLinksList !== null) {
+      const now = DateTime.makeUnsafe(nowMinute);
+      for (const link of peerLinksList) {
+        if (peerLinkHealth(link, now).kind === "reachable") {
+          reachable.add(link.environmentId);
+        }
+      }
+      return reachable;
+    }
+    for (const linkedEnvId of linkedEnvironmentNames.keys()) {
+      reachable.add(linkedEnvId);
+    }
+    return reachable;
+  })();
+  const mergedEnvironmentLabels = new Map<EnvironmentId, string>(linkedEnvironmentNames);
+  for (const [envId, label] of environmentLabelById) {
+    mergedEnvironmentLabels.set(envId, label);
+  }
+  const hubThreadEntries = joinProjectHubThreads({
+    hubEnvironmentId: environmentId,
+    localShells: projectThreads,
+    remoteThreads: snapshot.remoteThreads,
+    supportsRemoteThreads: snapshot.supportsRemoteThreads,
+    coordinatorThreadId,
+    connectedEnvironmentIds: connectedEnvironmentIdSet,
+    loadedShellEnvironmentIds,
+    connectedShellsByKey,
+    reachableLinkedEnvironmentIds,
+    environmentLabels: mergedEnvironmentLabels,
+  });
+  const remoteEntryByKey = new Map<string, Extract<ProjectHubThreadEntry, { kind: "remote" }>>();
+  for (const entry of hubThreadEntries) {
+    if (entry.kind === "remote") {
+      remoteEntryByKey.set(
+        scopedHubThreadKey(entry.record.remoteEnvironmentId, entry.record.remoteThreadId),
+        entry,
+      );
+    }
+  }
+  const activeWorkerThreadCount = countActiveHubThreadEntries(hubThreadEntries);
+  const remoteLaunchTargets = canRegisterRemoteThread
+    ? resolveProjectHubRemoteLaunchTargets({
+        hubEnvironmentId: environmentId,
+        hubProject: project,
+        allProjects,
+        connectedEnvironmentIds: connectedEnvironmentIdSet,
+        environmentLabels: mergedEnvironmentLabels,
+        canOperateEnvironment: (targetEnvId) => operableEnvironmentIds.has(targetEnvId),
+      })
+    : [];
+  const localEnvironmentLabel = environmentLabelById.get(environmentId) ?? environmentId;
 
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const showCoordinatorOutbox = !(splitFits && activeTab === "inbox");
@@ -759,7 +899,7 @@ export function ProjectHubSplitWorkspace({
   };
 
   const handleOpenArtifact = (artifactId: string) => {
-    setInspectedThreadId(null);
+    setInspectedThread(null);
     setActiveArtifactContext(null);
     if (requestedTab === "artifacts" && requestedArtifact === artifactId) {
       setActiveTab("artifacts");
@@ -775,25 +915,37 @@ export function ProjectHubSplitWorkspace({
     });
   };
 
-  const allowedProjectThreadIds = collectAllowedProjectThreadIds(snapshot, projectThreads, {
-    environmentId,
-    projectId,
-  });
-
-  const handleSelectThread = (threadId: ThreadId) => {
-    if (!allowedProjectThreadIds.has(threadId)) return;
+  const handleSelectThread = (ref: ScopedThreadRef) => {
+    const allowedRef = resolveAllowedProjectThreadRef(snapshot, projectThreads, ref, {
+      environmentId,
+      projectId,
+    });
+    if (allowedRef === null) return;
     setArtifactExpanded(false);
     setExpandedChatThreadId(null);
-    setInspectedThreadId(threadId);
+    setInspectedThread(allowedRef);
     setMobilePane("workspace");
   };
 
   const handleCreateProjectThread = () => {
-    void handleNewThread(scopeProjectRef(environmentId, projectId));
+    void handleNewThread(scopeProjectRef(environmentId, projectId), { originHub: null });
+  };
+
+  const handleCreateRemoteProjectThread = (target: ProjectHubLaunchTarget) => {
+    void handleNewThread(scopeProjectRef(target.environmentId, target.projectId), {
+      environmentSelection: "manual",
+      originHub: { environmentId, projectId },
+    });
   };
 
   const isArtifactExpanded =
-    artifactExpanded && activeTab === "artifacts" && inspectedThreadId === null;
+    artifactExpanded && activeTab === "artifacts" && inspectedThread === null;
+  const inspectedRemoteEntry =
+    inspectedThread !== null && inspectedThread.environmentId !== environmentId
+      ? (remoteEntryByKey.get(
+          scopedHubThreadKey(inspectedThread.environmentId, inspectedThread.threadId),
+        ) ?? null)
+      : null;
   const showTopBar = !splitFits && !isArtifactExpanded;
   const selectableExpandedWorkerThreadsById = resolveSelectableExpandedWorkerThreads(
     projectThreads,
@@ -1111,17 +1263,23 @@ export function ProjectHubSplitWorkspace({
                 : "hidden",
         )}
       >
-        {inspectedThreadId !== null ? (
+        {inspectedThread !== null ? (
           <>
             <InspectedWorkerHeader
-              environmentId={environmentId}
-              threadId={inspectedThreadId}
-              onClose={() => setInspectedThreadId(null)}
+              hubEnvironmentId={environmentId}
+              threadRef={inspectedThread}
+              remoteEntry={inspectedRemoteEntry}
+              onClose={() => setInspectedThread(null)}
             />
             <ProjectHubEmbeddedThread
-              key={`${environmentId}:${inspectedThreadId}`}
-              environmentId={environmentId}
-              threadId={inspectedThreadId}
+              key={`${inspectedThread.environmentId}:${inspectedThread.threadId}`}
+              environmentId={inspectedThread.environmentId}
+              threadId={inspectedThread.threadId}
+              hubEnvironmentId={environmentId}
+              remoteEntry={inspectedRemoteEntry}
+              onRetryReachability={
+                hasUnconnectedRemoteThreads && canReadPeerLinks ? peerLinksQuery.refresh : undefined
+              }
             />
           </>
         ) : (
@@ -1191,15 +1349,57 @@ export function ProjectHubSplitWorkspace({
                   >
                     <SettingsIcon className="size-3.5" />
                   </Button>
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    onClick={handleCreateProjectThread}
-                    aria-label={gt`New thread in ${{ project: projectName }}`}
-                    title={gt`New thread in ${{ project: projectName }}`}
-                  >
-                    <PlusIcon className="size-4" />
-                  </Button>
+                  {remoteLaunchTargets.length > 0 ? (
+                    <Menu>
+                      <MenuTrigger
+                        render={
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`New thread in ${{ project: projectName }}`}
+                            title={gt`New thread in ${{ project: projectName }}`}
+                          />
+                        }
+                      >
+                        <PlusIcon className="size-4" />
+                      </MenuTrigger>
+                      <MenuPopup align="end">
+                        <MenuGroup>
+                          <MenuGroupLabel>
+                            <T>New thread on…</T>
+                          </MenuGroupLabel>
+                          <MenuItem onClick={handleCreateProjectThread}>
+                            <ServerIcon aria-hidden="true" />
+                            <MenuItemLabel>
+                              <T>This machine</T>
+                            </MenuItemLabel>
+                            <span className="ms-auto ps-3 text-xs text-muted-foreground">
+                              {localEnvironmentLabel}
+                            </span>
+                          </MenuItem>
+                          {remoteLaunchTargets.map((target) => (
+                            <MenuItem
+                              key={`${target.environmentId}:${target.projectId}`}
+                              onClick={() => void handleCreateRemoteProjectThread(target)}
+                            >
+                              <ServerIcon aria-hidden="true" />
+                              <MenuItemLabel>{target.environmentLabel}</MenuItemLabel>
+                            </MenuItem>
+                          ))}
+                        </MenuGroup>
+                      </MenuPopup>
+                    </Menu>
+                  ) : (
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      onClick={handleCreateProjectThread}
+                      aria-label={gt`New thread in ${{ project: projectName }}`}
+                      title={gt`New thread in ${{ project: projectName }}`}
+                    >
+                      <PlusIcon className="size-4" />
+                    </Button>
+                  )}
                 </div>
               </div>
             ) : null}
@@ -1209,6 +1409,7 @@ export function ProjectHubSplitWorkspace({
                 environmentId={environmentId}
                 projectId={projectId}
                 snapshot={snapshot}
+                threadEntries={hubThreadEntries}
                 onSelectThread={handleSelectThread}
                 onOpenArtifact={handleOpenArtifact}
                 onSwitchToAutomation={() => selectTab("automation")}
@@ -1221,6 +1422,7 @@ export function ProjectHubSplitWorkspace({
                 snapshot={snapshot}
                 requestedStatusFilter={requestedBoardStatusFilter}
                 onOpenArtifact={handleOpenArtifact}
+                onSelectThread={handleSelectThread}
               />
             ) : activeTab === "memory" ? (
               <ProjectHubMemoryTab
@@ -1256,7 +1458,10 @@ export function ProjectHubSplitWorkspace({
                 canToggleCoordinatorInExpanded={splitFits}
                 expandedChatIsWorkerThread={isShowingExpandedWorkerThread}
                 onActiveArtifactContextChange={setActiveArtifactContext}
-                onOpenThread={handleSelectThread}
+                onOpenThread={(threadId) =>
+                  handleSelectThread(scopeThreadRef(environmentId, threadId))
+                }
+                onOpenThreadRef={handleSelectThread}
               />
             ) : activeTab === "automation" ? (
               <ProjectHubAutomationTab
@@ -1296,7 +1501,11 @@ export function ProjectHubSplitWorkspace({
   return (
     <HubBrowserLayout
       threads={projectThreads}
-      currentThreadId={inspectedThreadId ?? activeChatThreadId}
+      currentThreadId={
+        inspectedThread?.environmentId === environmentId
+          ? inspectedThread.threadId
+          : activeChatThreadId
+      }
     >
       {workspace}
     </HubBrowserLayout>

@@ -9594,5 +9594,15 @@
   "a9a80e06e1108417": "Expire bientôt",
   "b3f75956c0383b83": "Expirée",
   "515e51144f464bb3": "Ne répond pas",
-  "a47d9e82ee1eb87b": "Attention requise"
+  "a47d9e82ee1eb87b": "Attention requise",
+  "186d32840600ecf7": [["machine"], " · Hors ligne"],
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " est hors ligne"],
+  "615445e40a3e4a95": ["Ce fil s’exécute sur ", { "i": 1, "v": "v" }, ". Remettez-le en ligne ou connectez-vous-y pour inspecter et interagir avec la conversation en direct."],
+  "11b6971e3b6b79c1": ["Dernier statut : ", { "i": 1, "v": "v" }],
+  "97cb5c9ad6315aaa": "Nouveau fil sur…",
+  "26ae99e654c28a70": "Cette machine",
+  "960c52b8d97eea57": ["Mis à jour ", { "i": 1, "v": "v" }],
+  "e1c8b70260127a8b": "Fil créé, mais impossible de le lier à ce Hub",
+  "db03228afc612a1a": "Impossible de lier ce fil à ce Project Hub.",
+  "4cfe7195af3e0489": "Ce fil n’est plus disponible."
 }

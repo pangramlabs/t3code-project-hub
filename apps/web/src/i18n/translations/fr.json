@@ -15153,5 +15153,11 @@
   "8f1b67d21a498b48": "Réassocier",
   "3e2c4f9e8248102f": "Tester",
   "ecea0195303bda42": "Test en cours…",
-  "259995cae992aaee": ["Oublier ", ["label"], " ? Les agents d’ici cessent d’y travailler, et leur session sur ", ["label"], " prend fin aussi s’il répond. Utilisez Oublier uniquement pour supprimer définitivement cette association ; utilisez Réassocier pour renouveler les identifiants."]
+  "259995cae992aaee": ["Oublier ", ["label"], " ? Les agents d’ici cessent d’y travailler, et leur session sur ", ["label"], " prend fin aussi s’il répond. Utilisez Oublier uniquement pour supprimer définitivement cette association ; utilisez Réassocier pour renouveler les identifiants."],
+  "186d32840600ecf7": [["machine"], " · Hors ligne"],
+  "e1c8b70260127a8b": "Fil créé, mais impossible de le lier à ce Hub",
+  "87e7ec2103ebb939": "Nouveau fil sur…",
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " est hors ligne"],
+  "615445e40a3e4a95": ["Ce fil s’exécute sur ", { "i": 1, "v": "v" }, ". Remettez-le en ligne ou connectez-vous-y pour inspecter et interagir avec la conversation en direct."],
+  "11b6971e3b6b79c1": ["Dernier statut : ", { "i": 1, "v": "v" }]
 }

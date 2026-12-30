@@ -1,11 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
 import {
-  bucketProjectHubThreads,
+  bucketProjectHubThreadEntries,
+  joinProjectHubThreads,
+  resolveProjectHubThreadEntryKey,
+  resolveProjectHubThreadEntryRef,
+  resolveProjectHubThreadEntryTitle,
+  resolveProjectHubThreadEntryUpdatedAt,
+  scopedHubThreadKey,
+  type ProjectHubLaunchTarget,
   type ProjectHubThreadBucket,
+  type ProjectHubThreadEntry,
 } from "@t3tools/client-runtime/project-hub-threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectBoardTask, ProjectHubSnapshot } from "@t3tools/contracts/projectHub";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
@@ -17,8 +26,10 @@ import { PullRequestGlyph } from "../../features/pull-requests/pullRequestGlyphs
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
 import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderIcon } from "../ProviderIcon";
 import { AppActivityIndicator } from "../ui/AppActivityIndicator";
 import { SymbolView, type AppSymbolName } from "../ui/AppSymbol";
@@ -95,12 +106,12 @@ function ThreadGroupSection(props: {
 }
 
 function WorkerThreadRow(props: {
-  readonly thread: EnvironmentThreadShell;
+  readonly entry: ProjectHubThreadEntry;
   readonly bucket: ProjectHubThreadBucket;
   readonly selected: boolean;
   readonly separated: boolean;
   readonly claimedTasks: ReadonlyArray<ProjectBoardTask>;
-  readonly providerDriver: string;
+  readonly providerDriver?: string | undefined;
   readonly providerIconUrl?: string | null | undefined;
   readonly busy: boolean;
   readonly canSettleOrUnsettle: boolean;
@@ -116,15 +127,33 @@ function WorkerThreadRow(props: {
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const { thread, bucket } = props;
-  const showTrailingSettle = bucket === "idle" && props.canSettleOrUnsettle;
-  const showTrailingUnsettle = bucket === "settled" && props.canSettleOrUnsettle;
+  const { entry, bucket } = props;
+  const ref = resolveProjectHubThreadEntryRef(entry);
+  const title = resolveProjectHubThreadEntryTitle(entry);
+  const updatedAt = resolveProjectHubThreadEntryUpdatedAt(entry);
+  const liveShell = entry.kind === "local" ? entry.shell : entry.liveShell;
+  const isRemote = entry.kind === "remote";
+  const isOfflineRemote = isRemote && entry.reachability === "offline";
+  const isUnavailableRemote = isRemote && entry.reachability === "unavailable";
+  const canSettleEntry =
+    props.canSettleOrUnsettle &&
+    (isUnavailableRemote
+      ? entry.record.settledAt === null
+      : bucket !== "settled" && (bucket !== "working" || isOfflineRemote));
+  const canUnsettleEntry =
+    props.canSettleOrUnsettle && bucket === "settled" && !isUnavailableRemote;
+  const showTrailingSettle =
+    canSettleEntry && (bucket === "idle" || isOfflineRemote || isUnavailableRemote);
+  const showTrailingUnsettle = canUnsettleEntry;
 
   const menuActions: MenuAction[] = [
-    ...(props.canUnsnooze && bucket === "reminder" && thread.snoozedUntil != null
+    ...(liveShell !== null &&
+    props.canUnsnooze &&
+    bucket === "reminder" &&
+    liveShell.snoozedUntil != null
       ? [{ id: "unsnooze", title: gt`Wake thread`, image: "clock" }]
       : []),
-    ...(props.canSettleOrUnsettle && bucket !== "settled" && bucket !== "working"
+    ...(canSettleEntry
       ? [
           {
             id: "settle",
@@ -133,7 +162,7 @@ function WorkerThreadRow(props: {
           },
         ]
       : []),
-    ...(props.canSettleOrUnsettle && bucket === "settled"
+    ...(canUnsettleEntry
       ? [
           {
             id: "unsettle",
@@ -142,7 +171,7 @@ function WorkerThreadRow(props: {
           },
         ]
       : []),
-    ...(props.canOperateThread
+    ...(liveShell !== null && props.canOperateThread
       ? [
           {
             id: "rename",
@@ -153,12 +182,12 @@ function WorkerThreadRow(props: {
             id: "archive",
             title: gt({ context: "verb, thread action" })`Archive`,
             image: "archivebox",
-            attributes: { disabled: !threadCanArchive(thread.runtime) },
+            attributes: { disabled: !threadCanArchive(liveShell.runtime) },
           } satisfies MenuAction,
         ]
       : []),
     { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
-    ...(props.canOperateThread
+    ...(liveShell !== null && props.canOperateThread
       ? [
           {
             id: "delete",
@@ -195,7 +224,7 @@ function WorkerThreadRow(props: {
         props.onDelete();
         break;
       case "copy-thread-id":
-        copyTextWithHaptic(thread.id, { target: "thread-id" });
+        copyTextWithHaptic(ref.threadId, { target: "thread-id" });
         break;
     }
   };
@@ -211,7 +240,7 @@ function WorkerThreadRow(props: {
       <View className="flex-row items-start gap-2.5">
         <View className="min-w-0 flex-1">
           <Menu
-            accessibilityLabel={thread.title}
+            accessibilityLabel={title}
             actions={menuActions}
             onPressAction={handleMenuAction}
             shouldOpenOnLongPress
@@ -219,12 +248,12 @@ function WorkerThreadRow(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: props.selected }}
-              accessibilityLabel={thread.title}
+              accessibilityLabel={title}
               onPress={props.onSelect}
               className="flex-row items-start gap-2.5 active:opacity-70"
             >
               <View className="mt-1 size-4 shrink-0 items-center justify-center">
-                {bucket === "working" ? (
+                {bucket === "working" && !isOfflineRemote ? (
                   <AppActivityIndicator size="small" />
                 ) : (
                   <View className={cn("size-2 rounded-full", bucketDotClassName(bucket))} />
@@ -240,21 +269,44 @@ function WorkerThreadRow(props: {
                     props.selected && "font-t3-semibold",
                   )}
                 >
-                  {thread.title}
+                  {title}
                 </Text>
 
                 <View className="flex-row flex-wrap items-center gap-1.5">
-                  <View className="flex-row items-center gap-1">
-                    <ProviderIcon
-                      provider={props.providerDriver}
-                      iconUrl={props.providerIconUrl}
-                      size={12}
-                    />
-                    <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
-                      {thread.modelSelection.model}
-                    </Text>
-                  </View>
-                  {thread.branch ? (
+                  {isRemote ? (
+                    <View
+                      className={cn(
+                        "rounded-full px-1.5 py-0.5",
+                        isOfflineRemote ? "bg-warning/15" : "bg-subtle",
+                      )}
+                    >
+                      <Text
+                        textRole="micro"
+                        numberOfLines={1}
+                        className={cn(
+                          "font-t3-medium",
+                          isOfflineRemote ? "text-warning-foreground" : "text-foreground-muted",
+                        )}
+                      >
+                        {isOfflineRemote
+                          ? gt`${{ machine: entry.environmentLabel }} · Offline`
+                          : entry.environmentLabel}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {liveShell !== null && props.providerDriver ? (
+                    <View className="flex-row items-center gap-1">
+                      <ProviderIcon
+                        provider={props.providerDriver}
+                        iconUrl={props.providerIconUrl}
+                        size={12}
+                      />
+                      <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                        {liveShell.modelSelection.model}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {liveShell?.branch ? (
                     <View className="flex-row items-center gap-1">
                       <SymbolView
                         name="arrow.triangle.branch"
@@ -266,11 +318,11 @@ function WorkerThreadRow(props: {
                         numberOfLines={1}
                         className="max-w-[140px] font-mono text-foreground-muted"
                       >
-                        {thread.branch}
+                        {liveShell.branch}
                       </Text>
                     </View>
                   ) : null}
-                  {bucket === "reminder" && thread.snoozedUntil ? (
+                  {bucket === "reminder" && liveShell?.snoozedUntil ? (
                     <View className="flex-row items-center gap-1 rounded-full bg-update/15 px-1.5 py-0.5">
                       <SymbolView
                         name="clock"
@@ -278,7 +330,7 @@ function WorkerThreadRow(props: {
                         tintColorClassName="accent-update-foreground"
                       />
                       <Text textRole="micro" className="font-t3-medium text-update-foreground">
-                        {formatHubTimestamp(thread.snoozedUntil, resolveMessage)}
+                        {formatHubTimestamp(liveShell.snoozedUntil, resolveMessage)}
                       </Text>
                     </View>
                   ) : null}
@@ -290,12 +342,12 @@ function WorkerThreadRow(props: {
 
         <View className="shrink-0 items-end gap-1">
           <Text textRole="micro" className="text-foreground-muted">
-            {formatHubTimestamp(thread.updatedAt, resolveMessage)}
+            {formatHubTimestamp(updatedAt, resolveMessage)}
           </Text>
           {showTrailingSettle ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt`Settle ${{ title: thread.title }}`}
+              accessibilityLabel={gt`Settle ${{ title }}`}
               disabled={props.busy}
               hitSlop={6}
               onPress={props.onSettle}
@@ -311,7 +363,7 @@ function WorkerThreadRow(props: {
           ) : showTrailingUnsettle ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt`Un-settle ${{ title: thread.title }}`}
+              accessibilityLabel={gt`Un-settle ${{ title }}`}
               disabled={props.busy}
               hitSlop={6}
               onPress={props.onUnsettle}
@@ -328,7 +380,7 @@ function WorkerThreadRow(props: {
         </View>
       </View>
 
-      {props.claimedTasks.length > 0 || thread.pullRequests.length > 0 ? (
+      {props.claimedTasks.length > 0 || (liveShell?.pullRequests.length ?? 0) > 0 ? (
         <View className="flex-row flex-wrap items-center gap-1.5 pl-6">
           {props.claimedTasks.map((task) => (
             <View key={task.id} className="rounded-full bg-warning/15 px-2 py-0.5">
@@ -341,7 +393,7 @@ function WorkerThreadRow(props: {
               </Text>
             </View>
           ))}
-          {thread.pullRequests.slice(0, 3).map((pr) => {
+          {(liveShell?.pullRequests ?? []).slice(0, 3).map((pr) => {
             const prState = pr.snapshot?.state ?? "open";
             const checksFailed = pr.snapshot?.checksState === "failing";
             return (
@@ -383,11 +435,19 @@ function WorkerThreadRow(props: {
 }
 
 export function ProjectHubThreadsTab(props: {
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly projectId?: ProjectId | undefined;
   readonly snapshot: ProjectHubSnapshot;
   readonly workerThreads: ReadonlyArray<EnvironmentThreadShell>;
-  readonly selectedThreadId: ThreadId | null;
+  readonly threadEntries?: ReadonlyArray<ProjectHubThreadEntry> | undefined;
+  readonly selectedThreadId?: ThreadId | null | undefined;
+  readonly selectedThread?: ScopedThreadRef | null | undefined;
+  readonly localEnvironmentLabel?: string | undefined;
+  readonly remoteLaunchTargets?: ReadonlyArray<ProjectHubLaunchTarget> | undefined;
+  readonly onStartLocalThread?: (() => void) | undefined;
+  readonly onStartRemoteThread?: ((target: ProjectHubLaunchTarget) => void) | undefined;
   readonly scrollsToTop?: boolean;
-  readonly onSelectThread: (threadId: ThreadId) => void;
+  readonly onSelectThread: (ref: ScopedThreadRef) => void;
   readonly onSwitchToOverview: () => void;
 }) {
   const gt = useGT();
@@ -400,95 +460,269 @@ export function ProjectHubThreadsTab(props: {
     unsettleThread,
     unsnoozeThread,
   } = useThreadListActions();
+  const hubEnvironmentId = props.environmentId ?? props.workerThreads[0]?.environmentId ?? null;
+  const hubProjectId = props.projectId ?? props.snapshot.projectId;
+  const settleRemoteThread = useAtomCommand(serverEnvironment.projectHubSettleRemoteThread, {
+    reportFailure: false,
+  });
+  const hasSettleRemoteThreadPermission = useAtomValue(
+    serverEnvironment.projectHubSettleRemoteThread.permissionAtom(hubEnvironmentId),
+  );
+  const canSettleRemoteRecord =
+    hubEnvironmentId !== null &&
+    props.snapshot.supportsRemoteThreads === true &&
+    hasSettleRemoteThreadPermission;
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
   const [searchQuery, setSearchQuery] = useState("");
-  const [busyThreadId, setBusyThreadId] = useState<ThreadId | null>(null);
+  const [busyThreadKey, setBusyThreadKey] = useState<string | null>(null);
 
   const coordinatorThreadId = props.snapshot.config?.coordinatorThreadId ?? null;
-  const buckets = bucketProjectHubThreads(props.workerThreads, {
-    coordinatorThreadId,
+  const resolvedEntries: ReadonlyArray<ProjectHubThreadEntry> =
+    props.threadEntries ??
+    (hubEnvironmentId !== null
+      ? joinProjectHubThreads({
+          hubEnvironmentId,
+          localShells: props.workerThreads,
+          remoteThreads: props.snapshot.remoteThreads,
+          supportsRemoteThreads: props.snapshot.supportsRemoteThreads,
+          coordinatorThreadId,
+        })
+      : props.workerThreads
+          .filter(
+            (thread) =>
+              thread.deletedAt === null &&
+              thread.archivedAt === null &&
+              (coordinatorThreadId === null || thread.id !== coordinatorThreadId),
+          )
+          .map((shell): ProjectHubThreadEntry => ({ kind: "local", shell })));
+
+  const buckets = bucketProjectHubThreadEntries(resolvedEntries, {
     query: searchQuery,
   });
 
   const activeTimers = props.snapshot.timers.filter((timer) => timer.enabled);
 
-  const claimedTasksByThreadId = new Map<string, ProjectBoardTask[]>();
+  const claimedTasksByThreadKey = new Map<string, ProjectBoardTask[]>();
   for (const task of props.snapshot.tasks) {
     if (task.status === "claimed" && task.claimedByThreadId !== null) {
-      const existing = claimedTasksByThreadId.get(task.claimedByThreadId) ?? [];
+      const targetEnv = task.targetEnvironmentId ?? hubEnvironmentId;
+      const key =
+        targetEnv !== null
+          ? scopedHubThreadKey(targetEnv, task.claimedByThreadId)
+          : String(task.claimedByThreadId);
+      const existing = claimedTasksByThreadKey.get(key) ?? [];
       existing.push(task);
-      claimedTasksByThreadId.set(task.claimedByThreadId, existing);
+      claimedTasksByThreadKey.set(key, existing);
     }
   }
 
-  const handleSettle = async (thread: EnvironmentThreadShell) => {
-    setBusyThreadId(thread.id);
-    await settleThread(thread);
-    setBusyThreadId((current) => (current === thread.id ? null : current));
+  const handleSettle = async (entry: ProjectHubThreadEntry) => {
+    const key = resolveProjectHubThreadEntryKey(entry);
+    setBusyThreadKey(key);
+    if (entry.kind === "local") {
+      await settleThread(entry.shell);
+    } else if (entry.liveShell !== null) {
+      await settleThread(entry.liveShell);
+      if (canSettleRemoteRecord && hubEnvironmentId !== null) {
+        void settleRemoteThread({
+          environmentId: hubEnvironmentId,
+          input: {
+            projectId: hubProjectId,
+            remoteEnvironmentId: entry.record.remoteEnvironmentId,
+            remoteThreadId: entry.record.remoteThreadId,
+            settled: true,
+          },
+        });
+      }
+    } else if (canSettleRemoteRecord && hubEnvironmentId !== null) {
+      await settleRemoteThread({
+        environmentId: hubEnvironmentId,
+        input: {
+          projectId: hubProjectId,
+          remoteEnvironmentId: entry.record.remoteEnvironmentId,
+          remoteThreadId: entry.record.remoteThreadId,
+          settled: true,
+        },
+      });
+    }
+    setBusyThreadKey((current) => (current === key ? null : current));
   };
 
-  const handleUnsettle = async (thread: EnvironmentThreadShell) => {
-    setBusyThreadId(thread.id);
-    await unsettleThread(thread);
-    setBusyThreadId((current) => (current === thread.id ? null : current));
+  const handleUnsettle = async (entry: ProjectHubThreadEntry) => {
+    const key = resolveProjectHubThreadEntryKey(entry);
+    setBusyThreadKey(key);
+    if (entry.kind === "local") {
+      await unsettleThread(entry.shell);
+    } else if (entry.liveShell !== null) {
+      await unsettleThread(entry.liveShell);
+      if (canSettleRemoteRecord && hubEnvironmentId !== null) {
+        void settleRemoteThread({
+          environmentId: hubEnvironmentId,
+          input: {
+            projectId: hubProjectId,
+            remoteEnvironmentId: entry.record.remoteEnvironmentId,
+            remoteThreadId: entry.record.remoteThreadId,
+            settled: false,
+          },
+        });
+      }
+    } else if (canSettleRemoteRecord && hubEnvironmentId !== null) {
+      await settleRemoteThread({
+        environmentId: hubEnvironmentId,
+        input: {
+          projectId: hubProjectId,
+          remoteEnvironmentId: entry.record.remoteEnvironmentId,
+          remoteThreadId: entry.record.remoteThreadId,
+          settled: false,
+        },
+      });
+    }
+    setBusyThreadKey((current) => (current === key ? null : current));
   };
 
   const handleUnsnooze = async (thread: EnvironmentThreadShell) => {
-    setBusyThreadId(thread.id);
+    const key = scopedHubThreadKey(thread.environmentId, thread.id);
+    setBusyThreadKey(key);
     await unsnoozeThread(thread);
-    setBusyThreadId((current) => (current === thread.id ? null : current));
+    setBusyThreadKey((current) => (current === key ? null : current));
+  };
+
+  const isSelectedEntry = (ref: ScopedThreadRef): boolean => {
+    if (props.selectedThread != null) {
+      return (
+        props.selectedThread.environmentId === ref.environmentId &&
+        props.selectedThread.threadId === ref.threadId
+      );
+    }
+    return (
+      props.selectedThreadId != null &&
+      ref.threadId === props.selectedThreadId &&
+      (hubEnvironmentId === null || ref.environmentId === hubEnvironmentId)
+    );
   };
 
   const renderBucketRows = (
-    threads: ReadonlyArray<EnvironmentThreadShell>,
+    entries: ReadonlyArray<ProjectHubThreadEntry>,
     bucket: ProjectHubThreadBucket,
   ) =>
-    threads.map((thread, index) => {
+    entries.map((entry, index) => {
+      const ref = resolveProjectHubThreadEntryRef(entry);
+      const key = resolveProjectHubThreadEntryKey(entry);
+      const liveShell = entry.kind === "local" ? entry.shell : entry.liveShell;
       const rowPermissions =
-        rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
+        rowPermissionsByEnvironmentId.get(ref.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
       const canTriage = rowPermissions.canOperateThread || rowPermissions.triageOnly;
-      const settlementSupported = listEnvironments.settlementEnvironmentIds.has(
-        thread.environmentId,
-      );
-      const snoozeSupported = listEnvironments.snoozeEnvironmentIds.has(thread.environmentId);
-      const providers = listEnvironments.providersByEnvironmentId.get(thread.environmentId);
+      const settlementSupported = listEnvironments.settlementEnvironmentIds.has(ref.environmentId);
+      const snoozeSupported = listEnvironments.snoozeEnvironmentIds.has(ref.environmentId);
+      const canSettleOrUnsettle =
+        entry.kind === "local"
+          ? settlementSupported && canTriage
+          : (liveShell !== null && settlementSupported && canTriage) || canSettleRemoteRecord;
+      const providers = listEnvironments.providersByEnvironmentId.get(ref.environmentId);
       const providerInstanceId =
-        thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-      const providerSnapshot = providers?.find(
-        (candidate) => candidate.instanceId === providerInstanceId,
-      );
+        liveShell !== null
+          ? (liveShell.runtime?.providerInstanceId ?? liveShell.modelSelection.instanceId)
+          : undefined;
+      const providerSnapshot = providerInstanceId
+        ? providers?.find((candidate) => candidate.instanceId === providerInstanceId)
+        : undefined;
       return (
         <WorkerThreadRow
-          key={thread.id}
-          thread={thread}
+          key={key}
+          entry={entry}
           bucket={bucket}
-          selected={props.selectedThreadId === thread.id}
+          selected={isSelectedEntry(ref)}
           separated={index > 0}
-          claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
+          claimedTasks={
+            claimedTasksByThreadKey.get(key) ??
+            claimedTasksByThreadKey.get(String(ref.threadId)) ??
+            []
+          }
           providerDriver={providerSnapshot?.driver ?? providerInstanceId}
           providerIconUrl={providerSnapshot?.iconUrl}
-          busy={busyThreadId === thread.id}
-          canSettleOrUnsettle={settlementSupported && canTriage}
-          canUnsnooze={snoozeSupported && canTriage}
-          canOperateThread={rowPermissions.canOperateThread}
-          onSelect={() => props.onSelectThread(thread.id)}
-          onSettle={() => void handleSettle(thread)}
-          onUnsettle={() => void handleUnsettle(thread)}
-          onUnsnooze={() => void handleUnsnooze(thread)}
-          onRename={() => renameThread(thread)}
-          onArchive={() => void archiveThread(thread)}
-          onDelete={() => confirmDeleteThread(thread)}
+          busy={busyThreadKey === key}
+          canSettleOrUnsettle={canSettleOrUnsettle}
+          canUnsnooze={liveShell !== null && snoozeSupported && canTriage}
+          canOperateThread={liveShell !== null && rowPermissions.canOperateThread}
+          onSelect={() => props.onSelectThread(ref)}
+          onSettle={() => void handleSettle(entry)}
+          onUnsettle={() => void handleUnsettle(entry)}
+          onUnsnooze={() => {
+            if (liveShell) void handleUnsnooze(liveShell);
+          }}
+          onRename={() => {
+            if (liveShell) renameThread(liveShell);
+          }}
+          onArchive={() => {
+            if (!liveShell) return;
+            void Promise.resolve(archiveThread(liveShell)).then((archived) => {
+              if (
+                archived &&
+                entry.kind === "remote" &&
+                canSettleRemoteRecord &&
+                hubEnvironmentId !== null
+              ) {
+                void settleRemoteThread({
+                  environmentId: hubEnvironmentId,
+                  input: {
+                    projectId: hubProjectId,
+                    remoteEnvironmentId: entry.record.remoteEnvironmentId,
+                    remoteThreadId: entry.record.remoteThreadId,
+                    settled: true,
+                  },
+                });
+              }
+            });
+          }}
+          onDelete={() => {
+            if (!liveShell) return;
+            if (entry.kind === "remote" && canSettleRemoteRecord && hubEnvironmentId !== null) {
+              confirmDeleteThread(liveShell, () => {
+                void settleRemoteThread({
+                  environmentId: hubEnvironmentId,
+                  input: {
+                    projectId: hubProjectId,
+                    remoteEnvironmentId: entry.record.remoteEnvironmentId,
+                    remoteThreadId: entry.record.remoteThreadId,
+                    settled: true,
+                  },
+                });
+              });
+            } else {
+              confirmDeleteThread(liveShell);
+            }
+          }}
         />
       );
     });
 
   const trimmedQuery = searchQuery.trim();
+  const remoteLaunchTargets = props.remoteLaunchTargets ?? [];
+  const showMachinePickerMenu =
+    props.onStartLocalThread !== undefined &&
+    props.onStartRemoteThread !== undefined &&
+    remoteLaunchTargets.length > 0;
+  const newThreadMenuActions: MenuAction[] = showMachinePickerMenu
+    ? [
+        {
+          id: "local",
+          title: gt`This machine`,
+          ...(props.localEnvironmentLabel ? { subtitle: props.localEnvironmentLabel } : {}),
+          image: "desktopcomputer",
+        },
+        ...remoteLaunchTargets.map((target) => ({
+          id: `remote:${target.environmentId}:${target.projectId}`,
+          title: target.environmentLabel,
+          image: "laptopcomputer",
+        })),
+      ]
+    : [];
 
   return (
     <View className="flex-1 bg-screen">
-      <View className="border-b border-border-subtle bg-screen px-3 py-2">
-        <View className="flex-row items-center gap-2 rounded-xl border border-border-subtle bg-card px-2.5 py-1.5">
+      <View className="flex-row items-center gap-2 border-b border-border-subtle bg-screen px-3 py-2">
+        <View className="min-w-0 flex-1 flex-row items-center gap-2 rounded-xl border border-border-subtle bg-card px-2.5 py-1.5">
           <SymbolView
             name="magnifyingglass"
             size={14}
@@ -519,6 +753,43 @@ export function ProjectHubThreadsTab(props: {
             </Pressable>
           ) : null}
         </View>
+        {showMachinePickerMenu ? (
+          <Menu
+            title={gt`New thread on…`}
+            accessibilityLabel={gt`New thread on…`}
+            actions={newThreadMenuActions}
+            onPressAction={({ nativeEvent }) => {
+              if (nativeEvent.event === "local") {
+                props.onStartLocalThread?.();
+                return;
+              }
+              const target = remoteLaunchTargets.find(
+                (candidate) =>
+                  `remote:${candidate.environmentId}:${candidate.projectId}` === nativeEvent.event,
+              );
+              if (target) props.onStartRemoteThread?.(target);
+            }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`New thread on…`}
+              hitSlop={6}
+              className="size-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-card active:opacity-70"
+            >
+              <SymbolView name="plus" size={14} tintColorClassName="accent-foreground" />
+            </Pressable>
+          </Menu>
+        ) : props.onStartLocalThread ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`New thread`}
+            hitSlop={6}
+            onPress={props.onStartLocalThread}
+            className="size-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-card active:opacity-70"
+          >
+            <SymbolView name="plus" size={14} tintColorClassName="accent-foreground" />
+          </Pressable>
+        ) : null}
       </View>
 
       <ScrollView

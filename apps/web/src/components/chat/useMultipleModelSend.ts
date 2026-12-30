@@ -20,12 +20,16 @@ import type { ComposerHandleRef } from "../../composerHandleContext";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { readEnvironment } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { registerRemoteHubThreadAfterSend } from "./registerRemoteHubThread";
 import {
   boundAttachmentIds,
   type ComposerSendSnapshot,
@@ -81,6 +85,9 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
   } = input;
   const navigate = useNavigate();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
+  const registerRemoteThread = useAtomCommand(serverEnvironment.projectHubRegisterRemoteThread, {
     reportFailure: false,
   });
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
@@ -158,12 +165,14 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
       setThreadError(threadId, null);
       // Every thread a group draft starts joins the draft's group.
-      const group = draftSendGroup(
-        draftId ? useComposerDraftStore.getState().getDraftSession(draftId)?.group : undefined,
-        environmentId,
-      );
+      const draftSession = draftId
+        ? useComposerDraftStore.getState().getDraftSession(draftId)
+        : null;
+      const group = draftSendGroup(draftSession?.group, environmentId);
+      const draftOriginHub = draftSession?.originHub ?? null;
       const starts = Promise.all(
         targets.map(async (target) => {
+          let startedThreadId: ThreadId | null = null;
           const started = await startFanoutThread({
             retryKey: JSON.stringify([
               routeThreadKey,
@@ -176,6 +185,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
             start: (targetThreadId) => {
+              startedThreadId = targetThreadId;
               return startThreadTurn({
                 environmentId,
                 input: {
@@ -224,8 +234,32 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
               }),
           });
-          if (started) startedCount += 1;
-          else failedSelections.push(target.selection);
+          if (started) {
+            startedCount += 1;
+            if (
+              startedThreadId !== null &&
+              draftOriginHub !== null &&
+              environmentId !== draftOriginHub.environmentId
+            ) {
+              const targetEnvLabel = readEnvironment(environmentId)?.label ?? environmentId;
+              void registerRemoteHubThreadAfterSend({
+                originHub: draftOriginHub,
+                targetEnvironmentId: environmentId,
+                targetProjectId: project.id,
+                remoteThreadId: startedThreadId,
+                remoteEnvironmentLabel: targetEnvLabel,
+                title,
+                registerRemoteThread,
+                onRegistrationFailure: (error) => {
+                  toastManager.add({
+                    type: "error",
+                    title: m(msg("Thread created, but could not link it to this Hub")),
+                    description: thrownErrorMessage(error, m) ?? undefined,
+                  });
+                },
+              });
+            }
+          } else failedSelections.push(target.selection);
         }),
       );
       sendInFlightRef.current = false;

@@ -1,7 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  scopedHubThreadKey,
+  type ProjectHubLaunchTarget,
+  type ProjectHubThreadEntry,
+} from "@t3tools/client-runtime/project-hub-threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectHubSnapshot, ProjectOutboxMessage } from "@t3tools/contracts/projectHub";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -54,11 +60,11 @@ import {
   createInitialProjectHubViewState,
   openArtifactInHub,
   openBoardWithStatusFilter,
-  resolveActiveProjectHubThreadId,
+  resolveActiveProjectHubThreadRef,
   returnToCoordinatorThread,
   selectCompactPane,
+  selectHubScopedThread,
   selectHubTab,
-  selectHubThread,
   type ProjectHubBoardState,
   type ProjectHubBoardStatusFilter,
   type ProjectHubCompactPane,
@@ -138,27 +144,34 @@ function HubUnderlineTabBar(props: {
 }
 
 function ProjectHubThreadPaneHeader(props: {
-  readonly environmentId: EnvironmentId;
-  readonly activeThreadId: ThreadId | null;
+  readonly hubEnvironmentId: EnvironmentId;
+  readonly activeThreadRef: ScopedThreadRef | null;
+  readonly remoteEntry: Extract<ProjectHubThreadEntry, { kind: "remote" }> | null;
   readonly coordinatorThreadId: ThreadId | null;
   readonly isSplitPane: boolean;
   readonly isWorkerThread: boolean;
   readonly unreadOutboxCount: number;
   readonly onReturnToCoordinator: () => void;
-  readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
+  readonly onOpenFullscreenThread?: (ref: ScopedThreadRef) => void;
   readonly onOpenCall?: () => void;
 }) {
   const gt = useGT();
   const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
+  const activeThreadRef = props.activeThreadRef;
   const isCoordinatorThread =
     !props.isWorkerThread &&
-    props.activeThreadId !== null &&
+    activeThreadRef !== null &&
     props.coordinatorThreadId !== null &&
-    props.activeThreadId === props.coordinatorThreadId;
+    activeThreadRef.environmentId === props.hubEnvironmentId &&
+    activeThreadRef.threadId === props.coordinatorThreadId;
   const isWorkerThread = props.isWorkerThread;
-  const activeShell = useQuietThreadShell(
-    props.activeThreadId ? scopeThreadRef(props.environmentId, props.activeThreadId) : null,
-  );
+  const isRemoteWorker =
+    isWorkerThread &&
+    activeThreadRef !== null &&
+    activeThreadRef.environmentId !== props.hubEnvironmentId;
+  const isOfflineRemote = isRemoteWorker && props.remoteEntry?.reachability === "offline";
+  const isUnavailableRemote = isRemoteWorker && props.remoteEntry?.reachability === "unavailable";
+  const activeShell = useQuietThreadShell(activeThreadRef);
   const coordinatorBackLabel =
     props.unreadOutboxCount > 0
       ? gt({
@@ -166,7 +179,6 @@ function ProjectHubThreadPaneHeader(props: {
         })`Coordinator · ${{ count: props.unreadOutboxCount }}`
       : gt({ context: "back to Coordinator thread" })`Coordinator`;
 
-  const activeThreadId = props.activeThreadId;
   const onOpenFullscreenThread = props.onOpenFullscreenThread;
   const onOpenCall = props.onOpenCall;
   const talkButton =
@@ -186,12 +198,12 @@ function ProjectHubThreadPaneHeader(props: {
       </Pressable>
     ) : null;
   const expandButton =
-    activeThreadId && onOpenFullscreenThread ? (
+    activeThreadRef && onOpenFullscreenThread && !isOfflineRemote && !isUnavailableRemote ? (
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={gt`Expand`}
         hitSlop={6}
-        onPress={() => onOpenFullscreenThread(activeThreadId)}
+        onPress={() => onOpenFullscreenThread(activeThreadRef)}
         className="size-7 shrink-0 items-center justify-center rounded-lg active:opacity-70"
       >
         <SymbolView
@@ -233,8 +245,31 @@ function ProjectHubThreadPaneHeader(props: {
             numberOfLines={1}
             className="min-w-0 flex-1 font-t3-semibold text-foreground"
           >
-            {activeShell?.title ?? gt`Worker thread`}
+            {activeShell?.title ?? (props.remoteEntry?.record.title || gt`Worker thread`)}
           </Text>
+          {isRemoteWorker && props.remoteEntry ? (
+            <View
+              className={
+                isOfflineRemote
+                  ? "shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5"
+                  : "shrink-0 rounded-full bg-subtle px-1.5 py-0.5"
+              }
+            >
+              <Text
+                textRole="micro"
+                numberOfLines={1}
+                className={
+                  isOfflineRemote
+                    ? "font-t3-medium text-warning-foreground"
+                    : "font-t3-medium text-foreground-muted"
+                }
+              >
+                {isOfflineRemote
+                  ? gt`${{ machine: props.remoteEntry.environmentLabel }} · Offline`
+                  : props.remoteEntry.environmentLabel}
+              </Text>
+            </View>
+          ) : null}
         </View>
         {expandButton}
       </View>
@@ -313,12 +348,17 @@ export function ProjectHubWorkspace(props: {
   readonly project?: EnvironmentProject | null;
   readonly snapshot: ProjectHubSnapshot;
   readonly workerThreads?: ReadonlyArray<EnvironmentThreadShell>;
+  readonly threadEntries?: ReadonlyArray<ProjectHubThreadEntry>;
   readonly activeWorkerCount: number;
+  readonly localEnvironmentLabel?: string | undefined;
+  readonly remoteLaunchTargets?: ReadonlyArray<ProjectHubLaunchTarget> | undefined;
+  readonly onStartLocalThread?: (() => void) | undefined;
+  readonly onStartRemoteThread?: ((target: ProjectHubLaunchTarget) => void) | undefined;
   readonly deepLink?: ProjectHubDeepLinkParams | null;
   readonly hubSettingsOpen?: boolean | undefined;
   readonly onHubSettingsOpenChange?: ((open: boolean) => void) | undefined;
-  readonly renderThreadPane: (threadId: ThreadId, isVisible: boolean) => ReactNode;
-  readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
+  readonly renderThreadPane: (ref: ScopedThreadRef, isVisible: boolean) => ReactNode;
+  readonly onOpenFullscreenThread?: (ref: ScopedThreadRef) => void;
   readonly onOpenProjectSettings?: () => void;
   readonly onOpenCall?: () => void;
 }) {
@@ -493,9 +533,36 @@ export function ProjectHubWorkspace(props: {
   };
 
   const coordinatorThreadId = props.snapshot.config?.coordinatorThreadId ?? null;
-  const inspectedThreadId = viewState.inspectedThreadId;
-  const isInspectingWorker = inspectedThreadId !== null;
-  const activeThreadId = resolveActiveProjectHubThreadId(viewState, coordinatorThreadId);
+  const inspectedThread =
+    viewState.inspectedThread ??
+    (viewState.inspectedThreadId !== null
+      ? scopeThreadRef(props.environmentId, viewState.inspectedThreadId)
+      : null);
+  const inspectedThreadKey =
+    inspectedThread !== null
+      ? scopedHubThreadKey(inspectedThread.environmentId, inspectedThread.threadId)
+      : null;
+  const isInspectingWorker = inspectedThread !== null;
+  const activeThreadRef = resolveActiveProjectHubThreadRef(
+    viewState,
+    props.environmentId,
+    coordinatorThreadId,
+  );
+  const remoteEntryByKey = new Map<string, Extract<ProjectHubThreadEntry, { kind: "remote" }>>();
+  for (const entry of props.threadEntries ?? []) {
+    if (entry.kind === "remote") {
+      remoteEntryByKey.set(
+        scopedHubThreadKey(entry.record.remoteEnvironmentId, entry.record.remoteThreadId),
+        entry,
+      );
+    }
+  }
+  const activeRemoteEntry =
+    activeThreadRef !== null && activeThreadRef.environmentId !== props.environmentId
+      ? (remoteEntryByKey.get(
+          scopedHubThreadKey(activeThreadRef.environmentId, activeThreadRef.threadId),
+        ) ?? null)
+      : null;
 
   const retainedOutboxDraftIds = new Set<string>();
   for (const [id, draft] of outboxCustomDrafts) {
@@ -525,8 +592,14 @@ export function ProjectHubWorkspace(props: {
   ).length;
   const showCoordinatorOutbox = !(isSplitPane && viewState.activeTab === "inbox");
 
-  const handleSelectThread = (threadId: ThreadId) => {
-    setViewState((prev) => selectHubThread(prev, threadId, coordinatorThreadId, splitPage.mode));
+  const handleSelectThread = (ref: ScopedThreadRef) => {
+    setViewState((prev) =>
+      selectHubScopedThread(prev, ref, props.environmentId, coordinatorThreadId, splitPage.mode),
+    );
+  };
+
+  const handleSelectLocalThread = (threadId: ThreadId) => {
+    handleSelectThread(scopeThreadRef(props.environmentId, threadId));
   };
 
   const handleJumpToCoordinator = () => {
@@ -624,7 +697,7 @@ export function ProjectHubWorkspace(props: {
   const previousPaneVisibilityRef = useRef({
     hub: showHubPane,
     thread: showThreadPane,
-    inspectedThreadId,
+    inspectedThreadKey,
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses native keyboard focus whenever a mounted pane hides off-layer or swaps thread so an invisible input cannot retain first responder
@@ -633,16 +706,16 @@ export function ProjectHubWorkspace(props: {
     previousPaneVisibilityRef.current = {
       hub: showHubPane,
       thread: showThreadPane,
-      inspectedThreadId,
+      inspectedThreadKey,
     };
     if (
       (previous.hub && !showHubPane) ||
       (previous.thread && !showThreadPane) ||
-      (showThreadPane && previous.inspectedThreadId !== inspectedThreadId)
+      (showThreadPane && previous.inspectedThreadKey !== inspectedThreadKey)
     ) {
       Keyboard.dismiss();
     }
-  }, [showHubPane, showThreadPane, inspectedThreadId]);
+  }, [showHubPane, showThreadPane, inspectedThreadKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the active visible Project Hub tab and pane to the external notification handler for foreground suppression.
   useEffect(() => {
@@ -679,8 +752,9 @@ export function ProjectHubWorkspace(props: {
   const threadPaneContent = hasShownThreadPane ? (
     <View className="flex-1 bg-screen">
       <ProjectHubThreadPaneHeader
-        environmentId={props.environmentId}
-        activeThreadId={activeThreadId}
+        hubEnvironmentId={props.environmentId}
+        activeThreadRef={activeThreadRef}
+        remoteEntry={activeRemoteEntry}
         coordinatorThreadId={coordinatorThreadId}
         isSplitPane={isSplitPane}
         isWorkerThread={isInspectingWorker}
@@ -735,18 +809,21 @@ export function ProjectHubWorkspace(props: {
               showCoordinatorThread ? { flex: 1, minHeight: 0, zIndex: 1 } : hiddenCompactPaneStyle
             }
           >
-            {props.renderThreadPane(coordinatorThreadId, showCoordinatorThread)}
+            {props.renderThreadPane(
+              scopeThreadRef(props.environmentId, coordinatorThreadId),
+              showCoordinatorThread,
+            )}
           </View>
         ) : null}
-        {inspectedThreadId !== null ? (
+        {inspectedThread !== null ? (
           <View
-            key={`worker:${inspectedThreadId}`}
+            key={`worker:${inspectedThread.environmentId}:${inspectedThread.threadId}`}
             pointerEvents={showWorkerThread ? "auto" : "none"}
             accessibilityElementsHidden={!showWorkerThread}
             importantForAccessibility={showWorkerThread ? "auto" : "no-hide-descendants"}
             style={{ flex: 1, minHeight: 0, zIndex: 2 }}
           >
-            {props.renderThreadPane(inspectedThreadId, showWorkerThread)}
+            {props.renderThreadPane(inspectedThread, showWorkerThread)}
           </View>
         ) : coordinatorThreadId === null ? (
           <View className="flex-1 items-center justify-center px-6">
@@ -825,14 +902,22 @@ export function ProjectHubWorkspace(props: {
           onOpenThreads={() => setViewState((prev) => selectHubTab(prev, "threads"))}
           onOpenBoardStatus={handleOpenBoardStatus}
           onOpenBoardTask={handleOpenBoardTask}
-          onOpenThread={handleSelectThread}
+          onOpenThread={handleSelectLocalThread}
           onOpenArtifact={handleOpenArtifact}
         />
       ) : viewState.activeTab === "threads" ? (
         <ProjectHubThreadsTab
+          environmentId={props.environmentId}
+          projectId={props.projectId}
           snapshot={props.snapshot}
           workerThreads={props.workerThreads ?? []}
+          threadEntries={props.threadEntries}
           selectedThreadId={viewState.inspectedThreadId}
+          selectedThread={inspectedThread}
+          localEnvironmentLabel={props.localEnvironmentLabel}
+          remoteLaunchTargets={props.remoteLaunchTargets}
+          onStartLocalThread={props.onStartLocalThread}
+          onStartRemoteThread={props.onStartRemoteThread}
           scrollsToTop={showHubPane}
           onSelectThread={handleSelectThread}
           onSwitchToOverview={() => setHubSettingsOpen(true)}
@@ -854,7 +939,7 @@ export function ProjectHubWorkspace(props: {
           projectId={props.projectId}
           snapshot={props.snapshot}
           scrollsToTop={showHubPane}
-          onOpenThread={handleSelectThread}
+          onOpenThread={handleSelectLocalThread}
         />
       ) : (
         <ProjectHubArtifactsTab
@@ -864,7 +949,7 @@ export function ProjectHubWorkspace(props: {
           requestedArtifactId={viewState.requestedArtifactId}
           requestedArtifactNonce={viewState.requestedArtifactNonce}
           scrollsToTop={showHubPane}
-          onOpenThread={handleSelectThread}
+          onOpenThread={handleSelectLocalThread}
         />
       )}
     </View>
@@ -995,7 +1080,7 @@ export function ProjectHubWorkspace(props: {
         projectId={props.projectId}
         project={props.project}
         snapshot={props.snapshot}
-        onOpenThread={handleSelectThread}
+        onOpenThread={handleSelectLocalThread}
         onOpenProjectSettings={props.onOpenProjectSettings}
       />
     </View>

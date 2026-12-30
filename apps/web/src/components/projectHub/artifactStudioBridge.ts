@@ -1,4 +1,6 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectHubSnapshot } from "@t3tools/contracts/projectHub";
 import {
   ARTIFACT_STUDIO_CSP,
@@ -121,23 +123,34 @@ export interface StudioProjectThreadRecord {
   readonly deletedAt?: string | null;
 }
 
+function scopedThreadTupleKey(environmentId: EnvironmentId, threadId: ThreadId): string {
+  return `${environmentId}:${threadId}`;
+}
+
 /**
- * Collects thread IDs strictly from the active environment's actual project thread records.
+ * Collects verified `(environmentId, threadId)` tuples from the active environment's local project
+ * thread records plus verified `snapshot.remoteThreads` entries for the same Hub project.
  * Never trusts thread IDs referenced only in Board posts, tasks, artifacts, or stale Hub config.
  */
-export function collectAllowedProjectThreadIds(
+function collectAllowedProjectThreadTuples(
   snapshot: ProjectHubSnapshot,
   projectThreads: ReadonlyArray<ThreadId | StudioProjectThreadRecord>,
   expected?: {
     readonly environmentId?: EnvironmentId;
     readonly projectId?: ProjectId;
   },
-): ReadonlySet<ThreadId> {
-  const allowed = new Set<ThreadId>();
+): {
+  readonly localIds: ReadonlySet<ThreadId>;
+  readonly remoteRefsByTupleKey: ReadonlyMap<string, ScopedThreadRef>;
+  readonly remoteRefsByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<ScopedThreadRef>>;
+} {
+  const localIds = new Set<ThreadId>();
+  const remoteRefsByTupleKey = new Map<string, ScopedThreadRef>();
+  const remoteRefsByThreadId = new Map<ThreadId, ScopedThreadRef[]>();
   const targetProjectId = expected?.projectId ?? snapshot.projectId;
   for (const entry of projectThreads) {
     if (typeof entry === "string") {
-      allowed.add(entry);
+      localIds.add(entry);
       continue;
     }
     if (entry.deletedAt !== undefined && entry.deletedAt !== null) continue;
@@ -147,9 +160,65 @@ export function collectAllowedProjectThreadIds(
     if (entry.projectId !== undefined && entry.projectId !== targetProjectId) {
       continue;
     }
-    allowed.add(entry.id);
+    localIds.add(entry.id);
   }
-  return allowed;
+  if (snapshot.supportsRemoteThreads === true && snapshot.remoteThreads !== undefined) {
+    for (const remote of snapshot.remoteThreads) {
+      if (remote.projectId !== targetProjectId) continue;
+      if (
+        expected?.environmentId !== undefined &&
+        remote.remoteEnvironmentId === expected.environmentId
+      ) {
+        continue;
+      }
+      const ref = scopeThreadRef(remote.remoteEnvironmentId, remote.remoteThreadId);
+      const tupleKey = scopedThreadTupleKey(ref.environmentId, ref.threadId);
+      if (remoteRefsByTupleKey.has(tupleKey)) continue;
+      remoteRefsByTupleKey.set(tupleKey, ref);
+      const existing = remoteRefsByThreadId.get(ref.threadId) ?? [];
+      existing.push(ref);
+      remoteRefsByThreadId.set(ref.threadId, existing);
+    }
+  }
+  return { localIds, remoteRefsByTupleKey, remoteRefsByThreadId };
+}
+
+/**
+ * Authorizes a thread open request against strict `(environmentId, threadId)` tuples.
+ * Fails closed on mismatched environments or ambiguous omitted-environment remote IDs.
+ */
+export function resolveAllowedProjectThreadRef(
+  snapshot: ProjectHubSnapshot,
+  projectThreads: ReadonlyArray<ThreadId | StudioProjectThreadRecord>,
+  target: {
+    readonly threadId: ThreadId;
+    readonly environmentId?: EnvironmentId | undefined;
+  },
+  expected: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId?: ProjectId;
+  },
+): ScopedThreadRef | null {
+  const { localIds, remoteRefsByTupleKey, remoteRefsByThreadId } =
+    collectAllowedProjectThreadTuples(snapshot, projectThreads, expected);
+  if (target.environmentId !== undefined) {
+    if (target.environmentId === expected.environmentId) {
+      return localIds.has(target.threadId)
+        ? scopeThreadRef(expected.environmentId, target.threadId)
+        : null;
+    }
+    return (
+      remoteRefsByTupleKey.get(scopedThreadTupleKey(target.environmentId, target.threadId)) ?? null
+    );
+  }
+  if (localIds.has(target.threadId)) {
+    return scopeThreadRef(expected.environmentId, target.threadId);
+  }
+  const remoteMatches = remoteRefsByThreadId.get(target.threadId);
+  if (remoteMatches && remoteMatches.length === 1) {
+    return remoteMatches[0]!;
+  }
+  return null;
 }
 
 export interface StudioRefreshGate {

@@ -15054,5 +15054,11 @@
   "8f1b67d21a498b48": "Vincular novamente",
   "3e2c4f9e8248102f": "Testar",
   "ecea0195303bda42": "Testando…",
-  "259995cae992aaee": ["Esquecer ", ["label"], "? Os agentes daqui param de trabalhar lá, e a sessão deles em ", ["label"], " também termina se ele responder. Use Esquecer apenas para remover este vínculo permanentemente; use Vincular novamente para renovar as credenciais."]
+  "259995cae992aaee": ["Esquecer ", ["label"], "? Os agentes daqui param de trabalhar lá, e a sessão deles em ", ["label"], " também termina se ele responder. Use Esquecer apenas para remover este vínculo permanentemente; use Vincular novamente para renovar as credenciais."],
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "e1c8b70260127a8b": "Thread criada, mas não foi possível vinculá-la a este Hub",
+  "87e7ec2103ebb939": "Nova thread em…",
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " está offline"],
+  "615445e40a3e4a95": ["Esta thread é executada em ", { "i": 1, "v": "v" }, ". Coloque-o online ou conecte-se a ele para inspecionar e interagir com a conversa ao vivo."],
+  "11b6971e3b6b79c1": ["Último status: ", { "i": 1, "v": "v" }]
 }

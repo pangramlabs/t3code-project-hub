@@ -2684,6 +2684,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:rotate-coordinator",
       tag: WS_METHODS.projectHubRotateCoordinator,
     }),
+    projectHubRegisterRemoteThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:register-remote-thread",
+      tag: WS_METHODS.projectHubRegisterRemoteThread,
+    }),
+    projectHubSettleRemoteThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:settle-remote-thread",
+      tag: WS_METHODS.projectHubSettleRemoteThread,
+    }),
     projectHubMemoryRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:memory-read",
       tag: WS_METHODS.projectHubMemoryRead,

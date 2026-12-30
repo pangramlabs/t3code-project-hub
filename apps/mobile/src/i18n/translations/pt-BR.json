@@ -9538,5 +9538,15 @@
   "a9a80e06e1108417": "Expira em breve",
   "b3f75956c0383b83": "Expirado",
   "515e51144f464bb3": "Sem resposta",
-  "a47d9e82ee1eb87b": "Requer atenção"
+  "a47d9e82ee1eb87b": "Requer atenção",
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " está offline"],
+  "615445e40a3e4a95": ["Esta thread é executada em ", { "i": 1, "v": "v" }, ". Coloque-o online ou conecte-se a ele para inspecionar e interagir com a conversa ao vivo."],
+  "11b6971e3b6b79c1": ["Último status: ", { "i": 1, "v": "v" }],
+  "97cb5c9ad6315aaa": "Nova thread em…",
+  "26ae99e654c28a70": "Esta máquina",
+  "960c52b8d97eea57": ["Atualizado ", { "i": 1, "v": "v" }],
+  "e1c8b70260127a8b": "Thread criada, mas não foi possível vinculá-la a este Hub",
+  "db03228afc612a1a": "Não foi possível vincular esta conversa ao Project Hub.",
+  "4cfe7195af3e0489": "Esta thread não está mais disponível."
 }

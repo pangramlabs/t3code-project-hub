@@ -114,6 +114,20 @@ vi.mock("../../state/presentation", async () => {
   };
 });
 
+vi.mock("../../state/server", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  const allow = EffectAtom.make(true);
+  return {
+    serverEnvironment: {
+      projectHubSettleRemoteThread: { permissionAtom: () => allow },
+    },
+  };
+});
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => vi.fn().mockResolvedValue({ _tag: "Success", value: {} }),
+}));
+
 vi.mock("../../state/thread-row-permissions-atom", async () => {
   const { Atom: EffectAtom } = await import("effect/reactivity");
   const { EnvironmentId: EnvId } = await import("@t3tools/contracts/baseSchemas");
@@ -420,7 +434,10 @@ it("renders desktop buckets with Settled collapsed by default, opens workers in 
     await act(async () => {
       workingButton!.click();
     });
-    expect(onSelectThread).toHaveBeenCalledWith(working.id);
+    expect(onSelectThread).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      threadId: working.id,
+    });
 
     // Trailing Settle button is restricted strictly to Idle rows (not Waiting, Working, or Reminder).
     const settleIdleButton = container.querySelector<HTMLButtonElement>(

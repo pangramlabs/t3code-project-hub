@@ -1,6 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  indexThreadShellsByScopedKey,
+  scopedHubThreadKey,
+} from "@t3tools/client-runtime/project-hub-threads";
 import {
   computeBoardGroomingTasksFingerprint,
   resolveBoardGroomingBadgeCount,
@@ -16,6 +20,7 @@ import {
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   boardTaskDisplayStatus,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
@@ -23,6 +28,7 @@ import {
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
+  type ProjectHubRemoteThread,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts/projectHub";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -41,7 +47,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { PullRequestGlyph } from "../../features/pull-requests/pullRequestGlyphs";
-import { useThreadTitlesForProjectRefs } from "../../state/entities";
+import { useThreadShells, useThreadTitlesForProjectRefs } from "../../state/entities";
+import { environmentIdentitiesAtom } from "../../state/presentation";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -151,7 +158,7 @@ export function ProjectHubBoardTab(props: {
   readonly boardState: ProjectHubBoardState;
   readonly scrollsToTop?: boolean;
   readonly onBoardStateChange: Dispatch<SetStateAction<ProjectHubBoardState>>;
-  readonly onSelectThread: (threadId: ThreadId) => void;
+  readonly onSelectThread: (ref: ScopedThreadRef) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
 }) {
   const gt = useGT();
@@ -209,6 +216,60 @@ export function ProjectHubBoardTab(props: {
   const workerThreadTitles = useThreadTitlesForProjectRefs([
     scopeProjectRef(environmentId, projectId),
   ]);
+  const hasRemoteTaskWorkers = snapshot.tasks.some(
+    (task) =>
+      task.claimedByThreadId !== null &&
+      task.targetEnvironmentId != null &&
+      task.targetEnvironmentId !== environmentId,
+  );
+  const allThreads = useThreadShells();
+  const connectedShellsByKey = hasRemoteTaskWorkers
+    ? indexThreadShellsByScopedKey(allThreads)
+    : null;
+  const environmentIdentities = useAtomValue(environmentIdentitiesAtom);
+  const environmentLabelById = new Map(
+    environmentIdentities.map((env) => [env.environmentId, env.label] as const),
+  );
+  const remoteThreadByKey = new Map<string, ProjectHubRemoteThread>();
+  for (const remote of snapshot.remoteThreads ?? []) {
+    remoteThreadByKey.set(
+      scopedHubThreadKey(remote.remoteEnvironmentId, remote.remoteThreadId),
+      remote,
+    );
+  }
+  const resolveTaskWorkerInfo = (task: ProjectBoardTask) => {
+    if (task.claimedByThreadId === null) return null;
+    const targetEnvId = task.targetEnvironmentId ?? environmentId;
+    const isRemoteWorker = targetEnvId !== environmentId;
+    const key = scopedHubThreadKey(targetEnvId, task.claimedByThreadId);
+    const liveShell = connectedShellsByKey?.get(key) ?? null;
+    const remoteRecord = isRemoteWorker ? (remoteThreadByKey.get(key) ?? null) : null;
+    const title = isRemoteWorker
+      ? liveShell?.title?.trim() || remoteRecord?.title?.trim() || null
+      : (workerThreadTitles.get(task.claimedByThreadId) ?? null);
+    const machineLabel = isRemoteWorker
+      ? environmentLabelById.get(targetEnvId)?.trim() ||
+        remoteRecord?.remoteEnvironmentLabel?.trim() ||
+        targetEnvId
+      : null;
+    return {
+      ref: scopeThreadRef(targetEnvId, task.claimedByThreadId),
+      isRemoteWorker,
+      title,
+      machineLabel,
+    };
+  };
+  const combinedWorkerThreadTitles = (() => {
+    if (!hasRemoteTaskWorkers) return workerThreadTitles;
+    const merged = new Map<ThreadId, string>(workerThreadTitles);
+    for (const task of snapshot.tasks) {
+      const info = resolveTaskWorkerInfo(task);
+      if (info?.isRemoteWorker && info.title) {
+        merged.set(info.ref.threadId, info.title);
+      }
+    }
+    return merged;
+  })();
 
   const canOperateTasks = useAtomValue(
     serverEnvironment.projectHubBoardCompleteTask.permissionAtom(environmentId),
@@ -739,7 +800,7 @@ export function ProjectHubBoardTab(props: {
     statusFilter,
     selectedLabels,
     sortBy,
-    workerThreadTitles,
+    workerThreadTitles: combinedWorkerThreadTitles,
   });
 
   const filteredTasks = boardFilter.tasks;
@@ -1006,7 +1067,7 @@ export function ProjectHubBoardTab(props: {
             if (inTaskSheet) {
               onBoardStateChange(clearBoardTaskFocus);
             }
-            props.onSelectThread(threadId);
+            props.onSelectThread(scopeThreadRef(environmentId, threadId));
           }}
         />
 
@@ -1021,7 +1082,7 @@ export function ProjectHubBoardTab(props: {
                   if (inTaskSheet) {
                     onBoardStateChange(clearBoardTaskFocus);
                   }
-                  props.onSelectThread(post.authorThreadId!);
+                  props.onSelectThread(scopeThreadRef(environmentId, post.authorThreadId!));
                 }}
               />
             ) : null}
@@ -1142,11 +1203,11 @@ export function ProjectHubBoardTab(props: {
     }
 
     const descriptionSummary = summarizeTaskDescription(task.description);
+    const workerInfo = resolveTaskWorkerInfo(task);
     const fallbackSummaryParts: string[] = [];
     if (descriptionSummary.length === 0) {
-      if (task.claimedByThreadId) {
-        const workerTitle = workerThreadTitles.get(task.claimedByThreadId);
-        if (workerTitle) fallbackSummaryParts.push(workerTitle);
+      if (workerInfo?.title) {
+        fallbackSummaryParts.push(workerInfo.title);
       }
       if (task.dependsOn.length > 0) {
         const firstDep = taskById.get(task.dependsOn[0]!);
@@ -1186,6 +1247,17 @@ export function ProjectHubBoardTab(props: {
             >
               {metaParts.join(" · ")}
             </Text>
+            {workerInfo?.machineLabel ? (
+              <View className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5">
+                <Text
+                  textRole="micro"
+                  numberOfLines={1}
+                  className="font-t3-medium text-foreground-muted"
+                >
+                  {workerInfo.machineLabel}
+                </Text>
+              </View>
+            ) : null}
             {leaseAlert !== null ? (
               <Text
                 textRole="micro"
@@ -1335,7 +1407,7 @@ export function ProjectHubBoardTab(props: {
               markdown={task.description}
               onOpenThreadLink={(threadId) => {
                 onBoardStateChange(clearBoardTaskFocus);
-                props.onSelectThread(threadId);
+                props.onSelectThread(scopeThreadRef(environmentId, threadId));
               }}
             />
           ) : null}
@@ -1351,7 +1423,7 @@ export function ProjectHubBoardTab(props: {
                 compact
                 onOpenThreadLink={(threadId) => {
                   onBoardStateChange(clearBoardTaskFocus);
-                  props.onSelectThread(threadId);
+                  props.onSelectThread(scopeThreadRef(environmentId, threadId));
                 }}
               />
             </View>
@@ -1428,19 +1500,31 @@ export function ProjectHubBoardTab(props: {
                 onPress={() => void handleGrantReviewRound(task)}
               />
             ) : null}
-            {task.claimedByThreadId ? (
-              <Chip
-                label={workerThreadTitles.get(task.claimedByThreadId) ?? gt`Open worker thread`}
-                icon="robot"
-                size="small"
-                selected
-                onPress={() => {
-                  const threadId = task.claimedByThreadId!;
-                  onBoardStateChange(clearBoardTaskFocus);
-                  props.onSelectThread(threadId);
-                }}
-              />
-            ) : null}
+            {(() => {
+              const workerInfo = resolveTaskWorkerInfo(task);
+              if (!workerInfo) return null;
+              return (
+                <View className="flex-row items-center gap-1.5">
+                  <Chip
+                    label={workerInfo.title ?? gt`Open worker thread`}
+                    icon="robot"
+                    size="small"
+                    selected
+                    onPress={() => {
+                      onBoardStateChange(clearBoardTaskFocus);
+                      props.onSelectThread(workerInfo.ref);
+                    }}
+                  />
+                  {workerInfo.machineLabel ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-medium text-foreground-muted">
+                        {workerInfo.machineLabel}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })()}
             {task.resultArtifactIds.map((artifactId) => (
               <Chip
                 key={artifactId}

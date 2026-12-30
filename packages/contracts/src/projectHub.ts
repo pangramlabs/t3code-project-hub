@@ -646,6 +646,12 @@ export const ProjectOutboxUrgentAlert = Schema.Struct({
 });
 export type ProjectOutboxUrgentAlert = typeof ProjectOutboxUrgentAlert.Type;
 
+export const ProjectHubRemoteThreadRef = Schema.Struct({
+  remoteEnvironmentId: EnvironmentId,
+  remoteThreadId: ThreadId,
+});
+export type ProjectHubRemoteThreadRef = typeof ProjectHubRemoteThreadRef.Type;
+
 export const ProjectHubSummary = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
@@ -663,6 +669,8 @@ export const ProjectHubSummary = Schema.Struct({
   claimedTaskCount: NonNegativeInt,
   blockedTaskCount: NonNegativeInt,
   pendingInboxCount: NonNegativeInt,
+  // Compact refs to Hub-owned remote threads for Hub-First sidebar Direct-thread deduplication; absent on older hosts.
+  remoteThreadRefs: Schema.optional(Schema.Array(ProjectHubRemoteThreadRef)),
 });
 export type ProjectHubSummary = typeof ProjectHubSummary.Type;
 

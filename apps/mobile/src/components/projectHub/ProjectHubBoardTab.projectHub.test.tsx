@@ -137,8 +137,16 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
 }));
 
 vi.mock("../../state/entities", () => ({
+  useThreadShells: () => [],
   useThreadTitlesForProjectRefs: () => new Map([[WORKER_THREAD_ID, "Design Worker"]]),
 }));
+
+vi.mock("../../state/presentation", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  return {
+    environmentIdentitiesAtom: EffectAtom.make([]),
+  };
+});
 
 vi.mock("../../state/query", () => ({
   formatEnvironmentQueryError: () => "Error",
@@ -438,7 +446,10 @@ function makeSnapshot(
 function BoardHarness(props: {
   readonly snapshot: ProjectHubSnapshot;
   readonly deepLink?: ProjectHubDeepLinkParams | null;
-  readonly onSelectThread?: (threadId: ThreadId) => void;
+  readonly onSelectThread?: (ref: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+  }) => void;
 }) {
   const [boardState, setBoardState] = useState(() =>
     createInitialProjectHubBoardState(props.deepLink),
@@ -609,7 +620,10 @@ it("collapses Board chrome by default, renders scannable grouped task rows witho
     await act(async () => {
       workerBtn.click();
     });
-    expect(onSelectThread).toHaveBeenCalledWith(WORKER_THREAD_ID);
+    expect(onSelectThread).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      threadId: WORKER_THREAD_ID,
+    });
     expect(container.querySelector('[role="dialog"][aria-label="Task #222"]')).toBeNull();
 
     // 1 tap opens Search and filters tasks live; active state tints with accent-primary-text and Cancel uses text-primary-text.

@@ -14834,5 +14834,11 @@
   "8f1b67d21a498b48": "Länka igen",
   "3e2c4f9e8248102f": "Testa",
   "ecea0195303bda42": "Testar…",
-  "259995cae992aaee": ["Glöm ", ["label"], "? Agenter här slutar arbeta där, och deras session på ", ["label"], " avslutas också om den svarar. Använd endast Glöm för att ta bort länken permanent; använd Länka igen för att förnya inloggningsuppgifterna."]
+  "259995cae992aaee": ["Glöm ", ["label"], "? Agenter här slutar arbeta där, och deras session på ", ["label"], " avslutas också om den svarar. Använd endast Glöm för att ta bort länken permanent; använd Länka igen för att förnya inloggningsuppgifterna."],
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "e1c8b70260127a8b": "Tråd skapad, men kunde inte länkas till den här Hubben",
+  "87e7ec2103ebb939": "Ny tråd på…",
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " är offline"],
+  "615445e40a3e4a95": ["Den här tråden körs på ", { "i": 1, "v": "v" }, ". Koppla upp den eller anslut till den för att inspektera och interagera med livekonversationen."],
+  "11b6971e3b6b79c1": ["Senaste status: ", { "i": 1, "v": "v" }]
 }

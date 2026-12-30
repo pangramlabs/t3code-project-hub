@@ -3,6 +3,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   ProjectArtifactContent,
   ProjectArtifactMeta,
@@ -60,7 +61,6 @@ import {
   buildArtifactStudioHostSrcDoc,
   buildArtifactStudioPayload,
   buildArtifactStudioSrcDoc,
-  collectAllowedProjectThreadIds,
   createArtifactStudioBridgeToken,
   createCumulativeBudgetExcludedStudioJsonEntry,
   createOverBudgetStudioJsonEntry,
@@ -68,6 +68,7 @@ import {
   isTrustedStudioMessageEvent,
   parseArtifactStudioHandshake,
   parseArtifactStudioIntent,
+  resolveAllowedProjectThreadRef,
   parseArtifactStudioSever,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
@@ -297,6 +298,7 @@ export function ArtifactStudioFrame({
   comments,
   onRequestCollapse,
   onOpenThread,
+  onOpenThreadRef,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -306,6 +308,7 @@ export function ArtifactStudioFrame({
   readonly comments?: ElementComments | undefined;
   readonly onRequestCollapse?: (() => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onOpenThreadRef?: ((ref: ScopedThreadRef) => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -661,11 +664,19 @@ export function ArtifactStudioFrame({
       if (intent === null || intent.bridgeToken !== bridge.bridgeToken) return;
 
       if (intent.action === "open_thread") {
-        const allowedThreads = collectAllowedProjectThreadIds(snapshot, projectThreads, {
-          environmentId,
-          projectId,
-        });
-        if (!allowedThreads.has(intent.payload.threadId)) {
+        const resolvedRef = resolveAllowedProjectThreadRef(
+          snapshot,
+          projectThreads,
+          {
+            threadId: intent.payload.threadId,
+            environmentId: intent.payload.environmentId,
+          },
+          {
+            environmentId,
+            projectId,
+          },
+        );
+        if (resolvedRef === null) {
           toastManager.add({
             type: "error",
             title: gt`Cannot open thread outside this project`,
@@ -679,8 +690,16 @@ export function ArtifactStudioFrame({
           });
           return;
         }
-        if (onOpenThread) {
-          onOpenThread(intent.payload.threadId);
+        if (onOpenThreadRef) {
+          onOpenThreadRef(resolvedRef);
+          postIntentResult({
+            type: ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE,
+            ...(intent.requestId !== undefined ? { requestId: intent.requestId } : {}),
+            action: "open_thread",
+            ok: true,
+          });
+        } else if (onOpenThread && resolvedRef.environmentId === environmentId) {
+          onOpenThread(resolvedRef.threadId);
           postIntentResult({
             type: ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE,
             ...(intent.requestId !== undefined ? { requestId: intent.requestId } : {}),

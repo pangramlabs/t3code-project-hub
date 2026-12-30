@@ -15348,5 +15348,11 @@
   "8f1b67d21a498b48": "Erneut verknüpfen",
   "3e2c4f9e8248102f": "Testen",
   "ecea0195303bda42": "Wird getestet…",
-  "259995cae992aaee": [["label"], " vergessen? Agenten hier arbeiten dort nicht mehr, und ihre Sitzung auf ", ["label"], " endet ebenfalls, wenn es antwortet. Verwende „Vergessen“ nur, um diese Verknüpfung dauerhaft zu entfernen; nutze „Erneut verknüpfen“, um Zugangsdaten zu erneuern."]
+  "259995cae992aaee": [["label"], " vergessen? Agenten hier arbeiten dort nicht mehr, und ihre Sitzung auf ", ["label"], " endet ebenfalls, wenn es antwortet. Verwende „Vergessen“ nur, um diese Verknüpfung dauerhaft zu entfernen; nutze „Erneut verknüpfen“, um Zugangsdaten zu erneuern."],
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "e1c8b70260127a8b": "Thread erstellt, konnte aber nicht mit diesem Hub verknüpft werden",
+  "87e7ec2103ebb939": "Neuer Thread auf…",
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " ist offline"],
+  "615445e40a3e4a95": ["Dieser Thread läuft auf ", { "i": 1, "v": "v" }, ". Bringe ihn online oder verbinde dich damit, um die Live-Unterhaltung anzusehen und zu nutzen."],
+  "11b6971e3b6b79c1": ["Letzter Status: ", { "i": 1, "v": "v" }]
 }

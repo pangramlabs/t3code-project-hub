@@ -1,5 +1,6 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,7 +18,8 @@ let mockScopes: Record<string, boolean> = {
   "orchestration:operate": true,
   "orchestration:read": true,
 };
-let capturedRenderThreadPane: ((threadId: string, isVisible: boolean) => ReactNode) | null = null;
+let capturedRenderThreadPane: ((ref: ScopedThreadRef, isVisible: boolean) => ReactNode) | null =
+  null;
 let capturedWorkspaceProps: {
   readonly hubSettingsOpen?: boolean;
   readonly onOpenProjectSettings?: () => void;
@@ -100,7 +102,7 @@ vi.mock("../../components/projectHub/ProjectHubOnboarding", () => ({
 vi.mock("../../components/projectHub/ProjectHubWorkspace", () => ({
   ProjectHubUnsupportedState: () => <div data-testid="unsupported" />,
   ProjectHubWorkspace: (props: {
-    renderThreadPane: (threadId: string, isVisible: boolean) => ReactNode;
+    renderThreadPane: (ref: ScopedThreadRef, isVisible: boolean) => ReactNode;
     hubSettingsOpen?: boolean;
     onOpenProjectSettings?: () => void;
     onOpenCall?: () => void;
@@ -145,14 +147,34 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress?: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/EmptyState", () => ({ EmptyState: () => null }));
 vi.mock("../../components/ui/useBarInset", () => ({ useBarOverlap: () => 0 }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "mock-uuid" }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({ environment: { capabilities: mockCapabilities } }),
   useProject: () => mockProject,
+  useProjects: () => (mockProject ? [mockProject] : []),
   useThreadShells: () => [],
 }));
+vi.mock("../../state/peerLinks", () => ({
+  peerLinkEnvironment: { list: () => null },
+  useLinkedEnvironments: () => new Map(),
+}));
+vi.mock("../../state/presentation", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  return {
+    connectedEnvironmentIdsAtom: EffectAtom.make([]),
+    environmentIdentitiesAtom: EffectAtom.make([]),
+  };
+});
 vi.mock("../../state/query", () => ({
   formatEnvironmentQueryError: () => "Error",
   useEnvironmentQuery: () => ({ data: mockLiveQueryData, error: null, refresh: vi.fn() }),
@@ -162,13 +184,33 @@ vi.mock("../../state/server", () => ({
     projectHubLive: () => null,
     projectHubWake: { permissionAtom: () => Atom.make(true) },
     projectHubVoiceOpen: { permissionAtom: () => Atom.make(mockCanOpenVoice) },
+    projectHubRegisterRemoteThread: { permissionAtom: () => Atom.make(true) },
   },
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentScope: (_envId: unknown, scope: string) => mockScopes[scope] === true,
+  useEnvironmentsWithScope: (
+    environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+    scope: string,
+  ) =>
+    mockScopes[scope] === true
+      ? new Set(environments.map((env) => env.environmentId))
+      : new Set<EnvironmentId>(),
 }));
+vi.mock("../../state/shell", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  return {
+    liveShellEnvironmentIdsAtom: EffectAtom.make(new Set()),
+  };
+});
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => vi.fn(),
+}));
+vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
+  useSelectWorkspaceDetail: () => vi.fn(),
+}));
+vi.mock("../settings/settings-navigation", () => ({
+  openSettings: vi.fn(),
 }));
 vi.mock("../settings/settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
@@ -183,6 +225,12 @@ vi.mock("../settings/settings-environment-filter", () => ({
 vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useAndroidWorkspaceBack: () => {},
   useWorkspaceBackNavigation: () => vi.fn(),
+}));
+vi.mock("../threads/LinkedThreadSheet", () => ({
+  LinkedThreadView: () => <div data-testid="linked-thread-view" />,
+}));
+vi.mock("../threads/linkedThreadRoute", () => ({
+  linkedThreadRouteParams: () => ({}),
 }));
 vi.mock("../threads/ThreadRouteScreen", () => ({
   ThreadRouteScreen: (props: Record<string, unknown>) => {
@@ -323,7 +371,14 @@ it("passes embeddedInSplitPane and suspended state to the embedded Coordinator T
     expect(capturedRenderThreadPane).not.toBeNull();
 
     await act(async () => {
-      embeddedRoot.render(<>{capturedRenderThreadPane!("thread-coord", true)}</>);
+      embeddedRoot.render(
+        <>
+          {capturedRenderThreadPane!(
+            { environmentId: ENV_ID, threadId: ThreadId.make("thread-coord") },
+            true,
+          )}
+        </>,
+      );
     });
     expect(threadRouteSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -334,7 +389,14 @@ it("passes embeddedInSplitPane and suspended state to the embedded Coordinator T
     );
 
     await act(async () => {
-      embeddedRoot.render(<>{capturedRenderThreadPane!("thread-coord", false)}</>);
+      embeddedRoot.render(
+        <>
+          {capturedRenderThreadPane!(
+            { environmentId: ENV_ID, threadId: ThreadId.make("thread-coord") },
+            false,
+          )}
+        </>,
+      );
     });
     expect(threadRouteSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({

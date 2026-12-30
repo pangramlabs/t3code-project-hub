@@ -1,5 +1,11 @@
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 
+export interface NewTaskDraftOriginHub {
+  readonly environmentId: string;
+  readonly projectId: string;
+  readonly remoteEnvironmentLabel?: string;
+}
+
 export type NewTaskDraftRouteParams = {
   readonly requestId?: string;
   readonly environmentId?: string | string[];
@@ -12,6 +18,8 @@ export type NewTaskDraftRouteParams = {
   readonly incomingShareId?: string | string[];
   /** The group the new thread joins, when the draft starts from a group heading. */
   readonly group?: ThreadGroup;
+  /** Originating Project Hub when launched via the Hub `+` remote machine picker. */
+  readonly originHub?: NewTaskDraftOriginHub;
 };
 
 export function isDraftThreadRoute(
@@ -42,5 +50,6 @@ export function draftRouteIdentity(draft: NewTaskDraftRouteParams): string {
     draft.worktreePath ?? null,
     first(draft.incomingShareId),
     draft.group?.id ?? null,
+    draft.originHub ? `${draft.originHub.environmentId}:${draft.originHub.projectId}` : null,
   ]);
 }

@@ -15929,5 +15929,11 @@
   "8f1b67d21a498b48": "Powiąż ponownie",
   "3e2c4f9e8248102f": "Testuj",
   "ecea0195303bda42": "Testowanie…",
-  "259995cae992aaee": ["Zapomnić ", ["label"], "? Agenci tutaj przestaną tam pracować, a ich sesja na ", ["label"], " również się zakończy, jeśli odpowiada. Używaj opcji Zapomnij tylko do trwałego usunięcia powiązania; użyj Powiąż ponownie, aby odświeżyć dane uwierzytelniające."]
+  "259995cae992aaee": ["Zapomnić ", ["label"], "? Agenci tutaj przestaną tam pracować, a ich sesja na ", ["label"], " również się zakończy, jeśli odpowiada. Używaj opcji Zapomnij tylko do trwałego usunięcia powiązania; użyj Powiąż ponownie, aby odświeżyć dane uwierzytelniające."],
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "e1c8b70260127a8b": "Wątek utworzony, ale nie udało się go połączyć z tym Hubem",
+  "87e7ec2103ebb939": "Nowy wątek na…",
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " jest offline"],
+  "615445e40a3e4a95": ["Ten wątek działa na ", { "i": 1, "v": "v" }, ". Przełącz go w tryb online lub połącz się z nim, aby przeglądać i prowadzić rozmowę na żywo."],
+  "11b6971e3b6b79c1": ["Ostatni status: ", { "i": 1, "v": "v" }]
 }

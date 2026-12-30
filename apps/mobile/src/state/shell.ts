@@ -46,6 +46,18 @@ export const shellCachesReadAtom = Atom.make((get) => {
   return allRead;
 }).pipe(Atom.withLabel("mobile-shell-caches-read"));
 
+/** Environment IDs whose live thread shell snapshot has synced in this session. */
+export const liveShellEnvironmentIdsAtom = Atom.make((get) => {
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  const live = new Set<EnvironmentId>();
+  for (const environmentId of enabledEnvironmentIds(catalog)) {
+    if (shellSynced(get(environmentShell.stateValueAtom(environmentId)))) {
+      live.add(environmentId);
+    }
+  }
+  return live;
+}).pipe(Atom.withLabel("mobile-live-shell-environment-ids"));
+
 /** Whether the shell applied this thread's removal (archived or deleted) in this session. */
 export function useShellRemovedThread(
   environmentId: EnvironmentId | null,

@@ -15100,5 +15100,11 @@
   "8f1b67d21a498b48": "Volver a vincular",
   "3e2c4f9e8248102f": "Probar",
   "ecea0195303bda42": "Probando…",
-  "259995cae992aaee": ["¿Olvidar ", ["label"], "? Los agentes de aquí dejan de trabajar allí, y su sesión en ", ["label"], " también termina si responde. Usa Olvidar solo para eliminar este vínculo permanentemente; usa Volver a vincular para renovar las credenciales."]
+  "259995cae992aaee": ["¿Olvidar ", ["label"], "? Los agentes de aquí dejan de trabajar allí, y su sesión en ", ["label"], " también termina si responde. Usa Olvidar solo para eliminar este vínculo permanentemente; usa Volver a vincular para renovar las credenciales."],
+  "186d32840600ecf7": [["machine"], " · Sin conexión"],
+  "e1c8b70260127a8b": "Hilo creado, pero no se pudo vincular a este Hub",
+  "87e7ec2103ebb939": "Nuevo hilo en…",
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " está sin conexión"],
+  "615445e40a3e4a95": ["Este hilo se ejecuta en ", { "i": 1, "v": "v" }, ". Ponlo en línea o conéctate a él para inspeccionar e interactuar con la conversación en vivo."],
+  "11b6971e3b6b79c1": ["Último estado: ", { "i": 1, "v": "v" }]
 }

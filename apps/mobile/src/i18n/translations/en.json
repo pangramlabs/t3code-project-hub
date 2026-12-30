@@ -9090,5 +9090,15 @@
   "a9a80e06e1108417": "Expiring soon",
   "b3f75956c0383b83": "Expired",
   "515e51144f464bb3": "Not answering",
-  "a47d9e82ee1eb87b": "Needs attention"
+  "a47d9e82ee1eb87b": "Needs attention",
+  "186d32840600ecf7": [["machine"], " · Offline"],
+  "8e77071e27351969": [{ "i": 1, "v": "v" }, " is offline"],
+  "615445e40a3e4a95": ["This thread runs on ", { "i": 1, "v": "v" }, ". Bring it online or connect to it to inspect and interact with the live conversation."],
+  "11b6971e3b6b79c1": ["Last status: ", { "i": 1, "v": "v" }],
+  "97cb5c9ad6315aaa": "New thread on…",
+  "26ae99e654c28a70": "This machine",
+  "960c52b8d97eea57": ["Updated ", { "i": 1, "v": "v" }],
+  "e1c8b70260127a8b": "Thread created, but could not link it to this Hub",
+  "db03228afc612a1a": "Could not link this thread to the Project Hub.",
+  "4cfe7195af3e0489": "This thread is no longer available."
 }

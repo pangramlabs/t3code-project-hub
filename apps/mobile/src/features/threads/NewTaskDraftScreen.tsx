@@ -6,7 +6,7 @@ import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMar
 import { DraftThreadHeader } from "./DraftThreadHeader";
 import { useComposerAttachmentActions } from "../../state/use-composer-attachment-actions";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
-import { submittedThreadParams } from "./thread-route-state";
+import { submittedThreadParams, type NewTaskDraftOriginHub } from "./thread-route-state";
 import { ThreadScreenBinding, ThreadScreenFallback } from "./ThreadScreenHost";
 import { draftThreadShell } from "./draft-thread-shell";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -15,7 +15,7 @@ import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
 import { AppBar } from "../../components/ui/AppBar";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
@@ -27,7 +27,11 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   CommonActions,
   StackActions,
@@ -72,6 +76,7 @@ import { shownConnectionPhaseAtom } from "../../state/threads";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { useProjectClone } from "../../state/projectClones";
 import { projectEnvironment } from "../../state/projects";
+import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProjectCloneBanner } from "./ProjectCloneBanner";
@@ -85,6 +90,7 @@ import {
   useRemoteConnections,
   useRemoteEnvironmentRuntime,
 } from "../../state/use-remote-environment-registry";
+import { resolveEnvironmentProjectMatch } from "./new-task-project-selection";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
   nextEnvironmentId,
@@ -198,9 +204,14 @@ export function NewTaskDraftScreen(props: {
   readonly incomingShareId?: string;
   /** The group the new thread joins; stamped on the draft the route project creates. */
   readonly group?: ThreadGroup;
+  /** Originating Project Hub when launched via the Hub `+` remote machine picker. */
+  readonly originHub?: NewTaskDraftOriginHub;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const registerRemoteThread = useAtomCommand(serverEnvironment.projectHubRegisterRemoteThread, {
+    reportFailure: false,
+  });
   const [creationMetadata] = useState(makeTurnCommandMetadata);
   const projects = useProjects();
   const flow = useNewTaskFlow();
@@ -777,6 +788,53 @@ export function NewTaskDraftScreen(props: {
         errorDisplayMessage(error, m) ?? gt`The task could not be saved to the outbox.`,
       );
       return null;
+    }
+    if (props.originHub && String(message.environmentId) !== props.originHub.environmentId) {
+      const sentProjectId = message.creation?.projectId ?? selectedProject?.id ?? null;
+      const launchProject =
+        props.initialProjectRef?.environmentId && props.initialProjectRef.projectId
+          ? (projects.find(
+              (project) =>
+                String(project.environmentId) === props.initialProjectRef?.environmentId &&
+                String(project.id) === props.initialProjectRef?.projectId,
+            ) ?? null)
+          : null;
+      const targetProjects = projects.filter(
+        (project) => project.environmentId === message.environmentId,
+      );
+      const matchesOriginProject =
+        props.initialProjectRef?.projectId === undefined
+          ? true
+          : String(message.environmentId) === props.initialProjectRef.environmentId
+            ? String(sentProjectId) === props.initialProjectRef.projectId
+            : launchProject !== null &&
+              resolveEnvironmentProjectMatch(targetProjects, launchProject)?.id === sentProjectId;
+      if (matchesOriginProject) {
+        const trimmedTitle = message.text.trim().slice(0, 120);
+        const targetEnvironmentLabel =
+          flow.environments.find(
+            (environment) => environment.environmentId === message.environmentId,
+          )?.environmentLabel ?? props.originHub.remoteEnvironmentLabel;
+        void registerRemoteThread({
+          environmentId: EnvironmentId.make(props.originHub.environmentId),
+          input: {
+            projectId: ProjectId.make(props.originHub.projectId),
+            remoteEnvironmentId: message.environmentId,
+            remoteThreadId: message.threadId,
+            remoteProjectId: sentProjectId,
+            ...(targetEnvironmentLabel ? { remoteEnvironmentLabel: targetEnvironmentLabel } : {}),
+            title: trimmedTitle || gt`New thread`,
+          },
+        }).then((registered) => {
+          if (registered._tag === "Failure" && !isAtomCommandInterrupted(registered)) {
+            Dialog.alert(
+              gt`Thread created, but could not link it to this Hub`,
+              errorDisplayMessage(squashAtomCommandFailure(registered), m) ??
+                gt`Could not link this thread to the Project Hub.`,
+            );
+          }
+        });
+      }
     }
     promptInputRef.current?.blur();
     navigation.dispatch(

@@ -10,6 +10,7 @@ import {
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   ProjectBoardPost,
   ProjectBoardPostKind,
@@ -61,6 +62,7 @@ export interface ProjectHubViewState {
   readonly activeTab: ProjectHubMobileTab;
   readonly compactPane: ProjectHubCompactPane;
   readonly inspectedThreadId: ThreadId | null;
+  readonly inspectedThread?: ScopedThreadRef | null | undefined;
   readonly requestedArtifactId: string | null;
   readonly requestedArtifactNonce?: number | undefined;
 }
@@ -495,6 +497,7 @@ export function createInitialProjectHubViewState(input?: {
     activeTab,
     compactPane: input?.initialCompactPane ?? "hub",
     inspectedThreadId: null,
+    inspectedThread: null,
     requestedArtifactId,
     ...(requestedArtifactId !== null ? { requestedArtifactNonce: 1 } : {}),
   };
@@ -530,7 +533,21 @@ export function resolveActiveProjectHubThreadId(
   state: ProjectHubViewState,
   coordinatorThreadId: ThreadId | null,
 ): ThreadId | null {
-  return state.inspectedThreadId ?? coordinatorThreadId;
+  return state.inspectedThread?.threadId ?? state.inspectedThreadId ?? coordinatorThreadId;
+}
+
+export function resolveActiveProjectHubThreadRef(
+  state: ProjectHubViewState,
+  hubEnvironmentId: EnvironmentId,
+  coordinatorThreadId: ThreadId | null,
+): ScopedThreadRef | null {
+  if (state.inspectedThread) return state.inspectedThread;
+  if (state.inspectedThreadId !== null) {
+    return { environmentId: hubEnvironmentId, threadId: state.inspectedThreadId };
+  }
+  return coordinatorThreadId !== null
+    ? { environmentId: hubEnvironmentId, threadId: coordinatorThreadId }
+    : null;
 }
 
 export function selectHubTab(
@@ -569,6 +586,26 @@ export function selectHubThread(
   return {
     ...state,
     inspectedThreadId: isCoordinator ? null : threadId,
+    inspectedThread: null,
+    compactPane: layoutMode === "single" ? "thread" : state.compactPane,
+  };
+}
+
+export function selectHubScopedThread(
+  state: ProjectHubViewState,
+  ref: ScopedThreadRef,
+  hubEnvironmentId: EnvironmentId,
+  coordinatorThreadId: ThreadId | null,
+  layoutMode: ProjectHubLayoutMode,
+): ProjectHubViewState {
+  const isCoordinator =
+    ref.environmentId === hubEnvironmentId &&
+    coordinatorThreadId !== null &&
+    ref.threadId === coordinatorThreadId;
+  return {
+    ...state,
+    inspectedThreadId: isCoordinator ? null : ref.threadId,
+    inspectedThread: isCoordinator ? null : ref,
     compactPane: layoutMode === "single" ? "thread" : state.compactPane,
   };
 }
@@ -580,6 +617,7 @@ export function returnToCoordinatorThread(
   return {
     ...state,
     inspectedThreadId: null,
+    inspectedThread: null,
     compactPane: layoutMode === "single" ? "thread" : state.compactPane,
   };
 }

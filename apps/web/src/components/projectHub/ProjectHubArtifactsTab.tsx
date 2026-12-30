@@ -11,6 +11,7 @@ import type {
   ShareCommentModerationAction,
 } from "@t3tools/contracts/artifactShares";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   ProjectArtifactCommentThread,
   ProjectArtifactContent,
@@ -178,6 +179,7 @@ export function ProjectHubArtifactsTab({
   expandedChatIsWorkerThread = false,
   onActiveArtifactContextChange,
   onOpenThread,
+  onOpenThreadRef,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -200,6 +202,7 @@ export function ProjectHubArtifactsTab({
     | ((context: ActiveArtifactContext | null) => void)
     | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onOpenThreadRef?: ((ref: ScopedThreadRef) => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -2534,6 +2537,7 @@ export function ProjectHubArtifactsTab({
                                       : undefined
                                 }
                                 onOpenThread={onOpenThread}
+                                onOpenThreadRef={onOpenThreadRef}
                               />
                             </>
                           )}

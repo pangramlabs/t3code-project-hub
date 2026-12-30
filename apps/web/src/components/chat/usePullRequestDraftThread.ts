@@ -91,6 +91,7 @@ export function usePullRequestDraftThread(input: PullRequestDraftThreadInput) {
         storedDraftSession.draftId,
         {
           threadId: storedDraftSession.threadId,
+          originHub: null,
           ...input,
         },
       );
@@ -111,6 +112,7 @@ export function usePullRequestDraftThread(input: PullRequestDraftThreadInput) {
         createdAt: activeDraftSession.createdAt,
         runtimeMode: activeDraftSession.runtimeMode,
         interactionMode: activeDraftSession.interactionMode,
+        originHub: null,
         ...input,
       });
       return activeDraftSession.threadId;

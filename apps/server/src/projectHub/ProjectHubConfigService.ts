@@ -1,4 +1,4 @@
-import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   computeDndPauseUntilIso,
@@ -14,6 +14,7 @@ import {
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MAX_PROJECT_HUB_REVIEW_ROUNDS,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_LIMIT,
   ProjectHubActiveCatchUpBriefReceipt,
   ProjectHubAttentionPolicy,
   ProjectHubHandoffTombstone,
@@ -28,6 +29,7 @@ import {
   type ProjectHubDreamConfigPatch,
   type ProjectHubPrStackCli,
   type ProjectHubQuietHours,
+  type ProjectHubRemoteThreadRef,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotationConfig,
   type ProjectHubSummary,
@@ -2650,6 +2652,44 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const remoteThreadRefsByProject = new Map<string, Array<ProjectHubRemoteThreadRef>>();
+    if (rows.some((row) => row.enabled === 1)) {
+      const remoteRows = yield* sql<{
+        readonly project_id: string;
+        readonly remote_environment_id: string;
+        readonly remote_thread_id: string;
+      }>`
+        SELECT project_id, remote_environment_id, remote_thread_id
+        FROM (
+          SELECT
+            rt.project_id,
+            rt.remote_environment_id,
+            rt.remote_thread_id,
+            ROW_NUMBER() OVER (
+              PARTITION BY rt.project_id
+              ORDER BY (rt.settled_at IS NOT NULL) ASC, rt.updated_at DESC, rt.created_at DESC
+            ) AS row_rank
+          FROM hub_remote_threads rt
+          INNER JOIN hub_projects p ON p.project_id = rt.project_id
+          WHERE p.enabled = 1
+        )
+        WHERE row_rank <= ${PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_LIMIT}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "config.listSummaries.remoteThreads", cause }),
+        ),
+      );
+      for (const remoteRow of remoteRows) {
+        const list = remoteThreadRefsByProject.get(remoteRow.project_id) ?? [];
+        list.push({
+          remoteEnvironmentId: remoteRow.remote_environment_id as EnvironmentId,
+          remoteThreadId: remoteRow.remote_thread_id as ThreadId,
+        });
+        remoteThreadRefsByProject.set(remoteRow.project_id, list);
+      }
+    }
+
     return rows.map((row): ProjectHubSummary => ({
       projectId: row.project_id as ProjectId,
       enabled: row.enabled === 1,
@@ -2665,6 +2705,9 @@ const make = Effect.gen(function* () {
       claimedTaskCount: Number(row.claimed_task_count),
       blockedTaskCount: Number(row.blocked_task_count),
       pendingInboxCount: Number(row.pending_inbox_count),
+      ...(remoteThreadRefsByProject.has(row.project_id)
+        ? { remoteThreadRefs: remoteThreadRefsByProject.get(row.project_id) }
+        : {}),
     }));
   });
 

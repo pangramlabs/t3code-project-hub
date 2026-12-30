@@ -117,6 +117,7 @@ export function useHubHome(placement: "home" | "sidebar" | "detail") {
           entries.map(({ projectRef, summary }) => ({
             projectRef,
             coordinatorThreadId: summary.coordinatorThreadId,
+            remoteThreads: summary.remoteThreadRefs,
           })),
         )
       : undefined;

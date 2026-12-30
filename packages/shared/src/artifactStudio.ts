@@ -1,4 +1,4 @@
-import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type {
   ProjectArtifactMeta,
   ProjectBoardTask,
@@ -143,6 +143,7 @@ export function parseArtifactStudioSever(raw: unknown): ArtifactStudioSeverMessa
 
 export const ArtifactStudioOpenThreadPayload = Schema.Struct({
   threadId: ThreadId,
+  environmentId: Schema.optional(EnvironmentId),
 });
 export type ArtifactStudioOpenThreadPayload = typeof ArtifactStudioOpenThreadPayload.Type;
 

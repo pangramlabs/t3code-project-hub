@@ -13,6 +13,7 @@ import {
   composerDraftHasUserContent,
   markPromotedDraftThreadByRef,
   type DraftId,
+  type DraftOriginHub,
   type DraftThreadEnvMode,
   type DraftThreadState,
   useComposerDraftStore,
@@ -124,6 +125,11 @@ export function createNewThreadHandler(router: AnyRouter) {
        * never the project's ordinary draft, and an ordinary call never opens or changes it.
        */
       group?: ThreadGroup;
+      /**
+       * Originating Project Hub when launching a thread on a remote machine from the Hub `+` menu.
+       * Omitting or passing `null` clears any prior originHub on a reused draft.
+       */
+      originHub?: DraftOriginHub | null;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
@@ -289,6 +295,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const environmentOverride = options?.environmentSelection
       ? { environmentSelection: options.environmentSelection }
       : {};
+    const originHubOverride = { originHub: options?.originHub ?? null };
     const qualifiedDraftThread =
       qualifiedFallbackProjectKey && qualifiedFallbackProjectKey !== logicalProjectKey
         ? getDraftSessionByLogicalProjectKey(qualifiedFallbackProjectKey, group?.id)
@@ -373,6 +380,7 @@ export function createNewThreadHandler(router: AnyRouter) {
             threadId: emptyStoredDraftThread.threadId,
             ...workspaceContext,
             ...environmentOverride,
+            ...originHubOverride,
             ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
             // Also takes the group's current name.
@@ -424,6 +432,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
         ...environmentOverride,
+        ...originHubOverride,
         ...pickExplicitWorkspaceOptions(options),
       });
       seedPrompt(currentRouteTarget.draftId);
@@ -451,6 +460,7 @@ export function createNewThreadHandler(router: AnyRouter) {
           : {}),
         runtimeMode: defaultRuntimeMode,
         ...environmentOverride,
+        ...originHubOverride,
         ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
         ...(group ? { group } : {}),
       });
