@@ -101,6 +101,7 @@
     "./environments-map": "./src/environmentsMap.ts",
     "./link-batch": "./src/linkBatch.ts",
     "./link-request": "./src/linkRequest.ts",
+    "./peer-link-guidance": "./src/peerLinkGuidance.ts",
     "./scheduled-task-destination": "./src/scheduledTaskDestination.ts",
     "./linked-thread": "./src/linkedThread.ts",
     "./side-thread": "./src/sideThread.ts",

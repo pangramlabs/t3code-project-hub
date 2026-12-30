@@ -1278,6 +1278,10 @@ export const OrchestratorMcpEnvironmentLinkInput = Schema.Struct({
   requestedAccess: Schema.optional(AuthMcpClientAccess).annotate({
     description: "Suggested access. The user picks; default approval-required.",
   }),
+  repair: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Set true to offer a re-link card even when the environment is already linked here.",
+  }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpEnvironmentLinkInput = typeof OrchestratorMcpEnvironmentLinkInput.Type;

@@ -9504,5 +9504,19 @@
   "c6c0a555eb471cbc": "Editores externos da tela podem coeditar ao vivo e adicionar notas adesivas ou propostas em rascunho, que permanecem marcadas como externas e nunca acordam o Coordenador automaticamente.",
   "8045f7ecd0e86aef": "Links públicos permitem apenas visualização ou comentários com login. Altere para E-mails convidados para conceder acesso de Editor ao vivo.",
   "9c9ea95f3e0af5e2": "O agente está editando...",
-  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " colaborador"], "other": [["count"], " colaboradores"] }]]
+  "b3e4cd58462e3afe": [["count", "plural", { "one": [["count"], " colaborador"], "other": [["count"], " colaboradores"] }]],
+  "70552a4ef9dbedfc": "Clique em Reconectar para atualizar este vínculo com identidade de máquina verificada (não precisa esquecer antes).",
+  "97b041d44df9b842": "Clique em Reconectar para emitir uma nova credencial sem esquecer este vínculo.",
+  "201e3ec070e11030": ["Atualize o T3 Code em ", ["label"], " e clique em Reconectar."],
+  "327c372e45f86804": ["Ative os ambientes vinculados em ", ["label"], " (verifique a política da organização ou Configurações → Labs em versões mais antigas) e clique em Testar."],
+  "74f9e88c74d7eb12": ["Verifique o Tailscale Serve, proxy reverso ou regras de firewall na frente de ", ["label"], " e clique em Testar."],
+  "2b3b60bf1915e864": ["Verifique se ", ["label"], " está online e acessível a partir desta máquina e clique em Testar."],
+  "76f60db69d67b658": "Clique em Testar para verificar novamente este vínculo ou em Reconectar para atualizar as credenciais.",
+  "f14757fa31833c02": ["O vínculo com ", ["label"], " funciona, mas expira em ", ["count", "plural", { "one": [["count"], " dia"], "other": [["count"], " dias"] }], "."],
+  "f117eddb3a7ea52c": "Clique em Reconectar para renová-lo antes que expire.",
+  "6d894da1734905fd": ["O vínculo com ", ["label"], " expirou."],
+  "fefebf456336e2b7": [["label"], " não está respondendo no momento."],
+  "81dca506fd085d25": ["O vínculo com ", ["label"], " expira em ", ["count", "plural", { "one": [["count"], " dia"], "other": [["count"], " dias"] }], "."],
+  "a8fffba226fef179": [["label"], " está acessível."],
+  "9b07015db9842b00": "Nenhuma ação necessária."
 }

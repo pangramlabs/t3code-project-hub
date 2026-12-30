@@ -13,6 +13,7 @@ import {
   type PeerLinkCreateInput,
   type PeerLinkName,
   type PeerLinkSummary,
+  type PeerLinkTestResult,
   PeerLinkError,
 } from "@t3tools/contracts/peerLink";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -31,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -46,6 +48,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as PeerLinkDiagnostics from "./peerLinkDiagnostics.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
@@ -133,6 +136,10 @@ export class PeerLinks extends Context.Service<
     readonly resolve: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<ResolvedPeerLink, PeerLinkError>;
+    /** Runs an on-demand authenticated `/mcp` health check against a linked peer. */
+    readonly test: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<PeerLinkTestResult, PeerLinkError>;
     /** Records the outcome of a call, so listing shows whether the peer answered last time. */
     readonly recordOutcome: (
       environmentId: EnvironmentId,
@@ -1000,6 +1007,52 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
+  const test: PeerLinks["Service"]["test"] = Effect.fn("PeerLinks.test")(function* (environmentId) {
+    if (disabled !== undefined) {
+      return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+    }
+    const stored = yield* get(environmentId);
+    if (Option.isNone(stored)) {
+      return yield* new PeerLinkError({
+        reason: "unknown_link",
+        message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+      });
+    }
+    const resolvedResult = yield* resolve(environmentId).pipe(Effect.result);
+    if (Result.isFailure(resolvedResult)) {
+      const error = resolvedResult.failure;
+      const diagnostic = PeerLinkDiagnostics.diagnosePeerLinkResolveError(
+        error,
+        stored.value.label,
+      );
+      if (diagnostic === undefined) return yield* error;
+      if (diagnostic.persistLastError && error.reason !== "expired") {
+        yield* recordOutcome(environmentId, { error: diagnostic.message });
+      }
+      return PeerLinkDiagnostics.toPeerLinkTestResult(diagnostic);
+    }
+    const resolved = resolvedResult.success;
+    const self = yield* environment.getDescriptor;
+    const diagnostic = yield* PeerLinkDiagnostics.probePeerMcpLink({
+      httpClient: peerHttpClient,
+      url: resolved.url,
+      token: resolved.token,
+      label: resolved.link.label,
+      selfEnvironmentId: self.environmentId,
+      timeout: probeTimeout(resolved.url),
+      onLinkExpiresAt: (expiresAt) =>
+        DateTime.Equivalence(expiresAt, resolved.link.expiresAt)
+          ? Effect.void
+          : recordExpiry(environmentId, expiresAt),
+    });
+    if (diagnostic.ok) {
+      yield* recordOutcome(environmentId, { error: null });
+    } else if (diagnostic.persistLastError) {
+      yield* recordOutcome(environmentId, { error: diagnostic.message });
+    }
+    return PeerLinkDiagnostics.toPeerLinkTestResult(diagnostic);
+  });
+
   return PeerLinks.of({
     disabled,
     link,
@@ -1009,6 +1062,7 @@ const make = Effect.gen(function* () {
     get,
     unlink,
     resolve,
+    test,
     recordOutcome,
     recordExpiry,
   });

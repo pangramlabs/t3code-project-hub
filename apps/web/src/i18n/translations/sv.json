@@ -14815,5 +14815,19 @@
   "297f415036fbc412": "Historik",
   "beb5e887d05e6b3a": "Gör om",
   "235f36c681535a9a": "Ångra kunde inte tillämpas rent eftersom en annan medarbetare länkade till det elementet. Återsynkroniserad med rummet.",
-  "bbd0dd5e58e4b9ff": "Den ändringen kunde inte tillämpas och arbetsytan återsynkroniserades med rummet."
+  "bbd0dd5e58e4b9ff": "Den ändringen kunde inte tillämpas och arbetsytan återsynkroniserades med rummet.",
+  "70552a4ef9dbedfc": "Klicka på Länka igen för att uppdatera länken med verifierad maskinidentitet (du behöver inte glömma den först).",
+  "97b041d44df9b842": "Klicka på Länka igen för att utfärda nya autentiseringsuppgifter utan att glömma den här länken.",
+  "201e3ec070e11030": ["Uppdatera T3 Code på ", ["label"], " och klicka sedan på Länka igen."],
+  "327c372e45f86804": ["Aktivera länkade miljöer på ", ["label"], " (kontrollera organisationspolicyn, eller Inställningar → Labs i äldre versioner) och klicka sedan på Testa."],
+  "74f9e88c74d7eb12": ["Kontrollera Tailscale Serve, omvänd proxy eller brandväggsregler framför ", ["label"], " och klicka sedan på Testa."],
+  "2b3b60bf1915e864": ["Kontrollera att ", ["label"], " är online och nåbar från den här datorn och klicka sedan på Testa."],
+  "76f60db69d67b658": "Klicka på Testa för att kontrollera länken igen, eller på Länka igen för att uppdatera autentiseringsuppgifterna.",
+  "f14757fa31833c02": ["Länken till ", ["label"], " fungerar, men går ut om ", ["count", "plural", { "one": [["count"], " dag"], "other": [["count"], " dagar"] }], "."],
+  "f117eddb3a7ea52c": "Klicka på Länka igen för att förnya den innan den går ut.",
+  "6d894da1734905fd": ["Länken till ", ["label"], " har gått ut."],
+  "fefebf456336e2b7": [["label"], " svarar inte just nu."],
+  "81dca506fd085d25": ["Länken till ", ["label"], " går ut om ", ["count", "plural", { "one": [["count"], " dag"], "other": [["count"], " dagar"] }], "."],
+  "a8fffba226fef179": [["label"], " är nåbar."],
+  "9b07015db9842b00": "Ingen åtgärd behövs."
 }

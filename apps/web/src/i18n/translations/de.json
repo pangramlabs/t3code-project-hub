@@ -15329,5 +15329,19 @@
   "297f415036fbc412": "Verlauf",
   "beb5e887d05e6b3a": "Wiederherstellen",
   "235f36c681535a9a": "Rückgängig konnte nicht sauber angewendet werden, da ein anderer Mitarbeitender dieses Element verknüpft hat. Mit dem Raum neu synchronisiert.",
-  "bbd0dd5e58e4b9ff": "Diese Änderung konnte nicht angewendet werden und die Zeichenfläche wurde mit dem Raum neu synchronisiert."
+  "bbd0dd5e58e4b9ff": "Diese Änderung konnte nicht angewendet werden und die Zeichenfläche wurde mit dem Raum neu synchronisiert.",
+  "70552a4ef9dbedfc": "Klicke auf Erneut verknüpfen, um diese Verknüpfung mit verifizierter Maschinenidentität zu aktualisieren (kein vorheriges Entfernen nötig).",
+  "97b041d44df9b842": "Klicke auf Erneut verknüpfen, um neue Zugangsdaten auszustellen, ohne diese Verknüpfung zu entfernen.",
+  "201e3ec070e11030": ["Aktualisiere T3 Code auf ", ["label"], " und klicke dann auf Erneut verknüpfen."],
+  "327c372e45f86804": ["Aktiviere verknüpfte Umgebungen auf ", ["label"], " (prüfe die Organisationsrichtlinie oder Einstellungen → Labs in älteren Versionen) und klicke dann auf Testen."],
+  "74f9e88c74d7eb12": ["Prüfe Tailscale Serve, Reverse-Proxy- oder Firewall-Regeln vor ", ["label"], " und klicke dann auf Testen."],
+  "2b3b60bf1915e864": ["Stelle sicher, dass ", ["label"], " online und von diesem Rechner aus erreichbar ist, und klicke dann auf Testen."],
+  "76f60db69d67b658": "Klicke auf Testen, um diese Verknüpfung erneut zu prüfen, oder auf Erneut verknüpfen, um Zugangsdaten zu aktualisieren.",
+  "f14757fa31833c02": ["Die Verknüpfung mit ", ["label"], " funktioniert, läuft aber in ", ["count", "plural", { "one": [["count"], " Tag"], "other": [["count"], " Tagen"] }], " ab."],
+  "f117eddb3a7ea52c": "Klicke auf Erneut verknüpfen, um sie vor Ablauf zu verlängern.",
+  "6d894da1734905fd": ["Die Verknüpfung mit ", ["label"], " ist abgelaufen."],
+  "fefebf456336e2b7": [["label"], " antwortet gerade nicht."],
+  "81dca506fd085d25": ["Die Verknüpfung mit ", ["label"], " läuft in ", ["count", "plural", { "one": [["count"], " Tag"], "other": [["count"], " Tagen"] }], " ab."],
+  "a8fffba226fef179": [["label"], " ist erreichbar."],
+  "9b07015db9842b00": "Keine Aktion erforderlich."
 }

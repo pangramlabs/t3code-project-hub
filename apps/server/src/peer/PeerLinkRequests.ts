@@ -38,6 +38,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinkDiagnostics from "./peerLinkDiagnostics.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 type LinkRequestItem = Extract<OrchestrationV2TurnItem, { readonly type: "link_request" }>;
@@ -109,13 +110,18 @@ const make = Effect.gen(function* () {
       );
 
   /**
-   * The stored link to `environmentId`, or nothing once it has expired: an
-   * expired link needs a new pairing code, which only the card asks for.
+   * The stored link to `environmentId`, or nothing once it has expired or recorded an
+   * auth/identity error requiring a fresh credential via the link card.
    */
   const usableLink = (environmentId: EnvironmentId) =>
     Effect.all([peerLinks.get(environmentId), DateTime.now]).pipe(
       Effect.map(([linked, now]) =>
-        Option.filter(linked, (link) => DateTime.isGreaterThan(link.expiresAt, now)),
+        Option.filter(
+          linked,
+          (link) =>
+            DateTime.isGreaterThan(link.expiresAt, now) &&
+            !PeerLinkDiagnostics.peerLinkNeedsRelink(link.lastError),
+        ),
       ),
     );
 
@@ -215,8 +221,8 @@ const make = Effect.gen(function* () {
             "Pass either environmentId or url, not both. Pass neither to let the user pick the machine.",
         });
       }
-      // A machine already linked needs no card: the agent can use it now.
-      if (input.environmentId !== undefined) {
+      // A machine already linked needs no card unless repair was requested or the link needs re-linking.
+      if (input.environmentId !== undefined && input.repair !== true) {
         const linked = yield* usableLink(input.environmentId).pipe(
           Effect.mapError(
             (error) =>
@@ -319,7 +325,7 @@ const make = Effect.gen(function* () {
                   new PeerLinkError({
                     reason: "unknown_link",
                     message:
-                      "That environment is no longer linked here, or its link expired. Link it again.",
+                      "That environment is no longer linked here, or its link expired or needs to be re-linked. Link it again.",
                   }),
                 ),
               onSome: (linked) => Effect.succeed(linkedOutcome(linked)),

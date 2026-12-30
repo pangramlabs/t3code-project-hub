@@ -70,6 +70,97 @@ export const PeerLinkRemoveResult = Schema.Struct({
 });
 export type PeerLinkRemoveResult = typeof PeerLinkRemoveResult.Type;
 
+export const PeerLinkTestInput = Schema.Struct({ environmentId: EnvironmentId });
+export type PeerLinkTestInput = typeof PeerLinkTestInput.Type;
+
+/** Explicit failure kinds produced by peer link diagnostics and on-demand testing. */
+export const PeerLinkFailureDiagnosticKind = Schema.Literals([
+  "legacy_unbound_link",
+  "linked_environments_off",
+  "revoked",
+  "proxy_forbidden",
+  "unreachable",
+  "incompatible",
+  "unknown",
+]);
+export type PeerLinkFailureDiagnosticKind = typeof PeerLinkFailureDiagnosticKind.Type;
+
+export const PeerLinkDiagnosticKind = Schema.Literals([
+  "ok",
+  ...PeerLinkFailureDiagnosticKind.literals,
+]);
+export type PeerLinkDiagnosticKind = typeof PeerLinkDiagnosticKind.Type;
+
+/** On-demand authenticated health check result for a single linked environment. */
+export const PeerLinkTestResult = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    kind: Schema.Literal("ok"),
+    message: Schema.String,
+    nextStep: Schema.String,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    kind: PeerLinkFailureDiagnosticKind,
+    message: Schema.String,
+    nextStep: Schema.String,
+  }),
+]);
+export type PeerLinkTestResult = typeof PeerLinkTestResult.Type;
+
+/**
+ * Classifies a persisted `last_error` string into an explicit failure kind so server repair
+ * checks and client troubleshooting guidance agree on a single mapping.
+ */
+export function classifyPeerLinkErrorMessage(message: string): PeerLinkFailureDiagnosticKind {
+  const normalized = message.toLowerCase();
+  if (
+    normalized.includes("predates verified machine identity") ||
+    normalized.includes("invalid_sender_thread") ||
+    normalized.includes("invalid_federation_source")
+  ) {
+    return "legacy_unbound_link";
+  }
+  if (
+    normalized.includes("no longer accepts this link") ||
+    normalized.includes("revoked") ||
+    normalized.includes("lost its credential") ||
+    normalized.includes("refused the read") ||
+    normalized.includes("capability_denied")
+  ) {
+    return "revoked";
+  }
+  if (
+    normalized.includes("cannot keep a linked agent's limits") ||
+    normalized.includes("did not match this version") ||
+    normalized.includes("does not share its threads") ||
+    normalized.includes("update both environments") ||
+    normalized.includes("update it, then link again")
+  ) {
+    return "incompatible";
+  }
+  if (
+    normalized.includes("linked environments turned off") ||
+    normalized.includes("linked_environments_off")
+  ) {
+    return "linked_environments_off";
+  }
+  if (
+    normalized.includes("returned http 403 before reaching t3 code") ||
+    normalized.includes("proxy_forbidden")
+  ) {
+    return "proxy_forbidden";
+  }
+  if (
+    normalized.includes("did not answer") ||
+    normalized.includes("unreachable") ||
+    normalized.includes("timed out")
+  ) {
+    return "unreachable";
+  }
+  return "unknown";
+}
+
 /** Why linking or calling a peer failed, in words a user can act on. */
 export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLinkError", {
   reason: Schema.Literals([

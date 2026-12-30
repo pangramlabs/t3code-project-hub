@@ -15910,5 +15910,19 @@
   "297f415036fbc412": "Historia",
   "beb5e887d05e6b3a": "Ponów",
   "235f36c681535a9a": "Nie udało się czysto cofnąć zmiany, ponieważ inny współpracownik połączył się z tym elementem. Ponownie zsynchronizowano z pokojem.",
-  "bbd0dd5e58e4b9ff": "Nie udało się zastosować tej zmiany i kanwa została ponownie zsynchronizowana z pokojem."
+  "bbd0dd5e58e4b9ff": "Nie udało się zastosować tej zmiany i kanwa została ponownie zsynchronizowana z pokojem.",
+  "70552a4ef9dbedfc": "Kliknij Połącz ponownie, aby odświeżyć to połączenie ze zweryfikowaną tożsamością maszyny (bez wcześniejszego usuwania).",
+  "97b041d44df9b842": "Kliknij Połącz ponownie, aby wydać nowe poświadczenia bez usuwania tego połączenia.",
+  "201e3ec070e11030": ["Zaktualizuj T3 Code na ", ["label"], ", a następnie kliknij Połącz ponownie."],
+  "327c372e45f86804": ["Włącz połączone środowiska na ", ["label"], " (sprawdź politykę organizacji lub Ustawienia → Labs w starszych wersjach), a następnie kliknij Testuj."],
+  "74f9e88c74d7eb12": ["Sprawdź Tailscale Serve, odwrotne proxy lub reguły zapory przed ", ["label"], ", a następnie kliknij Testuj."],
+  "2b3b60bf1915e864": ["Upewnij się, że ", ["label"], " jest online i osiągalny z tej maszyny, a następnie kliknij Testuj."],
+  "76f60db69d67b658": "Kliknij Testuj, aby ponownie sprawdzić połączenie, lub Połącz ponownie, aby odświeżyć poświadczenia.",
+  "f14757fa31833c02": ["Połączenie z ", ["label"], " działa, ale wygaśnie za ", ["count", "plural", { "one": [["count"], " dzień"], "other": [["count"], " dni"] }], "."],
+  "f117eddb3a7ea52c": "Kliknij Połącz ponownie, aby je odnowić przed wygaśnięciem.",
+  "6d894da1734905fd": ["Połączenie z ", ["label"], " wygasło."],
+  "fefebf456336e2b7": [["label"], " obecnie nie odpowiada."],
+  "81dca506fd085d25": ["Połączenie z ", ["label"], " wygaśnie za ", ["count", "plural", { "one": [["count"], " dzień"], "other": [["count"], " dni"] }], "."],
+  "a8fffba226fef179": [["label"], " jest osiągalny."],
+  "9b07015db9842b00": "Brak wymaganych działań."
 }
