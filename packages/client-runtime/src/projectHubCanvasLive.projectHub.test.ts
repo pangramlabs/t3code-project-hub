@@ -1187,4 +1187,111 @@ describe("projectHubCanvasLive", () => {
     controller.stop();
     serverYDoc.destroy();
   });
+
+  it("R-83: coalesces high-frequency drag updates into compact WebSocket batches and flushes trailing edits on stop", async () => {
+    const baseDoc = makeBaseDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const socket = new FakeCanvasSocket();
+    let clockMs = 1_000;
+    const scheduled: Array<() => void> = [];
+
+    const controller = createCanvasLiveRoomController({
+      authority: "local",
+      initialDocument: baseDoc,
+      localActorId: "human-ben",
+      localLabel: "Ben",
+      localColor: "#3b82f6",
+      localTrustLevel: "trusted_owner",
+      updateCoalesceMs: 80,
+      now: () => clockMs,
+      setTimeoutFn: (fn) => {
+        scheduled.push(fn);
+        return scheduled.length as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeoutFn: () => {},
+      resolveConnection: async () => ({
+        ok: true,
+        authority: "local",
+        url: "wss://hub.test/api/project-hub/canvas-room",
+        canWrite: true,
+        role: "local_owner",
+      }),
+      createWebSocket: () => socket,
+      onStateChange: () => {},
+      onDocumentSync: () => {},
+    });
+
+    controller.start();
+    await Promise.resolve();
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    expect(controller.getState().kind).toBe("synced_live");
+
+    // Simulate 30 animation frames (500ms at 60fps) of dragging node-a across the canvas.
+    let currentDoc = baseDoc;
+    for (let step = 1; step <= 30; step += 1) {
+      clockMs += 1;
+      const nextDoc: B3CanvasDocumentV1 = {
+        ...currentDoc,
+        elements: {
+          ...currentDoc.elements,
+          "node-a": {
+            ...(currentDoc.elements["node-a"] as B3CanvasNodeElement),
+            x: 40 + step * 5,
+            y: 40 + step * 3,
+          },
+        },
+      };
+      expect(controller.applyLocalDocument(nextDoc, currentDoc)).toBe(true);
+      currentDoc = nextDoc;
+    }
+
+    // Only the leading frame should have been sent immediately; the remaining 29 coalesce into 1 trailing timer.
+    const updatesBeforeFlush = socket.sent
+      .map((raw) => decodeCanvasRoomFrame(raw))
+      .filter((r) => r.ok && r.frame.type === "update");
+    expect(updatesBeforeFlush).toHaveLength(1);
+    expect(scheduled).toHaveLength(1);
+
+    // Firing the trailing timer merges all 29 drag frames into one single compact update frame.
+    clockMs += 80;
+    scheduled[0]!();
+    const updatesAfterFlush = socket.sent
+      .map((raw) => decodeCanvasRoomFrame(raw))
+      .filter((r) => r.ok && r.frame.type === "update");
+    expect(updatesAfterFlush).toHaveLength(2);
+
+    // One more trailing edit right before stop() must flush synchronously before socket close.
+    clockMs += 10;
+    const finalDoc: B3CanvasDocumentV1 = {
+      ...currentDoc,
+      elements: {
+        ...currentDoc.elements,
+        "node-a": {
+          ...(currentDoc.elements["node-a"] as B3CanvasNodeElement),
+          x: 500,
+          y: 300,
+        },
+      },
+    };
+    expect(controller.applyLocalDocument(finalDoc, currentDoc)).toBe(true);
+    controller.stop();
+
+    const allUpdates = socket.sent
+      .map((raw) => decodeCanvasRoomFrame(raw))
+      .filter((r) => r.ok && r.frame.type === "update");
+    expect(allUpdates).toHaveLength(3);
+    for (const entry of allUpdates) {
+      if (entry.ok && entry.frame.type === "update") {
+        applyVerifiedCanvasYjsUpdate(serverYDoc, entry.frame.update, "peer:ben");
+      }
+    }
+    const serverNodeA = readCanvasFromYDoc(serverYDoc).elements["node-a"] as B3CanvasNodeElement;
+    expect(serverNodeA.x).toBe(500);
+    expect(serverNodeA.y).toBe(300);
+
+    serverYDoc.destroy();
+  });
 });

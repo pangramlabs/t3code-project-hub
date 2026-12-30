@@ -17,6 +17,7 @@ import {
   EXCALIDRAW_FONT_FAMILY,
   excalidrawElementsToB3DocumentWithMeta,
   getSelectedB3ElementId,
+  reconcileExcalidrawSceneElements,
   type CanvasThemeMode,
   type ExcalidrawElementLike,
 } from "./canvasExcalidrawAdapter";
@@ -26,6 +27,43 @@ import {
 } from "./CanvasPresenceOverlay";
 
 const EXCALIDRAW_ASSET_PATH = "/excalidraw-assets/";
+
+const EXCALIDRAW_UI_OPTIONS = {
+  canvasActions: {
+    loadScene: false,
+    saveToActiveFile: false,
+    saveAsImage: true,
+    export: false,
+    toggleTheme: false,
+    clearCanvas: false,
+    changeViewBackgroundColor: false,
+  },
+} as const;
+
+function isUserInteractingWithExcalidraw(
+  appState: ReturnType<ExcalidrawImperativeAPI["getAppState"]>,
+): boolean {
+  return (
+    appState.selectedElementsAreBeingDragged ||
+    appState.isResizing ||
+    appState.isRotating ||
+    appState.resizingElement !== null ||
+    appState.newElement !== null ||
+    appState.multiElement !== null ||
+    appState.editingTextElement !== null ||
+    appState.editingLinearElement !== null ||
+    appState.selectionElement !== null ||
+    appState.cursorButton === "down"
+  );
+}
+
+interface PendingSurfaceSync {
+  readonly key: number;
+  readonly source: "remote" | "explicit";
+  readonly theme: CanvasThemeMode;
+  readonly document: B3CanvasDocumentV1;
+  readonly backgroundColor: string;
+}
 
 function ensureExcalidrawAssetPath(): void {
   if (typeof window === "undefined") return;
@@ -51,6 +89,7 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 export interface ExcalidrawCanvasSurfaceProps {
   readonly document: B3CanvasDocumentV1;
   readonly externalSyncKey: number;
+  readonly externalSyncSource?: "remote" | "explicit" | undefined;
   readonly theme: CanvasThemeMode;
   readonly mode: "edit" | "propose";
   readonly readOnly: boolean;
@@ -68,6 +107,7 @@ export interface ExcalidrawCanvasSurfaceProps {
 export default function ExcalidrawCanvasSurface({
   document,
   externalSyncKey,
+  externalSyncSource = "explicit",
   theme,
   mode,
   readOnly,
@@ -96,6 +136,7 @@ export default function ExcalidrawCanvasSurface({
     key: externalSyncKey,
     theme,
   });
+  const pendingSyncRef = useRef<PendingSurfaceSync | null>(null);
   const [viewport, setViewport] = useState<CanvasPresenceViewportTransform>({
     scrollX: 0,
     scrollY: 0,
@@ -194,29 +235,106 @@ export default function ExcalidrawCanvasSurface({
   // Excalidraw implements theme="dark" via CSS `filter: invert(93%) hue-rotate(180deg)` on its
   // canvas, so scene elements and viewBackgroundColor must stay in Excalidraw's light-space palette.
   const sceneTheme: CanvasThemeMode = "light";
-  const initialElements = b3DocumentToExcalidrawElements(document, { theme: sceneTheme });
   const backgroundColor = theme === "dark" ? "#ffffff" : "#f8fafc";
+  const [initialData] = useState(() => ({
+    elements: b3DocumentToExcalidrawElements(document, { theme: sceneTheme }) as never,
+    appState: {
+      viewBackgroundColor: backgroundColor,
+      currentItemRoughness: document.styleDefaults.roughness,
+      currentItemFontFamily: EXCALIDRAW_FONT_FAMILY[document.styleDefaults.fontFamily],
+      currentItemStrokeWidth: 1.5,
+      currentItemFillStyle: "solid" as const,
+    },
+    scrollToContent: true,
+  }));
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes external scene mutations (Inspector edits, Auto-Layout, Quick Sticky, live Yjs peer/agent updates, version switch, theme) into Excalidraw's imperative scene store without looping on local pointer edits.
-  useEffect(() => {
+  const applySurfaceSyncIfReady = useStableCallback((sync: PendingSurfaceSync) => {
     const api = apiRef.current;
-    if (!api) return;
-    if (appliedSyncRef.current.key === externalSyncKey && appliedSyncRef.current.theme === theme) {
+    if (!api) {
+      pendingSyncRef.current = sync;
       return;
     }
-    appliedSyncRef.current = { key: externalSyncKey, theme };
-    latestDocRef.current = document;
-    const nextElements = b3DocumentToExcalidrawElements(document, { theme: sceneTheme });
+    const appState = api.getAppState();
+    if (sync.source === "remote" && isUserInteractingWithExcalidraw(appState)) {
+      pendingSyncRef.current = sync;
+      return;
+    }
+    pendingSyncRef.current = null;
+    const themeChanged = appliedSyncRef.current.theme !== sync.theme;
+    appliedSyncRef.current = { key: sync.key, theme: sync.theme };
+
+    const currentSceneElements = api.getSceneElements() as ReadonlyArray<ExcalidrawElementLike>;
+    if (!themeChanged) {
+      const { document: liveSceneDoc } = excalidrawElementsToB3DocumentWithMeta(
+        currentSceneElements,
+        latestDocRef.current,
+        {
+          mode: modeRef.current,
+          authorKind,
+          authorLabel,
+        },
+      );
+      if (areB3CanvasDocumentsEqual(liveSceneDoc, sync.document)) {
+        latestDocRef.current = sync.document;
+        return;
+      }
+    }
+
+    const prevDoc = latestDocRef.current;
+    latestDocRef.current = sync.document;
+    const rawNextElements = b3DocumentToExcalidrawElements(sync.document, { theme: sceneTheme });
+    const nextElements = reconcileExcalidrawSceneElements({
+      currentElements: currentSceneElements,
+      nextElements: rawNextElements,
+      prevDoc,
+      nextDoc: sync.document,
+      themeChanged,
+    });
+    const nextIds = new Set(nextElements.map((el) => el.id));
+    const preservedSelection: Record<string, true> = {};
+    for (const [id, selected] of Object.entries(appState.selectedElementIds ?? {})) {
+      if (selected && nextIds.has(id)) {
+        preservedSelection[id] = true;
+      }
+    }
     api.updateScene({
       elements: nextElements as never,
       captureUpdate: CaptureUpdateAction.NEVER,
       appState: {
-        viewBackgroundColor: backgroundColor,
-        currentItemRoughness: document.styleDefaults.roughness,
-        currentItemFontFamily: EXCALIDRAW_FONT_FAMILY[document.styleDefaults.fontFamily],
+        viewBackgroundColor: sync.backgroundColor,
+        currentItemRoughness: sync.document.styleDefaults.roughness,
+        currentItemFontFamily: EXCALIDRAW_FONT_FAMILY[sync.document.styleDefaults.fontFamily],
+        selectedElementIds: preservedSelection,
       },
     });
-  }, [externalSyncKey, theme, backgroundColor, document]);
+  });
+
+  const flushPendingRemoteSyncIfIdle = useStableCallback(() => {
+    const pending = pendingSyncRef.current;
+    if (pending === null) return;
+    applySurfaceSyncIfReady(pending);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes external scene mutations (Inspector edits, Auto-Layout, Quick Sticky, live Yjs peer/agent updates, version switch, theme) into Excalidraw's imperative scene store without looping on local pointer edits or interrupting active drags/text edits.
+  useEffect(() => {
+    if (appliedSyncRef.current.key === externalSyncKey && appliedSyncRef.current.theme === theme) {
+      return;
+    }
+    applySurfaceSyncIfReady({
+      key: externalSyncKey,
+      source: externalSyncSource,
+      theme,
+      document,
+      backgroundColor,
+    });
+  }, [
+    applySurfaceSyncIfReady,
+    backgroundColor,
+    document,
+    externalSyncKey,
+    externalSyncSource,
+    theme,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Imperatively pans Excalidraw's viewport when the user selects an element from the Inspector or Comments rail.
   useEffect(() => {
@@ -264,8 +382,17 @@ export default function ExcalidrawCanvasSurface({
         },
       );
       if (requiresSurfaceResync && apiRef.current) {
+        const currentSceneElements =
+          apiRef.current.getSceneElements() as ReadonlyArray<ExcalidrawElementLike>;
+        const rawSyncedElements = b3DocumentToExcalidrawElements(nextDoc, { theme: sceneTheme });
+        const syncedElements = reconcileExcalidrawSceneElements({
+          currentElements: currentSceneElements,
+          nextElements: rawSyncedElements,
+          prevDoc,
+          nextDoc,
+          themeChanged: false,
+        });
         latestDocRef.current = nextDoc;
-        const syncedElements = b3DocumentToExcalidrawElements(nextDoc, { theme: sceneTheme });
         apiRef.current.updateScene({
           elements: syncedElements as never,
           captureUpdate: CaptureUpdateAction.NEVER,
@@ -275,6 +402,49 @@ export default function ExcalidrawCanvasSurface({
         latestDocRef.current = nextDoc;
         onDocumentChange(nextDoc, prevDoc);
       }
+      flushPendingRemoteSyncIfIdle();
+    },
+  );
+
+  const handleExcalidrawApi = useStableCallback((api: ExcalidrawImperativeAPI) => {
+    if (apiRef.current === api) return;
+    apiRef.current = api;
+    flushPendingRemoteSyncIfIdle();
+    requestAnimationFrame(() => {
+      if (!userViewportEditedRef.current) {
+        fitCanvasToViewport(api);
+      } else {
+        syncViewportFromApi(api);
+      }
+    });
+  });
+
+  const handlePointerUpdate = useStableCallback(
+    (payload: { readonly pointer: { readonly x: number; readonly y: number } }) => {
+      const { x, y } = payload.pointer;
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        onPointerMoveCanvas?.({ x: Math.round(x), y: Math.round(y) });
+      }
+    },
+  );
+
+  const handleScrollChange = useStableCallback(
+    (scrollX: number, scrollY: number, zoom: { readonly value: number }) => {
+      const nextZoom = zoom.value;
+      setViewport((prev) =>
+        prev.scrollX === scrollX && prev.scrollY === scrollY && prev.zoom === nextZoom
+          ? prev
+          : { scrollX, scrollY, zoom: nextZoom },
+      );
+    },
+  );
+
+  const handleExcalidrawChange = useStableCallback(
+    (
+      elements: ReadonlyArray<unknown>,
+      appState: { readonly selectedElementIds?: Readonly<Record<string, boolean>> },
+    ) => {
+      handleChange(elements as ReadonlyArray<ExcalidrawElementLike>, appState);
     },
   );
 
@@ -291,6 +461,12 @@ export default function ExcalidrawCanvasSurface({
       onPointerDown={() => {
         userViewportEditedRef.current = true;
       }}
+      onPointerUp={() => {
+        requestAnimationFrame(() => flushPendingRemoteSyncIfIdle());
+      }}
+      onBlurCapture={() => {
+        requestAnimationFrame(() => flushPendingRemoteSyncIfIdle());
+      }}
       onWheel={() => {
         userViewportEditedRef.current = true;
       }}
@@ -299,63 +475,14 @@ export default function ExcalidrawCanvasSurface({
       }}
     >
       <Excalidraw
-        excalidrawAPI={(api) => {
-          apiRef.current = api;
-          requestAnimationFrame(() => {
-            if (!userViewportEditedRef.current) {
-              fitCanvasToViewport(api);
-            } else {
-              syncViewportFromApi(api);
-            }
-          });
-        }}
+        excalidrawAPI={handleExcalidrawApi}
         theme={theme}
         viewModeEnabled={readOnly}
-        initialData={{
-          elements: initialElements as never,
-          appState: {
-            viewBackgroundColor: backgroundColor,
-            currentItemRoughness: document.styleDefaults.roughness,
-            currentItemFontFamily: EXCALIDRAW_FONT_FAMILY[document.styleDefaults.fontFamily],
-            currentItemStrokeWidth: 1.5,
-            currentItemFillStyle: "solid",
-          },
-          scrollToContent: true,
-        }}
-        UIOptions={{
-          canvasActions: {
-            loadScene: false,
-            saveToActiveFile: false,
-            saveAsImage: true,
-            export: false,
-            toggleTheme: false,
-            clearCanvas: false,
-            changeViewBackgroundColor: false,
-          },
-        }}
-        {...(onPointerMoveCanvas
-          ? {
-              onPointerUpdate: (payload: {
-                readonly pointer: { readonly x: number; readonly y: number };
-              }) => {
-                const { x, y } = payload.pointer;
-                if (Number.isFinite(x) && Number.isFinite(y)) {
-                  onPointerMoveCanvas({ x: Math.round(x), y: Math.round(y) });
-                }
-              },
-            }
-          : {})}
-        onScrollChange={(scrollX, scrollY, zoom) => {
-          const nextZoom = zoom.value;
-          setViewport((prev) =>
-            prev.scrollX === scrollX && prev.scrollY === scrollY && prev.zoom === nextZoom
-              ? prev
-              : { scrollX, scrollY, zoom: nextZoom },
-          );
-        }}
-        onChange={(elements, appState) =>
-          handleChange(elements as ReadonlyArray<ExcalidrawElementLike>, appState)
-        }
+        initialData={initialData}
+        UIOptions={EXCALIDRAW_UI_OPTIONS}
+        {...(onPointerMoveCanvas ? { onPointerUpdate: handlePointerUpdate } : {})}
+        onScrollChange={handleScrollChange}
+        onChange={handleExcalidrawChange}
       />
       <CanvasPresenceViewportOverlay peers={peers} document={document} viewport={viewport} />
     </div>

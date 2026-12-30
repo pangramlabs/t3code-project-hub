@@ -202,7 +202,13 @@ export default function SharedCanvasViewer({
   const [zoom, setZoom] = useState(1);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<"edit" | "propose">("edit");
-  const [externalSyncKey, setExternalSyncKey] = useState(0);
+  const [externalSync, setExternalSync] = useState<{
+    readonly key: number;
+    readonly source: "remote" | "explicit";
+  }>({ key: 0, source: "explicit" });
+  const bumpExternalSync = (source: "remote" | "explicit") => {
+    setExternalSync((prev) => ({ key: prev.key + 1, source }));
+  };
   const [localActorId] = useState(() => `ext-${randomUUID().slice(0, 8)}`);
   const [rejectedEditNotice, setRejectedEditNotice] = useState<string | null>(null);
 
@@ -216,7 +222,7 @@ export default function SharedCanvasViewer({
 
   if (liveDocState.sourceContent !== content) {
     setLiveDocState({ sourceContent: content, doc: snapshotDoc });
-    setExternalSyncKey((prev) => prev + 1);
+    bumpExternalSync("explicit");
   }
 
   const isEditorCapable = effectiveRole === "editor" || effectiveRole === "owner";
@@ -334,14 +340,21 @@ export default function SharedCanvasViewer({
         }
         setLiveSyncEntry({ sessionKey: liveSessionKey, state: next });
       },
-      onDocumentSync: (syncedDoc) => {
+      onDocumentSync: (syncedDoc, source) => {
+        const currentDoc = activeDocRef.current;
+        if (currentDoc && areB3CanvasDocumentsEqual(currentDoc, syncedDoc)) {
+          return;
+        }
         setLiveDocState((prev) => {
           if (prev.doc && areB3CanvasDocumentsEqual(prev.doc, syncedDoc)) {
             return prev;
           }
           return { ...prev, doc: syncedDoc };
         });
-        setExternalSyncKey((prev) => prev + 1);
+        setExternalSync((prev) => ({
+          key: prev.key + 1,
+          source: source === "remote" ? "remote" : "explicit",
+        }));
       },
       onEditRejected: ({ code }) => {
         setRejectedEditNotice(
@@ -403,7 +416,7 @@ export default function SharedCanvasViewer({
       }
       setLiveDocState((prev) => ({ ...prev, doc: resolvedDoc }));
       if (syncToSurface || needsResyncFromMerge) {
-        setExternalSyncKey((prev) => prev + 1);
+        bumpExternalSync(syncToSurface ? "explicit" : "remote");
       }
     },
   );
@@ -595,7 +608,8 @@ export default function SharedCanvasViewer({
           >
             <CanvasSurface
               document={doc}
-              externalSyncKey={externalSyncKey}
+              externalSyncKey={externalSync.key}
+              externalSyncSource={externalSync.source}
               theme={theme}
               mode={editorMode}
               readOnly={!isLiveSurfaceWritable}

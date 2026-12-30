@@ -104,6 +104,15 @@ const EXTERNAL_PROPOSAL_ACTION_LABELS: Readonly<Record<B3CanvasProposalAction, s
 
 export type CanvasEditorMode = "edit" | "propose" | "diff";
 
+type CanvasViewTarget =
+  | { readonly kind: "latest" }
+  | { readonly kind: "historical"; readonly version: number };
+
+interface ExternalSurfaceSyncState {
+  readonly key: number;
+  readonly source: "remote" | "explicit";
+}
+
 type CanvasSavePhase =
   | { readonly kind: "idle" }
   | { readonly kind: "saving"; readonly savingRevision: number }
@@ -198,6 +207,7 @@ export interface ArtifactCanvasEditorProps {
   readonly projectId: ProjectId;
   readonly workspaceRoot: string | undefined;
   readonly loaded: ProjectArtifactContent;
+  readonly isFollowingLatest?: boolean | undefined;
   readonly versions: ReadonlyArray<ProjectArtifactVersion>;
   readonly supportsCanvas: boolean;
   readonly supportsCanvasLive?: boolean | undefined;
@@ -278,6 +288,7 @@ function ArtifactCanvasEditorInner({
   projectId,
   workspaceRoot,
   loaded,
+  isFollowingLatest,
   versions,
   supportsCanvas,
   supportsCanvasLive = false,
@@ -372,7 +383,18 @@ function ArtifactCanvasEditorInner({
   const [observedRemoteVersion, setObservedRemoteVersion] = useState<number>(
     loaded.version.version,
   );
-  const [externalSyncKey, setExternalSyncKey] = useState(0);
+  const [inferredViewTarget, setInferredViewTarget] = useState<CanvasViewTarget>(() =>
+    loaded.version.version >= loaded.artifact.currentVersion
+      ? { kind: "latest" }
+      : { kind: "historical", version: loaded.version.version },
+  );
+  const [externalSync, setExternalSync] = useState<ExternalSurfaceSyncState>({
+    key: 0,
+    source: "explicit",
+  });
+  const bumpExternalSync = (source: "remote" | "explicit") => {
+    setExternalSync((prev) => ({ key: prev.key + 1, source }));
+  };
   const [mode, setMode] = useState<CanvasEditorMode>("edit");
 
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
@@ -405,7 +427,13 @@ function ArtifactCanvasEditorInner({
   const [liveReconnectNonce, setLiveReconnectNonce] = useState(0);
   const [rejectedEditNotice, setRejectedEditNotice] = useState<string | null>(null);
 
-  const isViewingLatest = loaded.version.version === loaded.artifact.currentVersion;
+  const viewTarget: CanvasViewTarget =
+    isFollowingLatest !== undefined
+      ? isFollowingLatest
+        ? { kind: "latest" }
+        : { kind: "historical", version: loaded.version.version }
+      : inferredViewTarget;
+  const isViewingLatest = viewTarget.kind === "latest";
   const isRelaySharedEditor =
     activeShare !== null &&
     shareHasEditorAccess({
@@ -448,6 +476,15 @@ function ArtifactCanvasEditorInner({
   // Explicit transition when a different remote version arrives for the same artifactId.
   if (remoteDoc !== null && loaded.version.version !== observedRemoteVersion) {
     setObservedRemoteVersion(loaded.version.version);
+    const nextInferredTarget: CanvasViewTarget =
+      loaded.version.version >= loaded.artifact.currentVersion
+        ? { kind: "latest" }
+        : { kind: "historical", version: loaded.version.version };
+    if (isFollowingLatest === undefined) {
+      setInferredViewTarget(nextInferredTarget);
+    }
+    const nextIsViewingLatest =
+      isFollowingLatest !== undefined ? isFollowingLatest : nextInferredTarget.kind === "latest";
     if (docState === null) {
       setDocState({
         baseVersion: loaded.version.version,
@@ -457,9 +494,13 @@ function ArtifactCanvasEditorInner({
         dirty: false,
         savePhase: { kind: "idle" },
       });
-      setExternalSyncKey((prev) => prev + 1);
+      bumpExternalSync("explicit");
     } else if (loaded.version.version !== docState.baseVersion) {
-      if (isLiveRoomHydrated && isViewingLatest && loaded.version.version > docState.baseVersion) {
+      if (
+        isLiveRoomHydrated &&
+        nextIsViewingLatest &&
+        loaded.version.version > docState.baseVersion
+      ) {
         // Room's own periodic checkpoint advanced currentVersion: update base silently without flagging a conflict or resetting Excalidraw.
         setDocState({
           ...docState,
@@ -478,8 +519,8 @@ function ArtifactCanvasEditorInner({
           dirty: false,
           savePhase: { kind: "idle" },
         });
-        setExternalSyncKey((prev) => prev + 1);
-      } else if (loaded.version.version > docState.baseVersion) {
+        bumpExternalSync("explicit");
+      } else if (nextIsViewingLatest && loaded.version.version > docState.baseVersion) {
         // Unsaved local edits present: keep draftDoc intact and surface explicit conflict state.
         setDocState({
           ...docState,
@@ -500,7 +541,7 @@ function ArtifactCanvasEditorInner({
           dirty: false,
           savePhase: { kind: "idle" },
         });
-        setExternalSyncKey((prev) => prev + 1);
+        bumpExternalSync("explicit");
       }
     }
   }
@@ -655,7 +696,11 @@ function ArtifactCanvasEditorInner({
       onStateChange: (next) => {
         setLiveSyncEntry({ sessionKey: liveSessionKey, state: next });
       },
-      onDocumentSync: (syncedDoc) => {
+      onDocumentSync: (syncedDoc, source) => {
+        const currentDraft = docStateRef.current?.draftDoc;
+        if (currentDraft && areB3CanvasDocumentsEqual(currentDraft, syncedDoc)) {
+          return;
+        }
         setDocState((prev) => {
           if (!prev) return prev;
           if (areB3CanvasDocumentsEqual(prev.draftDoc, syncedDoc)) {
@@ -669,7 +714,10 @@ function ArtifactCanvasEditorInner({
             dirty: nextDirty,
           };
         });
-        setExternalSyncKey((prev) => prev + 1);
+        setExternalSync((prev) => ({
+          key: prev.key + 1,
+          source: source === "remote" ? "remote" : "explicit",
+        }));
       },
       onEditRejected: ({ code }) => {
         setRejectedEditNotice(
@@ -786,7 +834,7 @@ function ArtifactCanvasEditorInner({
       };
     });
     if (syncToSurface || needsResyncFromMerge) {
-      setExternalSyncKey((prev) => prev + 1);
+      bumpExternalSync(syncToSurface ? "explicit" : "remote");
     }
   };
 
@@ -814,6 +862,7 @@ function ArtifactCanvasEditorInner({
     ): Promise<ProjectArtifactContent | null> => {
       const snapshotBefore = docStateRef.current;
       if (!snapshotBefore) return null;
+      liveControllerRef.current?.flushPendingUpdates();
       const savingRevision = snapshotBefore.editRevision;
       const expectedVersion = opts?.expectedVersion ?? snapshotBefore.baseVersion;
 
@@ -1045,7 +1094,7 @@ function ArtifactCanvasEditorInner({
         dirty: false,
         savePhase: { kind: "idle" },
       });
-      setExternalSyncKey((prev) => prev + 1);
+      bumpExternalSync("explicit");
       return;
     }
     setDocState((prev) => (prev ? { ...prev, dirty: false, savePhase: { kind: "idle" } } : prev));
@@ -1265,7 +1314,7 @@ function ArtifactCanvasEditorInner({
     });
     setRestoringVersion(false);
     if (saved) {
-      setExternalSyncKey((prev) => prev + 1);
+      bumpExternalSync("explicit");
       setMode("edit");
     }
   };
@@ -1691,7 +1740,8 @@ function ArtifactCanvasEditorInner({
             >
               <CanvasSurface
                 document={doc}
-                externalSyncKey={externalSyncKey}
+                externalSyncKey={externalSync.key}
+                externalSyncSource={externalSync.source}
                 theme={theme}
                 mode={mode === "propose" ? "propose" : "edit"}
                 readOnly={!canEdit}

@@ -1340,6 +1340,12 @@ export function applyVerifiedCanvasYjsUpdate(
   Y.applyUpdate(ydoc, update, origin);
 }
 
+export function mergeCanvasYjsUpdates(updates: ReadonlyArray<Uint8Array>): Uint8Array {
+  if (updates.length === 0) return new Uint8Array(0);
+  if (updates.length === 1) return updates[0]!;
+  return Y.mergeUpdates([...updates]);
+}
+
 export function stageAndValidateCanvasYjsUpdate(
   liveDoc: Y.Doc,
   update: Uint8Array,

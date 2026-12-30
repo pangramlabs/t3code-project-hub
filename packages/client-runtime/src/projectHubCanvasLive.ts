@@ -26,6 +26,7 @@ import {
   encodeCanvasSyncPayloadFrames,
   encodeCanvasYDocDiff,
   encodeCanvasYDocStateVector,
+  mergeCanvasYjsUpdates,
   readCanvasFromYDoc,
   redoActorCanvasYDoc,
   undoActorCanvasYDoc,
@@ -41,7 +42,8 @@ import { executeAuthenticatedEnvironmentHttpRequest } from "./state/environmentH
 
 const DEFAULT_CANVAS_RECONNECT_BASE_MS = 1_000;
 const DEFAULT_CANVAS_RECONNECT_MAX_MS = 30_000;
-const DEFAULT_CANVAS_AWARENESS_THROTTLE_MS = 85;
+const DEFAULT_CANVAS_AWARENESS_THROTTLE_MS = 100;
+const DEFAULT_CANVAS_UPDATE_COALESCE_MS = 80;
 const DEFAULT_CANVAS_MAX_RECONNECT_ATTEMPTS = 8;
 
 export type CanvasLiveAuthority = "local" | "relay";
@@ -527,6 +529,7 @@ export interface CanvasLiveRoomControllerOptions {
   readonly reconnectMaxMs?: number | undefined;
   readonly maxReconnectAttempts?: number | undefined;
   readonly awarenessThrottleMs?: number | undefined;
+  readonly updateCoalesceMs?: number | undefined;
   readonly undoCaptureTimeoutMs?: number | undefined;
   readonly now?: (() => number) | undefined;
   readonly setTimeoutFn?:
@@ -544,6 +547,7 @@ export interface CanvasLiveRoomController {
     nextDoc: B3CanvasDocumentV1,
     baseDoc?: B3CanvasDocumentV1,
   ) => boolean;
+  readonly flushPendingUpdates: () => void;
   readonly undo: () => boolean;
   readonly redo: () => boolean;
   readonly canUndo: () => boolean;
@@ -586,6 +590,7 @@ export function createCanvasLiveRoomController(
   const maxReconnectAttempts =
     options.maxReconnectAttempts ?? DEFAULT_CANVAS_MAX_RECONNECT_ATTEMPTS;
   const awarenessThrottleMs = options.awarenessThrottleMs ?? DEFAULT_CANVAS_AWARENESS_THROTTLE_MS;
+  const updateCoalesceMs = options.updateCoalesceMs ?? DEFAULT_CANVAS_UPDATE_COALESCE_MS;
 
   const localOrigin = `local:${options.localActorId}`;
   const undoCaptureTimeoutMs = options.undoCaptureTimeoutMs ?? 500;
@@ -599,6 +604,9 @@ export function createCanvasLiveRoomController(
   let socket: CanvasRoomWebSocketLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let awarenessTimer: ReturnType<typeof setTimeout> | null = null;
+  let updateFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingOutboundUpdates: Array<Uint8Array> = [];
+  let lastUpdateSentAtMs = 0;
   let disposed = false;
   let connectionAttemptNonce = 0;
   let transferId = 0;
@@ -616,6 +624,10 @@ export function createCanvasLiveRoomController(
   let lastPresenceSentAtMs = 0;
   let latestCursor: CanvasPresenceCursor | null = null;
   let latestSelectedElementId: string | null = null;
+  let hasPublishedPresence = false;
+  let lastSentCursorX: number | null = null;
+  let lastSentCursorY: number | null = null;
+  let lastSentSelectedElementId: string | null = null;
   let pendingPresenceFlush = false;
 
   const chunkReassembler = new CanvasChunkReassembler(MAX_YJS_DOC_BYTES);
@@ -648,7 +660,66 @@ export function createCanvasLiveRoomController(
     }
   };
 
+  const clearUpdateFlushTimer = () => {
+    if (updateFlushTimer !== null) {
+      clearTimer(updateFlushTimer);
+      updateFlushTimer = null;
+    }
+  };
+
+  const dropPendingOutboundUpdates = () => {
+    clearUpdateFlushTimer();
+    pendingOutboundUpdates = [];
+  };
+
+  const flushPendingOutboundUpdatesNow = () => {
+    clearUpdateFlushTimer();
+    if (pendingOutboundUpdates.length === 0) return;
+    const batch = pendingOutboundUpdates;
+    pendingOutboundUpdates = [];
+    if (
+      state.kind !== "synced_live" ||
+      !activeCanWrite ||
+      !socket ||
+      socket.readyState !== WS_OPEN
+    ) {
+      return;
+    }
+    const merged = mergeCanvasYjsUpdates(batch);
+    if (merged.byteLength === 0) return;
+    lastUpdateSentAtMs = now();
+    sendYjsPayload(merged, "update");
+  };
+
+  const queueOutboundUpdate = (update: Uint8Array) => {
+    if (update.byteLength === 0 || state.kind !== "synced_live" || !activeCanWrite) return;
+    if (updateCoalesceMs <= 0) {
+      lastUpdateSentAtMs = now();
+      sendYjsPayload(update, "update");
+      return;
+    }
+    const nowMs = now();
+    const elapsed = nowMs - lastUpdateSentAtMs;
+    if (
+      pendingOutboundUpdates.length === 0 &&
+      (lastUpdateSentAtMs === 0 || elapsed >= updateCoalesceMs)
+    ) {
+      lastUpdateSentAtMs = nowMs;
+      sendYjsPayload(update, "update");
+      return;
+    }
+    pendingOutboundUpdates.push(update);
+    if (updateFlushTimer === null) {
+      const delay = Math.max(1, updateCoalesceMs - Math.max(0, elapsed));
+      updateFlushTimer = setTimer(() => {
+        updateFlushTimer = null;
+        flushPendingOutboundUpdatesNow();
+      }, delay);
+    }
+  };
+
   const detachAndCloseSocket = (code?: number, reason?: string) => {
+    dropPendingOutboundUpdates();
     const current = socket;
     socket = null;
     chunkReassembler.reset();
@@ -800,7 +871,21 @@ export function createCanvasLiveRoomController(
   const flushPresenceNow = () => {
     pendingPresenceFlush = false;
     if (state.kind !== "synced_live" || !socket || socket.readyState !== WS_OPEN) return;
+    const nextCursorX = latestCursor?.x ?? null;
+    const nextCursorY = latestCursor?.y ?? null;
+    if (
+      hasPublishedPresence &&
+      nextCursorX === lastSentCursorX &&
+      nextCursorY === lastSentCursorY &&
+      latestSelectedElementId === lastSentSelectedElementId
+    ) {
+      return;
+    }
     lastPresenceSentAtMs = now();
+    hasPublishedPresence = true;
+    lastSentCursorX = nextCursorX;
+    lastSentCursorY = nextCursorY;
+    lastSentSelectedElementId = latestSelectedElementId;
     const effectiveLabel = options.localLabel?.trim() || selfServerLabel || "Collaborator";
     const actor: CanvasPresenceActor = {
       actorId: activeLocalActorId,
@@ -854,6 +939,7 @@ export function createCanvasLiveRoomController(
       initialSynced = true;
       docHydrated = true;
       everSynced = true;
+      dropPendingOutboundUpdates();
       if (activeCanWrite && pendingServerStateVector !== null) {
         try {
           const diff = encodeCanvasYDocDiff(ydoc, pendingServerStateVector);
@@ -1009,9 +1095,14 @@ export function createCanvasLiveRoomController(
     if (disposed || state.kind === "snapshot_only" || state.kind === "conflict_fallback") return;
     const attemptNonce = ++connectionAttemptNonce;
     initialSynced = false;
+    lastUpdateSentAtMs = 0;
     selfServerActorId = null;
     pendingServerStateVector = null;
     pendingInitialPeers = null;
+    hasPublishedPresence = false;
+    lastSentCursorX = null;
+    lastSentCursorY = null;
+    lastSentSelectedElementId = null;
     chunkReassembler.reset();
     dispatch({ type: "connect", authority: options.authority, hydrated: docHydrated });
 
@@ -1128,6 +1219,7 @@ export function createCanvasLiveRoomController(
       void openAttempt();
     },
     stop(reason: CanvasSnapshotOnlyReason = "inactive") {
+      flushPendingOutboundUpdatesNow();
       disposed = true;
       connectionAttemptNonce += 1;
       clearReconnectTimer();
@@ -1142,6 +1234,10 @@ export function createCanvasLiveRoomController(
     },
     getDocument() {
       return safeReadDoc();
+    },
+    flushPendingUpdates() {
+      if (disposed) return;
+      flushPendingOutboundUpdatesNow();
     },
     applyLocalDocument(nextDoc, baseDoc) {
       if (disposed) return false;
@@ -1164,9 +1260,7 @@ export function createCanvasLiveRoomController(
         );
         return false;
       }
-      if (state.kind === "synced_live" && activeCanWrite) {
-        sendYjsPayload(update, "update");
-      }
+      queueOutboundUpdate(update);
       return true;
     },
     undo() {
@@ -1176,6 +1270,7 @@ export function createCanvasLiveRoomController(
       if ((state.kind === "reconnecting" || state.kind === "connecting") && !activeCanWrite) {
         return false;
       }
+      flushPendingOutboundUpdatesNow();
       let result: ReturnType<typeof undoActorCanvasYDoc>;
       try {
         result = undoActorCanvasYDoc(ydoc, undoManager);
@@ -1189,6 +1284,7 @@ export function createCanvasLiveRoomController(
       if (!result.applied || result.document === null) return false;
       lastValidDoc = result.document;
       if (result.update && state.kind === "synced_live" && activeCanWrite) {
+        lastUpdateSentAtMs = now();
         sendYjsPayload(result.update, "update");
       }
       options.onDocumentSync(result.document, "undo");
@@ -1201,6 +1297,7 @@ export function createCanvasLiveRoomController(
       if ((state.kind === "reconnecting" || state.kind === "connecting") && !activeCanWrite) {
         return false;
       }
+      flushPendingOutboundUpdatesNow();
       let result: ReturnType<typeof redoActorCanvasYDoc>;
       try {
         result = redoActorCanvasYDoc(ydoc, undoManager);
@@ -1214,6 +1311,7 @@ export function createCanvasLiveRoomController(
       if (!result.applied || result.document === null) return false;
       lastValidDoc = result.document;
       if (result.update && state.kind === "synced_live" && activeCanWrite) {
+        lastUpdateSentAtMs = now();
         sendYjsPayload(result.update, "update");
       }
       options.onDocumentSync(result.document, "redo");

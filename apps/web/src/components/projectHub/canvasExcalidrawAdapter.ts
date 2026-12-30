@@ -215,6 +215,29 @@ function isHiddenInactiveProposalElement(el: B3CanvasElement): boolean {
   );
 }
 
+function clipNodeDisplayBody(body: string): string {
+  const trimmed = body.trim();
+  return trimmed.length > 84 ? `${trimmed.slice(0, 83)}…` : trimmed;
+}
+
+function getEffectiveNodeFields(
+  node: B3CanvasNodeElement,
+): Readonly<Record<string, B3CanvasFieldValue>> {
+  const activeProposal = isActiveProposal(node.proposal) ? node.proposal : undefined;
+  const proposedPatch = activeProposal?.proposedPatch;
+  const effectiveFields: Record<string, B3CanvasFieldValue> = { ...node.fields };
+  if (activeProposal?.action === "modify" && proposedPatch?.fields !== undefined) {
+    for (const [k, v] of Object.entries(proposedPatch.fields)) {
+      if (v === null) {
+        delete effectiveFields[k];
+      } else {
+        effectiveFields[k] = v;
+      }
+    }
+  }
+  return effectiveFields;
+}
+
 function buildNodeDisplayText(node: B3CanvasNodeElement): string {
   const activeProposal = isActiveProposal(node.proposal) ? node.proposal : undefined;
   const proposedPatch = activeProposal?.proposedPatch;
@@ -241,36 +264,26 @@ function buildNodeDisplayText(node: B3CanvasNodeElement): string {
       ? (proposedPatch.body ?? undefined)
       : node.body;
   if (effectiveBody && effectiveBody.trim().length > 0) {
-    const clippedBody =
-      effectiveBody.trim().length > 84
-        ? `${effectiveBody.trim().slice(0, 83)}…`
-        : effectiveBody.trim();
-    lines.push(clippedBody);
+    lines.push(clipNodeDisplayBody(effectiveBody));
   }
-  const effectiveFields: Record<string, B3CanvasFieldValue> = { ...node.fields };
-  if (activeProposal?.action === "modify" && proposedPatch?.fields !== undefined) {
-    for (const [k, v] of Object.entries(proposedPatch.fields)) {
-      if (v === null) {
-        delete effectiveFields[k];
-      } else {
-        effectiveFields[k] = v;
-      }
-    }
-  }
-  const entries = Object.entries(effectiveFields).slice(0, 3);
+  const entries = Object.entries(getEffectiveNodeFields(node)).slice(0, 3);
   for (const [k, v] of entries) {
     lines.push(`${k}: ${String(v)}`);
   }
   return lines.join("\n");
 }
 
-function extractEditedNodeTitle(
+function extractEditedNodeText(
   boundText: string | undefined,
   previousNode: B3CanvasNodeElement | undefined,
+  customData: B3CustomDataPayload | null,
   mode: "edit" | "propose",
-): string {
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical fallback title stored in b3.canvas.v1 document JSON.
-  if (boundText === undefined) return previousNode?.title ?? "Untitled";
+): { readonly title: string; readonly body: string | undefined } {
+  const fallbackBody = previousNode?.body ?? customData?.body;
+  if (boundText === undefined) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical fallback title stored in b3.canvas.v1 document JSON.
+    return { title: previousNode?.title ?? customData?.title ?? "Untitled", body: fallbackBody };
+  }
   const activeProposal =
     previousNode !== undefined && isActiveProposal(previousNode.proposal)
       ? previousNode.proposal
@@ -280,24 +293,78 @@ function extractEditedNodeTitle(
       ? activeProposal.proposedPatch.title
       : previousNode?.title;
   if (previousNode !== undefined && boundText === buildNodeDisplayText(previousNode)) {
-    return mode === "propose" && displayedTitle !== undefined ? displayedTitle : previousNode.title;
+    return {
+      title:
+        mode === "propose" && displayedTitle !== undefined ? displayedTitle : previousNode.title,
+      body: previousNode.body,
+    };
   }
-  const firstLine = boundText.split(/\r?\n/, 1)[0] ?? "";
+  const rawLines = boundText.split(/\r?\n/);
+  const firstLine = rawLines[0] ?? "";
   const cleaned = firstLine.startsWith(DELETE_PREFIX)
     ? firstLine.slice(DELETE_PREFIX.length)
     : firstLine.startsWith(PROPOSED_PREFIX)
       ? firstLine.slice(PROPOSED_PREFIX.length)
       : firstLine;
-  const trimmed = cleaned.trim();
-  if (
+  const trimmedTitle = cleaned.trim();
+  const title =
     mode === "edit" &&
     previousNode !== undefined &&
     displayedTitle !== undefined &&
-    trimmed === displayedTitle.trim()
-  ) {
-    return previousNode.title;
+    trimmedTitle === displayedTitle.trim()
+      ? previousNode.title
+      : trimmedTitle;
+
+  const rest = rawLines.slice(1);
+  const expectedStatus =
+    previousNode !== undefined
+      ? activeProposal?.action === "modify" && activeProposal.proposedPatch?.status !== undefined
+        ? (activeProposal.proposedPatch.status ?? undefined)
+        : previousNode.status
+      : customData?.status !== undefined &&
+          customData.status !== "draft" &&
+          customData.status !== "sent_to_agent" &&
+          customData.status !== "resolved"
+        ? customData.status
+        : undefined;
+  if (expectedStatus !== undefined && rest[0]?.trim() === `[${expectedStatus}]`) {
+    rest.shift();
   }
-  return trimmed;
+
+  const expectedFieldEntries = Object.entries(
+    previousNode !== undefined ? getEffectiveNodeFields(previousNode) : (customData?.fields ?? {}),
+  ).slice(0, 3);
+  for (let i = expectedFieldEntries.length - 1; i >= 0 && rest.length > 0; i -= 1) {
+    const [k, v] = expectedFieldEntries[i]!;
+    if (rest[rest.length - 1]?.trim() === `${k}: ${String(v)}`) {
+      rest.pop();
+    }
+  }
+
+  const candidateBody = rest.join("\n").trim();
+  const prevDisplayedBody =
+    previousNode !== undefined
+      ? activeProposal?.action === "modify" && activeProposal.proposedPatch?.body !== undefined
+        ? (activeProposal.proposedPatch.body ?? undefined)
+        : previousNode.body
+      : customData?.body;
+
+  let body: string | undefined;
+  if (rawLines.length <= 1) {
+    body = fallbackBody;
+  } else if (
+    prevDisplayedBody !== undefined &&
+    prevDisplayedBody.trim().length > 84 &&
+    candidateBody === clipNodeDisplayBody(prevDisplayedBody)
+  ) {
+    body = fallbackBody;
+  } else if (candidateBody.length > 0) {
+    body = candidateBody;
+  } else {
+    body = fallbackBody;
+  }
+
+  return { title, body };
 }
 
 function anchorPoint(
@@ -1043,7 +1110,10 @@ export function excalidrawElementsToB3DocumentWithMeta(
       const strokeWidth =
         prevAnn !== undefined && prevAnn.strokeWidth === undefined && el.strokeWidth === 1.5
           ? undefined
-          : (prevAnn?.strokeWidth ?? (el.strokeWidth > 0 ? el.strokeWidth : undefined));
+          : (prevAnn?.strokeWidth ??
+            (Number.isFinite(el.strokeWidth) && el.strokeWidth > 0
+              ? Math.min(100, el.strokeWidth)
+              : undefined));
       const ann: B3CanvasAnnotationElement = {
         id,
         type: "annotation",
@@ -1075,7 +1145,12 @@ export function excalidrawElementsToB3DocumentWithMeta(
     const prevNode = prev?.type === "node" ? prev : undefined;
     const isBrandNew = prevNode === undefined;
     const boundText = boundTextByContainer.get(id);
-    const editedTitle = extractEditedNodeTitle(boundText, prevNode, mode);
+    const { title: editedTitle, body: editedBody } = extractEditedNodeText(
+      boundText,
+      prevNode,
+      b3,
+      mode,
+    );
 
     // P1-4: In Propose Mode, canonical nodes stay intact; geometry moves/resizes revert and text edits become proposedPatch.
     if (mode === "propose" && isCanonicalProtectedElement(prevNode)) {
@@ -1172,17 +1247,16 @@ export function excalidrawElementsToB3DocumentWithMeta(
       nextProposalId,
       nowIso,
     });
+    const rawFields = prevNode?.fields ?? b3?.fields;
+    const normalizedFields =
+      rawFields !== undefined && Object.keys(rawFields).length > 0 ? { ...rawFields } : undefined;
     const node: B3CanvasNodeElement = {
       id,
       type: "node",
       shape: shapeFromExcalidraw(el, prevNode?.shape ?? b3?.shape),
       // oxlint-disable-next-line t3code/no-untranslated-copy -- Canonical fallback node title stored in b3.canvas.v1 document JSON.
       title: editedTitle || prevNode?.title || "Untitled",
-      ...(prevNode?.body !== undefined
-        ? { body: prevNode.body }
-        : b3?.body !== undefined
-          ? { body: b3.body }
-          : {}),
+      ...(editedBody !== undefined ? { body: editedBody } : {}),
       ...(prevNode?.status !== undefined
         ? { status: prevNode.status }
         : b3?.status !== undefined &&
@@ -1191,11 +1265,7 @@ export function excalidrawElementsToB3DocumentWithMeta(
             b3.status !== "resolved"
           ? { status: b3.status }
           : {}),
-      ...(prevNode?.fields !== undefined
-        ? { fields: { ...prevNode.fields } }
-        : b3?.fields !== undefined
-          ? { fields: { ...b3.fields } }
-          : {}),
+      ...(normalizedFields !== undefined ? { fields: normalizedFields } : {}),
       ...(prevNode?.codeRef !== undefined
         ? { codeRef: { ...prevNode.codeRef } }
         : b3?.codeRef !== undefined
@@ -1560,6 +1630,106 @@ function deepEqualCanonical(a: unknown, b: unknown): boolean {
 
 export function areB3CanvasDocumentsEqual(a: B3CanvasDocumentV1, b: B3CanvasDocumentV1): boolean {
   return deepEqualCanonical(a, b);
+}
+
+function areBoundElementsEqual(
+  a: ReadonlyArray<ExcalidrawBoundElementLike> | null,
+  b: ReadonlyArray<ExcalidrawBoundElementLike> | null,
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    if (listA[i]!.id !== listB[i]!.id || listA[i]!.type !== listB[i]!.type) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isCanvasElementGeometryEqual(
+  a: B3CanvasElement | undefined,
+  b: B3CanvasElement | undefined,
+): boolean {
+  if (!a || !b || a.type === "edge" || b.type === "edge") return false;
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
+function isB3ElementRenderUnchanged(
+  id: string,
+  prevDoc: B3CanvasDocumentV1,
+  nextDoc: B3CanvasDocumentV1,
+): boolean {
+  if (!Object.hasOwn(prevDoc.elements, id) || !Object.hasOwn(nextDoc.elements, id)) {
+    return false;
+  }
+  const prevEl = prevDoc.elements[id]!;
+  const nextEl = nextDoc.elements[id]!;
+  if (!deepEqualCanonical(prevEl, nextEl)) return false;
+  if (nextEl.type === "edge") {
+    return (
+      isCanvasElementGeometryEqual(
+        prevDoc.elements[nextEl.fromId],
+        nextDoc.elements[nextEl.fromId],
+      ) &&
+      isCanvasElementGeometryEqual(prevDoc.elements[nextEl.toId], nextDoc.elements[nextEl.toId])
+    );
+  }
+  return true;
+}
+
+/**
+ * Reconciles newly generated Excalidraw elements against the live scene so untouched elements keep
+ * their measured text wrapping, version, and object identity while changed elements advance version
+ * monotonically (preventing visual bounce or dropped repaints during remote/external syncs).
+ */
+export function reconcileExcalidrawSceneElements(params: {
+  readonly currentElements: ReadonlyArray<ExcalidrawElementLike>;
+  readonly nextElements: ReadonlyArray<ExcalidrawElementLike>;
+  readonly prevDoc: B3CanvasDocumentV1 | null;
+  readonly nextDoc: B3CanvasDocumentV1;
+  readonly themeChanged: boolean;
+  readonly nowMs?: number | undefined;
+}): ReadonlyArray<ExcalidrawElementLike> {
+  const { currentElements, nextElements, prevDoc, nextDoc, themeChanged } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const currentById = new Map<string, ExcalidrawElementLike>();
+  for (const el of currentElements) {
+    if (!el.isDeleted) {
+      currentById.set(el.id, el);
+    }
+  }
+  const styleDefaultsUnchanged =
+    prevDoc !== null && deepEqualCanonical(prevDoc.styleDefaults, nextDoc.styleDefaults);
+
+  return nextElements.map((nextEl) => {
+    const existing = currentById.get(nextEl.id);
+    if (!themeChanged && styleDefaultsUnchanged && existing !== undefined && prevDoc !== null) {
+      const canKeepExisting =
+        existing.type === nextEl.type &&
+        (nextEl.type === "text" && nextEl.containerId
+          ? existing.containerId === nextEl.containerId &&
+            (existing.originalText ?? existing.text ?? "") ===
+              (nextEl.originalText ?? nextEl.text ?? "") &&
+            isB3ElementRenderUnchanged(nextEl.containerId, prevDoc, nextDoc)
+          : isB3ElementRenderUnchanged(nextEl.id, prevDoc, nextDoc) &&
+            areBoundElementsEqual(existing.boundElements, nextEl.boundElements));
+      if (canKeepExisting) {
+        return existing;
+      }
+    }
+
+    const nextVersion = (existing?.version ?? 0) + 1;
+    const nextNonce = existing
+      ? (existing.versionNonce + 1) % 2_000_000_000 || 1
+      : nextEl.versionNonce;
+    return {
+      ...nextEl,
+      version: nextVersion,
+      versionNonce: nextNonce,
+      updated: nowMs,
+    };
+  });
 }
 
 /**

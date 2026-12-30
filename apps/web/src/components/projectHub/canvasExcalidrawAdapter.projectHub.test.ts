@@ -15,6 +15,7 @@ import {
   getSelectedB3ElementId,
   parseCanvasAnchorSelector,
   prepareRestoredCanvasDocument,
+  reconcileExcalidrawSceneElements,
   type ExcalidrawElementLike,
 } from "./canvasExcalidrawAdapter";
 
@@ -870,5 +871,136 @@ describe("canvasExcalidrawAdapter", () => {
       expect(syncedEdge.proposal?.proposalId).not.toBe("prop-rejected-edge");
       expect(syncedEdge.proposal?.proposedPatch).toEqual({ label: "fresh-edge-label" });
     }
+  });
+
+  it("R-83: preserves multi-line box text edits, duplicates Experiment Board cards cleanly without duplicating metadata, and normalizes empty fields", () => {
+    const base = createCanvasTemplate("experiment_board");
+    const ex = b3DocumentToExcalidrawElements(base, { theme: "dark" });
+
+    // 1. User duplicates node-backbone (which carries status: "planned" and fields: { params, ctx_len }).
+    const origShape = ex.find((el) => el.id === "node-backbone")!;
+    const origText = ex.find((el) => el.containerId === "node-backbone")!;
+    const dupShape: ExcalidrawElementLike = {
+      ...origShape,
+      id: "node-backbone-dup",
+      x: origShape.x + 40,
+      y: origShape.y + 140,
+      boundElements: [{ id: "node-backbone-dup-text", type: "text" }],
+    };
+    const dupText: ExcalidrawElementLike = {
+      ...origText,
+      id: "node-backbone-dup-text",
+      containerId: "node-backbone-dup",
+    };
+
+    // 2. User draws a new box and types multi-line text (title + body).
+    const newBox: ExcalidrawElementLike = {
+      ...origShape,
+      id: "node-dataset",
+      x: 80,
+      y: 260,
+      width: 240,
+      height: 110,
+      customData: undefined,
+      boundElements: [{ id: "node-dataset-text", type: "text" }],
+    };
+    const newBoxText: ExcalidrawElementLike = {
+      ...origText,
+      id: "node-dataset-text",
+      containerId: "node-dataset",
+      text: "Base dataset\n100k curated rows\nfiltered v2",
+      originalText: "Base dataset\n100k curated rows\nfiltered v2",
+    };
+
+    // 3. Empty fields on a previous node normalize to omitted (matching Yjs readNodeFieldsMap).
+    const withEmptyFields: B3CanvasDocumentV1 = {
+      ...base,
+      elements: {
+        ...base.elements,
+        "node-run-1": {
+          ...(base.elements["node-run-1"] as Extract<
+            B3CanvasDocumentV1["elements"][string],
+            { readonly type: "node" }
+          >),
+          fields: {},
+        },
+      },
+    };
+
+    const synced = excalidrawElementsToB3Document(
+      [...ex, dupShape, dupText, newBox, newBoxText],
+      withEmptyFields,
+      { mode: "edit" },
+    );
+    expect(validateCanvasDocument(synced).ok).toBe(true);
+
+    const dupNode = synced.elements["node-backbone-dup"];
+    expect(dupNode?.type).toBe("node");
+    if (dupNode?.type === "node") {
+      expect(dupNode.title).toBe("Primary Backbone");
+      expect(dupNode.status).toBe("planned");
+      expect(dupNode.fields).toEqual({ params: "TBD", ctx_len: 32768 });
+      expect(dupNode.body).toBeUndefined();
+    }
+
+    const datasetNode = synced.elements["node-dataset"];
+    expect(datasetNode?.type).toBe("node");
+    if (datasetNode?.type === "node") {
+      expect(datasetNode.title).toBe("Base dataset");
+      expect(datasetNode.body).toBe("100k curated rows\nfiltered v2");
+    }
+
+    const runNode = synced.elements["node-run-1"];
+    expect(runNode?.type === "node" ? runNode.fields : "wrong").toBeUndefined();
+
+    // Round-tripping back to Excalidraw and back to B3 is 100% lossless.
+    const exAgain = b3DocumentToExcalidrawElements(synced, { theme: "dark" });
+    const roundTripped = excalidrawElementsToB3Document(exAgain, synced, { mode: "edit" });
+    expect(areB3CanvasDocumentsEqual(synced, roundTripped)).toBe(true);
+  });
+
+  it("R-83: reconcileExcalidrawSceneElements keeps untouched elements verbatim while monotonically bumping changed elements", () => {
+    const doc1 = createCanvasTemplate("dag");
+    const liveElements = b3DocumentToExcalidrawElements(doc1, { theme: "light" }).map((el) => ({
+      ...el,
+      version: 5,
+      versionNonce: 1000,
+    }));
+
+    const doc2: B3CanvasDocumentV1 = {
+      ...doc1,
+      elements: {
+        ...doc1.elements,
+        "node-judge": {
+          ...(doc1.elements["node-judge"] as Extract<
+            B3CanvasDocumentV1["elements"][string],
+            { readonly type: "node" }
+          >),
+          title: "Eval Harness v2",
+        },
+      },
+    };
+    const rawNext = b3DocumentToExcalidrawElements(doc2, { theme: "light" });
+    const reconciled = reconcileExcalidrawSceneElements({
+      currentElements: liveElements,
+      nextElements: rawNext,
+      prevDoc: doc1,
+      nextDoc: doc2,
+      themeChanged: false,
+      nowMs: 123456,
+    });
+
+    // Untouched node-extract and its bound text keep exact live object identity & version 5.
+    const origExtract = liveElements.find((el) => el.id === "node-extract");
+    const nextExtract = reconciled.find((el) => el.id === "node-extract");
+    expect(nextExtract).toBe(origExtract);
+    expect(nextExtract?.version).toBe(5);
+
+    // Changed node-judge and its bound text advance version monotonically past 5.
+    const nextJudge = reconciled.find((el) => el.id === "node-judge");
+    const nextJudgeText = reconciled.find((el) => el.containerId === "node-judge");
+    expect(nextJudge?.version).toBe(6);
+    expect(nextJudgeText?.version).toBe(6);
+    expect(nextJudgeText?.originalText).toContain("Eval Harness v2");
   });
 });

@@ -39,10 +39,10 @@ import type * as SharedArtifactObjects from "./SharedArtifactObjects.ts";
 
 type CanvasYDoc = ReturnType<typeof createEmptyCanvasYDoc>;
 
-const EXTERNAL_RATE_LIMIT_BURST = 30;
-const EXTERNAL_RATE_LIMIT_PER_SECOND = 10;
-const PRIVILEGED_RATE_LIMIT_BURST = 60;
-const PRIVILEGED_RATE_LIMIT_PER_SECOND = 30;
+const EXTERNAL_RATE_LIMIT_BURST = 60;
+const EXTERNAL_RATE_LIMIT_PER_SECOND = 25;
+const PRIVILEGED_RATE_LIMIT_BURST = 120;
+const PRIVILEGED_RATE_LIMIT_PER_SECOND = 60;
 const DEFAULT_R2_CHECKPOINT_IDLE_MS = 60_000;
 const MAX_LABEL_CHARS = 64;
 const MAX_COLOR_CHARS = 32;

@@ -972,8 +972,10 @@ export function ProjectHubArtifactsTab({
     const parsed = Number.parseInt(versionStr, 10);
     if (Number.isNaN(parsed)) return;
     canvasFlushRef.current?.();
-    setLoadingContent(true);
-    setSelectedVersion(parsed);
+    if (loaded?.artifact.kind !== "canvas") {
+      setLoadingContent(true);
+    }
+    setSelectedVersion(latestKnownVersion > 0 && parsed === latestKnownVersion ? null : parsed);
     setBlockedPreviewState(null);
     setCommentState({ mode: "interact" });
   };
@@ -2366,7 +2368,7 @@ export function ProjectHubArtifactsTab({
               ) : null}
 
               {isCanvasPreview ? (
-                loadingContent ? (
+                loadingContent && loaded.artifact.id !== selectedArtifactId ? (
                   <div className="flex flex-1 items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
                     <Spinner size="sm" />
                     <T>Loading artifact...</T>
@@ -2381,6 +2383,7 @@ export function ProjectHubArtifactsTab({
                     projectId={projectId}
                     workspaceRoot={workspaceRoot}
                     loaded={loaded}
+                    isFollowingLatest={selectedVersion === null}
                     versions={versions}
                     supportsCanvas={supportsCanvas}
                     supportsCanvasLive={supportsCanvasLive}

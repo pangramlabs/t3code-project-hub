@@ -1004,4 +1004,215 @@ describe("R-80 Phase 2C Web Live Co-Editing, Presence & Editor Share Gating", ()
 
     serverYDoc.destroy();
   });
+
+  it("R-83: transient currentVersion advance (v15 -> v16 -> v17) never tears down live room, flaps canEdit, raises Version conflict, or causes self-echo syncs", async () => {
+    using _env = installFakeEnvironment([]);
+    const baseDoc = makeCanvasDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const createdSockets: Array<BrowserFakeCanvasSocket> = [];
+    const seenSyncKeys: Array<number> = [];
+    let surfaceMountCount = 0;
+
+    function InstrumentedSurface(props: ExcalidrawCanvasSurfaceProps) {
+      if (seenSyncKeys[seenSyncKeys.length - 1] !== props.externalSyncKey) {
+        seenSyncKeys.push(props.externalSyncKey);
+      }
+      const [mounted] = useState(() => {
+        surfaceMountCount += 1;
+        return surfaceMountCount;
+      });
+      return (
+        <div
+          data-testid="r83-surface"
+          data-mount-id={String(mounted)}
+          data-readonly={String(props.readOnly)}
+          data-sync-key={String(props.externalSyncKey)}
+        >
+          <span data-testid="r83-node-a-title">
+            {(props.document.elements["node-a"] as B3CanvasNodeElement).title}
+          </span>
+          <button
+            type="button"
+            disabled={props.readOnly}
+            onClick={() => {
+              const prevA = props.document.elements["node-a"] as B3CanvasNodeElement;
+              props.onDocumentChange(
+                {
+                  ...props.document,
+                  elements: {
+                    ...props.document.elements,
+                    "node-a": { ...prevA, title: "Ben Moved & Edited A", x: prevA.x + 80 },
+                  },
+                },
+                props.document,
+              );
+            }}
+          >
+            Drag & Edit A
+          </button>
+        </div>
+      );
+    }
+
+    function makeVersionedLoaded(
+      doc: B3CanvasDocumentV1,
+      version: number,
+      currentVersion: number,
+    ): ProjectArtifactContent {
+      const base = makeLoaded(doc);
+      const content = JSON.stringify(doc);
+      return {
+        artifact: { ...base.artifact, currentVersion },
+        version: {
+          ...base.version,
+          id: `ver-${version}`,
+          version,
+          sha256: `sha-${version}`,
+          byteSize: content.length,
+        },
+        content,
+      };
+    }
+
+    function R83Harness() {
+      const [loaded, setLoaded] = useState<ProjectArtifactContent>(() =>
+        makeVersionedLoaded(baseDoc, 15, 15),
+      );
+      const [isFollowingLatest, setIsFollowingLatest] = useState(true);
+      const editedDoc: B3CanvasDocumentV1 = {
+        ...baseDoc,
+        elements: {
+          ...baseDoc.elements,
+          "node-a": {
+            ...(baseDoc.elements["node-a"] as B3CanvasNodeElement),
+            title: "Ben Moved & Edited A",
+            x: 120,
+          },
+        },
+      };
+      return withRegistry(
+        <div className="flex h-[600px] w-[980px] flex-col">
+          <button type="button" onClick={() => setLoaded(makeVersionedLoaded(baseDoc, 15, 16))}>
+            Transient v15/cur16
+          </button>
+          <button type="button" onClick={() => setLoaded(makeVersionedLoaded(editedDoc, 16, 16))}>
+            Arrive v16/cur16
+          </button>
+          <button type="button" onClick={() => setLoaded(makeVersionedLoaded(editedDoc, 16, 17))}>
+            Transient v16/cur17
+          </button>
+          <button type="button" onClick={() => setLoaded(makeVersionedLoaded(editedDoc, 17, 17))}>
+            Arrive v17/cur17
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsFollowingLatest(false);
+              setLoaded(makeVersionedLoaded(baseDoc, 14, 17));
+            }}
+          >
+            Open Historical v14
+          </button>
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot="/tmp/repo"
+            loaded={loaded}
+            isFollowingLatest={isFollowingLatest}
+            versions={[loaded.version]}
+            supportsCanvas={true}
+            supportsCanvasLive={true}
+            commentThreads={[]}
+            resolvedAnchors={new Map()}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={() => {}}
+            activeCommentId={null}
+            onSelectCommentThread={() => {}}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={() => {}}
+            onCancelDraft={() => {}}
+            onSubmitDraft={async () => true}
+            onSubmitDocumentComment={async () => true}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={async () => true}
+            onToggleResolveComment={async () => {}}
+            onArtifactUpdated={() => {}}
+            onRequestReload={() => {}}
+            SurfaceComponent={InstrumentedSurface}
+            resolveLiveRoomConnection={async () => ({
+              ok: true,
+              authority: "local",
+              url: "wss://hub.test/api/project-hub/canvas-room",
+              canWrite: true,
+              role: "local_owner",
+            })}
+            createLiveWebSocket={() => {
+              const ws = new BrowserFakeCanvasSocket();
+              createdSockets.push(ws);
+              return ws;
+            }}
+          />
+        </div>,
+      );
+    }
+
+    await using screen = await render(<R83Harness />);
+    await expect.poll(() => createdSockets.length).toBe(1);
+    createdSockets[0]!.emitOpen();
+    createdSockets[0]!.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    await expect
+      .element(screen.getByTestId("r83-surface"))
+      .toHaveAttribute("data-readonly", "false");
+    // Initial matching sync_step_2 must NOT bump externalSyncKey (zero self-echo).
+    expect(seenSyncKeys).toEqual([0]);
+
+    // Local edit -> zero self-echo externalSyncKey bump.
+    await userEvent.click(screen.getByRole("button", { name: "Drag & Edit A" }));
+    await expect
+      .element(screen.getByTestId("r83-node-a-title"))
+      .toHaveTextContent("Ben Moved & Edited A");
+    expect(seenSyncKeys).toEqual([0]);
+
+    // Simulate v15 -> v16 -> v17 with transient currentVersion > version frames.
+    await userEvent.click(screen.getByRole("button", { name: "Transient v15/cur16" }));
+    await expect
+      .element(screen.getByTestId("r83-surface"))
+      .toHaveAttribute("data-readonly", "false");
+    expect(createdSockets).toHaveLength(1);
+    expect(createdSockets[0]!.readyState).toBe(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Arrive v16/cur16" }));
+    await userEvent.click(screen.getByRole("button", { name: "Transient v16/cur17" }));
+    await userEvent.click(screen.getByRole("button", { name: "Arrive v17/cur17" }));
+
+    expect(createdSockets).toHaveLength(1);
+    expect(createdSockets[0]!.readyState).toBe(1);
+    expect(surfaceMountCount).toBe(1);
+    expect(seenSyncKeys).toEqual([0]);
+    expect(document.body.textContent).not.toContain("Version conflict");
+    await expect
+      .element(screen.getByTestId("r83-surface"))
+      .toHaveAttribute("data-readonly", "false");
+    await expect
+      .element(screen.getByTestId("r83-node-a-title"))
+      .toHaveTextContent("Ben Moved & Edited A");
+
+    // Explicit historical version selection cleanly enters read-only and closes the live room.
+    await userEvent.click(screen.getByRole("button", { name: "Open Historical v14" }));
+    await expect
+      .element(screen.getByTestId("r83-surface"))
+      .toHaveAttribute("data-readonly", "true");
+    await expect.element(screen.getByText(/Read-only · v14/)).toBeVisible();
+    expect(createdSockets[0]!.readyState).toBe(3);
+
+    serverYDoc.destroy();
+  });
 });

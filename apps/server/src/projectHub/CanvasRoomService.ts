@@ -71,8 +71,8 @@ import {
 } from "./ProjectHubErrors.ts";
 import { encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
-const DEFAULT_RATE_LIMIT_BURST = 30;
-const DEFAULT_RATE_LIMIT_PER_SECOND = 15;
+const DEFAULT_RATE_LIMIT_BURST = 120;
+const DEFAULT_RATE_LIMIT_PER_SECOND = 60;
 const DEFAULT_PEER_WRITE_TIMEOUT_MS = 3_000;
 const MAX_CHECKPOINT_RETRIES = 3;
 const MAX_LABEL_CHARS = 64;
