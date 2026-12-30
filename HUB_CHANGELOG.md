@@ -12,6 +12,26 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.18-nightly.20261230.54 — 2026-12-30
+
+Interactive Infinite Canvas artifacts with real-time multiplayer co-editing and presence cursors, 1-click Slack `@group` trigger creation with a streamlined Slack Settings UI, Upstream T3 Code 0.1.18 sync (+2,012 commits), and PR/CI MCP plus mobile reliability fixes.
+
+### New
+
+- **Interactive Infinite Canvas artifacts & live multiplayer**: Create, edit, and diff Excalidraw-powered infinite canvas artifacts (`b3.canvas.v1`) across Web, Desktop, Mobile, and Shared Pages with semantic agent canvas tools, real-time Yjs CRDT co-editing, live presence cursors, sticky-note review drafts, and fail-closed email-list `Editor` sharing.
+- **1-click Slack `@group` trigger creation**: Create 0-member Slack User Group handles (`@<handle>`) directly from Web and Mobile Slack Settings (using the optional create-only `usergroups:write` scope) for clean, predictable per-Hub mentions in one click.
+
+### Improved
+
+- **Streamlined Slack Hub Settings (Web, Desktop & Mobile)**: Reorganized Slack Hub configuration into compact, hairline-divided rows with dirty-only saves, collapsed disabled Hubs, promoted `@group` triggers, cleaner access policies (with raw Slack IDs moved to tooltips), and an `Advanced` disclosure for Home channel, custom handles, outbox mirroring, and manual IDs.
+- **Upstream T3 Code 0.1.18 sync**: Merged +2,012 upstream T3 Code commits (upstream DB v190) while keeping Project Hub state isolated cleanly (Hub DB v32).
+
+### Fixed
+
+- **Slack thread routing & empty-home-channel safety**: Prevented stateless mention hints from hijacking 30-day thread ownership, preserved unexpired thread routes and access grants across Slack OAuth re-links, and added an inline warning with a 1-click shortcut when `Anyone in home channel` is selected without a Home channel.
+- **PR & CI MCP tool reliability**: Tightened error handling and remediation across `pull_request_create`, `pull_request_merge`, `watch_pull_request`, and `ci_logs`.
+- **Mobile startup & iOS sheet polish**: Added an `expo-crypto` WebCrypto shim for `lib0`/Yjs under Metro and removed double top safe-area padding in the iOS `Share artifact` sheet.
+
 ## v0.1.17-nightly.20261227.53 — 2026-12-27
 
 Multi-agent and multi-Hub Slack tagging in a single message, long-response Slack Artifact spillover with multi-section Block Kit rendering, and Project Hub MCP ergonomics fixes.

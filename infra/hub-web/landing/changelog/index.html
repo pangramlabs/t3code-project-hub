@@ -401,14 +401,53 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.17-nightly.20261227.53">v0.1.17-nightly.20261227.53</a>
+            <a class="release-bar-tag" href="#v0.1.18-nightly.20261230.54">v0.1.18-nightly.20261230.54</a>
             <span class="badge badge-nightly">Nightly</span>
-            <time datetime="2026-12-27">Dec 27, 2026</time>
+            <time datetime="2026-12-30">Dec 30, 2026</time>
           </div>
           <a class="release-bar-link" href="https://github.com/pangramlabs/t3code-project-hub/releases">All GitHub Releases →</a>
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.18-nightly.20261230.54">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.18-nightly.20261230.54">v0.1.18-nightly.20261230.54</a>
+                  <a class="permalink" href="#v0.1.18-nightly.20261230.54" aria-label="Permalink to v0.1.18-nightly.20261230.54">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-30">Dec 30, 2026</time>
+            </header>
+            <p class="release-summary">Interactive Infinite Canvas artifacts with real-time multiplayer co-editing and presence cursors, 1-click Slack <code>@group</code> trigger creation with a streamlined Slack Settings UI, Upstream T3 Code 0.1.18 sync (+2,012 commits), and PR/CI MCP plus mobile reliability fixes.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Interactive Infinite Canvas artifacts &amp; live multiplayer</strong>: Create, edit, and diff Excalidraw-powered infinite canvas artifacts (<code>b3.canvas.v1</code>) across Web, Desktop, Mobile, and Shared Pages with semantic agent canvas tools, real-time Yjs CRDT co-editing, live presence cursors, sticky-note review drafts, and fail-closed email-list <code>Editor</code> sharing.</li>
+                <li><strong>1-click Slack <code>@group</code> trigger creation</strong>: Create 0-member Slack User Group handles (<code>@&lt;handle&gt;</code>) directly from Web and Mobile Slack Settings (using the optional create-only <code>usergroups:write</code> scope) for clean, predictable per-Hub mentions in one click.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Streamlined Slack Hub Settings (Web, Desktop &amp; Mobile)</strong>: Reorganized Slack Hub configuration into compact, hairline-divided rows with dirty-only saves, collapsed disabled Hubs, promoted <code>@group</code> triggers, cleaner access policies (with raw Slack IDs moved to tooltips), and an <code>Advanced</code> disclosure for Home channel, custom handles, outbox mirroring, and manual IDs.</li>
+                <li><strong>Upstream T3 Code 0.1.18 sync</strong>: Merged +2,012 upstream T3 Code commits (upstream DB v190) while keeping Project Hub state isolated cleanly (Hub DB v32).</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>Slack thread routing &amp; empty-home-channel safety</strong>: Prevented stateless mention hints from hijacking 30-day thread ownership, preserved unexpired thread routes and access grants across Slack OAuth re-links, and added an inline warning with a 1-click shortcut when <code>Anyone in home channel</code> is selected without a Home channel.</li>
+                <li><strong>PR &amp; CI MCP tool reliability</strong>: Tightened error handling and remediation across <code>pull_request_create</code>, <code>pull_request_merge</code>, <code>watch_pull_request</code>, and <code>ci_logs</code>.</li>
+                <li><strong>Mobile startup &amp; iOS sheet polish</strong>: Added an <code>expo-crypto</code> WebCrypto shim for <code>lib0</code>/Yjs under Metro and removed double top safe-area padding in the iOS <code>Share artifact</code> sheet.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.18-nightly.20261230.54">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.17-nightly.20261227.53">
             <header class="release-header">
               <div class="release-title">
