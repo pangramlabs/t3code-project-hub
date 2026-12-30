@@ -248,7 +248,7 @@ const make = Effect.gen(function* () {
       if (initialized.status === 401 || initialized.status === 403) {
         return yield* PeerLinkDiagnostics.failFromPeerHttpResponse(initialized);
       }
-      if (initialized.status >= 500) {
+      if (initialized.status === 408 || initialized.status >= 500) {
         return yield* new PeerGatewayError({ status: initialized.status, toolRequestSent: false });
       }
       if (initialized.status !== 200 || sessionId === undefined) {
@@ -267,7 +267,7 @@ const make = Effect.gen(function* () {
       if (notified.status === 401 || notified.status === 403) {
         return yield* PeerLinkDiagnostics.failFromPeerHttpResponse(notified);
       }
-      if (notified.status >= 500) {
+      if (notified.status === 408 || notified.status >= 500) {
         return yield* new PeerGatewayError({ status: notified.status, toolRequestSent: false });
       }
       return sessionId;
@@ -383,7 +383,7 @@ const make = Effect.gen(function* () {
         });
         return yield* PeerLinkDiagnostics.failFromPeerHttpResponse(response);
       }
-      if (response.status >= 500) {
+      if (response.status === 408 || response.status >= 500) {
         return yield* new PeerGatewayError({ status: response.status, toolRequestSent: true });
       }
       if (response.status !== 200) {

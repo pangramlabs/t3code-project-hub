@@ -142,6 +142,7 @@ const makeHarness = (lastError: string | null) =>
     return {
       requests: Context.get(context, PeerLinkRequests.PeerLinkRequests),
       cardsRef,
+      sql,
     };
   });
 
@@ -224,6 +225,37 @@ it.effect(
 
         const result = yield* requests.request(scope, { environmentId: boxEnvId });
         expect(result.status).toBe("linked");
+      }),
+    ),
+);
+
+it.effect(
+  "keeps a pending repair card pending across clientRequestId retry even if last_error is cleared",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { requests, cardsRef, sql } = yield* makeHarness(
+          "This link to MacBook Air predates verified machine identity and must be refreshed. Click Re-link (no need to forget first).",
+        );
+
+        const first = yield* requests.request(scope, {
+          environmentId: boxEnvId,
+          clientRequestId: "repair-retry-1",
+        });
+        expect(first.status).toBe("pending");
+        if (first.status !== "pending") return;
+
+        // Simulate a senderless MCP call clearing last_error before the retry arrives.
+        yield* sql`UPDATE peer_environment_links SET last_error = NULL WHERE environment_id = ${boxEnvId}`;
+
+        const retried = yield* requests.request(scope, {
+          environmentId: boxEnvId,
+          clientRequestId: "repair-retry-1",
+        });
+        expect(retried).toEqual(first);
+        const card = (yield* Ref.get(cardsRef)).find((entry) => entry.id === first.turnItemId);
+        expect(card?.linkStatus).toBe("pending");
+        expect(card?.repair).toBe(true);
       }),
     ),
 );

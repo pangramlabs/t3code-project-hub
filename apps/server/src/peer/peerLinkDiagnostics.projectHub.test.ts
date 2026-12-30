@@ -659,3 +659,78 @@ it("guards peerLinks.test behind AuthAccessWriteScope", () => {
   expect(requiredScopeForRpcMethod(WS_METHODS.peerLinksTest)).toBe(AuthAccessWriteScope);
   expect(requiredScopeForRpcMethod(WS_METHODS.peerLinksList)).toBe(AuthAccessReadScope);
 });
+
+it.effect("PeerMcpClient treats HTTP 408 as transient timeout without persisting last_error", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const box = descriptorOf("environment-box", "Box");
+      const peer = yield* servePeer(
+        box,
+        McpHttpServer.toolkitRegistration(probeToolkit, probeHandlers),
+      );
+      const passthrough = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer));
+      let stage: "initialize" | "notifications" | "tools_call" = "initialize";
+
+      const interceptedHttp = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          if (!request.url.endsWith("/mcp")) {
+            return yield* passthrough.execute(request);
+          }
+          const bodyText =
+            request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+          if (stage === "initialize" && bodyText.includes('"method":"initialize"')) {
+            return HttpClientResponse.fromWeb(request, new Response("", { status: 408 }));
+          }
+          if (bodyText.includes('"method":"initialize"')) {
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response("{}", { status: 200, headers: { "mcp-session-id": "sess-408" } }),
+            );
+          }
+          if (
+            stage === "notifications" &&
+            bodyText.includes('"method":"notifications/initialized"')
+          ) {
+            return HttpClientResponse.fromWeb(request, new Response("", { status: 408 }));
+          }
+          if (bodyText.includes('"method":"notifications/initialized"')) {
+            return HttpClientResponse.fromWeb(request, new Response("", { status: 202 }));
+          }
+          if (stage === "tools_call" && bodyText.includes('"method":"tools/call"')) {
+            return HttpClientResponse.fromWeb(request, new Response("", { status: 408 }));
+          }
+          return yield* passthrough.execute(request);
+        }),
+      );
+
+      const context = yield* Layer.build(
+        layerLinkingEnvironment(
+          descriptorOf("environment-a", "A"),
+          undefined,
+          undefined,
+          undefined,
+          Layer.succeed(HttpClient.HttpClient, interceptedHttp),
+        ),
+      );
+      const links = Context.get(context, PeerLinks.PeerLinks);
+      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+      yield* linkTo(links, peer);
+
+      const runProbe = client.call({
+        environmentId: box.environmentId,
+        tool: "probe",
+        arguments: {},
+        limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+        success: Schema.Struct({ ok: Schema.Boolean }),
+      });
+
+      for (const nextStage of ["initialize", "notifications", "tools_call"] as const) {
+        stage = nextStage;
+        const err = yield* runProbe.pipe(Effect.flip);
+        expect(err.code, nextStage).toBe("orchestration_error");
+        const stored = yield* links.get(box.environmentId);
+        expect(Option.isSome(stored) ? stored.value.lastError : "missing", nextStage).toBeNull();
+      }
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

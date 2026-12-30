@@ -180,6 +180,7 @@ const make = Effect.gen(function* () {
           if (
             card === undefined ||
             card.linkStatus !== "pending" ||
+            card.repair === true ||
             card.runId === null ||
             card.nodeId === null
           ) {
@@ -221,6 +222,17 @@ const make = Effect.gen(function* () {
           message:
             "Pass either environmentId or url, not both. Pass neither to let the user pick the machine.",
         });
+      }
+      // A retry with the same clientRequestId must keep an existing repair card pending even if lastError was cleared.
+      const existing =
+        input.clientRequestId !== undefined
+          ? yield* readCard(
+              threadId,
+              cardId(threadId, scope.requestNamespace, input.clientRequestId),
+            ).pipe(Effect.mapError(unreadable))
+          : undefined;
+      if (existing?.repair === true) {
+        return resultOf(existing);
       }
       // A machine already linked needs no card unless repair was requested or the link needs re-linking.
       let needsRepair = input.repair === true;
@@ -265,10 +277,7 @@ const make = Effect.gen(function* () {
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       // A retry with the same clientRequestId finds this card and records nothing.
       const turnItemId = cardId(threadId, scope.requestNamespace, key);
-      if (input.clientRequestId !== undefined) {
-        const existing = yield* readCard(threadId, turnItemId).pipe(Effect.mapError(unreadable));
-        if (existing !== undefined) return resultOf(existing);
-      }
+      if (existing !== undefined) return resultOf(existing);
       const parent = yield* threadManagement
         .getThreadRecords(threadId, ["runs"], { messageRoles: [] })
         .pipe(Effect.mapError(unreadable));
