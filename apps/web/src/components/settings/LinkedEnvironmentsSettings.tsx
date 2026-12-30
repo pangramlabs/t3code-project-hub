@@ -566,7 +566,9 @@ export function LinkEnvironmentDialog({
         ? null
         : await resolveThrough(
             through,
-            prefilledAddress && prefill?.saved ? [url, ...alternateUrls] : null,
+            (prefilledAddress && prefill?.saved) || prefilledMachineUrls.length > 0
+              ? [url, ...alternateUrls]
+              : null,
           );
     const code = through === null ? await resolvePairingCode() : null;
     const result =
