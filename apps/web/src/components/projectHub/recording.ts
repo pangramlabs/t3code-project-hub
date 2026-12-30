@@ -3,7 +3,8 @@ import {
   RemoteEnvironmentAuthFetchError,
   RemoteEnvironmentAuthTimeoutError,
 } from "@t3tools/client-runtime/rpc";
-import { VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
+import { type AudioGrant, VoiceTranscriptionError } from "@t3tools/client-runtime/voice-input";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   EnvironmentAuthInvalidError,
   EnvironmentInternalError,
@@ -12,7 +13,12 @@ import {
   EnvironmentResourceNotFoundError,
 } from "@t3tools/contracts/environmentHttp";
 import { RECORDING_MAX_DURATION_MS, type RecordingBrief } from "@t3tools/contracts/projectHub";
-import { CloudSpeechError } from "@t3tools/contracts/speech";
+import {
+  CLOUD_SPEECH_LABELS,
+  CloudSpeechError,
+  type CloudSpeechModelId,
+  type CloudSpeechProvider,
+} from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -149,8 +155,131 @@ function resolveStructuredTranscriptionReason(
   return null;
 }
 
-export function formatRecordingConnectionNotReadyError(resolve: MessageResolver = m): string {
-  const reason = resolve(msg("Connection to this environment is not ready."));
+export const APPLE_SPEECH_HOST_LABEL = "Apple Speech";
+
+export type RecordingTranscriptionTarget =
+  | { readonly kind: "off"; readonly preferenceKey: "off" }
+  | {
+      readonly kind: "apple";
+      readonly grantId: string | null;
+      readonly label: string;
+      readonly preferenceKey: string;
+    }
+  | {
+      readonly kind: "cloud";
+      readonly grantId: string;
+      readonly environmentId: EnvironmentId;
+      readonly environmentLabel: string;
+      readonly provider: CloudSpeechProvider;
+      readonly model?: CloudSpeechModelId | undefined;
+      readonly label: string;
+      readonly preferenceKey: string;
+    }
+  | {
+      readonly kind: "environment";
+      readonly grantId: string | null;
+      readonly environmentId: EnvironmentId;
+      readonly environmentLabel: string;
+      readonly localVoiceSupported?: boolean | undefined;
+      readonly label: string;
+      readonly preferenceKey: string;
+    };
+
+export function resolveRecordingTranscriptionTarget(input: {
+  readonly choice: AudioGrant | "off" | null;
+  readonly targetEnvironmentId: EnvironmentId;
+  readonly targetEnvironmentLabel: string;
+  readonly targetLocalVoiceSupported?: boolean | undefined;
+  readonly resolveEnvironment: (environmentId: EnvironmentId) => {
+    readonly label: string;
+    readonly localVoiceSupported?: boolean | undefined;
+  } | null;
+  readonly localDefaultEnvironmentId?: EnvironmentId | null | undefined;
+  readonly appleSpeechAvailable: boolean;
+  readonly formatCloudLabel: (provider: string, environment: string) => string;
+  readonly unavailableEnvironmentLabel: string;
+}): RecordingTranscriptionTarget {
+  const { choice } = input;
+  if (choice === "off") return { kind: "off", preferenceKey: "off" };
+
+  if (choice !== null) {
+    if (choice.destination.kind === "device") {
+      return {
+        kind: "apple",
+        grantId: choice.id,
+        label: APPLE_SPEECH_HOST_LABEL,
+        preferenceKey: choice.id,
+      };
+    }
+    const destEnv = input.resolveEnvironment(choice.destination.environmentId);
+    const environmentLabel = destEnv?.label ?? input.unavailableEnvironmentLabel;
+    if (choice.destination.kind === "cloud") {
+      const providerLabel = CLOUD_SPEECH_LABELS[choice.destination.provider];
+      return {
+        kind: "cloud",
+        grantId: choice.id,
+        environmentId: choice.destination.environmentId,
+        environmentLabel,
+        provider: choice.destination.provider,
+        ...(choice.destination.provider === "openrouter"
+          ? { model: choice.destination.model }
+          : {}),
+        label: input.formatCloudLabel(providerLabel, environmentLabel),
+        preferenceKey: choice.id,
+      };
+    }
+    return {
+      kind: "environment",
+      grantId: choice.id,
+      environmentId: choice.destination.environmentId,
+      environmentLabel,
+      localVoiceSupported: destEnv?.localVoiceSupported,
+      label: environmentLabel,
+      preferenceKey: choice.id,
+    };
+  }
+
+  // Unset choice: keep audio on this machine when a local client-host server or Apple Speech is available.
+  if (input.localDefaultEnvironmentId) {
+    const localEnv = input.resolveEnvironment(input.localDefaultEnvironmentId);
+    if (localEnv) {
+      return {
+        kind: "environment",
+        grantId: null,
+        environmentId: input.localDefaultEnvironmentId,
+        environmentLabel: localEnv.label,
+        localVoiceSupported: localEnv.localVoiceSupported,
+        label: localEnv.label,
+        preferenceKey: "local",
+      };
+    }
+  }
+  if (input.appleSpeechAvailable) {
+    return {
+      kind: "apple",
+      grantId: null,
+      label: APPLE_SPEECH_HOST_LABEL,
+      preferenceKey: "apple",
+    };
+  }
+  return {
+    kind: "environment",
+    grantId: null,
+    environmentId: input.targetEnvironmentId,
+    environmentLabel: input.targetEnvironmentLabel,
+    localVoiceSupported: input.targetLocalVoiceSupported,
+    label: input.targetEnvironmentLabel,
+    preferenceKey: "local",
+  };
+}
+
+export function formatRecordingConnectionNotReadyError(
+  resolve: MessageResolver = m,
+  hostLabel?: string,
+): string {
+  const reason = hostLabel
+    ? resolve(msg`Connection to ${{ host: hostLabel }} is not ready.`)
+    : resolve(msg("Connection to this environment is not ready."));
   return resolve(msg`Transcription failed: ${{ reason }}`);
 }
 
@@ -251,6 +380,28 @@ export class PcmBuffer {
       }
       const take = Math.min(samples.length - offset, this.blockSamples - blockOffset);
       block.set(samples.subarray(offset, offset + take), blockOffset);
+      this.count += take;
+      offset += take;
+    }
+    return true;
+  }
+
+  appendFloat32(samples: Float32Array): boolean {
+    if (this.count + samples.length > this.maxSamples) return false;
+    let offset = 0;
+    while (offset < samples.length) {
+      const blockIndex = Math.floor(this.count / this.blockSamples);
+      const blockOffset = this.count % this.blockSamples;
+      let block = this.blocks[blockIndex];
+      if (!block) {
+        block = new Int16Array(this.blockSamples);
+        this.blocks[blockIndex] = block;
+      }
+      const take = Math.min(samples.length - offset, this.blockSamples - blockOffset);
+      for (let i = 0; i < take; i++) {
+        const sample = Math.max(-1, Math.min(1, samples[offset + i]!));
+        block[blockOffset + i] = Math.round(sample < 0 ? sample * 32768 : sample * 32767);
+      }
       this.count += take;
       offset += take;
     }
@@ -483,7 +634,7 @@ export function segments(samples: Int16Array | PcmBuffer, duration: number) {
     } else {
       for (let j = i; j < end; j++) power += samples[j]! ** 2;
     }
-    if (power / (end - i) > 160 ** 2) {
+    if (power / (end - i) > 120 ** 2) {
       if (start < 0) start = Math.max(0, i - 3200, (chunks.at(-1)?.end ?? 0) * 16);
       last = end;
     }

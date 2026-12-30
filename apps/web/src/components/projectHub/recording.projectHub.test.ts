@@ -9,9 +9,11 @@ import {
   EnvironmentInternalError,
   EnvironmentRequestInvalidError,
 } from "@t3tools/contracts/environmentHttp";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { RECORDING_MAX_DURATION_MS } from "@t3tools/contracts/projectHub";
-import { CloudSpeechError } from "@t3tools/contracts/speech";
+import { CloudSpeechError, CloudSpeechModelId } from "@t3tools/contracts/speech";
 import {
+  APPLE_SPEECH_HOST_LABEL,
   PcmBuffer,
   addCandidate,
   advance,
@@ -20,6 +22,7 @@ import {
   formatRecordingTranscriptionError,
   listenDisplay,
   normalized,
+  resolveRecordingTranscriptionTarget,
   runWithConcurrency,
   scrubTranscriptionErrorDetail,
   seedReviewPhrases,
@@ -362,4 +365,164 @@ it("seeds an editable note phrase on empty transcription and preserves user note
     { start: 0, end: 1500, text: "Edited first clip" },
     { start: 1500, end: 3000, text: "Second spoken clip" },
   ]);
+});
+
+it("appends Float32 PCM cleanly into Int16 blocks and clamps out-of-range samples", () => {
+  const pcm = new PcmBuffer(3, 5);
+  expect(pcm.appendFloat32(new Float32Array([-1.5, -1, 0, 0.5, 1.5]))).toBe(true);
+  expect(pcm.appendFloat32(new Float32Array([0.1]))).toBe(false);
+  expect(pcm.length).toBe(5);
+  expect(Array.from(pcm.slice(0, 5))).toEqual([-32768, -32768, 0, 16384, 32767]);
+});
+
+it("detects quieter speech segments while ignoring silence", () => {
+  const pcm = new PcmBuffer(16_000);
+  pcm.append(new Int16Array(16_000).fill(20)); // silence floor
+  pcm.append(new Int16Array(16_000).fill(140)); // quiet speech (~ -47 dBFS)
+  const out = segments(pcm, 2_000);
+  expect(out).toHaveLength(1);
+  expect(out[0]!.start).toBeGreaterThanOrEqual(800);
+  expect(out[0]!.end).toBeLessThanOrEqual(2_000);
+});
+
+it("resolves recording transcription targets for Apple Speech, cross-environment cloud/local, off, and unset defaults", () => {
+  const devboxId = EnvironmentId.make("env-devbox");
+  const macId = EnvironmentId.make("env-mac");
+  const envs = new Map([
+    [devboxId, { label: "Devbox", localVoiceSupported: false }],
+    [macId, { label: "MacBook Pro", localVoiceSupported: true }],
+  ]);
+  const base = {
+    targetEnvironmentId: devboxId,
+    targetEnvironmentLabel: "Devbox",
+    targetLocalVoiceSupported: false,
+    resolveEnvironment: (id: EnvironmentId) => envs.get(id) ?? null,
+    localDefaultEnvironmentId: null,
+    appleSpeechAvailable: false,
+    formatCloudLabel: (provider: string, environment: string) => `${provider} via ${environment}`,
+    unavailableEnvironmentLabel: "unavailable environment",
+  };
+
+  expect(resolveRecordingTranscriptionTarget({ ...base, choice: "off" })).toEqual({
+    kind: "off",
+    preferenceKey: "off",
+  });
+
+  expect(
+    resolveRecordingTranscriptionTarget({
+      ...base,
+      choice: { id: "grant-apple", destination: { kind: "device" } },
+    }),
+  ).toEqual({
+    kind: "apple",
+    grantId: "grant-apple",
+    label: APPLE_SPEECH_HOST_LABEL,
+    preferenceKey: "grant-apple",
+  });
+
+  expect(
+    resolveRecordingTranscriptionTarget({
+      ...base,
+      choice: {
+        id: "grant-cloud-mac",
+        destination: { kind: "cloud", environmentId: macId, provider: "openai" },
+      },
+    }),
+  ).toEqual({
+    kind: "cloud",
+    grantId: "grant-cloud-mac",
+    environmentId: macId,
+    environmentLabel: "MacBook Pro",
+    provider: "openai",
+    label: "OpenAI via MacBook Pro",
+    preferenceKey: "grant-cloud-mac",
+  });
+
+  expect(
+    resolveRecordingTranscriptionTarget({
+      ...base,
+      choice: {
+        id: "grant-or-mac",
+        destination: {
+          kind: "cloud",
+          environmentId: macId,
+          provider: "openrouter",
+          model: CloudSpeechModelId.make("openai/gpt-audio-mini"),
+        },
+      },
+    }),
+  ).toEqual({
+    kind: "cloud",
+    grantId: "grant-or-mac",
+    environmentId: macId,
+    environmentLabel: "MacBook Pro",
+    provider: "openrouter",
+    model: CloudSpeechModelId.make("openai/gpt-audio-mini"),
+    label: "OpenRouter via MacBook Pro",
+    preferenceKey: "grant-or-mac",
+  });
+
+  expect(
+    resolveRecordingTranscriptionTarget({
+      ...base,
+      choice: {
+        id: "grant-local-mac",
+        destination: { kind: "environment", environmentId: macId },
+      },
+    }),
+  ).toEqual({
+    kind: "environment",
+    grantId: "grant-local-mac",
+    environmentId: macId,
+    environmentLabel: "MacBook Pro",
+    localVoiceSupported: true,
+    label: "MacBook Pro",
+    preferenceKey: "grant-local-mac",
+  });
+
+  // Unset choice prefers same-machine client-host environment over remote devbox.
+  expect(
+    resolveRecordingTranscriptionTarget({
+      ...base,
+      choice: null,
+      localDefaultEnvironmentId: macId,
+    }),
+  ).toEqual({
+    kind: "environment",
+    grantId: null,
+    environmentId: macId,
+    environmentLabel: "MacBook Pro",
+    localVoiceSupported: true,
+    label: "MacBook Pro",
+    preferenceKey: "local",
+  });
+
+  // Unset choice falls back to Apple Speech on macOS when no client-host server is available.
+  expect(
+    resolveRecordingTranscriptionTarget({
+      ...base,
+      choice: null,
+      appleSpeechAvailable: true,
+    }),
+  ).toEqual({
+    kind: "apple",
+    grantId: null,
+    label: APPLE_SPEECH_HOST_LABEL,
+    preferenceKey: "apple",
+  });
+
+  // Unset choice on web with no local/Apple fallback targets the recording environment.
+  expect(resolveRecordingTranscriptionTarget({ ...base, choice: null })).toEqual({
+    kind: "environment",
+    grantId: null,
+    environmentId: devboxId,
+    environmentLabel: "Devbox",
+    localVoiceSupported: false,
+    label: "Devbox",
+    preferenceKey: "local",
+  });
+
+  expect(formatRecordingConnectionNotReadyError(undefined, "MacBook Pro")).toBe(
+    "Transcription failed: Connection to MacBook Pro is not ready.",
+  );
 });

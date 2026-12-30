@@ -26,6 +26,7 @@ import type { Sample } from "./recording";
 import type { Meter } from "./recordingCapture";
 
 const envId = EnvironmentId.make("env-1");
+const macEnvId = EnvironmentId.make("env-mac");
 const projectId = ProjectId.make("project-1");
 const threadId = ThreadId.make("thread-1");
 const target = { environmentId: envId, projectId, threadId };
@@ -44,7 +45,12 @@ function makeSampleFrame(at = 1000): Sample {
   };
 }
 
-function makeCaptureResult(options?: { frames?: Sample[]; segments?: number }) {
+function makeCaptureResult(options?: {
+  frames?: Sample[];
+  segments?: number;
+  audioSamples?: number;
+  s16le?: Uint8Array<ArrayBuffer>;
+}) {
   const segmentCount = options?.segments ?? 1;
   return {
     duration: 4_000,
@@ -53,8 +59,9 @@ function makeCaptureResult(options?: { frames?: Sample[]; segments?: number }) {
     segments: Array.from({ length: segmentCount }, (_, i) => ({
       start: i * 1_000,
       end: (i + 1) * 1_000,
-      s16le: new Uint8Array(320),
+      s16le: options?.s16le ? new Uint8Array(options.s16le) : new Uint8Array(320),
     })),
+    audioSamples: options?.audioSamples ?? (segmentCount > 0 ? 16_000 : 0),
     failed: false,
     limited: false,
     audioLimited: false,
@@ -64,7 +71,22 @@ function makeCaptureResult(options?: { frames?: Sample[]; segments?: number }) {
 
 function setupHarness(options?: {
   localVoiceSupported?: boolean;
+  macLocalVoiceSupported?: boolean;
   modelSelection?: ModelSelection;
+  audioChoice?:
+    | "off"
+    | {
+        readonly id: string;
+        readonly destination:
+          | { readonly kind: "device" }
+          | { readonly kind: "environment"; readonly environmentId: EnvironmentId }
+          | {
+              readonly kind: "cloud";
+              readonly environmentId: EnvironmentId;
+              readonly provider: "openai";
+            };
+      }
+    | null;
   audioGrant?: {
     readonly id: string;
     readonly destination: {
@@ -73,14 +95,52 @@ function setupHarness(options?: {
       readonly provider: "openai";
     };
   } | null;
+  appleSpeech?: {
+    readonly supportedLocales: () => Promise<readonly string[]>;
+    readonly prepare: (
+      locale: string,
+    ) => Promise<
+      | { readonly ok: true; readonly value: string }
+      | { readonly ok: false; readonly code: "unavailable" | "unsupported-locale" | "failed" }
+    >;
+    readonly transcribe: (input: {
+      readonly locale: string;
+      readonly pcm: Uint8Array;
+    }) => Promise<
+      | { readonly ok: true; readonly value: string }
+      | { readonly ok: false; readonly code: "unavailable" | "unsupported-locale" | "failed" }
+    >;
+  };
 }) {
   const stack = new DisposableStack();
   const registry = AtomRegistry.make();
   window.localStorage.clear();
-  if (options?.audioGrant) {
-    window.localStorage.setItem(VOICE_AUDIO_GRANT_STORAGE_KEY, JSON.stringify(options.audioGrant));
+  const initialChoice = options?.audioChoice ?? options?.audioGrant ?? null;
+  if (initialChoice) {
+    window.localStorage.setItem(VOICE_AUDIO_GRANT_STORAGE_KEY, JSON.stringify(initialChoice));
   }
   stack.defer(() => window.localStorage.clear());
+
+  if (options?.appleSpeech) {
+    const previousDescriptor = Object.getOwnPropertyDescriptor(window, "desktopBridge");
+    const previousBridge = window.desktopBridge;
+    Object.defineProperty(window, "desktopBridge", {
+      configurable: true,
+      writable: true,
+      value: {
+        ...previousBridge,
+        appleSpeech: options.appleSpeech,
+        getPreferredSystemLanguages: () => ["en-US"],
+      },
+    });
+    stack.defer(() => {
+      if (previousDescriptor) {
+        Object.defineProperty(window, "desktopBridge", previousDescriptor);
+      } else {
+        Reflect.deleteProperty(window, "desktopBridge");
+      }
+    });
+  }
 
   const permittedAtom = Atom.make(true);
   stack.use(
@@ -91,6 +151,10 @@ function setupHarness(options?: {
       isReady: true,
       entries: new Map([
         [envId, { enabled: true, target: { _tag: "PrimaryConnectionTarget", label: "Devbox" } }],
+        [
+          macEnvId,
+          { enabled: true, target: { _tag: "PrimaryConnectionTarget", label: "MacBook Pro" } },
+        ],
       ]),
     }),
   );
@@ -117,6 +181,22 @@ function setupHarness(options?: {
           capabilities: {
             feedbackV2: true,
             voiceTranscription: options?.localVoiceSupported ?? true,
+          },
+        },
+      },
+    }),
+  );
+  stack.use(
+    seed(environmentPresentations.presentationAtom(macEnvId), {
+      environmentId: macEnvId,
+      connection: { phase: "connected" },
+      entry: { target: { _tag: "PrimaryConnectionTarget", label: "MacBook Pro" } },
+      serverConfig: {
+        environment: {
+          capabilities: {
+            feedbackV2: true,
+            voiceTranscription: options?.macLocalVoiceSupported ?? true,
+            cloudVoiceTranscription: true,
           },
         },
       },
@@ -418,13 +498,244 @@ describe("FeedbackButton transcription failure recovery", () => {
     app.runEnvironmentSpeech.mockImplementationOnce(() => pendingRetry.promise);
 
     await userEvent.click(page.getByRole("button", { name: "Retry transcription" }));
-    await expect.element(page.getByText("Transcribing on openai via Devbox…")).toBeVisible();
+    await expect.element(page.getByText("Transcribing on OpenAI via Devbox…")).toBeVisible();
 
     pendingRetry.resolve({ text: "Spoken retry transcript" });
     await expect.element(page.getByRole("heading", { name: "Review recording" })).toBeVisible();
     await expect
       .element(page.getByRole("textbox"))
       .toHaveValue("Keep this manual note\nSpoken retry transcript");
+    expect(page.getByRole("alert").query()).toBeNull();
+  });
+
+  it("transcribes with Apple Speech on Desktop when recording for a remote Hub", async () => {
+    const s16 = new Int16Array([0, 16384, -16384, 32767]);
+    const supportedLocales = vi.fn(async () => ["en-US"]);
+    const prepare = vi.fn(async (locale: string) => ({ ok: true as const, value: locale }));
+    const transcribe = vi.fn(
+      async (_input: { readonly locale: string; readonly pcm: Uint8Array }) => ({
+        ok: true as const,
+        value: "Transcribed on Mac via Apple Speech",
+      }),
+    );
+
+    using app = setupHarness({
+      localVoiceSupported: false,
+      audioChoice: { id: "grant-apple", destination: { kind: "device" } },
+      appleSpeech: { supportedLocales, prepare, transcribe },
+    });
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Record for agent" }));
+    await expect
+      .element(page.getByText(/mic audio is transcribed on this Mac with Apple Speech/))
+      .toBeVisible();
+
+    app.capture.mockImplementationOnce(
+      async (_controller: AbortController, _globalClicks: boolean, update: (m: Meter) => void) => {
+        update({ seconds: 1, level: 0.4, mode: "display", limited: false });
+        return async () => makeCaptureResult({ s16le: new Uint8Array(s16.buffer) });
+      },
+    );
+    await userEvent.click(page.getByRole("button", { name: "Start recording" }));
+    await userEvent.click(page.getByRole("button", { name: "Stop" }));
+
+    await expect.element(page.getByRole("heading", { name: "Review recording" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox"))
+      .toHaveValue("Transcribed on Mac via Apple Speech");
+    expect(page.getByRole("alert").query()).toBeNull();
+    expect(app.readPreparedConnection).not.toHaveBeenCalled();
+    expect(app.runEnvironmentSpeech).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledWith("en-US");
+    expect(transcribe).toHaveBeenCalledOnce();
+    const sent = transcribe.mock.calls[0]![0];
+    expect(sent.locale).toBe("en-US");
+    // 16-bit PCM (8 bytes) widened to Float32 PCM (16 bytes) for Apple Speech.
+    expect(sent.pcm.byteLength).toBe(16);
+    const floats = new Float32Array(sent.pcm.buffer, sent.pcm.byteOffset, 4);
+    expect(floats[0]).toBe(0);
+    expect(floats[1]).toBeCloseTo(0.5, 4);
+    expect(floats[2]).toBeCloseTo(-0.5, 4);
+  });
+
+  it("routes cloud transcription to the configured environment when different from the target Hub", async () => {
+    using app = setupHarness({
+      localVoiceSupported: false,
+      audioChoice: {
+        id: "grant-cloud-mac",
+        destination: { kind: "cloud", environmentId: macEnvId, provider: "openai" },
+      },
+    });
+    app.readPreparedConnection.mockImplementation((id) =>
+      id === macEnvId
+        ? ({
+            environmentId: macEnvId,
+            httpBaseUrl: "http://127.0.0.1:3773",
+            target: { _tag: "PrimaryConnectionTarget" },
+          } as never)
+        : null,
+    );
+    app.runEnvironmentSpeech.mockResolvedValueOnce({ text: "Transcribed via Mac OpenAI" });
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Record for agent" }));
+    await expect
+      .element(page.getByText(/mic audio goes to OpenAI via MacBook Pro for transcription/))
+      .toBeVisible();
+
+    app.capture.mockImplementationOnce(
+      async (_controller: AbortController, _globalClicks: boolean, update: (m: Meter) => void) => {
+        update({ seconds: 1, level: 0.4, mode: "display", limited: false });
+        return async () => makeCaptureResult();
+      },
+    );
+    await userEvent.click(page.getByRole("button", { name: "Start recording" }));
+    await userEvent.click(page.getByRole("button", { name: "Stop" }));
+
+    await expect.element(page.getByRole("heading", { name: "Review recording" })).toBeVisible();
+    await expect.element(page.getByRole("textbox")).toHaveValue("Transcribed via Mac OpenAI");
+    expect(app.readPreparedConnection).toHaveBeenCalledWith(macEnvId);
+    expect(app.readPreparedConnection).not.toHaveBeenCalledWith(envId);
+  });
+
+  it("routes local transcription to the configured environment when different from the target Hub", async () => {
+    using app = setupHarness({
+      localVoiceSupported: false,
+      audioChoice: {
+        id: "grant-local-mac",
+        destination: { kind: "environment", environmentId: macEnvId },
+      },
+    });
+    app.readPreparedConnection.mockReturnValue(null);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    await startAndStopRecording(screen, app.capture);
+
+    expect(app.readPreparedConnection).toHaveBeenCalledWith(macEnvId);
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Transcription failed: Connection to MacBook Pro is not ready.");
+  });
+
+  it("does not transmit audio when voice transcription is turned off and allows retry after enabling", async () => {
+    using app = setupHarness({ audioChoice: "off" });
+    app.readPreparedConnection.mockReturnValue({
+      environmentId: envId,
+      httpBaseUrl: "http://127.0.0.1:3773",
+      target: { _tag: "PrimaryConnectionTarget" },
+    } as never);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Record for agent" }));
+    await expect
+      .element(page.getByText(/Voice transcription is turned off in Settings → Voice\./))
+      .toBeVisible();
+
+    app.capture.mockImplementationOnce(
+      async (_controller: AbortController, _globalClicks: boolean, update: (m: Meter) => void) => {
+        update({ seconds: 1, level: 0.4, mode: "viewport", limited: false });
+        return async () => makeCaptureResult();
+      },
+    );
+    await userEvent.click(page.getByRole("button", { name: "Start recording" }));
+    await userEvent.click(page.getByRole("button", { name: "Stop" }));
+
+    await expect.element(page.getByRole("heading", { name: "Review recording" })).toBeVisible();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Voice transcription is turned off in Settings → Voice.");
+    expect(app.runEnvironmentSpeech).not.toHaveBeenCalled();
+
+    chooseAudioDestination({ kind: "cloud", environmentId: envId, provider: "openai" });
+    app.runEnvironmentSpeech.mockResolvedValueOnce({ text: "Now enabled" });
+    await userEvent.click(page.getByRole("button", { name: "Retry transcription" }));
+
+    await expect.element(page.getByRole("textbox")).toHaveValue("Now enabled");
+    expect(page.getByRole("alert").query()).toBeNull();
+  });
+
+  it("shows actionable alerts for missing mic audio, silent recording, and empty STT response with retry", async () => {
+    using app = setupHarness();
+    app.readPreparedConnection.mockReturnValue({
+      environmentId: envId,
+      httpBaseUrl: "http://127.0.0.1:3773",
+      target: { _tag: "PrimaryConnectionTarget" },
+    } as never);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    // 1. 0 samples captured from microphone
+    await startAndStopRecording(
+      screen,
+      app.capture,
+      makeCaptureResult({ segments: 0, audioSamples: 0 }),
+    );
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "No microphone audio was captured. Check microphone access and Settings → Voice.",
+      );
+    await userEvent.click(page.getByRole("button", { name: "Discard" }));
+
+    // 2. Audio samples captured but silent (0 speech segments)
+    await startAndStopRecording(
+      screen,
+      app.capture,
+      makeCaptureResult({ segments: 0, audioSamples: 16_000 }),
+    );
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "No speech was detected in this recording. Check your microphone in Settings → Voice, or add a note.",
+      );
+    await userEvent.click(page.getByRole("button", { name: "Discard" }));
+
+    // 3. Segment sent to STT but returned empty text -> keeps segments for Retry
+    app.runEnvironmentSpeech.mockResolvedValueOnce({ text: "   " });
+    await startAndStopRecording(screen, app.capture, makeCaptureResult({ segments: 1 }));
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Transcription returned no words. Check your microphone or voice destination in Settings → Voice, or retry.",
+      );
+    app.runEnvironmentSpeech.mockResolvedValueOnce({ text: "Recovered transcript" });
+    await userEvent.click(page.getByRole("button", { name: "Retry transcription" }));
+    await expect.element(page.getByRole("textbox")).toHaveValue("Recovered transcript");
     expect(page.getByRole("alert").query()).toBeNull();
   });
 });

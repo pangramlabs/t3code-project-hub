@@ -15935,5 +15935,16 @@
   "87e7ec2103ebb939": "Nowy wątek na…",
   "8e77071e27351969": [{ "i": 1, "v": "v" }, " jest offline"],
   "615445e40a3e4a95": ["Ten wątek działa na ", { "i": 1, "v": "v" }, ". Przełącz go w tryb online lub połącz się z nim, aby przeglądać i prowadzić rozmowę na żywo."],
-  "11b6971e3b6b79c1": ["Ostatni status: ", { "i": 1, "v": "v" }]
+  "11b6971e3b6b79c1": ["Ostatni status: ", { "i": 1, "v": "v" }],
+  "c536c8c092ad3d23": ["Połączenie z ", ["host"], " nie jest gotowe."],
+  "b9f9602eea113446": "Nie udało się przygotować Apple Speech.",
+  "ea884d2b05a13f57": "Apple Speech nie mogło wykonać transkrypcji.",
+  "e2ad2f93cc62d98b": "Miejsce docelowe transkrypcji zmieniło się w trakcie. Ponów próbę, aby użyć zaktualizowanego ustawienia.",
+  "a07f3cc633c971fa": "Transkrypcja przez Apple Speech…",
+  "362b04a8d933c99d": "Transkrypcja głosu jest wyłączona w Ustawienia → Głos. Zarejestrowane zostaną tylko klatki i kliknięcia, chyba że ją włączysz lub dodasz notatkę podczas przeglądu.",
+  "1df00b826cd6a826": "Po zatrzymaniu dźwięk z mikrofonu jest transkrybowany na tym Macu przez Apple Speech. Agent dostaje tekst ze znacznikami czasu i wybrane klatki. Wideo zostaje tutaj. Nagranie może zawierać wszystko, co widać i słychać.",
+  "4cd18586977b09ab": "Transkrypcja głosu jest wyłączona w Ustawienia → Głos.",
+  "06e187cdccef0d84": "Nie zarejestrowano dźwięku z mikrofonu. Sprawdź dostęp do mikrofonu oraz Ustawienia → Głos.",
+  "b6755ef824b57026": "Nie wykryto mowy w tym nagraniu. Sprawdź mikrofon w Ustawienia → Głos lub dodaj notatkę.",
+  "edbc00a8fdec0af4": "Transkrypcja nie zwróciła żadnych słów. Sprawdź mikrofon lub cel transkrypcji w Ustawienia → Głos albo spróbuj ponownie."
 }

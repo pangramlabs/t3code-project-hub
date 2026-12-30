@@ -15159,5 +15159,16 @@
   "87e7ec2103ebb939": "Nouveau fil sur…",
   "8e77071e27351969": [{ "i": 1, "v": "v" }, " est hors ligne"],
   "615445e40a3e4a95": ["Ce fil s’exécute sur ", { "i": 1, "v": "v" }, ". Remettez-le en ligne ou connectez-vous-y pour inspecter et interagir avec la conversation en direct."],
-  "11b6971e3b6b79c1": ["Dernier statut : ", { "i": 1, "v": "v" }]
+  "11b6971e3b6b79c1": ["Dernier statut : ", { "i": 1, "v": "v" }],
+  "c536c8c092ad3d23": ["La connexion à ", ["host"], " n’est pas prête."],
+  "b9f9602eea113446": "Impossible de préparer Apple Speech.",
+  "ea884d2b05a13f57": "Apple Speech n’a pas pu transcrire.",
+  "e2ad2f93cc62d98b": "La destination vocale a changé pendant la transcription. Réessayez pour utiliser la nouvelle destination.",
+  "a07f3cc633c971fa": "Transcription avec Apple Speech…",
+  "362b04a8d933c99d": "La transcription vocale est désactivée dans Paramètres → Voix. Seuls les images et les clics seront capturés, sauf si vous l’activez ou ajoutez une note lors de la révision.",
+  "1df00b826cd6a826": "À l’arrêt, le son du micro est transcrit sur ce Mac avec Apple Speech. L’agent reçoit le texte horodaté et des images choisies. La vidéo reste ici. Tout ce qui est visible ou dit peut être inclus.",
+  "4cd18586977b09ab": "La transcription vocale est désactivée dans Paramètres → Voix.",
+  "06e187cdccef0d84": "Aucun son de micro n’a été capturé. Vérifiez l’accès au micro et Paramètres → Voix.",
+  "b6755ef824b57026": "Aucune parole n’a été détectée dans cet enregistrement. Vérifiez votre micro dans Paramètres → Voix ou ajoutez une note.",
+  "edbc00a8fdec0af4": "La transcription n’a renvoyé aucun mot. Vérifiez votre micro ou la destination vocale dans Paramètres → Voix, ou réessayez."
 }

@@ -14576,5 +14576,16 @@
   "87e7ec2103ebb939": "New thread on…",
   "8e77071e27351969": [{ "i": 1, "v": "v" }, " is offline"],
   "615445e40a3e4a95": ["This thread runs on ", { "i": 1, "v": "v" }, ". Bring it online or connect to it to inspect and interact with the live conversation."],
-  "11b6971e3b6b79c1": ["Last status: ", { "i": 1, "v": "v" }]
+  "11b6971e3b6b79c1": ["Last status: ", { "i": 1, "v": "v" }],
+  "c536c8c092ad3d23": ["Connection to ", ["host"], " is not ready."],
+  "b9f9602eea113446": "Apple Speech could not prepare.",
+  "ea884d2b05a13f57": "Apple Speech could not transcribe.",
+  "e2ad2f93cc62d98b": "Voice destination changed during transcription. Retry to use the updated destination.",
+  "a07f3cc633c971fa": "Transcribing with Apple Speech…",
+  "362b04a8d933c99d": "Voice transcription is turned off in Settings → Voice. Only frames and clicks will be captured unless you turn it on or add a note in review.",
+  "1df00b826cd6a826": "After you stop, mic audio is transcribed on this Mac with Apple Speech. The agent gets timed words and selected frames. Video stays here. Anything visible or spoken may be included.",
+  "4cd18586977b09ab": "Voice transcription is turned off in Settings → Voice.",
+  "06e187cdccef0d84": "No microphone audio was captured. Check microphone access and Settings → Voice.",
+  "b6755ef824b57026": "No speech was detected in this recording. Check your microphone in Settings → Voice, or add a note.",
+  "edbc00a8fdec0af4": "Transcription returned no words. Check your microphone or voice destination in Settings → Voice, or retry."
 }

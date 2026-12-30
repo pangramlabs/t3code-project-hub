@@ -15060,5 +15060,16 @@
   "87e7ec2103ebb939": "Nova thread em…",
   "8e77071e27351969": [{ "i": 1, "v": "v" }, " está offline"],
   "615445e40a3e4a95": ["Esta thread é executada em ", { "i": 1, "v": "v" }, ". Coloque-o online ou conecte-se a ele para inspecionar e interagir com a conversa ao vivo."],
-  "11b6971e3b6b79c1": ["Último status: ", { "i": 1, "v": "v" }]
+  "11b6971e3b6b79c1": ["Último status: ", { "i": 1, "v": "v" }],
+  "c536c8c092ad3d23": ["A conexão com ", ["host"], " não está pronta."],
+  "b9f9602eea113446": "Não foi possível preparar o Apple Speech.",
+  "ea884d2b05a13f57": "O Apple Speech não conseguiu transcrever.",
+  "e2ad2f93cc62d98b": "O destino de voz mudou durante a transcrição. Tente novamente para usar o destino atualizado.",
+  "a07f3cc633c971fa": "Transcrevendo com o Apple Speech…",
+  "362b04a8d933c99d": "A transcrição de voz está desativada em Configurações → Voz. Apenas quadros e cliques serão capturados, a menos que você a ative ou adicione uma nota na revisão.",
+  "1df00b826cd6a826": "Ao parar, o áudio do microfone é transcrito neste Mac com o Apple Speech. O agente recebe texto com tempos e quadros selecionados. O vídeo fica aqui. Tudo que aparecer ou for dito pode ser incluído.",
+  "4cd18586977b09ab": "A transcrição de voz está desativada em Configurações → Voz.",
+  "06e187cdccef0d84": "Nenhum áudio do microfone foi capturado. Verifique o acesso ao microfone e Configurações → Voz.",
+  "b6755ef824b57026": "Nenhuma fala foi detectada nesta gravação. Verifique seu microfone em Configurações → Voz ou adicione uma nota.",
+  "edbc00a8fdec0af4": "A transcrição não retornou palavras. Verifique seu microfone ou destino de voz em Configurações → Voz, ou tente novamente."
 }

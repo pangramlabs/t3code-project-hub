@@ -14840,5 +14840,16 @@
   "87e7ec2103ebb939": "Ny tråd på…",
   "8e77071e27351969": [{ "i": 1, "v": "v" }, " är offline"],
   "615445e40a3e4a95": ["Den här tråden körs på ", { "i": 1, "v": "v" }, ". Koppla upp den eller anslut till den för att inspektera och interagera med livekonversationen."],
-  "11b6971e3b6b79c1": ["Senaste status: ", { "i": 1, "v": "v" }]
+  "11b6971e3b6b79c1": ["Senaste status: ", { "i": 1, "v": "v" }],
+  "c536c8c092ad3d23": ["Anslutningen till ", ["host"], " är inte redo."],
+  "b9f9602eea113446": "Det gick inte att förbereda Apple Speech.",
+  "ea884d2b05a13f57": "Apple Speech kunde inte transkribera.",
+  "e2ad2f93cc62d98b": "Röstmålet ändrades under transkriberingen. Försök igen för att använda det uppdaterade målet.",
+  "a07f3cc633c971fa": "Transkriberar med Apple Speech…",
+  "362b04a8d933c99d": "Rösttranskribering är avstängd i Inställningar → Röst. Endast bilder och klick fångas om du inte slår på den eller lägger till en anteckning vid granskningen.",
+  "1df00b826cd6a826": "Efter stopp transkriberas mikrofonljudet på den här Macen med Apple Speech. Agenten får tidsatt text och valda bilder. Videon stannar här. Allt som syns eller sägs kan ingå.",
+  "4cd18586977b09ab": "Rösttranskribering är avstängd i Inställningar → Röst.",
+  "06e187cdccef0d84": "Inget mikrofonljud fångades. Kontrollera mikrofonåtkomst och Inställningar → Röst.",
+  "b6755ef824b57026": "Inget tal upptäcktes i inspelningen. Kontrollera din mikrofon i Inställningar → Röst eller lägg till en anteckning.",
+  "edbc00a8fdec0af4": "Transkriberingen gav inga ord. Kontrollera mikrofonen eller röstmålet i Inställningar → Röst, eller försök igen."
 }

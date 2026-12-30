@@ -1,5 +1,7 @@
 import { RECORDING_MAX_CLICKS, RECORDING_MAX_DURATION_MS } from "@t3tools/contracts/projectHub";
-import worklet from "./recordingAudio.ts?worker&url";
+import worklet from "../../speech/pcmWorklet.ts?worker&url";
+import { chooseRecordingMicrophone } from "../../speech/browserMicrophones";
+import { requestMicrophone } from "../../speech/requestMicrophone";
 import {
   PcmBuffer,
   addCandidate,
@@ -65,16 +67,19 @@ export async function capture(
     const track = display.getVideoTracks()[0] as Track;
     const source = await window.desktopBridge?.recordingDisplay?.();
     signal.throwIfAborted();
-    const mic = own(await devices.getUserMedia({ audio: { channelCount: 1 }, video: false }));
+    const microphoneId = await chooseRecordingMicrophone();
+    signal.throwIfAborted();
+    const mic = own(await requestMicrophone(microphoneId, signal));
     const video = document.createElement("video");
     video.muted = true;
     video.srcObject = display;
     cleanup.push(() => {
       video.srcObject = null;
     });
-    const audio = new AudioContext({ sampleRate: 16000 });
+    // Use native hardware sample rate; pcmWorklet downmixes to mono and resamples cleanly to 16 kHz.
+    const audio = new AudioContext();
     cleanup.push(() => void audio.close());
-    await Promise.all([video.play(), audio.resume(), audio.audioWorklet.addModule(worklet)]);
+    await Promise.all([video.play(), audio.audioWorklet.addModule(worklet)]);
     signal.throwIfAborted();
     if ([...mic.getTracks(), track].some((t) => t.readyState === "ended")) throw new Error();
     const worker = new Worker(new URL("./recordingSampler.ts", import.meta.url), {
@@ -90,11 +95,29 @@ export async function capture(
       limited = false,
       audioLimited = false,
       failed = false;
-    const node = new AudioWorkletNode(audio, "feedback-pcm");
-    node.port.onmessage = ({ data }: MessageEvent<Int16Array>) => {
+    const audioStopped = Promise.withResolvers<void>();
+    let stoppedAudio = false;
+    const finishAudio = () => {
+      if (stoppedAudio) return;
+      stoppedAudio = true;
+      audioStopped.resolve();
+    };
+    const node = new AudioWorkletNode(audio, "t3-pcm-capture", { channelCount: 1 });
+    node.port.onmessage = ({
+      data,
+    }: MessageEvent<Float32Array | Int16Array | number | "stopped" | "sound" | "silence">) => {
+      if (data === "stopped") {
+        finishAudio();
+        return;
+      }
+      if (data === "sound" || data === "silence") return;
+      if (typeof data === "number") {
+        level = Math.max(level, data);
+        return;
+      }
       let appended = false;
       try {
-        appended = pcm.append(data);
+        appended = data instanceof Float32Array ? pcm.appendFloat32(data) : pcm.append(data);
       } catch {
         appended = false;
       }
@@ -106,11 +129,30 @@ export async function capture(
         }
         return;
       }
-      for (const x of data) level = Math.max(level, Math.abs(x) / 8192);
+      if (data instanceof Int16Array) {
+        for (const x of data) level = Math.max(level, Math.abs(x) / 8192);
+      }
+    };
+    node.onprocessorerror = () => {
+      failed = true;
+      finishAudio();
     };
     audio.createMediaStreamSource(mic).connect(node);
     node.connect(audio.destination);
-    cleanup.push(() => node.port.close());
+    cleanup.push(() => {
+      finishAudio();
+      node.disconnect?.();
+      node.port.close();
+    });
+    await audio.resume();
+    signal.throwIfAborted();
+    audio.addEventListener?.("statechange", () => {
+      if (signal.aborted || stoppedAudio || audio.state === "running") return;
+      failed = true;
+      finishAudio();
+    });
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
+    node.port.postMessage("start");
     const chunks: Blob[] = [];
     let total = 0;
     const done = Promise.withResolvers<void>();
@@ -323,6 +365,18 @@ export async function capture(
         RECORDING_MAX_DURATION_MS,
         Math.max(elapsed(), clicks.at(-1)?.at ?? 0, current?.at ?? 0),
       );
+      if (!signal.aborted && !stoppedAudio) {
+        const flushTimer = setTimeout(finishAudio, 500);
+        try {
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
+          node.port.postMessage("stop");
+          await audioStopped.promise;
+        } catch {
+          finishAudio();
+        } finally {
+          clearTimeout(flushTimer);
+        }
+      }
       controller.abort();
       if (current) add(current);
       await done.promise;
@@ -335,6 +389,7 @@ export async function capture(
         frames,
         clicks,
         segments: audioSegments,
+        audioSamples: sampleCount,
         failed:
           failed || audioLimited || !frames.length || audioDriftExceeded(sampleCount, duration),
         limited,

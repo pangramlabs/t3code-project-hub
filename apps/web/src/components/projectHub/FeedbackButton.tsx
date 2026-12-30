@@ -1,21 +1,36 @@
 import { reserveRecorder } from "../../speech/recordingOwner";
 import { flushSync } from "react-dom";
 import { useEffectEvent, useImperativeHandle, type Ref } from "react";
-import { transcribeCloudPcm, transcribeEnvironmentPcm } from "@t3tools/client-runtime/voice-input";
+import { translatableMessage } from "@t3tools/client-runtime/errors";
+import {
+  VoiceTranscriptionError,
+  transcribeCloudPcm,
+  transcribeEnvironmentPcm,
+} from "@t3tools/client-runtime/voice-input";
+import { speechPcm16ToFloat32 } from "@t3tools/shared/speech";
+import {
+  readAppleSpeechLocales,
+  resolveAppleSpeechLocale,
+  useAppleSpeechLocales,
+} from "../../speech/appleSpeech";
 import { bindAudioGrant, useAudioChoice } from "../../speech/voiceConsent";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { voiceBusy } from "../../speech/voiceInputSession";
+import { getClientSettings } from "../../hooks/useSettings";
+import { useIsClientHostEnvironment } from "../../state/clientHostEnvironment";
 import { readPreparedConnection } from "../../state/session";
-import { useEnvironment } from "../../state/environments";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { capture, type Meter } from "./recordingCapture";
 import {
   advance,
   clickBridge,
   formatRecordingConnectionNotReadyError,
   formatRecordingTranscriptionError,
+  resolveRecordingTranscriptionTarget,
   runWithConcurrency,
   seedReviewPhrases,
   type DeliveryState,
+  type RecordingTranscriptionTarget,
   type Sample,
   type Segment,
 } from "./recording";
@@ -37,8 +52,11 @@ import {
   RECORDING_MAX_PHRASES,
   RECORDING_MAX_PHRASE_BYTES,
 } from "@t3tools/contracts/projectHub";
-import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
-import { useGT, useMessages } from "gt-react";
+import {
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  type SpeechTranscriptionOptions,
+} from "@t3tools/contracts/speech";
+import { msg, useGT, useMessages } from "gt-react";
 import { ScreenShareIcon } from "lucide-react";
 import {
   createContext,
@@ -212,11 +230,89 @@ function rememberPreference(key: string, value: string) {
     /* Private windows can disable persistence. */
   }
 }
+async function waitForAbort<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  try {
+    return await Promise.race([request, aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function appleSpeechError(
+  code: "unavailable" | "unsupported-locale" | "failed",
+  action: "prepare" | "transcribe",
+) {
+  if (code === "unsupported-locale") {
+    return new VoiceTranscriptionError({
+      code,
+      ...translatableMessage(msg("Apple Speech does not support this language.")),
+    });
+  }
+  if (code === "unavailable") {
+    return new VoiceTranscriptionError({
+      code,
+      ...translatableMessage(msg("Apple Speech is not available on this Mac.")),
+    });
+  }
+  return new VoiceTranscriptionError({
+    code: "transcription-failed",
+    ...translatableMessage(
+      action === "prepare"
+        ? msg("Apple Speech could not prepare.")
+        : msg("Apple Speech could not transcribe."),
+    ),
+  });
+}
+
+function destinationChangedError() {
+  return new VoiceTranscriptionError({
+    code: "cancelled",
+    ...translatableMessage(
+      msg("Voice destination changed during transcription. Retry to use the updated destination."),
+    ),
+  });
+}
+
+async function createAppleSpeechSegmentTranscriber(
+  speechLanguage: string,
+  canSend: () => boolean,
+  signal: AbortSignal,
+): Promise<(seg: Segment) => Promise<string>> {
+  const appleSpeech = window.desktopBridge?.appleSpeech;
+  if (!appleSpeech) throw appleSpeechError("unavailable", "prepare");
+  if (!canSend()) throw destinationChangedError();
+  let availableLocales = readAppleSpeechLocales();
+  if (availableLocales.length === 0) {
+    availableLocales = await waitForAbort(appleSpeech.supportedLocales(), signal);
+  }
+  signal.throwIfAborted();
+  const system = window.desktopBridge?.getPreferredSystemLanguages?.() ?? [];
+  const requestedLocale =
+    resolveAppleSpeechLocale(availableLocales, speechLanguage, system) ?? navigator.language;
+  const preparedLocale = await waitForAbort(appleSpeech.prepare(requestedLocale), signal);
+  signal.throwIfAborted();
+  if (!preparedLocale.ok) throw appleSpeechError(preparedLocale.code, "prepare");
+  return async (seg) => {
+    const pcm = speechPcm16ToFloat32(seg.s16le);
+    const transcribed = await waitForAbort(
+      appleSpeech.transcribe({ locale: preparedLocale.value, pcm }),
+      signal,
+    );
+    signal.throwIfAborted();
+    if (!transcribed.ok) throw appleSpeechError(transcribed.code, "transcribe");
+    return transcribed.value;
+  };
+}
+
 type Control = { sent: boolean; toggle: () => void; quickStart: () => void };
 type Phase =
   | DeliveryState
   | { phase: "setup" | "starting" | "recording" | "sent" }
-  | { phase: "processing"; host?: string | undefined };
+  | { phase: "processing"; host?: string | undefined; apple?: boolean | undefined };
 type Result = Awaited<ReturnType<Awaited<ReturnType<typeof capture>>>>;
 type Frame = Sample & { url: string };
 function Recorder({
@@ -245,22 +341,47 @@ function Recorder({
   const allowed = useFeedbackEnabled({ environmentId, projectId, threadId: target });
   const supported = env?.serverConfig?.environment.capabilities.feedbackV2;
   const activeChoice = useAudioChoice();
-  const [choice] = useState(activeChoice);
-  const cloudFor = (selected: typeof activeChoice) =>
-    selected &&
-    selected !== "off" &&
-    selected.destination.kind === "cloud" &&
-    selected.destination.environmentId === environmentId
-      ? selected.destination
+  const appleSpeechLocales = useAppleSpeechLocales();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const primaryIsClientHost = useIsClientHostEnvironment(primaryEnvironmentId);
+  const primaryEnv = useEnvironment(primaryIsClientHost ? primaryEnvironmentId : null);
+  const localDefaultEnvironmentId =
+    primaryIsClientHost &&
+    primaryEnv?.serverConfig?.environment.capabilities.voiceTranscription === true
+      ? primaryEnvironmentId
       : null;
-  const cloud = cloudFor(choice);
-  const transcriptionLabel = (selectedCloud: ReturnType<typeof cloudFor>) =>
-    selectedCloud ? selectedCloud.provider + " via " + env?.label : env?.label;
-  const key =
-    "feedback:mode:" +
-    environmentId +
-    ":" +
-    (cloud && choice && choice !== "off" ? choice.id : "local");
+  const chosenEnvironmentId =
+    activeChoice && activeChoice !== "off" && activeChoice.destination.kind !== "device"
+      ? activeChoice.destination.environmentId
+      : null;
+  const chosenEnv = useEnvironment(chosenEnvironmentId);
+  const activeTarget = resolveRecordingTranscriptionTarget({
+    choice: activeChoice,
+    targetEnvironmentId: environmentId,
+    targetEnvironmentLabel: env?.label ?? gt`unavailable environment`,
+    targetLocalVoiceSupported: env?.serverConfig?.environment.capabilities.voiceTranscription,
+    resolveEnvironment: (id) => {
+      const match =
+        id === environmentId
+          ? env
+          : id === chosenEnvironmentId
+            ? chosenEnv
+            : id === localDefaultEnvironmentId
+              ? primaryEnv
+              : null;
+      if (!match) return null;
+      return {
+        label: match.label,
+        localVoiceSupported: match.serverConfig?.environment.capabilities.voiceTranscription,
+      };
+    },
+    localDefaultEnvironmentId,
+    appleSpeechAvailable: appleSpeechLocales.length > 0,
+    formatCloudLabel: (provider, environment) => gt`${{ provider }} via ${{ environment }}`,
+    unavailableEnvironmentLabel: gt`unavailable environment`,
+  });
+  const recordedTarget = useRef<RecordingTranscriptionTarget | null>(null);
+  const key = "feedback:mode:" + environmentId + ":" + activeTarget.preferenceKey;
   const [auto, setAuto] = useState(() => savedPreference(key) === "auto");
   const [state, set] = useState<Phase>({ phase: "setup" });
   const [id] = useState(randomUUID);
@@ -350,9 +471,14 @@ function Recorder({
     return { ...f, url };
   }
   async function transcribe(r: Result, review: boolean, useActiveChoice = false) {
-    const effectiveChoice = useActiveChoice ? activeChoice : choice;
-    const effectiveCloud = cloudFor(effectiveChoice);
-    set({ phase: "processing", host: transcriptionLabel(effectiveCloud) });
+    const effectiveTarget = useActiveChoice
+      ? activeTarget
+      : (recordedTarget.current ?? activeTarget);
+    set({
+      phase: "processing",
+      host: effectiveTarget.kind === "off" ? undefined : effectiveTarget.label,
+      apple: effectiveTarget.kind === "apple",
+    });
     fail(
       r.audioLimited
         ? gt`Recording stopped because the audio buffer reached its memory limit.`
@@ -360,45 +486,103 @@ function Recorder({
     );
     retrySpeech(false);
     const total = r.segments.length;
-    const initialDone = r.segments.filter((s) => transcribedSegments.current.has(s)).length;
+    const initialDone = r.segments.filter((s) =>
+      Boolean(transcribedSegments.current.get(s)?.trim()),
+    ).length;
     setTranscriptionProgress(total > 0 ? { done: initialDone, total } : null);
     const quotes: RecordingBrief["phrases"][number][] = [];
-    const options = { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechRemoveFillerWords: false };
-    const prepared = readPreparedConnectionImpl(environmentId);
-    const consent =
-      effectiveCloud && effectiveChoice && effectiveChoice !== "off"
-        ? bindAudioGrant(effectiveChoice.id)
-        : () => !abort.signal.aborted;
+    const clientSettings = getClientSettings();
+    const options: SpeechTranscriptionOptions = {
+      ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      speechLanguage: clientSettings.speechLanguage,
+      speechTranslateToEnglish: clientSettings.speechTranslateToEnglish,
+      speechCustomWords: clientSettings.speechCustomWords,
+      speechSilenceFiltering: clientSettings.speechSilenceFiltering,
+      speechRemoveFillerWords: false,
+    };
     const collectTranscribed = () => {
       for (const seg of r.segments) {
         const text = transcribedSegments.current.get(seg);
         if (text?.trim()) quotes.push({ start: seg.start, end: seg.end, text });
       }
     };
-    if (r.segments.length > 0) {
-      if (!prepared) {
+    if (effectiveTarget.kind === "off") {
+      collectTranscribed();
+      review = true;
+      retrySpeech(r.segments.length > 0);
+      if (!r.audioLimited) {
+        fail(gt`Voice transcription is turned off in Settings → Voice.`);
+      }
+    } else if (r.segments.length === 0) {
+      review = true;
+      if (!r.audioLimited) {
+        fail(
+          r.audioSamples === 0
+            ? gt`No microphone audio was captured. Check microphone access and Settings → Voice.`
+            : gt`No speech was detected in this recording. Check your microphone in Settings → Voice, or add a note.`,
+        );
+      }
+    } else {
+      const grantValid = effectiveTarget.grantId
+        ? bindAudioGrant(effectiveTarget.grantId)
+        : () => true;
+      const canSend = () => !abort.signal.aborted && grantValid();
+      const prepared =
+        effectiveTarget.kind === "apple"
+          ? null
+          : readPreparedConnectionImpl(effectiveTarget.environmentId);
+      if (effectiveTarget.kind !== "apple" && !prepared) {
         collectTranscribed();
         review = true;
         retrySpeech(true);
-        fail(formatRecordingConnectionNotReadyError(m));
+        fail(
+          formatRecordingConnectionNotReadyError(
+            m,
+            effectiveTarget.environmentId === environmentId
+              ? undefined
+              : effectiveTarget.environmentLabel,
+          ),
+        );
       } else {
         try {
-          await runWithConcurrency(r.segments, effectiveCloud ? 3 : 1, async (seg) => {
-            if (transcribedSegments.current.has(seg)) return;
-            abort.signal.throwIfAborted();
-            const { text } = await runEnvironmentSpeechImpl(
-              effectiveCloud
-                ? transcribeCloudPcm(
-                    prepared,
-                    effectiveCloud.provider,
-                    { s16le: seg.s16le },
-                    options,
-                    consent,
-                    effectiveCloud.provider === "openrouter" ? effectiveCloud.model : undefined,
-                  )
-                : transcribeEnvironmentPcm(prepared, { s16le: seg.s16le }, options, consent),
-              { signal: abort.signal },
+          let transcribeSegment: (seg: Segment) => Promise<string>;
+          let concurrency = 1;
+          if (effectiveTarget.kind === "apple") {
+            transcribeSegment = await createAppleSpeechSegmentTranscriber(
+              options.speechLanguage,
+              canSend,
+              abort.signal,
             );
+          } else {
+            concurrency = effectiveTarget.kind === "cloud" ? 3 : 1;
+            const activeConnection = prepared!;
+            transcribeSegment = async (seg) => {
+              const { text } = await runEnvironmentSpeechImpl(
+                effectiveTarget.kind === "cloud"
+                  ? transcribeCloudPcm(
+                      activeConnection,
+                      effectiveTarget.provider,
+                      { s16le: seg.s16le },
+                      options,
+                      canSend,
+                      effectiveTarget.model,
+                    )
+                  : transcribeEnvironmentPcm(
+                      activeConnection,
+                      { s16le: seg.s16le },
+                      options,
+                      canSend,
+                    ),
+                { signal: abort.signal },
+              );
+              return text;
+            };
+          }
+          await runWithConcurrency(r.segments, concurrency, async (seg) => {
+            if (transcribedSegments.current.get(seg)?.trim()) return;
+            abort.signal.throwIfAborted();
+            if (!canSend()) throw destinationChangedError();
+            const text = await transcribeSegment(seg);
             transcribedSegments.current.set(seg, text);
             setTranscriptionProgress((prev) =>
               prev ? { done: prev.done + 1, total: prev.total } : null,
@@ -409,7 +593,17 @@ function Recorder({
             if (text.trim()) quotes.push({ start: seg.start, end: seg.end, text });
             else review = true;
           }
-          r.segments.length = 0;
+          if (quotes.length > 0) {
+            r.segments.length = 0;
+          } else {
+            review = true;
+            retrySpeech(true);
+            if (!r.audioLimited) {
+              fail(
+                gt`Transcription returned no words. Check your microphone or voice destination in Settings → Voice, or retry.`,
+              );
+            }
+          }
         } catch (err) {
           if (abort.signal.aborted) return;
           collectTranscribed();
@@ -417,10 +611,13 @@ function Recorder({
           retrySpeech(true);
           fail(
             formatRecordingTranscriptionError(
-              err,
+              effectiveTarget.grantId && !grantValid() ? destinationChangedError() : err,
               {
-                cloud: !!effectiveCloud,
-                localVoiceSupported: env?.serverConfig?.environment.capabilities.voiceTranscription,
+                cloud: effectiveTarget.kind === "cloud",
+                localVoiceSupported:
+                  effectiveTarget.kind === "environment"
+                    ? effectiveTarget.localVoiceSupported
+                    : undefined,
               },
               m,
             ),
@@ -438,7 +635,12 @@ function Recorder({
     const stop = finish.current;
     if (!stop) return;
     finish.current = null;
-    set({ phase: "processing", host: transcriptionLabel(cloud) });
+    const effective = recordedTarget.current ?? activeTarget;
+    set({
+      phase: "processing",
+      host: effective.kind === "off" ? undefined : effective.label,
+      apple: effective.kind === "apple",
+    });
     const r = await stop();
     if (abort.signal.aborted) return;
     movie(r.video);
@@ -476,6 +678,7 @@ function Recorder({
       return;
     }
     media.current = controller;
+    recordedTarget.current = activeTarget;
     fail("");
     hold(false);
     freeze(identity);
@@ -639,8 +842,10 @@ function Recorder({
   const omitted = recipient && !feedbackImages(recipient.modelSelection) && (
     <p>{gt`Images omitted for this model.`}</p>
   );
-  const transcription = transcriptionLabel(cloud);
+  const transcription = activeTarget.kind === "off" ? undefined : activeTarget.label;
   const processingHost = state.phase === "processing" ? state.host : transcription;
+  const processingApple =
+    state.phase === "processing" ? state.apple === true : activeTarget.kind === "apple";
   const dot = <span className="inline-block size-2.5 shrink-0 rounded-full bg-destructive" />;
   if (state.phase !== "setup" && state.phase !== "review" && !(sending && state.fromReview))
     return (
@@ -700,7 +905,9 @@ function Recorder({
           )
         ) : (
           <span>
-            {gt`Transcribing on ${{ host: processingHost ?? "" }}…`}
+            {processingApple
+              ? gt`Transcribing with Apple Speech…`
+              : gt`Transcribing on ${{ host: processingHost ?? "" }}…`}
             {transcriptionProgress && transcriptionProgress.total > 1 && (
               <span className="ml-1 font-mono text-muted-foreground">
                 {transcriptionProgress.done}/{transcriptionProgress.total}
@@ -728,7 +935,13 @@ function Recorder({
             {setup ? (
               <>
                 {!supported && <p>{gt`Update this environment to record for agent.`}</p>}
-                <p>{gt`After you stop, mic audio goes to ${{ host: transcription ?? "" }} for transcription. The agent gets timed words and selected frames. Video stays here. Anything visible or spoken may be included.`}</p>
+                {activeTarget.kind === "off" ? (
+                  <p>{gt`Voice transcription is turned off in Settings → Voice. Only frames and clicks will be captured unless you turn it on or add a note in review.`}</p>
+                ) : activeTarget.kind === "apple" ? (
+                  <p>{gt`After you stop, mic audio is transcribed on this Mac with Apple Speech. The agent gets timed words and selected frames. Video stays here. Anything visible or spoken may be included.`}</p>
+                ) : (
+                  <p>{gt`After you stop, mic audio goes to ${{ host: transcription ?? "" }} for transcription. The agent gets timed words and selected frames. Video stays here. Anything visible or spoken may be included.`}</p>
+                )}
                 <p>{gt`T3 clicks are marked on verified tabs. Record a full display with desktop click access to mark clicks in other apps. Otherwise only frames are captured.`}</p>
                 {status?.kind === "available" && (
                   <label className="flex gap-2">

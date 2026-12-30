@@ -15106,5 +15106,16 @@
   "87e7ec2103ebb939": "Nuevo hilo en…",
   "8e77071e27351969": [{ "i": 1, "v": "v" }, " está sin conexión"],
   "615445e40a3e4a95": ["Este hilo se ejecuta en ", { "i": 1, "v": "v" }, ". Ponlo en línea o conéctate a él para inspeccionar e interactuar con la conversación en vivo."],
-  "11b6971e3b6b79c1": ["Último estado: ", { "i": 1, "v": "v" }]
+  "11b6971e3b6b79c1": ["Último estado: ", { "i": 1, "v": "v" }],
+  "c536c8c092ad3d23": ["La conexión con ", ["host"], " no está lista."],
+  "b9f9602eea113446": "No se pudo preparar Apple Speech.",
+  "ea884d2b05a13f57": "Apple Speech no pudo transcribir.",
+  "e2ad2f93cc62d98b": "El destino de voz cambió durante la transcripción. Reintenta para usar el destino actualizado.",
+  "a07f3cc633c971fa": "Transcribiendo con Apple Speech…",
+  "362b04a8d933c99d": "La transcripción de voz está desactivada en Ajustes → Voz. Solo se capturarán fotogramas y clics a menos que la actives o añadas una nota en la revisión.",
+  "1df00b826cd6a826": "Al detener, el audio del micrófono se transcribe en este Mac con Apple Speech. El agente recibe el texto con tiempos y fotogramas seleccionados. El vídeo se queda aquí. Puede incluirse todo lo que digas o se vea.",
+  "4cd18586977b09ab": "La transcripción de voz está desactivada en Ajustes → Voz.",
+  "06e187cdccef0d84": "No se capturó audio del micrófono. Revisa el acceso al micrófono y Ajustes → Voz.",
+  "b6755ef824b57026": "No se detectó voz en esta grabación. Revisa tu micrófono en Ajustes → Voz o añade una nota.",
+  "edbc00a8fdec0af4": "La transcripción no devolvió palabras. Revisa tu micrófono o el destino de voz en Ajustes → Voz, o reintenta."
 }

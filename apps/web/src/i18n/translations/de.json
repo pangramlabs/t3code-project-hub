@@ -15354,5 +15354,16 @@
   "87e7ec2103ebb939": "Neuer Thread auf…",
   "8e77071e27351969": [{ "i": 1, "v": "v" }, " ist offline"],
   "615445e40a3e4a95": ["Dieser Thread läuft auf ", { "i": 1, "v": "v" }, ". Bringe ihn online oder verbinde dich damit, um die Live-Unterhaltung anzusehen und zu nutzen."],
-  "11b6971e3b6b79c1": ["Letzter Status: ", { "i": 1, "v": "v" }]
+  "11b6971e3b6b79c1": ["Letzter Status: ", { "i": 1, "v": "v" }],
+  "c536c8c092ad3d23": ["Die Verbindung zu ", ["host"], " ist nicht bereit."],
+  "b9f9602eea113446": "Apple Speech konnte nicht vorbereitet werden.",
+  "ea884d2b05a13f57": "Apple Speech konnte nicht transkribieren.",
+  "e2ad2f93cc62d98b": "Das Sprachziel wurde während der Transkription geändert. Versuche es erneut, um das aktualisierte Ziel zu verwenden.",
+  "a07f3cc633c971fa": "Transkription mit Apple Speech…",
+  "362b04a8d933c99d": "Die Sprachtranskription ist unter Einstellungen → Spracheingabe deaktiviert. Es werden nur Bilder und Klicks erfasst, sofern du sie nicht aktivierst oder bei der Prüfung eine Notiz hinzufügst.",
+  "1df00b826cd6a826": "Nach dem Stopp wird der Mikrofonton auf diesem Mac mit Apple Speech transkribiert. Der Agent erhält Text mit Zeitangaben und ausgewählte Bilder. Das Video bleibt hier. Alles Sichtbare und Gesagte kann enthalten sein.",
+  "4cd18586977b09ab": "Die Sprachtranskription ist unter Einstellungen → Spracheingabe deaktiviert.",
+  "06e187cdccef0d84": "Es wurde kein Mikrofonton aufgezeichnet. Prüfe den Mikrofonzugriff und Einstellungen → Spracheingabe.",
+  "b6755ef824b57026": "In dieser Aufnahme wurde keine Sprache erkannt. Prüfe dein Mikrofon unter Einstellungen → Spracheingabe oder füge eine Notiz hinzu.",
+  "edbc00a8fdec0af4": "Die Transkription ergab keinen Text. Prüfe dein Mikrofon oder das Sprachziel unter Einstellungen → Spracheingabe oder versuche es erneut."
 }
