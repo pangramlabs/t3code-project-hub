@@ -1736,9 +1736,29 @@ export const ProjectHubCoordinatorSessionState = Schema.Struct({
 export type ProjectHubCoordinatorSessionState = typeof ProjectHubCoordinatorSessionState.Type;
 
 export const PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_LIMIT = 50;
+export const PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_MAX_BYTES = 8_192;
+export const MAX_REMOTE_THREAD_ROUTING_ID_CHARS = 512;
 export const MAX_REMOTE_THREAD_LABEL_CHARS = 120;
 export const MAX_REMOTE_THREAD_TITLE_CHARS = 200;
 export const MAX_REMOTE_THREAD_ERROR_CHARS = 300;
+
+const REMOTE_THREAD_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+
+export function isValidRemoteThreadRoutingId(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= MAX_REMOTE_THREAD_ROUTING_ID_CHARS &&
+    !REMOTE_THREAD_CONTROL_CHAR_REGEX.test(value)
+  );
+}
+
+const isSafeRemoteThreadRoutingId = Schema.makeFilter(isValidRemoteThreadRoutingId, {
+  expected: `a routing identifier of 1-${MAX_REMOTE_THREAD_ROUTING_ID_CHARS} characters without ASCII control characters`,
+});
+
+const SafeRemoteEnvironmentId = EnvironmentId.check(isSafeRemoteThreadRoutingId);
+const SafeRemoteThreadId = ThreadId.check(isSafeRemoteThreadRoutingId);
+const SafeRemoteProjectId = ProjectId.check(isSafeRemoteThreadRoutingId);
 
 export const ProjectHubRemoteThreadSourceKind = Schema.Literals([
   "delegate_task",
@@ -1780,27 +1800,20 @@ export type ProjectHubRemoteThread = typeof ProjectHubRemoteThread.Type;
 
 export const ProjectHubRegisterRemoteThreadInput = Schema.Struct({
   projectId: ProjectId,
-  remoteEnvironmentId: EnvironmentId,
-  remoteThreadId: ThreadId,
-  remoteProjectId: Schema.optional(Schema.NullOr(ProjectId)),
+  remoteEnvironmentId: SafeRemoteEnvironmentId,
+  remoteThreadId: SafeRemoteThreadId,
+  remoteProjectId: Schema.optional(Schema.NullOr(SafeRemoteProjectId)),
   remoteEnvironmentLabel: Schema.optional(
     Schema.String.check(Schema.isMaxLength(MAX_REMOTE_THREAD_LABEL_CHARS)),
   ),
   title: Schema.optional(Schema.String.check(Schema.isMaxLength(MAX_REMOTE_THREAD_TITLE_CHARS))),
-  sourceKind: Schema.optional(ProjectHubRemoteThreadSourceKind),
-  sourceThreadId: Schema.optional(Schema.NullOr(ThreadId)),
-  delegatedTaskId: Schema.optional(
-    Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
-  ),
-  boardTaskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(160)))),
-  lastStatus: Schema.optional(ProjectHubRemoteThreadStatus),
 });
 export type ProjectHubRegisterRemoteThreadInput = typeof ProjectHubRegisterRemoteThreadInput.Type;
 
 export const ProjectHubSettleRemoteThreadInput = Schema.Struct({
   projectId: ProjectId,
-  remoteEnvironmentId: EnvironmentId,
-  remoteThreadId: ThreadId,
+  remoteEnvironmentId: SafeRemoteEnvironmentId,
+  remoteThreadId: SafeRemoteThreadId,
   settled: Schema.Boolean,
 });
 export type ProjectHubSettleRemoteThreadInput = typeof ProjectHubSettleRemoteThreadInput.Type;

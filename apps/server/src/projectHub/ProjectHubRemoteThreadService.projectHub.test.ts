@@ -6,14 +6,20 @@ import { CLIENT_GUARDED_RPC_SCOPES } from "@t3tools/contracts/clientRpcPermissio
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   MAX_REMOTE_THREAD_LABEL_CHARS,
+  MAX_REMOTE_THREAD_ROUTING_ID_CHARS,
   MAX_REMOTE_THREAD_TITLE_CHARS,
   PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_LIMIT,
+  PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_MAX_BYTES,
+  ProjectHubRegisterRemoteThreadInput,
 } from "@t3tools/contracts/projectHub";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -177,6 +183,209 @@ it.effect(
 );
 
 it.effect(
+  "owner-fenced delegation updates preserve ~200-char IDs untruncated and prevent older follow-up A from clobbering newer follow-up B",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const remoteThreads = yield* ProjectHubRemoteThreadService.ProjectHubRemoteThreadService;
+
+      const projectId = ProjectId.make("project-owner-fence");
+      yield* config.upsert({ projectId, enabled: true, goal: "Owner fencing" });
+
+      const remoteThreadId = ThreadId.make("thread-shared-remote");
+      // Realistic ~200-char Coordinator follow-up IDs sharing a 170-char prefix.
+      const sharedPrefix = `node:command:remote-followup:${"a".repeat(141)}:`;
+      const taskIdA = `${sharedPrefix}followup-A-0001`;
+      const taskIdB = `${sharedPrefix}followup-B-0002`;
+      expect(taskIdA.length).toBeGreaterThan(180);
+      expect(taskIdB.length).toBeGreaterThan(180);
+
+      // Delegation A starts on the shared remote thread.
+      const rowA = yield* remoteThreads.upsertRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        remoteEnvironmentLabel: "MacBook Pro",
+        title: "Shared remote worker",
+        sourceKind: "delegate_task",
+        delegatedTaskId: taskIdA,
+        lastStatus: "working",
+      });
+      expect(rowA.delegatedTaskId).toBe(taskIdA);
+
+      // Follow-up B takes ownership of the same remote thread.
+      const rowB = yield* remoteThreads.upsertRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        remoteEnvironmentLabel: "MacBook Pro",
+        title: "Shared remote worker",
+        sourceKind: "delegate_task",
+        delegatedTaskId: taskIdB,
+        lastStatus: "working",
+      });
+      expect(rowB.delegatedTaskId).toBe(taskIdB);
+      expect(rowB.lastStatus).toBe("working");
+
+      // Stale completion and question sync from A must be ignored because B owns the row.
+      const staleComplete = yield* remoteThreads.recordDelegatedThreadStatus({
+        projectId,
+        localEnvironmentId: LOCAL_ENV,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        delegatedTaskId: taskIdA,
+        lastStatus: "completed",
+      });
+      expect(staleComplete).toBeNull();
+
+      const staleWaiting = yield* remoteThreads.recordDelegatedThreadStatus({
+        projectId,
+        localEnvironmentId: LOCAL_ENV,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        delegatedTaskId: taskIdA,
+        lastStatus: "waiting",
+      });
+      expect(staleWaiting).toBeNull();
+
+      const current = (yield* remoteThreads.listRemoteThreads(projectId))[0];
+      expect(current?.delegatedTaskId).toBe(taskIdB);
+      expect(current?.lastStatus).toBe("working");
+
+      // Competing terminal status on the persisted task wins in makeDelegationRemoteThreadTracker.
+      const tracker = ProjectHubRemoteThreadService.makeDelegationRemoteThreadTracker(
+        Option.some(remoteThreads),
+        LOCAL_ENV,
+        () =>
+          Effect.succeed({
+            thread: { id: ThreadId.make("thread-coord"), projectId },
+            task: {
+              title: "Shared remote worker",
+              status: "cancelled",
+              result: "User cancelled",
+              remoteChild: {
+                environmentId: REMOTE_ENV,
+                threadId: remoteThreadId,
+                label: "MacBook Pro",
+              },
+            },
+          }),
+      );
+      yield* tracker.recordCompletion(
+        ThreadId.make("thread-coord"),
+        taskIdB,
+        "completed",
+        "Stale completion text",
+      );
+      const afterCompetingCancel = (yield* remoteThreads.listRemoteThreads(projectId))[0];
+      expect(afterCompetingCancel?.lastStatus).toBe("cancelled");
+    }).pipe(Effect.provide(makeTestLayer("owner-fence"))),
+);
+
+it.effect(
+  "replaying the same delegatedTaskId after completion is idempotent and does not resurrect working status",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const remoteThreads = yield* ProjectHubRemoteThreadService.ProjectHubRemoteThreadService;
+
+      const projectId = ProjectId.make("project-idempotent-retry");
+      yield* config.upsert({ projectId, enabled: true, goal: "Idempotent retry" });
+
+      const remoteThreadId = ThreadId.make("thread-retry-1");
+      const taskId = "node-delegated-retry-1";
+
+      yield* remoteThreads.upsertRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        remoteEnvironmentLabel: "MacBook",
+        title: "Build check",
+        sourceKind: "delegate_task",
+        delegatedTaskId: taskId,
+        lastStatus: "working",
+      });
+      const completed = yield* remoteThreads.recordDelegatedThreadStatus({
+        projectId,
+        localEnvironmentId: LOCAL_ENV,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        delegatedTaskId: taskId,
+        lastStatus: "completed",
+      });
+      expect(completed?.lastStatus).toBe("completed");
+
+      // Re-upserting the exact same delegatedTaskId (e.g. clientRequestId retry) must NOT reset to working.
+      const replayed = yield* remoteThreads.upsertRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        remoteEnvironmentLabel: "MacBook",
+        title: "Build check",
+        sourceKind: "delegate_task",
+        delegatedTaskId: taskId,
+        lastStatus: "working",
+      });
+      expect(replayed.lastStatus).toBe("completed");
+      expect(replayed.updatedAt).toBe(completed?.updatedAt);
+
+      // A genuinely new follow-up delegatedTaskId DOES reopen the row to working.
+      const followUp = yield* remoteThreads.upsertRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId,
+        remoteEnvironmentLabel: "MacBook",
+        title: "Build check",
+        sourceKind: "delegate_task",
+        delegatedTaskId: "node-delegated-retry-2",
+        lastStatus: "working",
+      });
+      expect(followUp.lastStatus).toBe("working");
+      expect(followUp.delegatedTaskId).toBe("node-delegated-retry-2");
+    }).pipe(Effect.provide(makeTestLayer("idempotent-retry"))),
+);
+
+it.effect(
+  "recordDelegatedThreadStatus backfills a missing row on restart/upgrade for enabled Hubs only",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const remoteThreads = yield* ProjectHubRemoteThreadService.ProjectHubRemoteThreadService;
+
+      const projectId = ProjectId.make("project-backfill");
+      yield* config.upsert({ projectId, enabled: true, goal: "Backfill missing row" });
+
+      const backfilled = yield* remoteThreads.recordDelegatedThreadStatus({
+        projectId,
+        localEnvironmentId: LOCAL_ENV,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId: ThreadId.make("thread-pre-v33"),
+        remoteEnvironmentLabel: "MacBook Pro",
+        title: "Mid-flight task",
+        sourceThreadId: ThreadId.make("thread-coord"),
+        delegatedTaskId: "node-pre-v33",
+        lastStatus: "completed",
+      });
+      expect(backfilled).toMatchObject({
+        remoteThreadId: ThreadId.make("thread-pre-v33"),
+        sourceKind: "delegate_task",
+        delegatedTaskId: "node-pre-v33",
+        lastStatus: "completed",
+      });
+
+      const nonHub = yield* remoteThreads.recordDelegatedThreadStatus({
+        projectId: ProjectId.make("project-disabled"),
+        localEnvironmentId: LOCAL_ENV,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId: ThreadId.make("thread-nonhub"),
+        delegatedTaskId: "node-nonhub",
+        lastStatus: "completed",
+      });
+      expect(nonHub).toBeNull();
+    }).pipe(Effect.provide(makeTestLayer("backfill"))),
+);
+
+it.effect(
   "ProjectBoardService claimTask and completeTask track remote workers without tracking local workers or mismatched unclaimed tasks",
   () =>
     Effect.gen(function* () {
@@ -275,7 +484,7 @@ it.effect(
 );
 
 it.effect(
-  "registerRemoteThread & settleRemoteThread enforce auth/validation, broadcast snapshots, and cap at 50 rows",
+  "registerRemoteThread protects server-owned metadata on conflict, validates routing IDs, and snapshots stay <= 8192 UTF-8 bytes",
   () =>
     Effect.gen(function* () {
       // Static RPC + auth scope contract checks.
@@ -288,13 +497,33 @@ it.effect(
         AuthOrchestrationOperateScope,
       );
 
+      // Schema rejects control characters and oversized routing IDs.
+      const decodeRegister = Schema.decodeUnknownExit(ProjectHubRegisterRemoteThreadInput);
+      expect(
+        Exit.isFailure(
+          decodeRegister({
+            projectId: "project-rpc-snapshot",
+            remoteEnvironmentId: "env-bad\nid",
+            remoteThreadId: "thread-1",
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        Exit.isFailure(
+          decodeRegister({
+            projectId: "project-rpc-snapshot",
+            remoteEnvironmentId: "env-mac",
+            remoteThreadId: "t".repeat(MAX_REMOTE_THREAD_ROUTING_ID_CHARS + 1),
+          }),
+        ),
+      ).toBe(true);
+
       const config = yield* ProjectHubConfigService.ProjectHubConfigService;
       const hub = yield* ProjectHubService.ProjectHubService;
       const board = yield* ProjectBoardService.ProjectBoardService;
       const remoteThreads = yield* ProjectHubRemoteThreadService.ProjectHubRemoteThreadService;
 
       const projectId = ProjectId.make("project-rpc-snapshot");
-      const otherProjectId = ProjectId.make("project-other");
 
       // Disabled / unconfigured Hub is rejected.
       const unconfigured = yield* hub
@@ -310,65 +539,93 @@ it.effect(
       }
 
       yield* config.upsert({ projectId, enabled: true, goal: "RPC & snapshot" });
-      yield* config.upsert({ projectId: otherProjectId, enabled: true, goal: "Other Hub" });
-      const otherTask = yield* board.createTask({
-        projectId: otherProjectId,
-        title: "Foreign task",
-      });
+      const boardTask = yield* board.createTask({ projectId, title: "Tracked board task" });
 
-      // Local environment ID is rejected.
-      const localRejected = yield* hub
-        .registerRemoteThread({
+      // Local environment ID, control chars, oversized routing IDs, and overlong labels/titles are rejected.
+      for (const badInput of [
+        {
           projectId,
           remoteEnvironmentId: LOCAL_ENV,
           remoteThreadId: ThreadId.make("thread-local"),
-        })
-        .pipe(Effect.result);
-      expect(localRejected._tag).toBe("Failure");
-      if (localRejected._tag === "Failure") {
-        expect(localRejected.failure._tag).toBe("ProjectHubValidationError");
-      }
-
-      // Cross-project boardTaskId is rejected.
-      const foreignTaskRejected = yield* hub
-        .registerRemoteThread({
+        },
+        {
+          projectId,
+          remoteEnvironmentId: EnvironmentId.make("env-ctrl\x00bad"),
+          remoteThreadId: ThreadId.make("thread-ctrl"),
+        },
+        {
           projectId,
           remoteEnvironmentId: REMOTE_ENV,
-          remoteThreadId: ThreadId.make("thread-foreign-task"),
-          boardTaskId: otherTask.id,
-        })
-        .pipe(Effect.result);
-      expect(foreignTaskRejected._tag).toBe("Failure");
-      if (foreignTaskRejected._tag === "Failure") {
-        expect(foreignTaskRejected.failure._tag).toBe("ProjectHubValidationError");
-      }
-
-      // Overlong fields are rejected.
-      const overlongLabel = yield* hub
-        .registerRemoteThread({
+          remoteThreadId: ThreadId.make("t".repeat(MAX_REMOTE_THREAD_ROUTING_ID_CHARS + 1)),
+        },
+        {
+          projectId,
+          remoteEnvironmentId: REMOTE_ENV,
+          remoteThreadId: ThreadId.make("thread-proj-ctrl"),
+          remoteProjectId: ProjectId.make("proj\nbad"),
+        },
+        {
           projectId,
           remoteEnvironmentId: REMOTE_ENV,
           remoteThreadId: ThreadId.make("thread-overlong"),
           remoteEnvironmentLabel: "a".repeat(MAX_REMOTE_THREAD_LABEL_CHARS + 1),
-        })
-        .pipe(Effect.result);
-      expect(overlongLabel._tag).toBe("Failure");
-
-      const overlongTitle = yield* hub
-        .registerRemoteThread({
+        },
+        {
           projectId,
           remoteEnvironmentId: REMOTE_ENV,
           remoteThreadId: ThreadId.make("thread-overlong-title"),
           title: "b".repeat(MAX_REMOTE_THREAD_TITLE_CHARS + 1),
-        })
-        .pipe(Effect.result);
-      expect(overlongTitle._tag).toBe("Failure");
+        },
+      ]) {
+        const res = yield* hub.registerRemoteThread(badInput).pipe(Effect.result);
+        expect(res._tag).toBe("Failure");
+        if (res._tag === "Failure") {
+          expect(res.failure._tag).toBe("ProjectHubValidationError");
+        }
+      }
+
+      // Calling registerRemoteThread on an existing settled/server-tracked row must NOT overwrite
+      // sourceKind, delegatedTaskId, boardTaskId, lastStatus, settledAt, or non-empty title,
+      // while backfilling empty remoteEnvironmentLabel / remoteProjectId.
+      const existingServerThread = ThreadId.make("thread-server-owned");
+      yield* remoteThreads.upsertRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId: existingServerThread,
+        remoteEnvironmentLabel: "",
+        title: "Server-owned title",
+        sourceKind: "delegate_task",
+        sourceThreadId: ThreadId.make("thread-coord"),
+        delegatedTaskId: "node-server-owned-1",
+        boardTaskId: boardTask.id,
+        lastStatus: "settled",
+      });
+      const beforeClientRegister = (yield* remoteThreads.listRemoteThreads(projectId))[0]!;
+
+      const afterClientRegister = yield* hub.registerRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId: existingServerThread,
+        remoteProjectId: ProjectId.make("project-remote-backfill"),
+        remoteEnvironmentLabel: "Backfilled MacBook",
+        title: "Client attempted overwrite",
+      });
+      expect(afterClientRegister).toMatchObject({
+        sourceKind: "delegate_task",
+        sourceThreadId: ThreadId.make("thread-coord"),
+        delegatedTaskId: "node-server-owned-1",
+        boardTaskId: boardTask.id,
+        lastStatus: "settled",
+        settledAt: beforeClientRegister.settledAt,
+        title: "Server-owned title",
+        remoteEnvironmentLabel: "Backfilled MacBook",
+        remoteProjectId: ProjectId.make("project-remote-backfill"),
+      });
 
       // Reactive watchSnapshot receives updates on register and settle.
       const snapshotFiber = yield* hub
         .watchSnapshot(projectId)
         .pipe(Stream.take(3), Stream.runCollect, Effect.forkChild);
-      // Let initial snapshot subscribe before mutations.
       yield* Effect.yieldNow;
 
       const registered = yield* hub.registerRemoteThread({
@@ -417,30 +674,39 @@ it.effect(
         ),
       ).toBe(true);
 
-      // Insert 55 remote threads (5 settled + 50 active) and verify snapshot cap (50) and ordering.
+      // Insert 50+ populated rows (mix of settled and active) and verify <= 8192 UTF-8 byte budget,
+      // <= 50 row ceiling, complete rows, and priority order (unsettled before settled).
       for (let i = 0; i < 55; i += 1) {
         const tid = ThreadId.make(`thread-bulk-${String(i).padStart(2, "0")}`);
-        yield* hub.registerRemoteThread({
+        yield* remoteThreads.upsertRemoteThread({
           projectId,
           remoteEnvironmentId: REMOTE_ENV,
           remoteThreadId: tid,
-          title: `Worker ${i}`,
+          remoteEnvironmentLabel: "Ben MacBook Pro",
+          title: `Worker ${i} — running multi-machine build verification`,
+          sourceKind: "delegate_task",
           lastStatus: i < 5 ? "settled" : "working",
         });
       }
 
       const cappedSnapshot = yield* hub.getSnapshot(projectId);
+      const snapshotRows = cappedSnapshot.remoteThreads ?? [];
       expect(cappedSnapshot.supportsRemoteThreads).toBe(true);
-      expect(cappedSnapshot.remoteThreads).toHaveLength(PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_LIMIT);
-      // All 50 returned rows should be unsettled (active) since 51 active rows outrank settled ones.
-      expect(cappedSnapshot.remoteThreads?.every((row) => row.settledAt === null)).toBe(true);
+      expect(snapshotRows.length).toBeGreaterThan(0);
+      expect(snapshotRows.length).toBeLessThanOrEqual(PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_LIMIT);
+      expect(Buffer.byteLength(JSON.stringify(snapshotRows), "utf8")).toBeLessThanOrEqual(
+        PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_MAX_BYTES,
+      );
+      // Every returned row in the top slice is unsettled (active rows outrank settled ones).
+      expect(snapshotRows.every((row) => row.settledAt === null)).toBe(true);
     }).pipe(Effect.provide(makeTestLayer("rpc-snapshot"))),
 );
 
 it.effect(
-  "ProjectContextBuilder surfaces up to 5 active unsettled remote threads for Coordinator only",
+  "ProjectContextBuilder surfaces active unsettled remote threads directly from SQL even behind 55 newer completed rows",
   () =>
     Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
       const config = yield* ProjectHubConfigService.ProjectHubConfigService;
       const remoteThreads = yield* ProjectHubRemoteThreadService.ProjectHubRemoteThreadService;
       const contextBuilder = yield* ProjectContextBuilder.ProjectContextBuilder;
@@ -455,8 +721,37 @@ it.effect(
         coordinatorThreadId,
       });
 
-      // 6 active unsettled remote threads (should cap at 5 + "(+1 more)") + 2 non-active (settled, completed).
-      for (let i = 1; i <= 6; i += 1) {
+      // 1 older active working thread followed by 55 newer completed unsettled rows.
+      const activeThreadId = ThreadId.make("thread-active-older");
+      yield* remoteThreads.upsertRemoteThread({
+        projectId,
+        remoteEnvironmentId: REMOTE_ENV,
+        remoteThreadId: activeThreadId,
+        remoteEnvironmentLabel: "MacBook",
+        title: "Long-running iOS build",
+        sourceKind: "delegate_task",
+        lastStatus: "working",
+      });
+      yield* db.sql`
+        UPDATE hub_remote_threads
+        SET updated_at = '2026-12-01T00:00:00.000Z'
+        WHERE project_id = ${projectId} AND remote_thread_id = ${activeThreadId}
+      `;
+
+      for (let i = 1; i <= 55; i += 1) {
+        yield* remoteThreads.upsertRemoteThread({
+          projectId,
+          remoteEnvironmentId: REMOTE_ENV,
+          remoteThreadId: ThreadId.make(`thread-completed-${String(i).padStart(2, "0")}`),
+          remoteEnvironmentLabel: "MacBook",
+          title: `Completed job ${i}`,
+          sourceKind: "delegate_task",
+          lastStatus: "completed",
+        });
+      }
+
+      // Plus 5 more active unsettled rows (total 6 active -> capped at 5 + "(+1 more)").
+      for (let i = 1; i <= 5; i += 1) {
         yield* remoteThreads.upsertRemoteThread({
           projectId,
           remoteEnvironmentId: REMOTE_ENV,
@@ -467,24 +762,12 @@ it.effect(
           lastStatus: i % 2 === 0 ? "waiting" : "working",
         });
       }
-      yield* remoteThreads.upsertRemoteThread({
-        projectId,
-        remoteEnvironmentId: REMOTE_ENV,
-        remoteThreadId: ThreadId.make("thread-settled-1"),
-        remoteEnvironmentLabel: "MacBook",
-        title: "Settled job",
-        sourceKind: "human_launch",
-        lastStatus: "settled",
-      });
-      yield* remoteThreads.upsertRemoteThread({
-        projectId,
-        remoteEnvironmentId: REMOTE_ENV,
-        remoteThreadId: ThreadId.make("thread-completed-1"),
-        remoteEnvironmentLabel: "MacBook",
-        title: "Completed job",
-        sourceKind: "delegate_task",
-        lastStatus: "completed",
-      });
+
+      // Ensure the single older active row is still returned when only 1 active + 55 newer completed exist
+      // by querying listActiveRemoteThreads directly, and verify Coordinator cap of 5 + "(+1 more)".
+      const activeList = yield* remoteThreads.listActiveRemoteThreads(projectId);
+      expect(activeList.map((r) => r.remoteThreadId)).toContain(activeThreadId);
+      expect(activeList).toHaveLength(6);
 
       const coordinatorCtx = yield* contextBuilder.buildTurnContext({
         projectId,
@@ -493,8 +776,20 @@ it.effect(
       expect(coordinatorCtx).toContain("Active remote threads:");
       expect(coordinatorCtx).toContain("MacBook (env-macbook)");
       expect(coordinatorCtx).toContain("(+1 more)");
-      expect(coordinatorCtx).not.toContain("thread-settled-1");
-      expect(coordinatorCtx).not.toContain("thread-completed-1");
+      expect(coordinatorCtx).not.toContain("thread-completed-55");
+
+      // Also prove that when ONLY the 1 older active worker exists behind 55 newer completed rows,
+      // the Coordinator still sees it!
+      yield* db.sql`
+        DELETE FROM hub_remote_threads
+        WHERE project_id = ${projectId} AND remote_thread_id LIKE 'thread-active-%' AND remote_thread_id != ${activeThreadId}
+      `;
+      const singleActiveCtx = yield* contextBuilder.buildTurnContext({
+        projectId,
+        threadId: coordinatorThreadId,
+      });
+      expect(singleActiveCtx).toContain("Active remote threads:");
+      expect(singleActiveCtx).toContain(activeThreadId);
 
       const workerCtx = yield* contextBuilder.buildTurnContext({
         projectId,

@@ -643,7 +643,7 @@ const make = Effect.gen(function* () {
         boardService.listTasks(projectId).pipe(Effect.orElseSucceed(() => [])),
         isCoordinator && Option.isSome(remoteThreadServiceOpt)
           ? remoteThreadServiceOpt.value
-              .listRemoteThreads(projectId)
+              .listActiveRemoteThreads(projectId)
               .pipe(Effect.orElseSucceed(() => []))
           : Effect.succeed([]),
       ]);
