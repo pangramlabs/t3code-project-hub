@@ -12,6 +12,25 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.18-nightly.20261230.55 — 2026-12-30
+
+Multi-machine Linked Environments diagnostics and repair, cross-machine Project Hub thread tracking across Web, Desktop, and Mobile, P0 Interactive Canvas editing stability fixes, and Record-for-agent voice transcription fixes on Desktop and remote environments.
+
+### New
+
+- **Cross-machine Project Hub thread tracking (Web, Desktop & Mobile)**: Threads started or delegated from a Project Hub onto a linked remote machine (such as a laptop paired to a devbox Hub) now appear directly in the originating Hub's Threads tab and Board links with remote machine badges, offline status cards with one-tap `Retry` and `Open Environments`, and `Settle`/`Un-settle` controls (Hub DB v33).
+- **Linked Environments live diagnostics & 1-click repair**: Test any linked machine on demand (`Test`), see actionable root-cause explanations instead of generic disabled errors (distinguishing unreachable hosts, expired credentials, and disabled links), and repair stale peer links with 1-click `Re-link` across Web, Desktop, and Mobile Settings.
+
+### Improved
+
+- **Interactive Canvas live editing & multiplayer smoothness**: Coalesced outbound Yjs drag/typing frames (`80ms`), raised interactive room rate-limit headroom, reconciled remote edits incrementally without interrupting active drags or text edits, and preserved multi-line card title/body edits without leaking display-only `[status]` or field metadata.
+- **Record-for-agent voice routing & capture**: Honored Settings → Voice across Apple Speech on macOS Desktop, cross-environment Cloud providers, and Local Whisper (preferring on-device Apple Speech by default on macOS 26), reused Voice Dictation's microphone selector and native-rate `pcmWorklet` resampler, and surfaced clear Review alerts when no audio or words are captured.
+
+### Fixed
+
+- **Canvas false `Version conflict`, edit-mode ejection, and undone edits**: Eliminated live Yjs room teardowns caused by parent re-renders (`onRequestReload`), transient `currentVersion` checkpoint advances, and 60fps drag rate-limit disconnects (`4008`), plus fixed Propose-mode canonical node snap-back loops and live typing past 84 characters.
+- **Mobile Settings → Environments & OLED contrast**: Mounted Linked Environments diagnostics in Mobile `Settings → Environments` and boosted status dot and pill contrast on pure-black OLED screens.
+
 ## v0.1.18-nightly.20261230.54 — 2026-12-30
 
 Interactive Infinite Canvas artifacts with real-time multiplayer co-editing and presence cursors, 1-click Slack `@group` trigger creation with a streamlined Slack Settings UI, Upstream T3 Code 0.1.18 sync (+2,012 commits), and PR/CI MCP plus mobile reliability fixes.
