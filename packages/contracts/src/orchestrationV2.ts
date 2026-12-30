@@ -2236,6 +2236,8 @@ const OrchestrationV2LinkRequestFields = {
   hint: Schema.optional(Schema.String),
   /** The access the agent suggested; the user's choice is final. */
   requestedAccess: Schema.optional(AuthMcpClientAccess),
+  /** True when the request is repairing/re-linking an existing link with fresh credentials. */
+  repair: Schema.optional(Schema.Boolean),
   linkStatus: OrchestrationV2LinkRequestStatus,
   linkedEnvironmentId: Schema.optional(EnvironmentId),
   linkedLabel: Schema.optional(Schema.String),
@@ -4570,6 +4572,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     label: Schema.optional(Schema.String),
     hint: Schema.optional(Schema.String),
     requestedAccess: Schema.optional(AuthMcpClientAccess),
+    repair: Schema.optional(Schema.Boolean),
     linkStatus: OrchestrationV2LinkRequestStatus,
     linkedEnvironmentId: Schema.optional(EnvironmentId),
     linkedLabel: Schema.optional(Schema.String),

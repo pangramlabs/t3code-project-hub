@@ -161,6 +161,13 @@ export function classifyPeerLinkErrorMessage(message: string): PeerLinkFailureDi
   return "unknown";
 }
 
+/** Whether a persisted `last_error` means the link needs a fresh credential via Re-link. */
+export function peerLinkLastErrorNeedsRelink(lastError: string | null | undefined): boolean {
+  if (lastError == null) return false;
+  const kind = classifyPeerLinkErrorMessage(lastError);
+  return kind === "legacy_unbound_link" || kind === "revoked";
+}
+
 /** Why linking or calling a peer failed, in words a user can act on. */
 export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLinkError", {
   reason: Schema.Literals([

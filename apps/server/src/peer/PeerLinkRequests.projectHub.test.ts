@@ -96,6 +96,7 @@ const makeHarness = (lastError: string | null) =>
         readonly linkStatus: "pending" | "linked" | "failed" | "declined" | "cancelled";
         readonly reason: string;
         readonly environmentId?: EnvironmentId;
+        readonly repair?: boolean;
         readonly failure?: string;
         readonly linkedEnvironmentId?: EnvironmentId;
         readonly linkedLabel?: string;
@@ -113,6 +114,7 @@ const makeHarness = (lastError: string | null) =>
             ...(command.environmentId === undefined
               ? {}
               : { environmentId: command.environmentId }),
+            ...(command.repair === true ? { repair: true } : {}),
             ...(command.failure === undefined ? {} : { failure: command.failure }),
             ...(command.linkedEnvironmentId === undefined
               ? {}
@@ -146,7 +148,7 @@ const makeHarness = (lastError: string | null) =>
 it.effect("returns already-linked for a healthy link unless repair is requested", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { requests } = yield* makeHarness(null);
+      const { requests, cardsRef } = yield* makeHarness(null);
 
       const healthy = yield* requests.request(scope, { environmentId: boxEnvId });
       expect(healthy).toEqual({
@@ -162,6 +164,20 @@ it.effect("returns already-linked for a healthy link unless repair is requested"
         reason: "Refresh peer link credential",
       });
       expect(repair.status).toBe("pending");
+      if (repair.status !== "pending") return;
+
+      const recorded = (yield* Ref.get(cardsRef)).find((card) => card.id === repair.turnItemId);
+      expect(recorded?.repair).toBe(true);
+
+      // Server also refuses use-existing on a repair card even if a client submits it.
+      yield* requests.answer({
+        threadId,
+        turnItemId: repair.turnItemId,
+        answer: { type: "use-existing", environmentId: boxEnvId },
+      });
+      const answered = (yield* Ref.get(cardsRef)).find((card) => card.id === repair.turnItemId);
+      expect(answered?.linkStatus).toBe("failed");
+      expect(answered?.failure).toContain("fresh credential");
     }),
   ),
 );
@@ -180,6 +196,8 @@ it.effect(
           const result = yield* requests.request(scope, { environmentId: boxEnvId });
           expect(result.status, errorText).toBe("pending");
           if (result.status !== "pending") return;
+          const recorded = (yield* Ref.get(cardsRef)).find((card) => card.id === result.turnItemId);
+          expect(recorded?.repair, errorText).toBe(true);
 
           // Answering with use-existing refuses to reuse the broken credential.
           yield* requests.answer({
@@ -189,7 +207,7 @@ it.effect(
           });
           const cards = yield* Ref.get(cardsRef);
           expect(cards[0]?.linkStatus).toBe("failed");
-          expect(cards[0]?.failure).toContain("needs to be re-linked");
+          expect(cards[0]?.failure).toContain("fresh credential");
         }
       }),
     ),

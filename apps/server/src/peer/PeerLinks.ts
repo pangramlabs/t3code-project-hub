@@ -906,82 +906,88 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
-    function* (environmentId) {
-      if (disabled !== undefined) {
-        return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+  const resolveWithSecret = Effect.fn("PeerLinks.resolve")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    if (disabled !== undefined) {
+      return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+    }
+    const notLinked = new PeerLinkError({
+      reason: "unknown_link",
+      message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+    });
+    let row = yield* readRow(environmentId);
+    if (Option.isNone(row)) return yield* notLinked;
+    let link = yield* toLink(row.value);
+    let stored: Option.Option<Uint8Array> = Option.none();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
+        return yield* new PeerLinkError({
+          reason: "expired",
+          message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
+        });
       }
-      const notLinked = new PeerLinkError({
+      stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
+      if (Option.isSome(stored)) break;
+      const latest = yield* readRow(environmentId);
+      // An unlink between the two reads removes the row before its secret.
+      if (Option.isNone(latest)) return yield* notLinked;
+      // A concurrent link renewal rotates the secret_name and removes the previous secret.
+      if (latest.value.secret_name !== row.value.secret_name) {
+        row = latest;
+        link = yield* toLink(row.value);
+        continue;
+      }
+      return yield* new PeerLinkError({
         reason: "unknown_link",
-        message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+        message: `The link to ${link.label} lost its credential. Link it again.`,
       });
-      let row = yield* readRow(environmentId);
-      if (Option.isNone(row)) return yield* notLinked;
-      let link = yield* toLink(row.value);
-      let stored: Option.Option<Uint8Array> = Option.none();
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
-          return yield* new PeerLinkError({
-            reason: "expired",
-            message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
-          });
-        }
-        stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
-        if (Option.isSome(stored)) break;
-        const latest = yield* readRow(environmentId);
-        // An unlink between the two reads removes the row before its secret.
-        if (Option.isNone(latest)) return yield* notLinked;
-        // A concurrent link renewal rotates the secret_name and removes the previous secret.
-        if (latest.value.secret_name !== row.value.secret_name) {
-          row = latest;
-          link = yield* toLink(row.value);
-          continue;
-        }
-        return yield* new PeerLinkError({
-          reason: "unknown_link",
-          message: `The link to ${link.label} lost its credential. Link it again.`,
-        });
-      }
-      if (Option.isNone(stored)) {
-        return yield* new PeerLinkError({
-          reason: "unknown_link",
-          message: `The link to ${link.label} lost its credential. Link it again.`,
-        });
-      }
-      // The token goes only to an address that still answers as this peer,
-      // so one that now answers as another machine never receives it. The
-      // addresses race, so a silent one never delays one that answers.
-      const answered =
-        link.urls.length === 0
-          ? Option.none()
-          : yield* Effect.raceAll(
-              link.urls.map((url) =>
-                answersAs(url, environmentId).pipe(
-                  Effect.flatMap(Effect.fromOption),
-                  Effect.map((peer) => ({ url, peer })),
-                ),
+    }
+    if (Option.isNone(stored)) {
+      return yield* new PeerLinkError({
+        reason: "unknown_link",
+        message: `The link to ${link.label} lost its credential. Link it again.`,
+      });
+    }
+    // The token goes only to an address that still answers as this peer,
+    // so one that now answers as another machine never receives it. The
+    // addresses race, so a silent one never delays one that answers.
+    const answered =
+      link.urls.length === 0
+        ? Option.none()
+        : yield* Effect.raceAll(
+            link.urls.map((url) =>
+              answersAs(url, environmentId).pipe(
+                Effect.flatMap(Effect.fromOption),
+                Effect.map((peer) => ({ url, peer })),
               ),
-            ).pipe(Effect.option);
-      if (Option.isNone(answered)) {
-        return yield* LinkedPeerSilent.at(link);
-      }
-      const { url, peer } = answered.value;
-      // A link made before the peer had to fence linked work, or a peer moved
-      // back to such a version, would carry work past those limits.
-      if (!linkLimitsHold(peer)) {
-        return yield* new PeerLinkError({
-          reason: "incompatible",
-          message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
-        });
-      }
-      return {
+            ),
+          ).pipe(Effect.option);
+    if (Option.isNone(answered)) {
+      return yield* LinkedPeerSilent.at(link);
+    }
+    const { url, peer } = answered.value;
+    // A link made before the peer had to fence linked work, or a peer moved
+    // back to such a version, would carry work past those limits.
+    if (!linkLimitsHold(peer)) {
+      return yield* new PeerLinkError({
+        reason: "incompatible",
+        message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
+      });
+    }
+    return {
+      resolved: {
         link: yield* withLabel(link, peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
-      };
-    },
-  );
+      } satisfies ResolvedPeerLink,
+      secretName: row.value.secret_name,
+    };
+  });
+
+  const resolve: PeerLinks["Service"]["resolve"] = (environmentId) =>
+    resolveWithSecret(environmentId).pipe(Effect.map(({ resolved }) => resolved));
 
   const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
     DateTime.now.pipe(
@@ -1007,31 +1013,65 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
+  const recordOutcomeForSecret = (
+    environmentId: EnvironmentId,
+    secretName: string,
+    outcome: { readonly error: string | null },
+  ) =>
+    DateTime.now.pipe(
+      Effect.flatMap((now) =>
+        outcome.error === null
+          ? sql`
+              UPDATE peer_environment_links
+              SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
+              WHERE environment_id = ${environmentId} AND secret_name = ${secretName}
+            `
+          : sql`
+              UPDATE peer_environment_links SET last_error = ${outcome.error}
+              WHERE environment_id = ${environmentId} AND secret_name = ${secretName}
+            `,
+      ),
+      Effect.asVoid,
+      Effect.ignoreCause({ log: true }),
+    );
+
+  const recordExpiryForSecret = (
+    environmentId: EnvironmentId,
+    secretName: string,
+    expiresAt: DateTime.Utc,
+  ) =>
+    sql`
+      UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
+      WHERE environment_id = ${environmentId}
+        AND secret_name = ${secretName}
+        AND expires_at < ${DateTime.formatIso(expiresAt)}
+    `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+
   const test: PeerLinks["Service"]["test"] = Effect.fn("PeerLinks.test")(function* (environmentId) {
     if (disabled !== undefined) {
       return yield* new PeerLinkError({ reason: "disabled", message: disabled });
     }
-    const stored = yield* get(environmentId);
-    if (Option.isNone(stored)) {
+    const storedRow = yield* readRow(environmentId);
+    if (Option.isNone(storedRow)) {
       return yield* new PeerLinkError({
         reason: "unknown_link",
         message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
       });
     }
-    const resolvedResult = yield* resolve(environmentId).pipe(Effect.result);
+    const stored = yield* toLink(storedRow.value);
+    const resolvedResult = yield* resolveWithSecret(environmentId).pipe(Effect.result);
     if (Result.isFailure(resolvedResult)) {
       const error = resolvedResult.failure;
-      const diagnostic = PeerLinkDiagnostics.diagnosePeerLinkResolveError(
-        error,
-        stored.value.label,
-      );
+      const diagnostic = PeerLinkDiagnostics.diagnosePeerLinkResolveError(error, stored.label);
       if (diagnostic === undefined) return yield* error;
       if (diagnostic.persistLastError && error.reason !== "expired") {
-        yield* recordOutcome(environmentId, { error: diagnostic.message });
+        yield* recordOutcomeForSecret(environmentId, storedRow.value.secret_name, {
+          error: diagnostic.message,
+        });
       }
       return PeerLinkDiagnostics.toPeerLinkTestResult(diagnostic);
     }
-    const resolved = resolvedResult.success;
+    const { resolved, secretName } = resolvedResult.success;
     const self = yield* environment.getDescriptor;
     const diagnostic = yield* PeerLinkDiagnostics.probePeerMcpLink({
       httpClient: peerHttpClient,
@@ -1043,12 +1083,12 @@ const make = Effect.gen(function* () {
       onLinkExpiresAt: (expiresAt) =>
         DateTime.Equivalence(expiresAt, resolved.link.expiresAt)
           ? Effect.void
-          : recordExpiry(environmentId, expiresAt),
+          : recordExpiryForSecret(environmentId, secretName, expiresAt),
     });
     if (diagnostic.ok) {
-      yield* recordOutcome(environmentId, { error: null });
+      yield* recordOutcomeForSecret(environmentId, secretName, { error: null });
     } else if (diagnostic.persistLastError) {
-      yield* recordOutcome(environmentId, { error: diagnostic.message });
+      yield* recordOutcomeForSecret(environmentId, secretName, { error: diagnostic.message });
     }
     return PeerLinkDiagnostics.toPeerLinkTestResult(diagnostic);
   });

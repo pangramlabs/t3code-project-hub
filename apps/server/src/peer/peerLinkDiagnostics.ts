@@ -1,7 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  classifyPeerLinkErrorMessage,
+  peerLinkLastErrorNeedsRelink,
   type PeerLinkError,
   type PeerLinkTestResult,
 } from "@t3tools/contracts/peerLink";
@@ -38,7 +38,11 @@ const decodePeerHttpErrorBody = Schema.decodeUnknownOption(
 );
 
 const PeerToolsListEnvelope = Schema.Struct({
-  result: Schema.optional(Schema.Unknown),
+  result: Schema.optional(
+    Schema.Struct({
+      tools: Schema.Array(Schema.Unknown),
+    }),
+  ),
   error: Schema.optional(Schema.Struct({ code: Schema.Number, message: Schema.String })),
 });
 const decodeToolsListEnvelope = Schema.decodeUnknownOption(
@@ -209,12 +213,15 @@ const classifyPeerHttpStatus = (input: {
       persistLastError: true,
     };
   }
-  if (input.status >= 500) {
+  if (input.status === 408 || input.status >= 500) {
     return {
       ok: false,
       kind: "unreachable",
       mcpCode: "orchestration_error",
-      message: `${subject}'s address answered HTTP ${input.status} instead of T3 Code.`,
+      message:
+        input.status === 408
+          ? `${subject}'s address timed out (HTTP 408) before T3 Code answered.`
+          : `${subject}'s address answered HTTP ${input.status} instead of T3 Code.`,
       nextStep: `Make sure ${subject} is online and T3 Code is running there, then click Test again.`,
       persistLastError: false,
     };
@@ -264,11 +271,8 @@ export const failFromPeerHttpResponse = (
   );
 
 /** Whether a persisted `last_error` means the link needs to be re-linked with a fresh credential. */
-export const peerLinkNeedsRelink = (lastError: string | null): boolean => {
-  if (lastError === null) return false;
-  const kind = classifyPeerLinkErrorMessage(lastError);
-  return kind === "legacy_unbound_link" || kind === "revoked";
-};
+export const peerLinkNeedsRelink = (lastError: string | null): boolean =>
+  peerLinkLastErrorNeedsRelink(lastError);
 
 export const toPeerLinkTestResult = (diagnostic: PeerLinkDiagnostic): PeerLinkTestResult =>
   diagnostic.ok
@@ -485,32 +489,40 @@ export const probePeerMcpLink = Effect.fn("PeerLinkDiagnostics.probePeerMcpLink"
             persistLastError: true,
           } satisfies PeerLinkDiagnostic;
         }
-        if (!body.truncated) {
-          if (body.text === undefined) {
-            return {
-              ok: false,
-              kind: "unreachable",
-              mcpCode: "orchestration_error",
-              message: `${input.label} dropped the connection while answering the MCP health check.`,
-              nextStep: `Make sure ${input.label} is online and reachable from this machine, then click Test again.`,
-              persistLastError: false,
-            } satisfies PeerLinkDiagnostic;
-          }
-          const envelope = decodeToolsListEnvelope(responseJson(contentType, body.text));
-          if (
-            Option.isNone(envelope) ||
-            envelope.value.error !== undefined ||
-            envelope.value.result === undefined
-          ) {
-            return {
-              ok: false,
-              kind: "unknown",
-              mcpCode: "orchestration_error",
-              message: `${input.label} returned an unexpected MCP response while testing the link.`,
-              nextStep: `Check that ${input.label} is running a compatible T3 Code server, or click Re-link.`,
-              persistLastError: true,
-            } satisfies PeerLinkDiagnostic;
-          }
+        if (body.truncated) {
+          return {
+            ok: false,
+            kind: "unknown",
+            mcpCode: "orchestration_error",
+            message: `${input.label} returned an oversized MCP response while testing the link.`,
+            nextStep: `Check proxies in front of ${input.label}, or click Re-link.`,
+            persistLastError: true,
+          } satisfies PeerLinkDiagnostic;
+        }
+        if (body.text === undefined) {
+          return {
+            ok: false,
+            kind: "unreachable",
+            mcpCode: "orchestration_error",
+            message: `${input.label} dropped the connection while answering the MCP health check.`,
+            nextStep: `Make sure ${input.label} is online and reachable from this machine, then click Test again.`,
+            persistLastError: false,
+          } satisfies PeerLinkDiagnostic;
+        }
+        const envelope = decodeToolsListEnvelope(responseJson(contentType, body.text));
+        if (
+          Option.isNone(envelope) ||
+          envelope.value.error !== undefined ||
+          envelope.value.result === undefined
+        ) {
+          return {
+            ok: false,
+            kind: "unknown",
+            mcpCode: "orchestration_error",
+            message: `${input.label} returned an unexpected MCP response while testing the link.`,
+            nextStep: `Check that ${input.label} is running a compatible T3 Code server, or click Re-link.`,
+            persistLastError: true,
+          } satisfies PeerLinkDiagnostic;
         }
         return {
           ok: true,

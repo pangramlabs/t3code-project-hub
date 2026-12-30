@@ -3,10 +3,11 @@ import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
-import type {
-  PeerLinkRequestAnswerInput,
-  PeerLinkName,
-  PeerLinkSummary,
+import {
+  peerLinkLastErrorNeedsRelink,
+  type PeerLinkRequestAnswerInput,
+  type PeerLinkName,
+  type PeerLinkSummary,
 } from "@t3tools/contracts/peerLink";
 import { resolveEnvironmentMachineKind, type ServerConfig } from "@t3tools/contracts/server";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
@@ -135,11 +136,19 @@ export function linkableMachines(input: {
   >;
   /** Null lists every machine, for a view that is not about one environment. */
   readonly threadEnvironmentId: EnvironmentId | null;
-  readonly links: ReadonlyArray<Pick<PeerLinkSummary, "environmentId" | "status">>;
+  readonly links: ReadonlyArray<
+    Pick<PeerLinkSummary, "environmentId" | "status"> & {
+      readonly lastError?: string | null;
+    }
+  >;
   readonly connect: ReadonlyMap<string, RelayDiscoveredEnvironment>;
 }): ReadonlyArray<LinkableMachine> {
   const linkedIds = new Set(
-    input.links.flatMap((link) => (link.status === "expired" ? [] : [link.environmentId])),
+    input.links.flatMap((link) =>
+      link.status === "expired" || peerLinkLastErrorNeedsRelink(link.lastError)
+        ? []
+        : [link.environmentId],
+    ),
   );
   const saved = input.environments
     .filter((environment) => environment.environmentId !== input.threadEnvironmentId)
@@ -270,7 +279,7 @@ export type LinkRequestTarget =
  * pairing code is minted for, and sent to, the client's own addresses alone.
  */
 export function linkRequestTarget(
-  item: Pick<LinkRequestItem, "environmentId" | "url">,
+  item: Pick<LinkRequestItem, "environmentId" | "url" | "repair">,
   machines: ReadonlyArray<LinkableMachine>,
   choice: string | null,
   resolve: M = mSource,
@@ -295,7 +304,7 @@ export function linkRequestTarget(
     environmentId: machine?.environmentId ?? (chosen as EnvironmentId),
     label: machine?.label ?? linkRequestTargetName(item, resolve),
     urls: machine?.urls ?? [],
-    linked: machine?.linked ?? false,
+    linked: item.repair === true ? false : (machine?.linked ?? false),
   };
 }
 

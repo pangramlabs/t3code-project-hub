@@ -46,7 +46,7 @@ type LinkRequestItem = Extract<OrchestrationV2TurnItem, { readonly type: "link_r
 /** The request as it was asked, which every update of its card repeats. */
 type LinkRequestAsk = Pick<
   LinkRequestItem,
-  "id" | "threadId" | "url" | "reason" | "environmentId" | "hint" | "requestedAccess"
+  "id" | "threadId" | "url" | "reason" | "environmentId" | "hint" | "requestedAccess" | "repair"
 > & { readonly runId: RunId; readonly nodeId: NodeId };
 
 /** The notification that tells the agent how its card ended. */
@@ -144,6 +144,7 @@ const make = Effect.gen(function* () {
       ...(card.environmentId === undefined ? {} : { environmentId: card.environmentId }),
       ...(card.hint === undefined ? {} : { hint: card.hint }),
       ...(card.requestedAccess === undefined ? {} : { requestedAccess: card.requestedAccess }),
+      ...(card.repair === true ? { repair: true } : {}),
       ...outcome,
       ...(wake === undefined ? {} : { wake }),
       ...(answeringTurnItemIds === undefined ? {} : { answeringTurnItemIds }),
@@ -222,35 +223,43 @@ const make = Effect.gen(function* () {
         });
       }
       // A machine already linked needs no card unless repair was requested or the link needs re-linking.
+      let needsRepair = input.repair === true;
       if (input.environmentId !== undefined && input.repair !== true) {
-        const linked = yield* usableLink(input.environmentId).pipe(
+        const [storedLink, now] = yield* Effect.all([
+          peerLinks.get(input.environmentId),
+          DateTime.now,
+        ]).pipe(
           Effect.mapError(
             (error) =>
               new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
           ),
         );
-        if (Option.isSome(linked)) {
-          if (input.clientRequestId !== undefined) {
-            yield* closeAsLinked(
-              threadId,
-              cardId(threadId, scope.requestNamespace, input.clientRequestId),
-              linked.value,
-            ).pipe(
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: `Could not close the link request: ${errorMessage(error)}`,
-                  }),
-              ),
-            );
+        if (Option.isSome(storedLink) && DateTime.isGreaterThan(storedLink.value.expiresAt, now)) {
+          if (PeerLinkDiagnostics.peerLinkNeedsRelink(storedLink.value.lastError)) {
+            needsRepair = true;
+          } else {
+            if (input.clientRequestId !== undefined) {
+              yield* closeAsLinked(
+                threadId,
+                cardId(threadId, scope.requestNamespace, input.clientRequestId),
+                storedLink.value,
+              ).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: `Could not close the link request: ${errorMessage(error)}`,
+                    }),
+                ),
+              );
+            }
+            return {
+              status: "linked",
+              environmentId: storedLink.value.environmentId,
+              label: storedLink.value.label,
+              access: storedLink.value.access,
+            } as const;
           }
-          return {
-            status: "linked",
-            environmentId: linked.value.environmentId,
-            label: linked.value.label,
-            access: linked.value.access,
-          } as const;
         }
       }
       const key = input.clientRequestId ?? (yield* random.uuidV4());
@@ -290,6 +299,7 @@ const make = Effect.gen(function* () {
           ...(input.requestedAccess === undefined
             ? {}
             : { requestedAccess: input.requestedAccess }),
+          ...(needsRepair ? { repair: true } : {}),
         },
         { linkStatus: "pending" },
         CommandId.make(
@@ -392,7 +402,13 @@ const make = Effect.gen(function* () {
               linkStatus: "failed",
               failure: "This request is from before an update. Ask for the link again.",
             }
-          : yield* answerOutcome(input.answer);
+          : card.repair === true && input.answer.type === "use-existing"
+            ? {
+                linkStatus: "failed",
+                failure:
+                  "This request asks to re-link the environment with a fresh credential. Link it again instead of keeping the existing link.",
+              }
+            : yield* answerOutcome(input.answer);
       // If Stop closed the card while linking, the card keeps that; the link
       // itself stands and Settings lists it.
       yield* lifecycleLocks.withLock(

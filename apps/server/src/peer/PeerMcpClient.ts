@@ -367,14 +367,16 @@ const make = Effect.gen(function* () {
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
-      let response = yield* callOnce(sessionId);
+      let activeSessionId = sessionId;
+      let response = yield* callOnce(activeSessionId);
       if (response.status === 404) {
-        const renewed = yield* openSession(resolved, limitHeader);
-        yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
+        activeSessionId = yield* openSession(resolved, limitHeader);
+        yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, activeSessionId));
+        response = yield* callOnce(activeSessionId);
       }
       if (response.status === 401 || response.status === 403) {
         yield* Ref.update(sessions, (current) => {
+          if (current.get(sessionKey) !== activeSessionId) return current;
           const next = new Map(current);
           next.delete(sessionKey);
           return next;

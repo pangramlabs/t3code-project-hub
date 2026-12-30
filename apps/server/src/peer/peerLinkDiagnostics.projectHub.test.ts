@@ -6,6 +6,7 @@ import { CLIENT_GUARDED_RPC_SCOPES } from "@t3tools/contracts/clientRpcPermissio
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -17,6 +18,8 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -138,7 +141,7 @@ it.effect(
     }),
 );
 
-it.effect("classifies HTTP 401 as revoked and HTTP 502 as transient unreachable", () =>
+it.effect("classifies HTTP 401 as revoked and HTTP 408 / 502 as transient unreachable", () =>
   Effect.gen(function* () {
     const revoked = yield* PeerLinkDiagnostics.diagnosePeerHttpResponse(
       responseOf(401, JSON.stringify({ error: "invalid_token" })),
@@ -151,17 +154,269 @@ it.effect("classifies HTTP 401 as revoked and HTTP 502 as transient unreachable"
       persistLastError: true,
     });
 
-    const gateway = yield* PeerLinkDiagnostics.diagnosePeerHttpResponse(
-      responseOf(502, "Bad Gateway", "text/plain"),
-      "MacBook Air",
-    );
-    expect(gateway).toMatchObject({
-      ok: false,
-      kind: "unreachable",
-      mcpCode: "orchestration_error",
-      persistLastError: false,
-    });
+    for (const [status, body] of [
+      [408, "Request Timeout"],
+      [502, "Bad Gateway"],
+    ] as const) {
+      const transient = yield* PeerLinkDiagnostics.diagnosePeerHttpResponse(
+        responseOf(status, body, "text/plain"),
+        "MacBook Air",
+      );
+      expect(transient, `HTTP ${status}`).toMatchObject({
+        ok: false,
+        kind: "unreachable",
+        mcpCode: "orchestration_error",
+        persistLastError: false,
+      });
+    }
   }),
+);
+
+it.effect(
+  "probePeerMcpLink fails closed on oversized HTTP 200 and malformed tools/list results",
+  () =>
+    Effect.gen(function* () {
+      const runWithToolsListBody = (body: string) => {
+        let step = 0;
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (request.method === "DELETE") {
+              return HttpClientResponse.fromWeb(request, new Response(null, { status: 204 }));
+            }
+            const current = step++;
+            if (current === 0) {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response("{}", { status: 200, headers: { "mcp-session-id": "probe-sess" } }),
+              );
+            }
+            if (current === 1) {
+              return HttpClientResponse.fromWeb(request, new Response("", { status: 202 }));
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(body, {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }),
+        );
+        return PeerLinkDiagnostics.probePeerMcpLink({
+          httpClient: http,
+          url: "https://peer.example",
+          token: "tok",
+          label: "MacBook Air",
+          selfEnvironmentId: EnvironmentId.make("environment-a"),
+          timeout: Duration.seconds(5),
+          onLinkExpiresAt: () => Effect.void,
+        });
+      };
+
+      const oversized = yield* runWithToolsListBody(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: ["x".repeat(600 * 1024)] } }),
+      );
+      expect(oversized).toMatchObject({ ok: false, kind: "unknown", persistLastError: true });
+
+      const nullResult = yield* runWithToolsListBody(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: null }),
+      );
+      expect(nullResult).toMatchObject({ ok: false, kind: "unknown", persistLastError: true });
+
+      const nonArrayTools = yield* runWithToolsListBody(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: "not-an-array" } }),
+      );
+      expect(nonArrayTools).toMatchObject({ ok: false, kind: "unknown", persistLastError: true });
+
+      const valid = yield* runWithToolsListBody(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+      );
+      expect(valid).toMatchObject({ ok: true, kind: "ok", persistLastError: false });
+    }),
+);
+
+it.effect(
+  "peerLinks.test scopes DB updates to the tested secret_name so stale probes never clobber a concurrent re-link",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const box = descriptorOf("environment-box", "Box");
+        const peer = yield* servePeer(
+          box,
+          McpHttpServer.toolkitRegistration(probeToolkit, probeHandlers),
+        );
+        const probeEntered = yield* Deferred.make<void>();
+        const releaseProbe = yield* Deferred.make<void>();
+        const passthrough = yield* HttpClient.HttpClient.pipe(
+          Effect.provide(FetchHttpClient.layer),
+        );
+
+        const holdingHttp = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const bodyText =
+              request.body._tag === "Uint8Array"
+                ? new TextDecoder().decode(request.body.body)
+                : undefined;
+            const isHeldToolsList =
+              request.method === "POST" &&
+              request.url.endsWith("/mcp") &&
+              bodyText?.includes('"method":"tools/list"') === true;
+            if (isHeldToolsList) {
+              yield* Deferred.succeed(probeEntered, undefined);
+              yield* Deferred.await(releaseProbe);
+              // Simulate the stale old token failing with 401 after re-link already succeeded.
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ error: "invalid_token" }), {
+                  status: 401,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return yield* passthrough.execute(request);
+          }),
+        );
+
+        const context = yield* Layer.build(
+          layerLinkingEnvironment(
+            descriptorOf("environment-a", "A"),
+            undefined,
+            undefined,
+            undefined,
+            Layer.succeed(HttpClient.HttpClient, holdingHttp),
+          ),
+        );
+        const links = Context.get(context, PeerLinks.PeerLinks);
+        yield* linkTo(links, peer);
+
+        // Start a slow probe against generation 1.
+        const staleProbe = yield* links.test(box.environmentId).pipe(Effect.forkScoped);
+        yield* Deferred.await(probeEntered);
+
+        // Concurrently re-link (generation 2 with a new secret_name and lastError: null).
+        yield* linkTo(links, peer);
+        const beforeRelease = yield* links.get(box.environmentId);
+        expect(Option.isSome(beforeRelease) ? beforeRelease.value.lastError : "missing").toBeNull();
+
+        // Now let the stale generation-1 probe finish with 401.
+        yield* Deferred.succeed(releaseProbe, undefined);
+        const probeResult = yield* Fiber.join(staleProbe);
+        expect(probeResult).toMatchObject({ ok: false, kind: "revoked" });
+
+        // Generation 2's row must remain untouched (lastError stays null).
+        const afterRelease = yield* links.get(box.environmentId);
+        expect(Option.isSome(afterRelease) ? afterRelease.value.lastError : "missing").toBeNull();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "PeerMcpClient does not evict a newer cached session when an older session receives a delayed 403",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const box = descriptorOf("environment-box", "Box");
+        const peer = yield* servePeer(
+          box,
+          McpHttpServer.toolkitRegistration(probeToolkit, probeHandlers),
+        );
+        const firstCallEntered = yield* Deferred.make<void>();
+        const releaseFirstCall = yield* Deferred.make<void>();
+        const passthrough = yield* HttpClient.HttpClient.pipe(
+          Effect.provide(FetchHttpClient.layer),
+        );
+        let initCount = 0;
+        let callCount = 0;
+        const observedSessionHeaders: Array<string | undefined> = [];
+
+        const interceptedHttp = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (!request.url.endsWith("/mcp")) {
+              return yield* passthrough.execute(request);
+            }
+            const bodyText =
+              request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+            if (bodyText.includes('"method":"initialize"')) {
+              const id = `sess-${++initCount}`;
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response("{}", { status: 200, headers: { "mcp-session-id": id } }),
+              );
+            }
+            if (bodyText.includes('"method":"notifications/initialized"')) {
+              return HttpClientResponse.fromWeb(request, new Response("", { status: 202 }));
+            }
+            if (bodyText.includes('"method":"tools/call"')) {
+              const seenSession = request.headers["mcp-session-id"];
+              observedSessionHeaders.push(seenSession);
+              const idx = ++callCount;
+              if (idx === 1) {
+                // First call on sess-1 blocks, then eventually returns 403 after sess-2 replaced it.
+                yield* Deferred.succeed(firstCallEntered, undefined);
+                yield* Deferred.await(releaseFirstCall);
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ error: "invalid_sender_thread" }), {
+                    status: 403,
+                    headers: { "content-type": "application/json" },
+                  }),
+                );
+              }
+              if (idx === 2) {
+                // Second call triggers 404 on sess-1 so PeerMcpClient renews to sess-2.
+                return HttpClientResponse.fromWeb(request, new Response("", { status: 404 }));
+              }
+              // Calls on sess-2 succeed.
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({ result: { content: [{ type: "text", text: '{"ok":true}' }] } }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            return yield* passthrough.execute(request);
+          }),
+        );
+
+        const context = yield* Layer.build(
+          layerLinkingEnvironment(
+            descriptorOf("environment-a", "A"),
+            undefined,
+            undefined,
+            undefined,
+            Layer.succeed(HttpClient.HttpClient, interceptedHttp),
+          ),
+        );
+        const links = Context.get(context, PeerLinks.PeerLinks);
+        const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+        yield* linkTo(links, peer);
+
+        const runProbe = client.call({
+          environmentId: box.environmentId,
+          tool: "probe",
+          arguments: {},
+          limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+          success: Schema.Struct({ ok: Schema.Boolean }),
+        });
+
+        const delayed = yield* runProbe.pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(firstCallEntered);
+
+        // Second call sees 404 on sess-1, renews to sess-2, and succeeds.
+        expect(yield* runProbe).toEqual({ ok: true });
+
+        // Release delayed call on sess-1 (returns 403) — must NOT evict sess-2!
+        yield* Deferred.succeed(releaseFirstCall, undefined);
+        const delayedErr = yield* Fiber.join(delayed);
+        expect(delayedErr.code).toBe("capability_denied");
+
+        // Third call must still reuse sess-2 (no third initialize).
+        expect(yield* runProbe).toEqual({ ok: true });
+        expect(initCount).toBe(2);
+        expect(observedSessionHeaders).toEqual(["sess-1", "sess-1", "sess-2", "sess-2"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect(
