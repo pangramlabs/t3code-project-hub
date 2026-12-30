@@ -1,11 +1,17 @@
 import { reserveRecorder } from "../../speech/recordingOwner";
 import { flushSync } from "react-dom";
 import { useEffectEvent, useImperativeHandle, type Ref } from "react";
+import * as Schema from "effect/Schema";
 import { translatableMessage } from "@t3tools/client-runtime/errors";
 import {
+  AudioChoice,
+  VOICE_AUDIO_GRANT_STORAGE_KEY,
   VoiceTranscriptionError,
+  activeAudioChoice,
+  pendingAudioGrant,
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
+  voiceAudioGrantSavedKey,
 } from "@t3tools/client-runtime/voice-input";
 import { speechPcm16ToFloat32 } from "@t3tools/shared/speech";
 import {
@@ -85,6 +91,21 @@ import { Textarea } from "../ui/textarea";
 import { Select, SelectTrigger, SelectValue, SelectPopup, SelectItem } from "../ui/select";
 import { useHubDiscovery } from "./hubDiscovery";
 import { prepareFrame } from "./feedbackFrame";
+
+const decodeAudioChoice = Schema.decodeSync(Schema.fromJsonString(AudioChoice));
+
+function isAudioChoiceUnset(): boolean {
+  try {
+    const raw = window.localStorage.getItem(VOICE_AUDIO_GRANT_STORAGE_KEY);
+    if (!raw) return true;
+    const choice = decodeAudioChoice(raw);
+    const id = pendingAudioGrant(choice)?.id;
+    const marker = id ? window.localStorage.getItem(voiceAudioGrantSavedKey(id)) : null;
+    return activeAudioChoice(choice, marker) === null;
+  } catch {
+    return false;
+  }
+}
 
 type Props = { environmentId: EnvironmentId; projectId: ProjectId; threadId: ThreadId | null };
 export type FeedbackRecorderDeps = {
@@ -525,7 +546,7 @@ function Recorder({
     } else {
       const grantValid = effectiveTarget.grantId
         ? bindAudioGrant(effectiveTarget.grantId)
-        : () => true;
+        : isAudioChoiceUnset;
       const canSend = () => !abort.signal.aborted && grantValid();
       const prepared =
         effectiveTarget.kind === "apple"
@@ -611,7 +632,7 @@ function Recorder({
           retrySpeech(true);
           fail(
             formatRecordingTranscriptionError(
-              effectiveTarget.grantId && !grantValid() ? destinationChangedError() : err,
+              !grantValid() ? destinationChangedError() : err,
               {
                 cloud: effectiveTarget.kind === "cloud",
                 localVoiceSupported:

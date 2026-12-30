@@ -480,7 +480,22 @@ it("resolves recording transcription targets for Apple Speech, cross-environment
     preferenceKey: "grant-local-mac",
   });
 
-  // Unset choice prefers same-machine client-host environment over remote devbox.
+  // Unset choice prefers on-device Apple Speech even when a local client-host server is available.
+  expect(
+    resolveRecordingTranscriptionTarget({
+      ...base,
+      choice: null,
+      appleSpeechAvailable: true,
+      localDefaultEnvironmentId: macId,
+    }),
+  ).toEqual({
+    kind: "apple",
+    grantId: null,
+    label: APPLE_SPEECH_HOST_LABEL,
+    preferenceKey: "apple",
+  });
+
+  // Unset choice prefers same-machine client-host environment over remote devbox when Apple Speech is unavailable.
   expect(
     resolveRecordingTranscriptionTarget({
       ...base,
@@ -495,20 +510,6 @@ it("resolves recording transcription targets for Apple Speech, cross-environment
     localVoiceSupported: true,
     label: "MacBook Pro",
     preferenceKey: "local",
-  });
-
-  // Unset choice falls back to Apple Speech on macOS when no client-host server is available.
-  expect(
-    resolveRecordingTranscriptionTarget({
-      ...base,
-      choice: null,
-      appleSpeechAvailable: true,
-    }),
-  ).toEqual({
-    kind: "apple",
-    grantId: null,
-    label: APPLE_SPEECH_HOST_LABEL,
-    preferenceKey: "apple",
   });
 
   // Unset choice on web with no local/Apple fallback targets the recording environment.

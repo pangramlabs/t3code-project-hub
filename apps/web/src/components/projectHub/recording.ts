@@ -239,7 +239,15 @@ export function resolveRecordingTranscriptionTarget(input: {
     };
   }
 
-  // Unset choice: keep audio on this machine when a local client-host server or Apple Speech is available.
+  // Unset choice: prefer on-device Apple Speech (ready without a model download) before local Whisper.
+  if (input.appleSpeechAvailable) {
+    return {
+      kind: "apple",
+      grantId: null,
+      label: APPLE_SPEECH_HOST_LABEL,
+      preferenceKey: "apple",
+    };
+  }
   if (input.localDefaultEnvironmentId) {
     const localEnv = input.resolveEnvironment(input.localDefaultEnvironmentId);
     if (localEnv) {
@@ -253,14 +261,6 @@ export function resolveRecordingTranscriptionTarget(input: {
         preferenceKey: "local",
       };
     }
-  }
-  if (input.appleSpeechAvailable) {
-    return {
-      kind: "apple",
-      grantId: null,
-      label: APPLE_SPEECH_HOST_LABEL,
-      preferenceKey: "apple",
-    };
   }
   return {
     kind: "environment",

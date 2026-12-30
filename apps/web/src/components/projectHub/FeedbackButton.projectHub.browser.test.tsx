@@ -738,4 +738,41 @@ describe("FeedbackButton transcription failure recovery", () => {
     await expect.element(page.getByRole("textbox")).toHaveValue("Recovered transcript");
     expect(page.getByRole("alert").query()).toBeNull();
   });
+
+  it("blocks audio upload when voice transcription is switched Off mid-recording from an unset choice", async () => {
+    using app = setupHarness({ audioChoice: null });
+    app.readPreparedConnection.mockReturnValue({
+      environmentId: envId,
+      httpBaseUrl: "http://127.0.0.1:3773",
+      target: { _tag: "PrimaryConnectionTarget" },
+    } as never);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={app.registry}>
+        <FeedbackHost target={target} deps={app.deps}>
+          <FeedbackButton {...target} />
+        </FeedbackHost>
+      </RegistryContext.Provider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Record for agent" }));
+    app.capture.mockImplementationOnce(
+      async (_controller: AbortController, _globalClicks: boolean, update: (m: Meter) => void) => {
+        update({ seconds: 1, level: 0.4, mode: "viewport", limited: false });
+        return async () => makeCaptureResult();
+      },
+    );
+    await userEvent.click(page.getByRole("button", { name: "Start recording" }));
+
+    chooseAudioDestination(null);
+    await userEvent.click(page.getByRole("button", { name: "Stop" }));
+
+    await expect.element(page.getByRole("heading", { name: "Review recording" })).toBeVisible();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Transcription failed: Voice destination changed during transcription. Retry to use the updated destination.",
+      );
+    expect(app.runEnvironmentSpeech).not.toHaveBeenCalled();
+  });
 });
