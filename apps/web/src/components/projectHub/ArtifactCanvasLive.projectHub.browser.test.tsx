@@ -1365,4 +1365,96 @@ describe("R-80 Phase 2C Web Live Co-Editing, Presence & Editor Share Gating", ()
     await expect.poll(() => api!.getSceneElements().find((el) => el.id === "node-a")?.x).toBe(40);
     expect(onDocumentChange).not.toHaveBeenCalled();
   });
+
+  it("R-83: fresh onRequestReload closure on parent re-render never tears down or reconnects the live Yjs room", async () => {
+    using _env = installFakeEnvironment([]);
+    const baseDoc = makeCanvasDoc();
+    const serverYDoc = createCanvasYDoc(baseDoc, "server:init");
+    const createdSockets: BrowserFakeCanvasSocket[] = [];
+    const stableCreateWs = () => {
+      const ws = new BrowserFakeCanvasSocket();
+      createdSockets.push(ws);
+      return ws;
+    };
+    const stableResolveConnection = async () => ({
+      ok: true as const,
+      authority: "local" as const,
+      url: "wss://hub.test/api/project-hub/canvas-room",
+      canWrite: true,
+      role: "local_owner" as const,
+    });
+    const stableLoaded = makeLoaded(baseDoc);
+    const noop = () => {};
+    const noopAsyncBool = async () => true;
+    const noopAsyncVoid = async () => {};
+    const emptyAnchors = new Map();
+    const reloadTicks: number[] = [];
+    const StaticSurface = () => <div data-testid="rerender-surface" />;
+
+    function ParentRerenderHarness() {
+      const [tick, setTick] = useState(0);
+      return withRegistry(
+        <div className="flex h-[560px] w-[960px] flex-col">
+          <button type="button" onClick={() => setTick((t) => t + 1)}>
+            Parent Rerender
+          </button>
+          <ArtifactCanvasEditor
+            environmentId={ENVIRONMENT_ID}
+            projectId={PROJECT_ID}
+            workspaceRoot="/tmp/repo"
+            loaded={stableLoaded}
+            isFollowingLatest={true}
+            versions={[stableLoaded.version]}
+            supportsCanvas={true}
+            supportsCanvasLive={true}
+            commentThreads={[]}
+            resolvedAnchors={emptyAnchors}
+            loadingComments={false}
+            showResolvedComments={false}
+            onToggleShowResolvedComments={noop}
+            activeCommentId={null}
+            onSelectCommentThread={noop}
+            pendingDraftAnchor={null}
+            submittingDraft={false}
+            onStartElementComment={noop}
+            onCancelDraft={noop}
+            onSubmitDraft={noopAsyncBool}
+            onSubmitDocumentComment={noopAsyncBool}
+            submittingReplyAnchorId={null}
+            resolvingAnchorId={null}
+            canCreateComment={true}
+            canReplyComment={true}
+            canResolveComment={true}
+            onSubmitReply={noopAsyncBool}
+            onToggleResolveComment={noopAsyncVoid}
+            onArtifactUpdated={noop}
+            onRequestReload={() => {
+              reloadTicks.push(tick);
+            }}
+            SurfaceComponent={StaticSurface}
+            resolveLiveRoomConnection={stableResolveConnection}
+            createLiveWebSocket={stableCreateWs}
+          />
+        </div>,
+      );
+    }
+
+    await using screen = await render(<ParentRerenderHarness />);
+    await expect.poll(() => createdSockets.length).toBe(1);
+    const socket = createdSockets[0]!;
+    socket.emitOpen();
+    socket.emitFrame(
+      encodeCanvasRoomFrame({ type: "sync_step_2", update: encodeCanvasYDocState(serverYDoc) }),
+    );
+    await expect.poll(() => socket.readyState).toBe(1);
+
+    // Trigger multiple parent re-renders (each passing a brand-new onRequestReload closure).
+    await userEvent.click(screen.getByRole("button", { name: "Parent Rerender" }));
+    await userEvent.click(screen.getByRole("button", { name: "Parent Rerender" }));
+
+    expect(createdSockets).toHaveLength(1);
+    expect(socket.readyState).toBe(1);
+    expect(reloadTicks).toEqual([]);
+    serverYDoc.destroy();
+  });
 });

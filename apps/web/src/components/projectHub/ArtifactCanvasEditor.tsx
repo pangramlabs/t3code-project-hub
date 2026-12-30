@@ -599,6 +599,8 @@ function ArtifactCanvasEditorInner({
     remoteDoc,
   ]);
 
+  const handleRequestReload = useStableCallback(onRequestReload);
+
   const resolveDefaultLiveConnection = useStableCallback(
     async (): Promise<CanvasLiveConnectionDescriptor> => {
       if (resolveLiveRoomConnection) {
@@ -727,7 +729,7 @@ function ArtifactCanvasEditorInner({
         );
       },
       onAuthorityChanged: () => {
-        onRequestReload();
+        handleRequestReload();
       },
     });
     liveControllerRef.current = controller;
@@ -743,9 +745,9 @@ function ArtifactCanvasEditorInner({
     createLiveWebSocket,
     desiredLiveAuthority,
     editRejectedNotice,
+    handleRequestReload,
     liveSessionKey,
     localActorId,
-    onRequestReload,
     ownerDisplayLabel,
     resolveDefaultLiveConnection,
     undoConflictNotice,
