@@ -251,7 +251,7 @@ function ProjectHubThreadPaneHeader(props: {
             <View
               className={
                 isOfflineRemote
-                  ? "shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5"
+                  ? "shrink-0 rounded-full bg-warning px-1.5 py-0.5"
                   : "shrink-0 rounded-full bg-subtle px-1.5 py-0.5"
               }
             >

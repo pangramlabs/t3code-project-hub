@@ -41,11 +41,11 @@ import { formatHubTimestamp } from "./projectHubUtils";
 function bucketDotClassName(bucket: ProjectHubThreadBucket): string {
   switch (bucket) {
     case "waiting":
-      return "bg-warning";
+      return "bg-warning-foreground";
     case "working":
-      return "bg-update";
+      return "bg-update-foreground";
     case "reminder":
-      return "bg-update";
+      return "bg-update-foreground";
     case "settled":
       return "bg-foreground-muted";
     case "idle":
@@ -277,7 +277,7 @@ function WorkerThreadRow(props: {
                     <View
                       className={cn(
                         "rounded-full px-1.5 py-0.5",
-                        isOfflineRemote ? "bg-warning/15" : "bg-subtle",
+                        isOfflineRemote ? "bg-warning" : "bg-subtle",
                       )}
                     >
                       <Text
@@ -323,7 +323,7 @@ function WorkerThreadRow(props: {
                     </View>
                   ) : null}
                   {bucket === "reminder" && liveShell?.snoozedUntil ? (
-                    <View className="flex-row items-center gap-1 rounded-full bg-update/15 px-1.5 py-0.5">
+                    <View className="flex-row items-center gap-1 rounded-full bg-update px-1.5 py-0.5">
                       <SymbolView
                         name="clock"
                         size={10}
@@ -383,7 +383,7 @@ function WorkerThreadRow(props: {
       {props.claimedTasks.length > 0 || (liveShell?.pullRequests.length ?? 0) > 0 ? (
         <View className="flex-row flex-wrap items-center gap-1.5 pl-6">
           {props.claimedTasks.map((task) => (
-            <View key={task.id} className="rounded-full bg-warning/15 px-2 py-0.5">
+            <View key={task.id} className="rounded-full bg-warning px-2 py-0.5">
               <Text
                 textRole="micro"
                 numberOfLines={1}
@@ -402,7 +402,7 @@ function WorkerThreadRow(props: {
                 className={cn(
                   "flex-row items-center gap-1 rounded-full px-2 py-0.5",
                   checksFailed
-                    ? "bg-danger/15"
+                    ? "bg-danger"
                     : prState === "merged"
                       ? "bg-adaptive-emerald-500-a12-a16"
                       : "bg-subtle",
@@ -801,7 +801,7 @@ export function ProjectHubThreadsTab(props: {
         <ThreadGroupSection
           title={gt`Waiting on you`}
           count={buckets.waiting.length}
-          dotClassName="bg-warning"
+          dotClassName="bg-warning-foreground"
           defaultOpen
         >
           {renderBucketRows(buckets.waiting, "waiting")}
@@ -810,7 +810,7 @@ export function ProjectHubThreadsTab(props: {
         <ThreadGroupSection
           title={gt`Working`}
           count={buckets.working.length}
-          dotClassName="bg-update"
+          dotClassName="bg-update-foreground"
           defaultOpen
         >
           {renderBucketRows(buckets.working, "working")}
@@ -829,7 +829,7 @@ export function ProjectHubThreadsTab(props: {
           <ThreadGroupSection
             title={gt`Reminder set`}
             count={buckets.reminder.length + activeTimers.length}
-            dotClassName="bg-update"
+            dotClassName="bg-update-foreground"
             defaultOpen
           >
             {renderBucketRows(buckets.reminder, "reminder")}

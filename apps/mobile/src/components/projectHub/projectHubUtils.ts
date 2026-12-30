@@ -208,10 +208,10 @@ export function taskStatusDotClassName(status: ProjectBoardTaskDisplayStatus): s
   switch (status) {
     case "blocked":
     case "failed":
-      return "bg-danger";
+      return "bg-danger-foreground";
     case "claimed":
     case "in_review":
-      return "bg-warning";
+      return "bg-warning-foreground";
     case "completed":
       return "bg-emerald-500";
     case "ready":
