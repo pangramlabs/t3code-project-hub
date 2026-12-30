@@ -14,7 +14,7 @@ import {
 } from "@t3tools/client-runtime/link-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
-import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { AuthAccessWriteScope, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -453,6 +453,7 @@ export function EnvironmentsMap(
   const openLinkDialog = (
     environmentId: EnvironmentId,
     offer: Extract<FleetLinkOffer, { kind: "link" }> | null,
+    access?: AuthMcpClientAccess,
   ) => {
     setDropped(null);
     setLinkRequest((current) => ({
@@ -463,7 +464,10 @@ export function EnvironmentsMap(
         offer === null
           ? { choice: null }
           : offer.target.kind === "machine"
-            ? { choice: offer.target.environmentId }
+            ? {
+                choice: offer.target.environmentId,
+                ...(access !== undefined ? { access } : {}),
+              }
             : {
                 choice: ANOTHER_ADDRESS,
                 address: offer.target.addresses[0] ?? "",
@@ -473,13 +477,14 @@ export function EnvironmentsMap(
                 ...(offer.target.saved ? { saved: true } : {}),
                 ...(offer.target.expected ? { expected: offer.target.expected } : {}),
                 ...(offer.target.through ? { through: offer.target.through } : {}),
+                ...(access !== undefined ? { access } : {}),
               },
     }));
   };
   /** One link from `sourceId` to `targetId`, whatever is selected. */
-  const requestOneLink = (sourceId: string, targetId: string) => {
+  const requestOneLink = (sourceId: string, targetId: string, access?: AuthMcpClientAccess) => {
     const offer = fleetLinkOffer(graph, sourceId, targetId);
-    if (offer.kind === "link") openLinkDialog(offer.sourceEnvironmentId, offer);
+    if (offer.kind === "link") openLinkDialog(offer.sourceEnvironmentId, offer, access);
   };
   // One way in for every gesture: the handle, a drop, the details and the toolbar.
   const requestLink = (sourceId: string, targetId: string | null) => {
@@ -500,7 +505,14 @@ export function EnvironmentsMap(
       }));
       return;
     }
-    openLinkDialog(action.sourceEnvironmentId, action.offer);
+    const existingAccess =
+      targetId === null
+        ? undefined
+        : graph.edges.find(
+            (edge): edge is FleetLinkEdge =>
+              edge.kind === "link" && edge.from === sourceId && edge.to === targetId,
+          )?.link.access;
+    openLinkDialog(action.sourceEnvironmentId, action.offer, existingAccess);
   };
   const requestBatch = (sourceId: string) => {
     const source = graph.nodes.find((node) => node.id === sourceId);
@@ -554,6 +566,7 @@ export function EnvironmentsMap(
           onSelect={select}
           onLinkFrom={(sourceId) => requestLink(sourceId, null)}
           onLinkBack={(edge) => requestOneLink(edge.to, edge.from)}
+          onRelink={(edge) => requestOneLink(edge.from, edge.to, edge.link.access)}
           onToggleStack={toggleStack}
         />
       </SettingsSearchTarget>

@@ -9795,7 +9795,6 @@
   "d7417ba9f3a49bf5": "Tam w sekcji Udostępnianie i dostęp, albo t3 pair",
   "6cb06b0b48367329": ["Powiąż także ", ["target"], " z powrotem z ", ["source"]],
   "0af6c0790a164197": ["Agenci na ", ["target"], " będą wtedy mogli też pracować na ", ["source"], "."],
-  "390b19792f7b1601": ["Zapomnić ", ["label"], "? Agenci tutaj przestaną tam pracować, a ich sesja na ", ["label"], " również się zakończy, jeśli odpowiada."],
   "0c2beb684fd0c722": [["label"], " nie odpowiedział"],
   "17acf807aa38a29a": ["Odwołaj \"T3 Code · …\" w Udostępnianiu i dostępie ", ["label"], "'s, aby tam też zakończyć sesję."],
   "135dc50eb50cd920": "Nie udało się zapomnieć powiązania",
@@ -15924,5 +15923,11 @@
   "fefebf456336e2b7": [["label"], " obecnie nie odpowiada."],
   "81dca506fd085d25": ["Połączenie z ", ["label"], " wygaśnie za ", ["count", "plural", { "one": [["count"], " dzień"], "other": [["count"], " dni"] }], "."],
   "a8fffba226fef179": [["label"], " jest osiągalny."],
-  "9b07015db9842b00": "Brak wymaganych działań."
+  "9b07015db9842b00": "Brak wymaganych działań.",
+  "230413960e0c91de": "To środowisko działa na starszej wersji T3 Code, która nie obsługuje testowania powiązań. Zaktualizuj je lub użyj Powiąż ponownie, aby odświeżyć dane uwierzytelniające.",
+  "857d61794fe1a6d5": "Nie udało się teraz przetestować tego powiązania. Spróbuj ponownie.",
+  "8f1b67d21a498b48": "Powiąż ponownie",
+  "3e2c4f9e8248102f": "Testuj",
+  "ecea0195303bda42": "Testowanie…",
+  "259995cae992aaee": ["Zapomnić ", ["label"], "? Agenci tutaj przestaną tam pracować, a ich sesja na ", ["label"], " również się zakończy, jeśli odpowiada. Używaj opcji Zapomnij tylko do trwałego usunięcia powiązania; użyj Powiąż ponownie, aby odświeżyć dane uwierzytelniające."]
 }

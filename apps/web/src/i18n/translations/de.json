@@ -9363,7 +9363,6 @@
   "d7417ba9f3a49bf5": "Unter „Freigabe & Zugriff“ dort oder mit t3 pair",
   "6cb06b0b48367329": ["Auch ", ["target"], " zurück mit ", ["source"], " verknüpfen"],
   "0af6c0790a164197": ["Agenten auf ", ["target"], " können dann auch auf ", ["source"], " arbeiten."],
-  "390b19792f7b1601": [["label"], " vergessen? Agenten hier arbeiten dort nicht mehr, und ihre Sitzung auf ", ["label"], " endet ebenfalls, wenn es antwortet."],
   "0c2beb684fd0c722": [["label"], " hat nicht geantwortet"],
   "17acf807aa38a29a": ["Widerrufe „T3 Code · …“ unter „Freigabe & Zugriff“ auf ", ["label"], ", um die Sitzung auch dort zu beenden."],
   "135dc50eb50cd920": "Verknüpfung konnte nicht vergessen werden",
@@ -15343,5 +15342,11 @@
   "fefebf456336e2b7": [["label"], " antwortet gerade nicht."],
   "81dca506fd085d25": ["Die Verknüpfung mit ", ["label"], " läuft in ", ["count", "plural", { "one": [["count"], " Tag"], "other": [["count"], " Tagen"] }], " ab."],
   "a8fffba226fef179": [["label"], " ist erreichbar."],
-  "9b07015db9842b00": "Keine Aktion erforderlich."
+  "9b07015db9842b00": "Keine Aktion erforderlich.",
+  "230413960e0c91de": "Auf dieser Umgebung läuft eine ältere Version von T3 Code, die das Testen von Verknüpfungen nicht unterstützt. Aktualisiere sie oder verwende Erneut verknüpfen, um die Zugangsdaten zu erneuern.",
+  "857d61794fe1a6d5": "Diese Verknüpfung konnte gerade nicht getestet werden. Versuche es erneut.",
+  "8f1b67d21a498b48": "Erneut verknüpfen",
+  "3e2c4f9e8248102f": "Testen",
+  "ecea0195303bda42": "Wird getestet…",
+  "259995cae992aaee": [["label"], " vergessen? Agenten hier arbeiten dort nicht mehr, und ihre Sitzung auf ", ["label"], " endet ebenfalls, wenn es antwortet. Verwende „Vergessen“ nur, um diese Verknüpfung dauerhaft zu entfernen; nutze „Erneut verknüpfen“, um Zugangsdaten zu erneuern."]
 }

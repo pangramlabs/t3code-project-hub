@@ -8599,7 +8599,6 @@
   "d7417ba9f3a49bf5": "From Sharing & access there, or t3 pair",
   "6cb06b0b48367329": ["Also link ", ["target"], " back to ", ["source"]],
   "0af6c0790a164197": ["Agents on ", ["target"], " can then work on ", ["source"], " too."],
-  "390b19792f7b1601": ["Forget ", ["label"], "? Agents here stop working there, and their session on ", ["label"], " ends too if it answers."],
   "0c2beb684fd0c722": [["label"], " did not answer"],
   "17acf807aa38a29a": ["Revoke \"T3 Code · …\" in ", ["label"], "'s Sharing & access to end the session there too."],
   "135dc50eb50cd920": "Could not forget the link",
@@ -14565,5 +14564,11 @@
   "fefebf456336e2b7": [["label"], " is not answering right now."],
   "81dca506fd085d25": ["The link to ", ["label"], " expires in ", ["count", "plural", { "one": [["count"], " day"], "other": [["count"], " days"] }], "."],
   "a8fffba226fef179": [["label"], " is reachable."],
-  "9b07015db9842b00": "No action needed."
+  "9b07015db9842b00": "No action needed.",
+  "230413960e0c91de": "This environment runs an older version of T3 Code that does not support link testing. Update it, or use Re-link to refresh credentials.",
+  "857d61794fe1a6d5": "Could not test this link right now. Try again.",
+  "8f1b67d21a498b48": "Re-link",
+  "3e2c4f9e8248102f": "Test",
+  "ecea0195303bda42": "Testing…",
+  "259995cae992aaee": ["Forget ", ["label"], "? Agents here stop working there, and their session on ", ["label"], " ends too if it answers. Only use Forget to permanently remove this link; use Re-link to refresh credentials."]
 }

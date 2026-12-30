@@ -9122,7 +9122,6 @@
   "d7417ba9f3a49bf5": "Desde Compartir y acceso allí, o t3 pair",
   "6cb06b0b48367329": ["Vincular también ", ["target"], " de vuelta a ", ["source"]],
   "0af6c0790a164197": ["Los agentes de ", ["target"], " podrán trabajar también en ", ["source"], "."],
-  "390b19792f7b1601": ["¿Olvidar ", ["label"], "? Los agentes de aquí dejan de trabajar allí, y su sesión en ", ["label"], " también termina si responde."],
   "0c2beb684fd0c722": [["label"], " no respondió"],
   "17acf807aa38a29a": ["Revoca \"T3 Code · …\" en Compartir y acceso de ", ["label"], " para cerrar también la sesión allí."],
   "135dc50eb50cd920": "No se pudo olvidar el vínculo",
@@ -15095,5 +15094,11 @@
   "fefebf456336e2b7": [["label"], " no responde en este momento."],
   "81dca506fd085d25": ["El enlace a ", ["label"], " caduca en ", ["count", "plural", { "one": [["count"], " día"], "other": [["count"], " días"] }], "."],
   "a8fffba226fef179": [["label"], " está accesible."],
-  "9b07015db9842b00": "No se requiere ninguna acción."
+  "9b07015db9842b00": "No se requiere ninguna acción.",
+  "230413960e0c91de": "Este entorno ejecuta una versión anterior de T3 Code que no admite probar vínculos. Actualízalo o usa Volver a vincular para renovar las credenciales.",
+  "857d61794fe1a6d5": "No se pudo probar este vínculo en este momento. Inténtalo de nuevo.",
+  "8f1b67d21a498b48": "Volver a vincular",
+  "3e2c4f9e8248102f": "Probar",
+  "ecea0195303bda42": "Probando…",
+  "259995cae992aaee": ["¿Olvidar ", ["label"], "? Los agentes de aquí dejan de trabajar allí, y su sesión en ", ["label"], " también termina si responde. Usa Olvidar solo para eliminar este vínculo permanentemente; usa Volver a vincular para renovar las credenciales."]
 }

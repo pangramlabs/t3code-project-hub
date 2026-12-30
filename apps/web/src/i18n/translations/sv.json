@@ -8863,7 +8863,6 @@
   "d7417ba9f3a49bf5": "Från Delning och åtkomst där, eller t3 pair",
   "6cb06b0b48367329": ["Länka även ", ["target"], " tillbaka till ", ["source"]],
   "0af6c0790a164197": ["Agenter på ", ["target"], " kan då också arbeta på ", ["source"], "."],
-  "390b19792f7b1601": ["Glöm ", ["label"], "? Agenter här slutar arbeta där, och deras session på ", ["label"], " avslutas också om den svarar."],
   "0c2beb684fd0c722": [["label"], " svarade inte"],
   "17acf807aa38a29a": ["Återkalla ”T3 Code · …” under Delning och åtkomst på ", ["label"], " för att avsluta sessionen där också."],
   "135dc50eb50cd920": "Kunde inte glömma länken",
@@ -14829,5 +14828,11 @@
   "fefebf456336e2b7": [["label"], " svarar inte just nu."],
   "81dca506fd085d25": ["Länken till ", ["label"], " går ut om ", ["count", "plural", { "one": [["count"], " dag"], "other": [["count"], " dagar"] }], "."],
   "a8fffba226fef179": [["label"], " är nåbar."],
-  "9b07015db9842b00": "Ingen åtgärd behövs."
+  "9b07015db9842b00": "Ingen åtgärd behövs.",
+  "230413960e0c91de": "Den här miljön kör en äldre version av T3 Code som inte stöder länktestning. Uppdatera den eller använd Länka igen för att förnya inloggningsuppgifterna.",
+  "857d61794fe1a6d5": "Det gick inte att testa den här länken just nu. Försök igen.",
+  "8f1b67d21a498b48": "Länka igen",
+  "3e2c4f9e8248102f": "Testa",
+  "ecea0195303bda42": "Testar…",
+  "259995cae992aaee": ["Glöm ", ["label"], "? Agenter här slutar arbeta där, och deras session på ", ["label"], " avslutas också om den svarar. Använd endast Glöm för att ta bort länken permanent; använd Länka igen för att förnya inloggningsuppgifterna."]
 }

@@ -9083,7 +9083,6 @@
   "d7417ba9f3a49bf5": "Em Compartilhamento e acesso de lá, ou t3 pair",
   "6cb06b0b48367329": ["Vincular também ", ["target"], " de volta a ", ["source"]],
   "0af6c0790a164197": ["Os agentes de ", ["target"], " poderão trabalhar também em ", ["source"], "."],
-  "390b19792f7b1601": ["Esquecer ", ["label"], "? Os agentes daqui param de trabalhar lá, e a sessão deles em ", ["label"], " também termina se ele responder."],
   "0c2beb684fd0c722": [["label"], " não respondeu"],
   "17acf807aa38a29a": ["Revogue \"T3 Code · …\" em Compartilhamento e acesso de ", ["label"], " para encerrar a sessão lá também."],
   "135dc50eb50cd920": "Não foi possível esquecer o vínculo",
@@ -15049,5 +15048,11 @@
   "fefebf456336e2b7": [["label"], " não está respondendo no momento."],
   "81dca506fd085d25": ["O vínculo com ", ["label"], " expira em ", ["count", "plural", { "one": [["count"], " dia"], "other": [["count"], " dias"] }], "."],
   "a8fffba226fef179": [["label"], " está acessível."],
-  "9b07015db9842b00": "Nenhuma ação necessária."
+  "9b07015db9842b00": "Nenhuma ação necessária.",
+  "230413960e0c91de": "Este ambiente executa uma versão mais antiga do T3 Code que não oferece suporte ao teste de vínculos. Atualize-o ou use Vincular novamente para renovar as credenciais.",
+  "857d61794fe1a6d5": "Não foi possível testar este vínculo agora. Tente novamente.",
+  "8f1b67d21a498b48": "Vincular novamente",
+  "3e2c4f9e8248102f": "Testar",
+  "ecea0195303bda42": "Testando…",
+  "259995cae992aaee": ["Esquecer ", ["label"], "? Os agentes daqui param de trabalhar lá, e a sessão deles em ", ["label"], " também termina se ele responder. Use Esquecer apenas para remover este vínculo permanentemente; use Vincular novamente para renovar as credenciais."]
 }

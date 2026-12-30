@@ -40,6 +40,11 @@ import {
   linkTroubleRank,
 } from "@t3tools/client-runtime/environments-map";
 import { peerLinkStatusText, useForgetPeerLink } from "./LinkedEnvironmentsSettings";
+import {
+  PeerLinkDiagnosticButtons,
+  PeerLinkTroubleshootingCallout,
+  usePeerLinkDiagnostics,
+} from "./PeerLinkDiagnosticActions";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
 
 type GT = ReturnType<typeof useGT>;
@@ -132,6 +137,8 @@ export interface FleetDetailsProps {
   readonly onLinkFrom: (sourceId: string) => void;
   /** Opens the link flow from a one-way link's target back to its source. */
   readonly onLinkBack: (edge: FleetLinkEdge) => void;
+  /** Re-links an existing edge in place while preserving its access level. */
+  readonly onRelink?: (edge: FleetLinkEdge) => void;
   readonly onToggleStack: (stackId: string) => void;
   /** The list's own row for a saved environment, or null where the list has none. */
   readonly renderSavedEnvironment: (environment: EnvironmentPresentation) => ReactNode;
@@ -200,6 +207,7 @@ export function FleetDetails(props: FleetDetailsProps) {
                 sourceLabel={labelOf(link.from)}
                 targetLabel={labelOf(link.to)}
                 onSelect={selectWithin}
+                {...(props.onRelink ? { onRelink: () => props.onRelink?.(link) } : {})}
                 {...(fleetLinkBackOffered(graph, link)
                   ? { onLinkBack: () => props.onLinkBack(link) }
                   : {})}
@@ -215,6 +223,7 @@ export function FleetDetails(props: FleetDetailsProps) {
             sourceLabel={labelOf(edge.from)}
             targetLabel={labelOf(edge.to)}
             onSelect={selectWithin}
+            {...(props.onRelink ? { onRelink: () => props.onRelink?.(edge) } : {})}
             {...(fleetLinkBackOffered(graph, edge)
               ? { onLinkBack: () => props.onLinkBack(edge) }
               : {})}
@@ -689,6 +698,7 @@ function NodeDetails({
   environments,
   onSelect,
   onLinkFrom,
+  onRelink,
   renderSavedEnvironment,
   renderConnectMachine,
   onAddEnvironment,
@@ -776,6 +786,7 @@ function NodeDetails({
               sourceLabel={labelOf(edge.from)}
               targetLabel={node.label}
               onSelect={onSelect}
+              {...(onRelink ? { onRelink: () => onRelink(edge) } : {})}
             />
           ))}
         </div>
@@ -844,12 +855,14 @@ function LinkDetails({
   sourceLabel,
   targetLabel,
   onSelect,
+  onRelink,
   onLinkBack,
 }: {
   readonly edge: FleetLinkEdge;
   readonly sourceLabel: string;
   readonly targetLabel: string;
   readonly onSelect: (focus: FleetFocus) => void;
+  readonly onRelink?: () => void;
   /** Set where this app can link the target back to the source with no pasted code. */
   readonly onLinkBack?: () => void;
 }) {
@@ -857,6 +870,7 @@ function LinkDetails({
   const m = useMessages();
   const { link, health } = edge;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const diagnostics = usePeerLinkDiagnostics(edge.sourceEnvironmentId, link, health);
   const canUnlink = useAtomValue(
     peerLinkEnvironment.unlink.permissionAtom(edge.sourceEnvironmentId),
   );
@@ -864,6 +878,20 @@ function LinkDetails({
   const access = accessConfig[link.access];
   const when = (value: DateTime.Utc) =>
     formatAccessTimestamp(DateTime.formatIso(value), timestampFormat);
+  const status =
+    diagnostics.testState.status === "done" &&
+    diagnostics.testState.result.ok &&
+    health.kind === "failing"
+      ? gt`Reachable`
+      : peerLinkStatusText(health, gt);
+  const statusTone =
+    diagnostics.guidance.tone === "healthy"
+      ? "text-foreground"
+      : diagnostics.guidance.tone === "error"
+        ? "text-destructive"
+        : diagnostics.guidance.kind === "expiring_soon"
+          ? "text-warning"
+          : "text-muted-foreground";
   const term = "text-muted-foreground";
   const endpoint =
     "cursor-pointer rounded-sm font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -891,7 +919,15 @@ function LinkDetails({
             {targetLabel}
           </button>
         </h3>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <PeerLinkDiagnosticButtons
+            guidance={diagnostics.guidance}
+            testState={diagnostics.testState}
+            canTest={diagnostics.canTest}
+            canRelink={diagnostics.canRelink}
+            onTest={diagnostics.runTest}
+            {...(onRelink !== undefined ? { onRelink } : {})}
+          />
           {onLinkBack ? (
             <Button size="xs" variant="outline" onClick={onLinkBack}>
               {gt({ context: "button: also link the second machine to the first one" })`Link back…`}
@@ -919,14 +955,17 @@ function LinkDetails({
           <span className="text-muted-foreground">{m(access.description)}</span>
         </dd>
         <dt className={term}>{gt({ context: "state of a link between two machines" })`Status`}</dt>
-        <dd
-          className={cn(
-            "flex items-center gap-1.5",
-            linkNeedsAttention(health) ? healthTone(health) : "text-foreground",
-          )}
-        >
-          <HealthGlyph health={health} />
-          {peerLinkStatusText(health, gt)}
+        <dd className="space-y-1.5">
+          <span className={cn("flex items-center gap-1.5", statusTone)}>
+            <HealthGlyph health={health} />
+            {status}
+          </span>
+          <PeerLinkTroubleshootingCallout
+            guidance={diagnostics.guidance}
+            testState={diagnostics.testState}
+            testError={diagnostics.testError}
+            suppressSummary={status}
+          />
         </dd>
         <dt className={term}>{gt({ context: "label before the date a link expires" })`Expires`}</dt>
         <dd className="text-foreground">{when(link.expiresAt)}</dd>

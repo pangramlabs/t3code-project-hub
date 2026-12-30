@@ -66,6 +66,11 @@ import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { LinkAccessPicker } from "./LinkAccessPicker";
 import { LinkAddressWarning, LinkMachineSelect, LinkPairingWait } from "./LinkMachineSelect";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
+import {
+  PeerLinkDiagnosticButtons,
+  PeerLinkTroubleshootingCallout,
+  usePeerLinkDiagnostics,
+} from "./PeerLinkDiagnosticActions";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 
@@ -128,106 +133,170 @@ export function LinkedEnvironmentsSettings({
   );
   const canLink = useAtomValue(peerLinkEnvironment.link.permissionAtom(environmentId));
   const search = searchableSetting("linked-environments");
+  const { environments } = useEnvironments();
   // A batch needs at least two other machines this app has saved.
-  const otherMachines = useEnvironments().environments.length - 1;
+  const otherMachines = environments.length - 1;
+  const [relinkRequest, setRelinkRequest] = useState<{
+    readonly serial: number;
+    readonly prefill: LinkEnvironmentPrefill;
+    readonly open: boolean;
+  } | null>(null);
+  const openRelink = (link: PeerLinkSummary) => {
+    const knownMachine = environments.some(
+      (candidate) => candidate.environmentId === link.environmentId,
+    );
+    const [address = "", ...alternateAddresses] = link.urls;
+    setRelinkRequest((current) => ({
+      serial: (current?.serial ?? 0) + 1,
+      open: true,
+      prefill: {
+        choice: knownMachine ? link.environmentId : ANOTHER_ADDRESS,
+        ...(address.length > 0 ? { address, saved: true } : {}),
+        ...(alternateAddresses.length > 0 ? { alternateAddresses } : {}),
+        expected: { environmentId: link.environmentId, label: link.label },
+        access: link.access,
+      },
+    }));
+  };
   return (
-    <SettingsSection
-      {...(isSearchTarget ? { id: search.id } : {})}
-      title={
-        environmentLabel === null ? (
-          search.title
-        ) : (
-          <>
-            {search.title}
-            {" · "}
-            <span dir={textDirection(environmentLabel)}>{environmentLabel}</span>
-          </>
-        )
-      }
-      headerAction={
-        canLink ? (
-          <div className="flex items-center gap-2">
-            {otherMachines > 1 ? (
-              <LinkSeveralEnvironmentsAction environmentId={environmentId} />
-            ) : null}
-            <LinkEnvironmentAction environmentId={environmentId} />
-          </div>
-        ) : null
-      }
-    >
-      {links.error ? (
-        <SettingsRow title={gt`Could not load linked environments`} description={links.error} />
-      ) : !links.data ? (
-        <SettingsRow title={gt`Loading linked environments…`} role="status" />
-      ) : links.data.links.length === 0 ? (
-        <SettingsRow
-          title={gt`No linked environments`}
-          description={gt`Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.`}
-        />
-      ) : (
-        links.data.links.map((link) => (
-          <LinkedEnvironmentRow
-            key={link.environmentId}
-            environmentId={environmentId}
-            link={link}
+    <>
+      <SettingsSection
+        {...(isSearchTarget ? { id: search.id } : {})}
+        title={
+          environmentLabel === null ? (
+            search.title
+          ) : (
+            <>
+              {search.title}
+              {" · "}
+              <span dir={textDirection(environmentLabel)}>{environmentLabel}</span>
+            </>
+          )
+        }
+        headerAction={
+          canLink ? (
+            <div className="flex items-center gap-2">
+              {otherMachines > 1 ? (
+                <LinkSeveralEnvironmentsAction environmentId={environmentId} />
+              ) : null}
+              <LinkEnvironmentAction environmentId={environmentId} />
+            </div>
+          ) : null
+        }
+      >
+        {links.error ? (
+          <SettingsRow title={gt`Could not load linked environments`} description={links.error} />
+        ) : !links.data ? (
+          <SettingsRow title={gt`Loading linked environments…`} role="status" />
+        ) : links.data.links.length === 0 ? (
+          <SettingsRow
+            title={gt`No linked environments`}
+            description={gt`Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.`}
           />
-        ))
-      )}
-    </SettingsSection>
+        ) : (
+          links.data.links.map((link) => (
+            <LinkedEnvironmentRow
+              key={link.environmentId}
+              environmentId={environmentId}
+              link={link}
+              onRelink={openRelink}
+            />
+          ))
+        )}
+      </SettingsSection>
+      {relinkRequest ? (
+        <LinkEnvironmentDialog
+          key={relinkRequest.serial}
+          environmentId={environmentId}
+          open={relinkRequest.open}
+          prefill={relinkRequest.prefill}
+          onOpenChange={(open) =>
+            setRelinkRequest((current) => (current === null ? null : { ...current, open }))
+          }
+        />
+      ) : null}
+    </>
   );
 }
 
 function LinkedEnvironmentRow({
   environmentId,
   link,
+  onRelink,
 }: {
   readonly environmentId: EnvironmentId;
   readonly link: PeerLinkSummary;
+  readonly onRelink: (link: PeerLinkSummary) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const nowMinute = useNowMinute();
   const health = peerLinkHealth(link, DateTime.makeUnsafe(nowMinute));
+  const diagnostics = usePeerLinkDiagnostics(environmentId, link, health);
   const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(environmentId));
   const { busy, forget } = useForgetPeerLink(environmentId, link);
-  const status = peerLinkStatusText(health, gt);
+  const status =
+    diagnostics.testState.status === "done" &&
+    diagnostics.testState.result.ok &&
+    health.kind === "failing"
+      ? gt`Reachable`
+      : peerLinkStatusText(health, gt);
+  const hasActions = diagnostics.canRelink || diagnostics.canTest || canUnlink;
+  const dotClassName =
+    diagnostics.guidance.tone === "healthy"
+      ? "bg-success"
+      : diagnostics.guidance.tone === "error"
+        ? "bg-destructive"
+        : diagnostics.guidance.kind === "expiring_soon"
+          ? "bg-warning"
+          : "bg-muted-foreground/30";
   return (
     <div className={ITEM_ROW_CLASSNAME}>
       <div className={ITEM_ROW_INNER_CLASSNAME}>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex min-h-5 items-center gap-1.5">
-            <ConnectionStatusDot
-              tooltipText={status}
-              dotClassName={
-                health.kind === "reachable"
-                  ? health.expiresInDays === null
-                    ? "bg-success"
-                    : "bg-warning"
-                  : health.kind === "expired" || health.kind === "failing"
-                    ? "bg-destructive"
-                    : "bg-muted-foreground/30"
-              }
-              pingClassName={null}
-            />
-            <h3 className="text-sm font-medium text-foreground" dir={textDirection(link.label)}>
-              {link.label}
-            </h3>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="space-y-1">
+            <div className="flex min-h-5 items-center gap-1.5">
+              <ConnectionStatusDot
+                tooltipText={status}
+                dotClassName={dotClassName}
+                pingClassName={null}
+              />
+              <h3 className="text-sm font-medium text-foreground" dir={textDirection(link.label)}>
+                {link.label}
+              </h3>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {m(accessConfig[link.access].label)} · {status}
+            </p>
+            <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
           </div>
-          <p className="text-xs text-muted-foreground">
-            {m(accessConfig[link.access].label)} · {status}
-          </p>
-          <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
+          <PeerLinkTroubleshootingCallout
+            guidance={diagnostics.guidance}
+            testState={diagnostics.testState}
+            testError={diagnostics.testError}
+            suppressSummary={status}
+          />
         </div>
-        {canUnlink ? (
-          <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-            <Button
-              size="xs"
-              variant="destructive-outline"
-              disabled={busy}
-              onClick={() => void forget()}
-            >
-              {busy ? gt`Forgetting…` : gt`Forget`}
-            </Button>
+        {hasActions ? (
+          <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+            <PeerLinkDiagnosticButtons
+              guidance={diagnostics.guidance}
+              testState={diagnostics.testState}
+              canTest={diagnostics.canTest}
+              canRelink={diagnostics.canRelink}
+              onTest={diagnostics.runTest}
+              onRelink={() => onRelink(link)}
+            />
+            {canUnlink ? (
+              <Button
+                size="xs"
+                variant="destructive-outline"
+                disabled={busy}
+                onClick={() => void forget()}
+              >
+                {busy ? gt`Forgetting…` : gt`Forget`}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -277,6 +346,8 @@ export interface LinkEnvironmentPrefill {
     readonly environmentId: EnvironmentId;
     readonly label: string;
   };
+  /** Preserves an existing link's access level when re-linking instead of resetting to approval-required. */
+  readonly access?: AuthMcpClientAccess;
 }
 
 /**
@@ -327,7 +398,7 @@ export function LinkEnvironmentDialog({
   const [pasted, setPasted] = useState({ key: "", code: "" });
   // The target the user chose to paste a code for while this app could not create one.
   const [manualFor, setManualFor] = useState<string | null>(null);
-  const [access, setAccess] = useState<AuthMcpClientAccess>("approval-required");
+  const [access, setAccess] = useState<AuthMcpClientAccess>(prefill?.access ?? "approval-required");
   const [busy, setBusy] = useState(false);
   // Machines whose minting already failed, so the dialog asks for a code instead.
   const [mintFailed, setMintFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
@@ -423,7 +494,7 @@ export function LinkEnvironmentDialog({
       setAddress(prefill?.address ?? "");
       setPasted({ key: "", code: "" });
       setManualFor(null);
-      setAccess("approval-required");
+      setAccess(prefill?.access ?? "approval-required");
       setMintFailed(new Set());
       setThroughFailed(new Set());
       setAlsoLinkBack(false);
@@ -763,7 +834,7 @@ export function useForgetPeerLink(environmentId: EnvironmentId, link: PeerLinkSu
   const [busy, setBusy] = useState(false);
   const forget = async () => {
     const confirmed = await (requestConfirmDialog(
-      gt`Forget ${{ label: link.label }}? Agents here stop working there, and their session on ${{ label: link.label }} ends too if it answers.`,
+      gt`Forget ${{ label: link.label }}? Agents here stop working there, and their session on ${{ label: link.label }} ends too if it answers. Only use Forget to permanently remove this link; use Re-link to refresh credentials.`,
       { variant: "destructive" },
     ) ?? Promise.resolve(false));
     if (!confirmed) return;

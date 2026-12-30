@@ -9174,7 +9174,6 @@
   "d7417ba9f3a49bf5": "Depuis Partage et accès sur cette machine, ou t3 pair",
   "6cb06b0b48367329": ["Associer aussi ", ["target"], " en retour à ", ["source"]],
   "0af6c0790a164197": ["Les agents de ", ["target"], " pourront alors aussi travailler sur ", ["source"], "."],
-  "390b19792f7b1601": ["Oublier ", ["label"], " ? Les agents d’ici cessent d’y travailler, et leur session sur ", ["label"], " prend fin aussi s’il répond."],
   "0c2beb684fd0c722": [["label"], " n’a pas répondu"],
   "17acf807aa38a29a": ["Révoquez « T3 Code · … » dans Partage et accès sur ", ["label"], " pour y fermer aussi la session."],
   "135dc50eb50cd920": "Impossible d’oublier l’association",
@@ -15148,5 +15147,11 @@
   "fefebf456336e2b7": [["label"], " ne répond pas pour le moment."],
   "81dca506fd085d25": ["Le lien vers ", ["label"], " expire dans ", ["count", "plural", { "one": [["count"], " jour"], "other": [["count"], " jours"] }], "."],
   "a8fffba226fef179": [["label"], " est joignable."],
-  "9b07015db9842b00": "Aucune action nécessaire."
+  "9b07015db9842b00": "Aucune action nécessaire.",
+  "230413960e0c91de": "Cet environnement exécute une ancienne version de T3 Code qui ne prend pas en charge le test des associations. Mettez-le à jour ou utilisez Réassocier pour renouveler les identifiants.",
+  "857d61794fe1a6d5": "Impossible de tester cette association pour le moment. Réessayez.",
+  "8f1b67d21a498b48": "Réassocier",
+  "3e2c4f9e8248102f": "Tester",
+  "ecea0195303bda42": "Test en cours…",
+  "259995cae992aaee": ["Oublier ", ["label"], " ? Les agents d’ici cessent d’y travailler, et leur session sur ", ["label"], " prend fin aussi s’il répond. Utilisez Oublier uniquement pour supprimer définitivement cette association ; utilisez Réassocier pour renouveler les identifiants."]
 }

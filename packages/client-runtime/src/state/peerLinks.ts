@@ -1,3 +1,4 @@
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -5,16 +6,25 @@ import {
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import type { PeerLinkSummary, PeerLinkThreadInput } from "@t3tools/contracts/peerLink";
+import {
+  PeerLinkError,
+  type PeerLinkSummary,
+  type PeerLinkTestResult,
+  type PeerLinkThreadInput,
+} from "@t3tools/contracts/peerLink";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -22,18 +32,21 @@ import {
   parseScopedThreadKey,
   scopeThreadRef,
 } from "../environment/scoped.ts";
+import { errorDisplayMessage } from "../errors/translatable.ts";
 import {
   followLinkedThread,
   keepLinkedThreadView,
   type LinkedThreadView,
 } from "../linkedThread.ts";
-import { request, subscribe } from "../rpc/client.ts";
+import { isRpcClientError, request, subscribe } from "../rpc/client.ts";
 import { type EnvironmentCatalogState, environmentTurnedOff } from "./connections.ts";
 import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   followStreamInEnvironment,
+  isEnvironmentRpcUnavailable,
+  squashAtomCommandFailure,
 } from "./runtime.ts";
 
 /** The environment a client reads through, and the linked environment's thread it reads. */
@@ -48,14 +61,141 @@ const threadViewKey = ({ environmentId, input }: LinkedThreadViewTarget) =>
     input: { environmentId: input.environmentId, threadId: input.threadId },
   });
 
+/** Explicit per-link state machine for on-demand `peerLinks.test` probes. */
+export type PeerLinkTestState =
+  | { readonly status: "idle" }
+  | { readonly status: "testing" }
+  | { readonly status: "done"; readonly result: PeerLinkTestResult }
+  | {
+      readonly status: "error";
+      readonly unsupported: boolean;
+      readonly error: unknown;
+    };
+
+const IDLE_PEER_LINK_TEST_STATE: PeerLinkTestState = { status: "idle" };
+
+const peerLinkTestStateKey = (environmentId: EnvironmentId, targetEnvironmentId: EnvironmentId) =>
+  JSON.stringify([environmentId, targetEnvironmentId]);
+
+const isPeerLinkError = Schema.is(PeerLinkError);
+const isEnvironmentAuthorizationError = Schema.is(EnvironmentAuthorizationError);
+
+function extractErrorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string"
+  ) {
+    return error.message;
+  }
+  return String(error);
+}
+
+/**
+ * Detects RPC failures from older servers that do not implement `peerLinks.test`, while leaving
+ * transport drops, auth failures, and real `PeerLinkError`s classified as normal errors.
+ */
+export function isPeerLinkTestUnsupportedCause(cause: Cause.Cause<unknown>): boolean {
+  if (Cause.hasInterruptsOnly(cause)) return false;
+  const error = squashAtomCommandFailure({ cause });
+  if (
+    isPeerLinkError(error) ||
+    isEnvironmentAuthorizationError(error) ||
+    isEnvironmentRpcUnavailable(error)
+  ) {
+    return false;
+  }
+  if (isRpcClientError(error)) {
+    if (error.reason._tag !== "RpcClientDefect") return false;
+    const reason = error.reason as { readonly message?: unknown; readonly cause?: unknown };
+    const detail =
+      `${extractErrorText(error.message)} ${extractErrorText(reason.message ?? "")} ${extractErrorText(reason.cause ?? "")}`.toLowerCase();
+    return (
+      detail.includes("peerlinks.test") ||
+      detail.includes("unknown") ||
+      detail.includes("not found") ||
+      detail.includes("no handler") ||
+      detail.includes("not supported") ||
+      detail.includes("unsupported") ||
+      detail.includes("not implemented") ||
+      detail.includes("schema") ||
+      detail.includes("expected")
+    );
+  }
+  if (Schema.isSchemaError(error)) return true;
+  const text = extractErrorText(error).toLowerCase();
+  return (
+    text.includes("peerlinks.test") ||
+    text.includes("unknown method") ||
+    text.includes("unknown rpc") ||
+    text.includes("method not found") ||
+    text.includes("no handler") ||
+    text.includes("not supported") ||
+    text.includes("unsupported") ||
+    text.includes("not implemented")
+  );
+}
+
+/** Resolves a human-readable message for an RPC-level failure during `peerLinks.test`. */
+export function peerLinkTestErrorMessage(
+  state: Extract<PeerLinkTestState, { readonly status: "error" }>,
+  resolve: M = mSource,
+): string {
+  if (state.unsupported) {
+    return resolve(
+      msg(
+        "This environment runs an older version of T3 Code that does not support link testing. Update it, or use Re-link to refresh credentials.",
+      ),
+    );
+  }
+  return (
+    errorDisplayMessage(state.error, resolve) ??
+    resolve(msg("Could not test this link right now. Try again."))
+  );
+}
+
 export function createPeerLinkEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const testStates = Atom.family((key: string) =>
+    Atom.make<PeerLinkTestState>(IDLE_PEER_LINK_TEST_STATE).pipe(
+      Atom.setIdleTTL(5 * 60_000),
+      Atom.withLabel(`environment-data:peer-links:test-state:${key}`),
+    ),
+  );
+  const resetTestState = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    targetEnvironmentId: EnvironmentId,
+  ) => {
+    const atom = testStates(peerLinkTestStateKey(environmentId, targetEnvironmentId));
+    if (registry.getNodes().has(atom)) {
+      registry.set(atom, IDLE_PEER_LINK_TEST_STATE);
+    }
+  };
   const list = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:peer-links:list",
     tag: WS_METHODS.peerLinksList,
     // Listing probes every linked environment, so a list stays fresh briefly.
     staleTimeMs: 10_000,
+    onAnswer: ({ environmentId }, value, registry) =>
+      Effect.sync(() => {
+        for (const link of value.links) {
+          if (link.lastError === null && link.status === "reachable") continue;
+          const atom = testStates(peerLinkTestStateKey(environmentId, link.environmentId));
+          const current = registry.getNodes().get(atom)?.valueOption();
+          if (
+            current !== undefined &&
+            current._tag === "Some" &&
+            current.value.status === "done" &&
+            current.value.result.ok
+          ) {
+            registry.set(atom, IDLE_PEER_LINK_TEST_STATE);
+          }
+        }
+      }),
   });
   // Names only, for opening linked threads with thread read access; it probes nothing.
   const names = createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -142,18 +282,69 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
     link: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:peer-links:link",
       tag: WS_METHODS.peerLinksLink,
-      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
+      onSuccess: ({ environmentId }, registry, result) =>
+        Effect.sync(() => {
+          resetTestState(registry, environmentId, result.environmentId);
+        }).pipe(Effect.andThen(refreshLinks(registry, environmentId))),
     }),
     // Leaves the list alone: a batch refreshes it once, when it ends (`runLinkBatch`).
     linkInBatch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:peer-links:link-in-batch",
       tag: WS_METHODS.peerLinksLink,
+      onSuccess: ({ environmentId }, registry, result) =>
+        Effect.sync(() => {
+          resetTestState(registry, environmentId, result.environmentId);
+        }),
     }),
     unlink: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:peer-links:unlink",
       tag: WS_METHODS.peerLinksUnlink,
-      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
+      onSuccess: ({ environmentId, input }, registry) =>
+        Effect.sync(() => {
+          resetTestState(registry, environmentId, input.environmentId);
+        }).pipe(Effect.andThen(refreshLinks(registry, environmentId))),
     }),
+    /** Runs an on-demand authenticated probe of a linked peer and reconciles the list afterward. */
+    testPeerLink: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:peer-links:test",
+      tag: WS_METHODS.peerLinksTest,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => peerLinkTestStateKey(environmentId, input.environmentId),
+      },
+      onStart: ({ environmentId, input }, registry) => {
+        registry.set(testStates(peerLinkTestStateKey(environmentId, input.environmentId)), {
+          status: "testing",
+        });
+      },
+      onSuccess: ({ environmentId, input }, registry, result) =>
+        Effect.sync(() => {
+          registry.set(testStates(peerLinkTestStateKey(environmentId, input.environmentId)), {
+            status: "done",
+            result,
+          });
+        }).pipe(Effect.andThen(refreshLinks(registry, environmentId))),
+      onSettled: ({ environmentId, input }, registry, exit) =>
+        Exit.isFailure(exit)
+          ? Effect.sync(() => {
+              const atom = testStates(peerLinkTestStateKey(environmentId, input.environmentId));
+              if (Cause.hasInterruptsOnly(exit.cause)) {
+                registry.set(atom, IDLE_PEER_LINK_TEST_STATE);
+              } else {
+                registry.set(atom, {
+                  status: "error",
+                  unsupported: isPeerLinkTestUnsupportedCause(exit.cause),
+                  error: squashAtomCommandFailure({ cause: exit.cause }),
+                });
+              }
+            })
+          : Effect.void,
+    }),
+    testState: (target: {
+      readonly environmentId: EnvironmentId;
+      readonly targetEnvironmentId: EnvironmentId;
+    }): Atom.Atom<PeerLinkTestState> =>
+      testStates(peerLinkTestStateKey(target.environmentId, target.targetEnvironmentId)),
     threadView: (target: LinkedThreadViewTarget) => threadView(threadViewKey(target)),
     lastThreadView: (target: LinkedThreadViewTarget) => lastThreadView(threadViewKey(target)),
     /** One item of a linked environment's thread in full, for a row the reader opened. */
@@ -185,7 +376,12 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
-      onSuccess: ({ environmentId }, registry) => refreshLinks(registry, environmentId),
+      onSuccess: ({ environmentId, input }, registry) =>
+        Effect.sync(() => {
+          if (input.answer.type === "link" && input.answer.environmentId !== undefined) {
+            resetTestState(registry, environmentId, input.answer.environmentId);
+          }
+        }).pipe(Effect.andThen(refreshLinks(registry, environmentId))),
     }),
   };
 }

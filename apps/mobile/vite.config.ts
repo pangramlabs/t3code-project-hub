@@ -62,6 +62,7 @@ const reactTests = [
   "src/features/threads/useThreadList.test.tsx",
   "src/features/home/home-route-visibility.test.tsx",
   "src/features/connection/ConnectionsNewRouteScreen.test.tsx",
+  "src/features/connection/LinkedEnvironmentsSection.projectHub.test.tsx",
   "src/features/devices/device-stream.browser.test.ts",
   "src/features/keyboard/keyboardControllerState.test.tsx",
   "src/components/projectHub/HubHome.projectHub.test.tsx",
