@@ -63,7 +63,23 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({
+    children,
+    automaticallyAdjustKeyboardInsets,
+    keyboardShouldPersistTaps,
+  }: {
+    children?: ReactNode;
+    automaticallyAdjustKeyboardInsets?: boolean;
+    keyboardShouldPersistTaps?: string;
+  }) => (
+    <div
+      data-testid="modal-scroll"
+      data-keyboard-insets={automaticallyAdjustKeyboardInsets ? "true" : "false"}
+      data-persist-taps={keyboardShouldPersistTaps}
+    >
+      {children}
+    </div>
+  ),
   View: ({
     children,
     className,
@@ -330,12 +346,85 @@ describe("LinkedEnvironmentsSection (mobile)", () => {
         environmentId: sourceId,
         input: {
           url: "https://macbook.tail.ts.net",
+          alternateUrls: ["http://100.80.1.2:3773"],
           pairingCode: "MINTED-MOBILE-CODE",
           access: "full-access",
           expectedEnvironmentId: macId,
           expectedLabel: "MacBook Air",
         },
       });
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("preserves custom link.urls merged with machine.urls on Re-link and clears stale relink notice when Test starts", async () => {
+    mocks.links = [
+      makeLink({
+        urls: ["https://custom.macbook.example", "https://macbook.tail.ts.net"],
+      }),
+    ];
+    mocks.machines = [
+      {
+        environmentId: macId,
+        label: "MacBook Air",
+        connected: true,
+        urls: ["https://macbook.tail.ts.net", "http://100.80.1.2:3773"],
+      },
+    ];
+
+    const view = mountSection();
+    try {
+      const buttons = () => [...view.container.querySelectorAll("button")];
+      await act(async () => {
+        buttons()
+          .find((b) => b.textContent === "Re-link")!
+          .click();
+      });
+      expect(mocks.linkCommand).toHaveBeenCalledWith({
+        environmentId: sourceId,
+        input: {
+          url: "https://custom.macbook.example",
+          alternateUrls: ["https://macbook.tail.ts.net", "http://100.80.1.2:3773"],
+          pairingCode: "MINTED-MOBILE-CODE",
+          access: "full-access",
+          expectedEnvironmentId: macId,
+          expectedLabel: "MacBook Air",
+        },
+      });
+      expect(view.container.textContent).toContain("Re-linked MacBook Air");
+
+      await act(async () => {
+        buttons()
+          .find((b) => b.textContent === "Test")!
+          .click();
+      });
+      expect(view.container.textContent).not.toContain("Re-linked MacBook Air");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("updates row status away from Reachable with warning tone when transient Test fails", () => {
+    mocks.links = [makeLink()];
+    mocks.testStateByTarget.set(macId, {
+      status: "done",
+      result: {
+        ok: false,
+        kind: "unreachable",
+        message: "MacBook Air did not answer on /mcp.",
+        nextStep: "Make sure MacBook Air is online, then click Test.",
+      },
+    });
+
+    const view = mountSection();
+    try {
+      expect(view.container.textContent).not.toContain("Reachable");
+      const statusEl = [...view.container.querySelectorAll("span")].find(
+        (el) => el.textContent === "MacBook Air did not answer on /mcp.",
+      );
+      expect(statusEl).toBeDefined();
+      expect(statusEl?.getAttribute("data-class")).toContain("text-warning-foreground");
     } finally {
       view.unmount();
     }
@@ -390,6 +479,33 @@ describe("LinkedEnvironmentsSection (mobile)", () => {
       expect(modal?.textContent).toContain(
         "Check Tailscale Serve, reverse proxy, or firewall rules in front of MacBook Air, then click Test.",
       );
+      const scroll = modal?.querySelector('[data-testid="modal-scroll"]');
+      expect(scroll?.getAttribute("data-keyboard-insets")).toBe("true");
+      expect(scroll?.getAttribute("data-persist-taps")).toBe("handled");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("places manual Pairing code section above Link details when target cannot auto-mint", () => {
+    mocks.writableTargets = new Set();
+    mocks.links = [makeLink()];
+
+    const view = mountSection();
+    try {
+      const relinkButton = [...view.container.querySelectorAll("button")].find(
+        (b) => b.textContent === "Re-link",
+      )!;
+      act(() => {
+        relinkButton.click();
+      });
+
+      const modal = view.container.querySelector('[data-testid="detail-modal"]')!;
+      const sections = [...modal.querySelectorAll("section")].map((s) =>
+        s.getAttribute("aria-label"),
+      );
+      expect(sections.indexOf("Pairing code")).toBeGreaterThanOrEqual(0);
+      expect(sections.indexOf("Pairing code")).toBeLessThan(sections.indexOf("Link details"));
     } finally {
       view.unmount();
     }

@@ -81,6 +81,7 @@ export function PeerLinkDiagnosticButtons({
         <Button
           size="xs"
           variant={guidance.primaryAction === "relink" ? "default" : "outline"}
+          disabled={testing}
           onClick={onRelink}
         >
           {gt({ context: "verb, refreshes a linked environment credential" })`Re-link`}

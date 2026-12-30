@@ -128,7 +128,7 @@ describe("peerLinks client-runtime testPeerLink & testState", () => {
     const unsupportedDefect = Cause.fail(
       new RpcClientError.RpcClientError({
         reason: new RpcClientError.RpcClientDefect({
-          message: 'Unknown RPC method "peerLinks.test"',
+          message: 'Unknown request tag: "peerLinks.test"',
           cause: undefined,
         }),
       }),
@@ -138,9 +138,19 @@ describe("peerLinks client-runtime testPeerLink & testState", () => {
       peerLinkTestErrorMessage({
         status: "error",
         unsupported: true,
-        error: new Error("unknown"),
+        error: new Error("Unknown request tag: peerLinks.test"),
       }),
     ).toContain("older version of T3 Code");
+
+    const unexpectedDefect = Cause.fail(
+      new RpcClientError.RpcClientError({
+        reason: new RpcClientError.RpcClientDefect({
+          message: "An unexpected internal failure occurred",
+          cause: undefined,
+        }),
+      }),
+    );
+    expect(isPeerLinkTestUnsupportedCause(unexpectedDefect)).toBe(false);
 
     const realPeerError = Cause.fail(
       new PeerLinkError({ reason: "unknown_link", message: "No link to that environment." }),
@@ -201,7 +211,7 @@ describe("peerLinks client-runtime testPeerLink & testState", () => {
 
         yield* Effect.yieldNow;
         yield* Effect.yieldNow;
-        expect(registry.get(stateAtom)).toEqual({ status: "testing" });
+        expect(registry.get(stateAtom)).toMatchObject({ status: "testing" });
 
         currentLinks = [makeLink({ lastError: null })];
         const okResult: PeerLinkTestResult = {
@@ -278,6 +288,52 @@ describe("peerLinks client-runtime testPeerLink & testState", () => {
         },
       });
       expect(linked.environmentId).toBe(targetId);
+      expect(registry.get(stateAtom)).toEqual({ status: "idle" });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not let an in-flight slow Test overwrite a newer Re-link reset", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<PeerLinkTestResult>();
+      const { peerLinks, registry } = yield* makeHarness({
+        list: () => Effect.succeed({ links: [makeLink()] }),
+        test: () => Deferred.await(gate),
+      });
+
+      const stateAtom = peerLinks.testState({
+        environmentId: sourceId,
+        targetEnvironmentId: targetId,
+      });
+      yield* AtomRegistry.mount(registry, stateAtom);
+
+      const slowProbe = yield* peerLinks.testPeerLink
+        .run(registry, { environmentId: sourceId, input: { environmentId: targetId } })
+        .pipe(Effect.forkChild);
+
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(registry.get(stateAtom)).toMatchObject({ status: "testing" });
+
+      // Re-link succeeds while the older probe is still in flight, resetting state to idle.
+      yield* peerLinks.link.run(registry, {
+        environmentId: sourceId,
+        input: {
+          url: "https://macbook.tail.ts.net",
+          pairingCode: "CODE",
+          access: "full-access",
+        },
+      });
+      expect(registry.get(stateAtom)).toEqual({ status: "idle" });
+
+      // Late probe resolves as revoked; it must not clobber the newer re-link state.
+      const revokedResult: PeerLinkTestResult = {
+        ok: false,
+        kind: "revoked",
+        message: "MacBook Air no longer accepts this link.",
+        nextStep: "Click Re-link to issue a fresh credential without forgetting this link.",
+      };
+      yield* Deferred.succeed(gate, revokedResult);
+      yield* Fiber.join(slowProbe);
       expect(registry.get(stateAtom)).toEqual({ status: "idle" });
     }).pipe(Effect.scoped),
   );

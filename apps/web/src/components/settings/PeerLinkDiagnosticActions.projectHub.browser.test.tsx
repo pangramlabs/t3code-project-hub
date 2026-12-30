@@ -391,4 +391,106 @@ describe("PeerLink diagnostic actions & repair UI (web)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Test" }));
     await vi.waitFor(() => expect(testCalls).toEqual([{ environmentId: macId }]));
   });
+
+  it("resets prefilled access to approval-required when switching target address and restores it when returning", async () => {
+    using _env = installFakeEnvironment([]);
+    const linkInputs: PeerLinkCreateInput[] = [];
+    using _list = answerRpc(WS_METHODS.peerLinksList, () => Effect.succeed({ links: [] }));
+    using _link = answerRpc(WS_METHODS.peerLinksLink, (input) => {
+      linkInputs.push(input as PeerLinkCreateInput);
+      return Effect.succeed(makeLink());
+    });
+
+    await using _screen = await render(
+      withRegistry(
+        <LinkEnvironmentDialog
+          environmentId={ENVIRONMENT_ID}
+          open
+          onOpenChange={() => {}}
+          prefill={{
+            choice: ANOTHER_ADDRESS,
+            address: "https://macbook.tail.ts.net",
+            expected: { environmentId: macId, label: "MacBook Air" },
+            access: "full-access",
+          }}
+        />,
+      ),
+    );
+
+    const addressInput = page.getByPlaceholder("https://box.example.ts.net");
+    await userEvent.fill(addressInput, "https://other-box.example.ts.net");
+    await userEvent.fill(page.getByPlaceholder("From Sharing & access there, or t3 pair"), "CODE");
+    await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
+
+    await vi.waitFor(() => expect(linkInputs).toHaveLength(1));
+    expect(linkInputs[0]).toMatchObject({
+      url: "https://other-box.example.ts.net",
+      access: "approval-required",
+    });
+  });
+
+  it("updates Map LinkDetails status away from Reachable when a transient Test fails on a reachable link", async () => {
+    using _env = installFakeEnvironment([]);
+    using _list = answerRpc(WS_METHODS.peerLinksList, () => Effect.succeed({ links: [] }));
+    using _names = answerRpc(WS_METHODS.peerLinksNames, () => Effect.succeed({ links: [] }));
+    using _test = answerRpc(WS_METHODS.peerLinksTest, () => {
+      const result: PeerLinkTestResult = {
+        ok: false,
+        kind: "unreachable",
+        message: "MacBook Air did not answer on /mcp.",
+        nextStep:
+          "Make sure MacBook Air is online and reachable from this machine, then click Test.",
+      };
+      return Effect.succeed(result);
+    });
+
+    const reachableLink = makeLink();
+    const hostInput: FleetEnvironmentInput = {
+      environmentId: ENVIRONMENT_ID,
+      label: "devbox",
+      machine: "server",
+      phase: "connected",
+      enabled: true,
+      routes: [],
+      activeRouteId: null,
+      refusedRouteIds: [],
+      offersLinks: true,
+      canWriteAccess: true,
+      hasLinkAddress: true,
+      outgoing: { state: "loaded", links: [reachableLink] },
+    };
+    const graph = buildFleetGraph({
+      clientLabel: "This browser",
+      environments: [hostInput],
+      connectMachines: [],
+      now,
+    });
+    const edgeId = `link:${fleetEnvironmentNodeId(ENVIRONMENT_ID)}>${fleetEnvironmentNodeId(macId)}`;
+
+    await using screen = await render(
+      withRegistry(
+        <FleetDetails
+          graph={graph}
+          stacks={fleetStacks(graph, new Set())}
+          environments={[]}
+          connectProblem={null}
+          selection={{ kind: "edge", id: edgeId }}
+          found={null}
+          onSelect={() => {}}
+          onLinkFrom={() => {}}
+          onLinkBack={() => {}}
+          onRelink={() => {}}
+          onToggleStack={() => {}}
+          renderSavedEnvironment={() => null}
+          renderConnectMachine={() => null}
+          onAddEnvironment={() => {}}
+        />,
+      ),
+    );
+
+    await expect.element(screen.getByText("Reachable")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Test" }));
+    await expect.element(screen.getByText("MacBook Air did not answer on /mcp.")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Reachable");
+  });
 });

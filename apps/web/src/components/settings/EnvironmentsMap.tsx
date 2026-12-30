@@ -454,6 +454,7 @@ export function EnvironmentsMap(
     environmentId: EnvironmentId,
     offer: Extract<FleetLinkOffer, { kind: "link" }> | null,
     access?: AuthMcpClientAccess,
+    urls?: ReadonlyArray<string>,
   ) => {
     setDropped(null);
     setLinkRequest((current) => ({
@@ -467,6 +468,7 @@ export function EnvironmentsMap(
             ? {
                 choice: offer.target.environmentId,
                 ...(access !== undefined ? { access } : {}),
+                ...(urls !== undefined && urls.length > 0 ? { urls } : {}),
               }
             : {
                 choice: ANOTHER_ADDRESS,
@@ -482,9 +484,14 @@ export function EnvironmentsMap(
     }));
   };
   /** One link from `sourceId` to `targetId`, whatever is selected. */
-  const requestOneLink = (sourceId: string, targetId: string, access?: AuthMcpClientAccess) => {
+  const requestOneLink = (
+    sourceId: string,
+    targetId: string,
+    access?: AuthMcpClientAccess,
+    urls?: ReadonlyArray<string>,
+  ) => {
     const offer = fleetLinkOffer(graph, sourceId, targetId);
-    if (offer.kind === "link") openLinkDialog(offer.sourceEnvironmentId, offer, access);
+    if (offer.kind === "link") openLinkDialog(offer.sourceEnvironmentId, offer, access, urls);
   };
   // One way in for every gesture: the handle, a drop, the details and the toolbar.
   const requestLink = (sourceId: string, targetId: string | null) => {
@@ -505,14 +512,19 @@ export function EnvironmentsMap(
       }));
       return;
     }
-    const existingAccess =
+    const existingEdge =
       targetId === null
         ? undefined
         : graph.edges.find(
             (edge): edge is FleetLinkEdge =>
               edge.kind === "link" && edge.from === sourceId && edge.to === targetId,
-          )?.link.access;
-    openLinkDialog(action.sourceEnvironmentId, action.offer, existingAccess);
+          );
+    openLinkDialog(
+      action.sourceEnvironmentId,
+      action.offer,
+      existingEdge?.link.access,
+      existingEdge?.link.urls,
+    );
   };
   const requestBatch = (sourceId: string) => {
     const source = graph.nodes.find((node) => node.id === sourceId);
@@ -566,7 +578,7 @@ export function EnvironmentsMap(
           onSelect={select}
           onLinkFrom={(sourceId) => requestLink(sourceId, null)}
           onLinkBack={(edge) => requestOneLink(edge.to, edge.from)}
-          onRelink={(edge) => requestOneLink(edge.from, edge.to, edge.link.access)}
+          onRelink={(edge) => requestOneLink(edge.from, edge.to, edge.link.access, edge.link.urls)}
           onToggleStack={toggleStack}
         />
       </SettingsSearchTarget>

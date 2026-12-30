@@ -878,20 +878,32 @@ function LinkDetails({
   const access = accessConfig[link.access];
   const when = (value: DateTime.Utc) =>
     formatAccessTimestamp(DateTime.formatIso(value), timestampFormat);
+  const effectiveHealth: PeerLinkHealth =
+    diagnostics.testState.status !== "done"
+      ? health
+      : diagnostics.guidance.kind === "ok"
+        ? { kind: "reachable", expiresInDays: null }
+        : diagnostics.guidance.kind === "expiring_soon"
+          ? { kind: "reachable", expiresInDays: diagnostics.guidance.expiresInDays }
+          : diagnostics.guidance.kind === "expired"
+            ? { kind: "expired" }
+            : diagnostics.guidance.kind === "unreachable"
+              ? { kind: "unreachable", detail: diagnostics.guidance.summary }
+              : { kind: "failing", detail: diagnostics.guidance.summary };
   const status =
-    diagnostics.testState.status === "done" &&
-    diagnostics.testState.result.ok &&
-    health.kind === "failing"
-      ? gt`Reachable`
-      : peerLinkStatusText(health, gt);
+    diagnostics.testState.status === "done" && !diagnostics.testState.result.ok
+      ? diagnostics.guidance.summary
+      : diagnostics.testState.status === "done" &&
+          diagnostics.testState.result.ok &&
+          health.kind === "failing"
+        ? gt`Reachable`
+        : peerLinkStatusText(health, gt);
   const statusTone =
     diagnostics.guidance.tone === "healthy"
       ? "text-foreground"
       : diagnostics.guidance.tone === "error"
         ? "text-destructive"
-        : diagnostics.guidance.kind === "expiring_soon"
-          ? "text-warning"
-          : "text-muted-foreground";
+        : "text-warning";
   const term = "text-muted-foreground";
   const endpoint =
     "cursor-pointer rounded-sm font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -957,7 +969,7 @@ function LinkDetails({
         <dt className={term}>{gt({ context: "state of a link between two machines" })`Status`}</dt>
         <dd className="space-y-1.5">
           <span className={cn("flex items-center gap-1.5", statusTone)}>
-            <HealthGlyph health={health} />
+            <HealthGlyph health={effectiveHealth} />
             {status}
           </span>
           <PeerLinkTroubleshootingCallout

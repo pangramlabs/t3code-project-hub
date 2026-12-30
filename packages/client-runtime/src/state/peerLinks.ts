@@ -64,7 +64,7 @@ const threadViewKey = ({ environmentId, input }: LinkedThreadViewTarget) =>
 /** Explicit per-link state machine for on-demand `peerLinks.test` probes. */
 export type PeerLinkTestState =
   | { readonly status: "idle" }
-  | { readonly status: "testing" }
+  | { readonly status: "testing"; readonly attempt: number }
   | { readonly status: "done"; readonly result: PeerLinkTestResult }
   | {
       readonly status: "error";
@@ -114,20 +114,21 @@ export function isPeerLinkTestUnsupportedCause(cause: Cause.Cause<unknown>): boo
       `${extractErrorText(error.message)} ${extractErrorText(reason.message ?? "")} ${extractErrorText(reason.cause ?? "")}`.toLowerCase();
     return (
       detail.includes("peerlinks.test") ||
-      detail.includes("unknown") ||
-      detail.includes("not found") ||
+      detail.includes("unknown request tag") ||
+      detail.includes("unknown method") ||
+      detail.includes("unknown rpc") ||
+      detail.includes("method not found") ||
       detail.includes("no handler") ||
       detail.includes("not supported") ||
       detail.includes("unsupported") ||
-      detail.includes("not implemented") ||
-      detail.includes("schema") ||
-      detail.includes("expected")
+      detail.includes("not implemented")
     );
   }
   if (Schema.isSchemaError(error)) return true;
   const text = extractErrorText(error).toLowerCase();
   return (
     text.includes("peerlinks.test") ||
+    text.includes("unknown request tag") ||
     text.includes("unknown method") ||
     text.includes("unknown rpc") ||
     text.includes("method not found") ||
@@ -159,6 +160,7 @@ export function peerLinkTestErrorMessage(
 export function createPeerLinkEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  let nextTestAttempt = 0;
   const testStates = Atom.family((key: string) =>
     Atom.make<PeerLinkTestState>(IDLE_PEER_LINK_TEST_STATE).pipe(
       Atom.setIdleTTL(5 * 60_000),
@@ -313,21 +315,34 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => peerLinkTestStateKey(environmentId, input.environmentId),
       },
       onStart: ({ environmentId, input }, registry) => {
+        const attempt = ++nextTestAttempt;
         registry.set(testStates(peerLinkTestStateKey(environmentId, input.environmentId)), {
           status: "testing",
+          attempt,
         });
+        return attempt;
       },
-      onSuccess: ({ environmentId, input }, registry, result) =>
+      onSuccess: ({ environmentId, input }, registry, result, started) =>
         Effect.sync(() => {
-          registry.set(testStates(peerLinkTestStateKey(environmentId, input.environmentId)), {
+          const atom = testStates(peerLinkTestStateKey(environmentId, input.environmentId));
+          const current = registry.get(atom);
+          if (current.status !== "testing" || current.attempt !== started) return false;
+          registry.set(atom, {
             status: "done",
             result,
           });
-        }).pipe(Effect.andThen(refreshLinks(registry, environmentId))),
+          return true;
+        }).pipe(
+          Effect.flatMap((applied) =>
+            applied ? refreshLinks(registry, environmentId) : Effect.void,
+          ),
+        ),
       onSettled: ({ environmentId, input }, registry, exit) =>
         Exit.isFailure(exit)
           ? Effect.sync(() => {
               const atom = testStates(peerLinkTestStateKey(environmentId, input.environmentId));
+              const current = registry.get(atom);
+              if (current.status !== "testing") return;
               if (Cause.hasInterruptsOnly(exit.cause)) {
                 registry.set(atom, IDLE_PEER_LINK_TEST_STATE);
               } else {

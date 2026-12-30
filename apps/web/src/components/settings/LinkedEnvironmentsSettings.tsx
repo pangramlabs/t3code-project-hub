@@ -153,6 +153,7 @@ export function LinkedEnvironmentsSettings({
         choice: knownMachine ? link.environmentId : ANOTHER_ADDRESS,
         ...(address.length > 0 ? { address, saved: true } : {}),
         ...(alternateAddresses.length > 0 ? { alternateAddresses } : {}),
+        ...(link.urls.length > 0 ? { urls: link.urls } : {}),
         expected: { environmentId: link.environmentId, label: link.label },
         access: link.access,
       },
@@ -236,11 +237,13 @@ function LinkedEnvironmentRow({
   const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(environmentId));
   const { busy, forget } = useForgetPeerLink(environmentId, link);
   const status =
-    diagnostics.testState.status === "done" &&
-    diagnostics.testState.result.ok &&
-    health.kind === "failing"
-      ? gt`Reachable`
-      : peerLinkStatusText(health, gt);
+    diagnostics.testState.status === "done" && !diagnostics.testState.result.ok
+      ? diagnostics.guidance.summary
+      : diagnostics.testState.status === "done" &&
+          diagnostics.testState.result.ok &&
+          health.kind === "failing"
+        ? gt`Reachable`
+        : peerLinkStatusText(health, gt);
   const hasActions = diagnostics.canRelink || diagnostics.canTest || canUnlink;
   const dotClassName =
     diagnostics.guidance.tone === "healthy"
@@ -348,6 +351,8 @@ export interface LinkEnvironmentPrefill {
   };
   /** Preserves an existing link's access level when re-linking instead of resetting to approval-required. */
   readonly access?: AuthMcpClientAccess;
+  /** Existing link's saved URLs to preserve while re-linking the prefilled machine. */
+  readonly urls?: ReadonlyArray<string>;
 }
 
 /**
@@ -432,8 +437,15 @@ export function LinkEnvironmentDialog({
   const prepared = usePreparedConnection(targetId);
   const mayMint = useEnvironmentScope(targetId, AuthAccessWriteScope);
   const mintDenied = useEnvironmentScopeDenied(targetId, AuthAccessWriteScope);
+  // Existing link URLs stay attached only to the prefilled machine being repaired.
+  const prefilledMachineUrls =
+    machine !== null && prefill?.choice === machine.environmentId ? (prefill.urls ?? []) : [];
+  const mergedMachineUrls =
+    machine === null
+      ? []
+      : [...new Set([...prefilledMachineUrls, ...machine.urls].filter((u) => u.trim().length > 0))];
   // A picked machine that left the list has no address here either.
-  const needsAddress = selected !== null && (machine === null || machine.urls.length === 0);
+  const needsAddress = selected !== null && (machine === null || mergedMachineUrls.length === 0);
   const targetKey = `${selected ?? ""}\n${needsAddress ? address.trim() : ""}`;
   const pairingCode = pasted.key === targetKey ? pasted.code : "";
   const failedHere = targetId !== null && mintFailed.has(targetId);
@@ -542,7 +554,7 @@ export function LinkEnvironmentDialog({
   const submit = async () => {
     const [url, ...alternateUrls] =
       machine !== null && !needsAddress
-        ? machine.urls
+        ? mergedMachineUrls
         : prefilledAddress
           ? [address.trim(), ...(prefill?.alternateAddresses ?? [])]
           : [address.trim()];
@@ -676,8 +688,17 @@ export function LinkEnvironmentDialog({
                 value={selected}
                 disabled={busy}
                 onChange={(next) => {
-                  // The opt-in names one machine: it does not carry over to another.
-                  if (next !== selected) setAlsoLinkBack(false);
+                  // The opt-in and prefilled access belong strictly to the original target.
+                  if (next !== selected) {
+                    setAlsoLinkBack(false);
+                    if (prefill?.access !== undefined) {
+                      const matchesPrefillTarget =
+                        next === prefill.choice &&
+                        (next !== ANOTHER_ADDRESS ||
+                          address.trim() === (prefill.address ?? "").trim());
+                      setAccess(matchesPrefillTarget ? prefill.access : "approval-required");
+                    }
+                  }
                   setChoice(next);
                 }}
               />
@@ -700,9 +721,19 @@ export function LinkEnvironmentDialog({
                 <Input
                   value={address}
                   onChange={(event) => {
-                    setAddress(event.target.value);
+                    const nextAddress = event.target.value;
+                    const wasPrefilled =
+                      selected === ANOTHER_ADDRESS &&
+                      address.trim() === (prefill?.address ?? "").trim();
+                    const isPrefilled =
+                      (choice ?? ANOTHER_ADDRESS) === ANOTHER_ADDRESS &&
+                      nextAddress.trim() === (prefill?.address ?? "").trim();
+                    setAddress(nextAddress);
                     // Machines found after typing began must not hide the address being typed.
                     if (choice === null) setChoice(ANOTHER_ADDRESS);
+                    if (prefill?.access !== undefined && wasPrefilled !== isPrefilled) {
+                      setAccess(isPrefilled ? prefill.access : "approval-required");
+                    }
                   }}
                   placeholder="https://box.example.ts.net"
                   disabled={busy}

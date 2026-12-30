@@ -209,9 +209,8 @@ export function LinkedEnvironmentsSection(props: {
   const machineById = new Map(machines.map((machine) => [machine.environmentId, machine]));
 
   const resolveCandidateUrls = (link: PeerLinkSummary): ReadonlyArray<string> => {
-    const machine = machineById.get(link.environmentId);
-    if (machine !== undefined && machine.urls.length > 0) return machine.urls;
-    return link.urls;
+    const machineUrls = machineById.get(link.environmentId)?.urls ?? [];
+    return [...new Set([...link.urls, ...machineUrls].filter((url) => url.trim().length > 0))];
   };
 
   const canAutoMint = (link: PeerLinkSummary): boolean => {
@@ -228,6 +227,7 @@ export function LinkedEnvironmentsSection(props: {
   };
 
   const runTest = (targetId: EnvironmentId) => {
+    setRelinkState(targetId, IDLE_RELINK_STATE);
     void testCommand({ environmentId: props.environmentId, input: { environmentId: targetId } });
   };
 
@@ -373,9 +373,17 @@ function LinkedEnvironmentMobileRow(props: {
   const guidance = peerLinkGuidance(link, health, testResult, m);
   const testError = testState.status === "error" ? peerLinkTestErrorMessage(testState, m) : null;
   const status =
-    testState.status === "done" && testState.result.ok && health.kind === "failing"
-      ? gt`Reachable`
-      : peerLinkStatusText(health, gt);
+    testState.status === "done" && !testState.result.ok
+      ? guidance.summary
+      : testState.status === "done" && testState.result.ok && health.kind === "failing"
+        ? gt`Reachable`
+        : peerLinkStatusText(health, gt);
+  const statusToneClassName =
+    guidance.tone === "error"
+      ? "text-xs leading-4 text-danger-foreground"
+      : guidance.tone === "warning"
+        ? "text-xs leading-4 text-warning-foreground"
+        : "text-xs text-foreground-muted";
   const testing = testState.status === "testing";
   const relinking = relinkState.status === "relinking";
   const hasActions = props.canRelink || props.canTest;
@@ -402,15 +410,7 @@ function LinkedEnvironmentMobileRow(props: {
           />
         </View>
         <Text className="text-xs text-foreground-muted">{accessLabel(link.access, m)}</Text>
-        <Text
-          className={
-            needsAttention
-              ? "text-xs leading-4 text-danger-foreground"
-              : "text-xs text-foreground-muted"
-          }
-        >
-          {status}
-        </Text>
+        <Text className={statusToneClassName}>{status}</Text>
         {needsAttention ? (
           <Text className="text-xs leading-4 text-foreground-muted">{guidance.nextStep}</Text>
         ) : null}
@@ -491,15 +491,59 @@ function LinkedEnvironmentDetailModal(props: {
   const guidance = peerLinkGuidance(link, health, testResult, m);
   const testError = testState.status === "error" ? peerLinkTestErrorMessage(testState, m) : null;
   const status =
-    testState.status === "done" && testState.result.ok && health.kind === "failing"
-      ? gt`Reachable`
-      : peerLinkStatusText(health, gt);
+    testState.status === "done" && !testState.result.ok
+      ? guidance.summary
+      : testState.status === "done" && testState.result.ok && health.kind === "failing"
+        ? gt`Reachable`
+        : peerLinkStatusText(health, gt);
+  const detailStatusToneClassName =
+    guidance.tone === "error"
+      ? "text-sm leading-5 text-danger-foreground"
+      : guidance.tone === "warning"
+        ? "text-sm leading-5 text-warning-foreground"
+        : "text-sm leading-5 text-foreground";
   const [pairingCode, setPairingCode] = useState("");
   const testing = testState.status === "testing";
   const relinking = relinkState.status === "relinking";
   const showManualCodeInput =
     props.canRelink && (!props.canAutoMint || props.showManualCodeInitially);
   const needsAttention = guidance.tone !== "healthy";
+  const actionButtons =
+    props.canRelink || props.canTest ? (
+      <View className="gap-2.5">
+        {props.canRelink ? (
+          <Button
+            label={
+              relinking
+                ? gt`Re-linking…`
+                : gt({ context: "verb, refreshes a linked environment credential" })`Re-link`
+            }
+            tone={guidance.primaryAction === "relink" ? "primary" : "secondary"}
+            loading={relinking}
+            disabled={
+              testing ||
+              (showManualCodeInput && !props.canAutoMint && pairingCode.trim().length === 0)
+            }
+            fullWidth
+            onPress={() => props.onRelink(pairingCode)}
+          />
+        ) : null}
+        {props.canTest ? (
+          <Button
+            label={
+              testing
+                ? gt`Testing…`
+                : gt({ context: "verb, tests a linked environment connection" })`Test`
+            }
+            tone={guidance.primaryAction === "test" ? "primary" : "secondary"}
+            loading={testing}
+            disabled={relinking}
+            fullWidth
+            onPress={props.onTest}
+          />
+        ) : null}
+      </View>
+    ) : null;
 
   return (
     <Modal
@@ -521,6 +565,8 @@ function LinkedEnvironmentDetailModal(props: {
         </View>
         <ScrollView
           className="flex-1"
+          automaticallyAdjustKeyboardInsets
+          keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="automatic"
           contentContainerClassName="gap-4 p-5"
         >
@@ -557,20 +603,35 @@ function LinkedEnvironmentDetailModal(props: {
             </View>
           ) : null}
 
+          {showManualCodeInput ? (
+            <>
+              <SettingsSection title={gt`Pairing code`}>
+                <View className="gap-2 p-4">
+                  <Text className="text-xs leading-4 text-foreground-muted">
+                    {gt`Create a link code on ${{ label: link.label }} (Settings → Sharing & access → Clients → Create link) and paste it below to refresh credentials while keeping ${{ access: accessLabel(link.access, m) }}.`}
+                  </Text>
+                  <TextInput
+                    accessibilityLabel={gt`Pairing code`}
+                    value={pairingCode}
+                    onChangeText={setPairingCode}
+                    placeholder={gt`Paste the code`}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!relinking}
+                    className="rounded-xl border border-border-subtle bg-sheet-solid px-3 py-2.5 text-sm text-foreground"
+                  />
+                </View>
+              </SettingsSection>
+              {actionButtons}
+            </>
+          ) : null}
+
           <SettingsSection title={gt`Link details`}>
             <View className="gap-1 p-4">
               <Text className="text-xs font-t3-medium text-foreground-muted">
                 {gt({ context: "state of a link between two machines" })`Status`}
               </Text>
-              <Text
-                className={
-                  needsAttention
-                    ? "text-sm leading-5 text-danger-foreground"
-                    : "text-sm leading-5 text-foreground"
-                }
-              >
-                {status}
-              </Text>
+              <Text className={detailStatusToneClassName}>{status}</Text>
             </View>
             <View className="gap-1 border-t border-border-subtle p-4">
               <Text className="text-xs font-t3-medium text-foreground-muted">
@@ -610,61 +671,7 @@ function LinkedEnvironmentDetailModal(props: {
             ) : null}
           </SettingsSection>
 
-          {showManualCodeInput ? (
-            <SettingsSection title={gt`Pairing code`}>
-              <View className="gap-2 p-4">
-                <Text className="text-xs leading-4 text-foreground-muted">
-                  {gt`Create a link code on ${{ label: link.label }} (Settings → Sharing & access → Clients → Create link) and paste it below to refresh credentials while keeping ${{ access: accessLabel(link.access, m) }}.`}
-                </Text>
-                <TextInput
-                  accessibilityLabel={gt`Pairing code`}
-                  value={pairingCode}
-                  onChangeText={setPairingCode}
-                  placeholder={gt`Paste the code`}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  editable={!relinking}
-                  className="rounded-xl border border-border-subtle bg-sheet-solid px-3 py-2.5 text-sm text-foreground"
-                />
-              </View>
-            </SettingsSection>
-          ) : null}
-
-          {props.canRelink || props.canTest ? (
-            <View className="gap-2.5">
-              {props.canRelink ? (
-                <Button
-                  label={
-                    relinking
-                      ? gt`Re-linking…`
-                      : gt({ context: "verb, refreshes a linked environment credential" })`Re-link`
-                  }
-                  tone={guidance.primaryAction === "relink" ? "primary" : "secondary"}
-                  loading={relinking}
-                  disabled={
-                    testing ||
-                    (showManualCodeInput && !props.canAutoMint && pairingCode.trim().length === 0)
-                  }
-                  fullWidth
-                  onPress={() => props.onRelink(pairingCode)}
-                />
-              ) : null}
-              {props.canTest ? (
-                <Button
-                  label={
-                    testing
-                      ? gt`Testing…`
-                      : gt({ context: "verb, tests a linked environment connection" })`Test`
-                  }
-                  tone={guidance.primaryAction === "test" ? "primary" : "secondary"}
-                  loading={testing}
-                  disabled={relinking}
-                  fullWidth
-                  onPress={props.onTest}
-                />
-              ) : null}
-            </View>
-          ) : null}
+          {showManualCodeInput ? null : actionButtons}
         </ScrollView>
       </View>
     </Modal>
