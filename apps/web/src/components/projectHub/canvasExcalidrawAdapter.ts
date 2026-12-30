@@ -327,18 +327,21 @@ function extractEditedNodeText(
           customData.status !== "resolved"
         ? customData.status
         : undefined;
-  if (expectedStatus !== undefined && rest[0]?.trim() === `[${expectedStatus}]`) {
+  if (expectedStatus !== undefined && rest.length > 0 && /^\[[^\n]*\]$/u.test(rest[0]!.trim())) {
     rest.shift();
   }
 
   const expectedFieldEntries = Object.entries(
     previousNode !== undefined ? getEffectiveNodeFields(previousNode) : (customData?.fields ?? {}),
   ).slice(0, 3);
-  for (let i = expectedFieldEntries.length - 1; i >= 0 && rest.length > 0; i -= 1) {
-    const [k, v] = expectedFieldEntries[i]!;
-    if (rest[rest.length - 1]?.trim() === `${k}: ${String(v)}`) {
-      rest.pop();
-    }
+  const expectedFieldKeys = new Set(expectedFieldEntries.map(([k]) => k));
+  while (rest.length > 0) {
+    const lastTrimmed = rest[rest.length - 1]!.trim();
+    const colonIdx = lastTrimmed.indexOf(":");
+    if (colonIdx <= 0) break;
+    const candidateKey = lastTrimmed.slice(0, colonIdx).trim();
+    if (!expectedFieldKeys.has(candidateKey)) break;
+    rest.pop();
   }
 
   const candidateBody = rest.join("\n").trim();
@@ -349,20 +352,12 @@ function extractEditedNodeText(
         : previousNode.body
       : customData?.body;
 
-  let body: string | undefined;
-  if (rawLines.length <= 1) {
-    body = fallbackBody;
-  } else if (
-    prevDisplayedBody !== undefined &&
-    prevDisplayedBody.trim().length > 84 &&
-    candidateBody === clipNodeDisplayBody(prevDisplayedBody)
-  ) {
-    body = fallbackBody;
-  } else if (candidateBody.length > 0) {
-    body = candidateBody;
-  } else {
-    body = fallbackBody;
-  }
+  const isPrevBodyClipped = prevDisplayedBody !== undefined && prevDisplayedBody.trim().length > 84;
+  const body: string | undefined = isPrevBodyClipped
+    ? fallbackBody
+    : candidateBody.length > 0
+      ? candidateBody
+      : undefined;
 
   return { title, body };
 }

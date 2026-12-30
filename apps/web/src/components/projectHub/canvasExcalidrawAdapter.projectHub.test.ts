@@ -405,11 +405,11 @@ describe("canvasExcalidrawAdapter", () => {
 
     const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" }).map((el) => {
       if (el.containerId === "node-long") {
-        // Simulate Excalidraw wrapping text across 3 lines on card resize while keeping originalText intact.
+        // Simulate Excalidraw wrapping text across lines on card resize while keeping originalText intact.
         return {
           ...el,
-          text: "Distributed\nTraining\nPipeline\nController",
-          originalText: "Distributed Training Pipeline Controller",
+          text: "Distributed\nTraining\nPipeline\nController\nKeep batch\nsize stable",
+          originalText: "Distributed Training Pipeline Controller\nKeep batch size stable",
         };
       }
       if (el.containerId === "sticky-long") {
@@ -1002,5 +1002,126 @@ describe("canvasExcalidrawAdapter", () => {
     expect(nextJudge?.version).toBe(6);
     expect(nextJudgeText?.version).toBe(6);
     expect(nextJudgeText?.originalText).toContain("Eval Harness v2");
+  });
+
+  it("R-83 R1 P2-1: preserves full clipped long body on title edit and never leaks edited [status] or field lines into body", () => {
+    const longBody =
+      "This is a detailed experiment description exceeding eighty-four characters so the card displays a truncated preview snippet.";
+    expect(longBody.length).toBeGreaterThan(84);
+
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "experiment_board",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-clipped": {
+          id: "node-clipped",
+          type: "node",
+          shape: "card",
+          title: "Long Card",
+          status: "planned",
+          body: longBody,
+          fields: { params: "TBD" },
+          x: 40,
+          y: 40,
+          w: 240,
+          h: 120,
+        },
+        "node-meta": {
+          id: "node-meta",
+          type: "node",
+          shape: "card",
+          title: "Backbone",
+          status: "planned",
+          fields: { params: "TBD", ctx_len: 32768 },
+          x: 340,
+          y: 40,
+          w: 240,
+          h: 120,
+        },
+      },
+      zOrder: ["node-clipped", "node-meta"],
+    };
+
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" }).map((el) => {
+      if (el.containerId === "node-clipped" && el.type === "text") {
+        // User renames title while the clipped preview line remains displayed.
+        const edited = (el.originalText ?? "").replace("Long Card", "Long Card Renamed");
+        return { ...el, text: edited, originalText: edited };
+      }
+      if (el.containerId === "node-meta" && el.type === "text") {
+        // User edits display-only [status] and field values directly in Excalidraw.
+        const edited = "Backbone\n[running]\nparams: 7B\nctx_len: 65536";
+        return { ...el, text: edited, originalText: edited };
+      }
+      return el;
+    });
+
+    const synced = excalidrawElementsToB3Document(ex, doc, { mode: "edit" });
+    const clippedNode = synced.elements["node-clipped"];
+    expect(clippedNode?.type).toBe("node");
+    if (clippedNode?.type === "node") {
+      expect(clippedNode.title).toBe("Long Card Renamed");
+      expect(clippedNode.body).toBe(longBody);
+    }
+
+    const metaNode = synced.elements["node-meta"];
+    expect(metaNode?.type).toBe("node");
+    if (metaNode?.type === "node") {
+      expect(metaNode.title).toBe("Backbone");
+      expect(metaNode.body).toBeUndefined();
+    }
+  });
+
+  it("R-83 R1 P2-2: deleting an unclipped card body clears node.body instead of restoring the old body", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "experiment_board",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-plain": {
+          id: "node-plain",
+          type: "node",
+          shape: "card",
+          title: "Dataset",
+          body: "Short unclipped note",
+          x: 40,
+          y: 40,
+          w: 220,
+          h: 110,
+        },
+        "node-with-meta": {
+          id: "node-with-meta",
+          type: "node",
+          shape: "card",
+          title: "Recipe",
+          status: "planned",
+          body: "Short recipe note",
+          fields: { lr: "1e-4" },
+          x: 300,
+          y: 40,
+          w: 220,
+          h: 110,
+        },
+      },
+      zOrder: ["node-plain", "node-with-meta"],
+    };
+
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" }).map((el) => {
+      if (el.containerId === "node-plain" && el.type === "text") {
+        return { ...el, text: "Dataset", originalText: "Dataset" };
+      }
+      if (el.containerId === "node-with-meta" && el.type === "text") {
+        const edited = "Recipe\n[planned]\nlr: 1e-4";
+        return { ...el, text: edited, originalText: edited };
+      }
+      return el;
+    });
+
+    const synced = excalidrawElementsToB3Document(ex, doc, { mode: "edit" });
+    const plainNode = synced.elements["node-plain"];
+    const metaNode = synced.elements["node-with-meta"];
+    expect(plainNode?.type === "node" ? plainNode.body : "wrong").toBeUndefined();
+    expect(metaNode?.type === "node" ? metaNode.body : "wrong").toBeUndefined();
   });
 });

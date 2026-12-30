@@ -1,3 +1,4 @@
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { CanvasRoomWebSocketLike } from "@t3tools/client-runtime/project-hub-canvas-live";
 import type { ArtifactShareSummary } from "@t3tools/contracts/artifactShares";
 import type { ProjectArtifactContent, ProjectArtifactMeta } from "@t3tools/contracts/projectHub";
@@ -1214,5 +1215,154 @@ describe("R-80 Phase 2C Web Live Co-Editing, Presence & Editor Share Gating", ()
     expect(createdSockets[0]!.readyState).toBe(3);
 
     serverYDoc.destroy();
+  });
+
+  it("R-83 R1 P1-1: real ExcalidrawCanvasSurface applies idle remote move and deferred remote add during pointer gesture without reverting", async () => {
+    const baseDoc = makeCanvasDoc();
+    let api: ExcalidrawImperativeAPI | null = null;
+    const emittedDocs: Array<B3CanvasDocumentV1> = [];
+
+    function RealSurfaceHarness() {
+      const [doc, setDoc] = useState<B3CanvasDocumentV1>(baseDoc);
+      const [sync, setSync] = useState<{
+        readonly key: number;
+        readonly source: "remote" | "explicit";
+      }>({ key: 0, source: "explicit" });
+
+      return (
+        <div className="flex h-[560px] w-[960px] flex-col">
+          <button
+            type="button"
+            onClick={() => {
+              setDoc((prev) => ({
+                ...prev,
+                elements: {
+                  ...prev.elements,
+                  "node-a": {
+                    ...(prev.elements["node-a"] as B3CanvasNodeElement),
+                    x: 400,
+                  },
+                },
+              }));
+              setSync((prev) => ({ key: prev.key + 1, source: "remote" }));
+            }}
+          >
+            Push Remote Move
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDoc((prev) => ({
+                ...prev,
+                elements: {
+                  ...prev.elements,
+                  "node-c": {
+                    id: "node-c",
+                    type: "node",
+                    shape: "card",
+                    title: "Peer Added C",
+                    x: 620,
+                    y: 40,
+                    w: 220,
+                    h: 110,
+                  },
+                },
+                zOrder: [...prev.zOrder, "node-c"],
+              }));
+              setSync((prev) => ({ key: prev.key + 1, source: "remote" }));
+            }}
+          >
+            Push Remote Add
+          </button>
+          <ExcalidrawCanvasSurface
+            document={doc}
+            externalSyncKey={sync.key}
+            externalSyncSource={sync.source}
+            theme="dark"
+            mode="edit"
+            readOnly={false}
+            onApiReady={(readyApi) => {
+              api = readyApi;
+            }}
+            onDocumentChange={(nextDoc) => {
+              emittedDocs.push(nextDoc);
+              setDoc(nextDoc);
+            }}
+            onSelectElement={() => {}}
+          />
+        </div>
+      );
+    }
+
+    await using screen = await render(<RealSurfaceHarness />);
+    await expect.poll(() => api !== null).toBe(true);
+    await expect.poll(() => api!.getSceneElements().find((el) => el.id === "node-a")?.x).toBe(40);
+
+    // 1. Idle remote move: node-a moves from x=40 -> x=400 and never reverts.
+    await userEvent.click(screen.getByRole("button", { name: "Push Remote Move" }));
+    await expect.poll(() => api!.getSceneElements().find((el) => el.id === "node-a")?.x).toBe(400);
+    for (const emitted of emittedDocs) {
+      expect((emitted.elements["node-a"] as B3CanvasNodeElement).x).toBe(400);
+    }
+
+    // 2. Remote add during active pointer gesture: deferred while pointer is down, drawn and kept on release.
+    api!.updateScene({ appState: { cursorButton: "down" } });
+    await userEvent.click(screen.getByRole("button", { name: "Push Remote Add" }));
+    // Still deferred while cursorButton is down.
+    expect(api!.getSceneElements().find((el) => el.id === "node-c")).toBeUndefined();
+
+    // Release pointer -> deferred remote add draws node-c and never deletes it.
+    api!.updateScene({ appState: { cursorButton: "up" } });
+    const canvasEl = document.querySelector(".excalidraw");
+    canvasEl?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+
+    await expect
+      .poll(() => api!.getSceneElements().find((el) => el.id === "node-c" && !el.isDeleted))
+      .toBeDefined();
+    expect(api!.getSceneElements().find((el) => el.id === "node-a")?.x).toBe(400);
+    for (const emitted of emittedDocs) {
+      if ("node-c" in emitted.elements) {
+        expect(emitted.elements["node-c"]).toBeDefined();
+      }
+    }
+  });
+
+  it("R-83 R1 P1-2: real ExcalidrawCanvasSurface snaps back moved canonical node in Propose mode without infinite update loop", async () => {
+    const baseDoc = makeCanvasDoc();
+    let api: ExcalidrawImperativeAPI | null = null;
+    const onDocumentChange = vi.fn();
+
+    await using _screen = await render(
+      <div className="flex h-[560px] w-[960px] flex-col">
+        <ExcalidrawCanvasSurface
+          document={baseDoc}
+          externalSyncKey={0}
+          theme="dark"
+          mode="propose"
+          readOnly={false}
+          onApiReady={(readyApi) => {
+            api = readyApi;
+          }}
+          onDocumentChange={onDocumentChange}
+          onSelectElement={() => {}}
+        />
+      </div>,
+    );
+
+    await expect.poll(() => api !== null).toBe(true);
+    await expect.poll(() => api!.getSceneElements().find((el) => el.id === "node-a")?.x).toBe(40);
+
+    // Move canonical node-a on the real Excalidraw scene in Propose mode -> must snap back to x=40 cleanly without looping.
+    const movedElements = api!
+      .getSceneElements()
+      .map((el) =>
+        el.id === "node-a"
+          ? { ...el, x: 260, version: el.version + 1, versionNonce: el.versionNonce + 7 }
+          : el,
+      );
+    api!.updateScene({ elements: movedElements });
+
+    await expect.poll(() => api!.getSceneElements().find((el) => el.id === "node-a")?.x).toBe(40);
+    expect(onDocumentChange).not.toHaveBeenCalled();
   });
 });

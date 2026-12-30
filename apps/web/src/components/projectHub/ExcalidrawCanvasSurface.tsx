@@ -102,6 +102,7 @@ export interface ExcalidrawCanvasSurfaceProps {
   readonly onPointerMoveCanvas?: ((cursor: CanvasPresenceCursor | null) => void) | undefined;
   readonly onUndoRequest?: (() => boolean) | undefined;
   readonly onRedoRequest?: (() => boolean) | undefined;
+  readonly onApiReady?: ((api: ExcalidrawImperativeAPI) => void) | undefined;
 }
 
 export default function ExcalidrawCanvasSurface({
@@ -120,6 +121,7 @@ export default function ExcalidrawCanvasSurface({
   onPointerMoveCanvas,
   onUndoRequest,
   onRedoRequest,
+  onApiReady,
 }: ExcalidrawCanvasSurfaceProps) {
   ensureExcalidrawAssetPath();
 
@@ -197,11 +199,10 @@ export default function ExcalidrawCanvasSurface({
     };
   }, [fitCanvasToViewport]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps latest canonical document and mode readable from Excalidraw's imperative onChange callback.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps latest mode readable from Excalidraw's imperative onChange callback while latestDocRef tracks strictly the scene currently rendered in Excalidraw.
   useEffect(() => {
-    latestDocRef.current = document;
     modeRef.current = mode;
-  }, [document, mode]);
+  }, [mode]);
 
   // Intercept Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z / Ctrl+Y in capture phase when per-actor Y.UndoManager is active so undo never reverts peer or agent CRDT ops.
   const handleUndoKey = useStableCallback((event: KeyboardEvent) => {
@@ -388,7 +389,7 @@ export default function ExcalidrawCanvasSurface({
         const syncedElements = reconcileExcalidrawSceneElements({
           currentElements: currentSceneElements,
           nextElements: rawSyncedElements,
-          prevDoc,
+          prevDoc: null,
           nextDoc,
           themeChanged: false,
         });
@@ -409,6 +410,7 @@ export default function ExcalidrawCanvasSurface({
   const handleExcalidrawApi = useStableCallback((api: ExcalidrawImperativeAPI) => {
     if (apiRef.current === api) return;
     apiRef.current = api;
+    onApiReady?.(api);
     flushPendingRemoteSyncIfIdle();
     requestAnimationFrame(() => {
       if (!userViewportEditedRef.current) {
@@ -462,6 +464,9 @@ export default function ExcalidrawCanvasSurface({
         userViewportEditedRef.current = true;
       }}
       onPointerUp={() => {
+        requestAnimationFrame(() => flushPendingRemoteSyncIfIdle());
+      }}
+      onPointerCancel={() => {
         requestAnimationFrame(() => flushPendingRemoteSyncIfIdle());
       }}
       onBlurCapture={() => {
