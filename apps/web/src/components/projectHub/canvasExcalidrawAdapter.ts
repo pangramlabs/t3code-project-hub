@@ -334,14 +334,10 @@ function extractEditedNodeText(
   const expectedFieldEntries = Object.entries(
     previousNode !== undefined ? getEffectiveNodeFields(previousNode) : (customData?.fields ?? {}),
   ).slice(0, 3);
-  const expectedFieldKeys = new Set(expectedFieldEntries.map(([k]) => k));
-  while (rest.length > 0) {
-    const lastTrimmed = rest[rest.length - 1]!.trim();
-    const colonIdx = lastTrimmed.indexOf(":");
-    if (colonIdx <= 0) break;
-    const candidateKey = lastTrimmed.slice(0, colonIdx).trim();
-    if (!expectedFieldKeys.has(candidateKey)) break;
-    rest.pop();
+  for (const [k] of expectedFieldEntries.toReversed()) {
+    if (rest.at(-1)?.trim().startsWith(`${k.trim()}:`)) {
+      rest.pop();
+    }
   }
 
   const candidateBody = rest.join("\n").trim();
@@ -353,11 +349,12 @@ function extractEditedNodeText(
       : customData?.body;
 
   const isPrevBodyClipped = prevDisplayedBody !== undefined && prevDisplayedBody.trim().length > 84;
-  const body: string | undefined = isPrevBodyClipped
-    ? fallbackBody
-    : candidateBody.length > 0
-      ? candidateBody
-      : undefined;
+  const body: string | undefined =
+    isPrevBodyClipped && candidateBody.includes("…")
+      ? fallbackBody
+      : candidateBody.length > 0
+        ? candidateBody
+        : undefined;
 
   return { title, body };
 }

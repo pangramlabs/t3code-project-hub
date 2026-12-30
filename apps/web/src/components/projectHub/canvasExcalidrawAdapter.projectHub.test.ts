@@ -1124,4 +1124,95 @@ describe("canvasExcalidrawAdapter", () => {
     expect(plainNode?.type === "node" ? plainNode.body : "wrong").toBeUndefined();
     expect(metaNode?.type === "node" ? metaNode.body : "wrong").toBeUndefined();
   });
+
+  it("R-83 R2 P1: typing a card body past 84 chars per-keystroke and replacing a clipped body both persist", () => {
+    const fullTyped =
+      "Keystroke-by-keystroke body text that grows well past eighty-four characters without dropping any tail text!!!";
+    expect(fullTyped.length).toBe(110);
+
+    let doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "experiment_board",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-typing": {
+          id: "node-typing",
+          type: "node",
+          shape: "card",
+          title: "Experiment",
+          x: 40,
+          y: 40,
+          w: 240,
+          h: 120,
+        },
+      },
+      zOrder: ["node-typing"],
+    };
+
+    const baseEx = b3DocumentToExcalidrawElements(doc, { theme: "dark" });
+    for (let len = 80; len <= fullTyped.length; len += 1) {
+      const nextText = `Experiment\n${fullTyped.slice(0, len)}`;
+      const nextEx = baseEx.map((el) =>
+        el.containerId === "node-typing" && el.type === "text"
+          ? { ...el, text: nextText, originalText: nextText }
+          : el,
+      );
+      doc = excalidrawElementsToB3Document(nextEx, doc, { mode: "edit" });
+    }
+    const typedNode = doc.elements["node-typing"];
+    expect(typedNode?.type === "node" ? typedNode.body : "").toBe(fullTyped);
+
+    // Replacing a previously clipped body (without keeping the ellipsis preview) stores the new body.
+    const replacedEx = b3DocumentToExcalidrawElements(doc, { theme: "dark" }).map((el) =>
+      el.containerId === "node-typing" && el.type === "text"
+        ? {
+            ...el,
+            text: "Experiment\nFresh replacement body",
+            originalText: "Experiment\nFresh replacement body",
+          }
+        : el,
+    );
+    const replaced = excalidrawElementsToB3Document(replacedEx, doc, { mode: "edit" });
+    const replacedNode = replaced.elements["node-typing"];
+    expect(replacedNode?.type === "node" ? replacedNode.body : "").toBe("Fresh replacement body");
+  });
+
+  it("R-83 R2 P2: renaming a card strips each displayed field once and keeps body lines matching field keys", () => {
+    const doc: B3CanvasDocumentV1 = {
+      schemaVersion: 1,
+      preset: "experiment_board",
+      styleDefaults: { roughness: 0, fontFamily: "sans" },
+      elements: {
+        "node-field-body": {
+          id: "node-field-body",
+          type: "node",
+          shape: "card",
+          title: "Run 1",
+          body: "Notes\nlr: warmup 1k steps",
+          fields: { lr: "1e-4", "env:prod": "us-east" },
+          x: 40,
+          y: 40,
+          w: 240,
+          h: 120,
+        },
+      },
+      zOrder: ["node-field-body"],
+    };
+
+    const ex = b3DocumentToExcalidrawElements(doc, { theme: "dark" }).map((el) => {
+      if (el.containerId === "node-field-body" && el.type === "text") {
+        const edited = (el.originalText ?? "").replace("Run 1", "Run 1B");
+        return { ...el, text: edited, originalText: edited };
+      }
+      return el;
+    });
+
+    const synced = excalidrawElementsToB3Document(ex, doc, { mode: "edit" });
+    const node = synced.elements["node-field-body"];
+    expect(node?.type).toBe("node");
+    if (node?.type === "node") {
+      expect(node.title).toBe("Run 1B");
+      expect(node.body).toBe("Notes\nlr: warmup 1k steps");
+    }
+  });
 });
