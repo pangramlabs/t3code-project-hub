@@ -1543,6 +1543,44 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(33)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_remote_threads (
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            remote_environment_id TEXT NOT NULL,
+            remote_thread_id TEXT NOT NULL,
+            remote_project_id TEXT,
+            remote_environment_label TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            source_kind TEXT NOT NULL
+              CHECK (source_kind IN ('delegate_task', 'thread_launch', 'board_claim', 'human_launch')),
+            source_thread_id TEXT,
+            delegated_task_id TEXT,
+            board_task_id TEXT REFERENCES hub_tasks(id) ON DELETE SET NULL,
+            last_status TEXT NOT NULL DEFAULT 'working'
+              CHECK (last_status IN ('working', 'waiting', 'idle', 'completed', 'failed', 'cancelled', 'settled')),
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            settled_at TEXT,
+            PRIMARY KEY (project_id, remote_environment_id, remote_thread_id)
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_remote_threads_project_updated
+            ON hub_remote_threads(project_id, updated_at DESC)
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (33, '033_RemoteThreads', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

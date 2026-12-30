@@ -88,7 +88,7 @@ it.effect("applies migration 032_CanvasRooms and enforces room_authority + artif
     const fs = yield* FileSystem.FileSystem;
 
     const latest = yield* db.sql<{ readonly version: number; readonly name: string }>`
-      SELECT version, name FROM hub_schema_migrations ORDER BY version DESC LIMIT 1
+      SELECT version, name FROM hub_schema_migrations WHERE version = 32
     `;
     expect(latest).toEqual([{ version: 32, name: "032_CanvasRooms" }]);
 

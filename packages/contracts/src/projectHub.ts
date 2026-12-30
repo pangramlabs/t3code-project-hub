@@ -1735,6 +1735,76 @@ export const ProjectHubCoordinatorSessionState = Schema.Struct({
 });
 export type ProjectHubCoordinatorSessionState = typeof ProjectHubCoordinatorSessionState.Type;
 
+export const PROJECT_HUB_REMOTE_THREADS_SNAPSHOT_LIMIT = 50;
+export const MAX_REMOTE_THREAD_LABEL_CHARS = 120;
+export const MAX_REMOTE_THREAD_TITLE_CHARS = 200;
+export const MAX_REMOTE_THREAD_ERROR_CHARS = 300;
+
+export const ProjectHubRemoteThreadSourceKind = Schema.Literals([
+  "delegate_task",
+  "thread_launch",
+  "board_claim",
+  "human_launch",
+]);
+export type ProjectHubRemoteThreadSourceKind = typeof ProjectHubRemoteThreadSourceKind.Type;
+
+export const ProjectHubRemoteThreadStatus = Schema.Literals([
+  "working",
+  "waiting",
+  "idle",
+  "completed",
+  "failed",
+  "cancelled",
+  "settled",
+]);
+export type ProjectHubRemoteThreadStatus = typeof ProjectHubRemoteThreadStatus.Type;
+
+export const ProjectHubRemoteThread = Schema.Struct({
+  projectId: ProjectId,
+  remoteEnvironmentId: EnvironmentId,
+  remoteThreadId: ThreadId,
+  remoteProjectId: Schema.NullOr(ProjectId),
+  remoteEnvironmentLabel: Schema.String,
+  title: Schema.String,
+  sourceKind: ProjectHubRemoteThreadSourceKind,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  delegatedTaskId: Schema.NullOr(Schema.String),
+  boardTaskId: Schema.NullOr(Schema.String),
+  lastStatus: ProjectHubRemoteThreadStatus,
+  lastError: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  settledAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectHubRemoteThread = typeof ProjectHubRemoteThread.Type;
+
+export const ProjectHubRegisterRemoteThreadInput = Schema.Struct({
+  projectId: ProjectId,
+  remoteEnvironmentId: EnvironmentId,
+  remoteThreadId: ThreadId,
+  remoteProjectId: Schema.optional(Schema.NullOr(ProjectId)),
+  remoteEnvironmentLabel: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(MAX_REMOTE_THREAD_LABEL_CHARS)),
+  ),
+  title: Schema.optional(Schema.String.check(Schema.isMaxLength(MAX_REMOTE_THREAD_TITLE_CHARS))),
+  sourceKind: Schema.optional(ProjectHubRemoteThreadSourceKind),
+  sourceThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  delegatedTaskId: Schema.optional(
+    Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  ),
+  boardTaskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(160)))),
+  lastStatus: Schema.optional(ProjectHubRemoteThreadStatus),
+});
+export type ProjectHubRegisterRemoteThreadInput = typeof ProjectHubRegisterRemoteThreadInput.Type;
+
+export const ProjectHubSettleRemoteThreadInput = Schema.Struct({
+  projectId: ProjectId,
+  remoteEnvironmentId: EnvironmentId,
+  remoteThreadId: ThreadId,
+  settled: Schema.Boolean,
+});
+export type ProjectHubSettleRemoteThreadInput = typeof ProjectHubSettleRemoteThreadInput.Type;
+
 export const ProjectHubSnapshot = Schema.Struct({
   projectId: ProjectId,
   config: Schema.NullOr(ProjectHubConfig),
@@ -1776,6 +1846,10 @@ export const ProjectHubSnapshot = Schema.Struct({
   supportsOutboxOptionlessReply: Schema.optional(Schema.Boolean),
   // True when the host supports `projectHub.grantReviewRound`; older hosts omit it.
   supportsReviewRoundGrant: Schema.optional(Schema.Boolean),
+  // Tracked threads spawned on linked remote environments; absent on older hosts.
+  remoteThreads: Schema.optional(Schema.Array(ProjectHubRemoteThread)),
+  // True when the host supports remote Hub thread tracking (`registerRemoteThread` / `settleRemoteThread`).
+  supportsRemoteThreads: Schema.optional(Schema.Boolean),
   // Passive read-only Board grooming suggestion count; absent on older servers.
   boardGroomingSummary: Schema.optional(ProjectBoardGroomingSummary),
   revision: NonNegativeInt,

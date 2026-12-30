@@ -4421,6 +4421,10 @@ export const layerWsRpc = (
             projectHub.grantReviewRound(input).pipe(Effect.mapError(toProjectHubRequestError)),
           [WS_METHODS.projectHubRotateCoordinator]: (input) =>
             projectHub.rotateCoordinator(input).pipe(Effect.mapError(toProjectHubRequestError)),
+          [WS_METHODS.projectHubRegisterRemoteThread]: (input) =>
+            projectHub.registerRemoteThread(input).pipe(Effect.mapError(toProjectHubRequestError)),
+          [WS_METHODS.projectHubSettleRemoteThread]: (input) =>
+            projectHub.settleRemoteThread(input).pipe(Effect.mapError(toProjectHubRequestError)),
           [WS_METHODS.projectHubMemoryRead]: (input) =>
             projectHub
               .readMemory(input.projectId, input.relPath)

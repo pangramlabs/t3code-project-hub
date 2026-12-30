@@ -55,9 +55,12 @@ import {
   type ProjectHubGrantReviewRoundResult,
   type ProjectHubProvisionalHabitPromoteResult,
   type ProjectHubProvisionalHabitPruneStaleResult,
+  type ProjectHubRegisterRemoteThreadInput,
+  type ProjectHubRemoteThread,
   type ProjectHubResetCircuitBreakerResult,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotateCoordinatorResult,
+  type ProjectHubSettleRemoteThreadInput,
   type ProjectHubScheduleUpstreamWatchdogInput,
   type ProjectHubScheduleUpstreamWatchdogResult,
   type ProjectHubSnapshot,
@@ -137,6 +140,7 @@ import {
 } from "./ProjectHubErrors.ts";
 import { homePage } from "./ProjectHubHome.ts";
 import * as ProjectHubPrStacksService from "./ProjectHubPrStacksService.ts";
+import * as ProjectHubRemoteThreadService from "./ProjectHubRemoteThreadService.ts";
 import { resolveReviewScope } from "./projectReviewCap.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -418,6 +422,12 @@ export class ProjectHubService extends Context.Service<
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
     }) => Effect.Effect<ProjectHubRotateCoordinatorResult, ProjectHubDomainError>;
+    readonly registerRemoteThread: (
+      input: ProjectHubRegisterRemoteThreadInput,
+    ) => Effect.Effect<ProjectHubRemoteThread, ProjectHubDomainError>;
+    readonly settleRemoteThread: (
+      input: ProjectHubSettleRemoteThreadInput,
+    ) => Effect.Effect<ProjectHubRemoteThread, ProjectHubDomainError>;
     readonly getSnapshot: (
       projectId: ProjectId,
       options?: ProjectHubSnapshotOptions,
@@ -833,6 +843,9 @@ const make = Effect.gen(function* () {
   const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   const prStacksOpt = yield* Effect.serviceOption(
     ProjectHubPrStacksService.ProjectHubPrStacksService,
+  );
+  const remoteThreadsOpt = yield* Effect.serviceOption(
+    ProjectHubRemoteThreadService.ProjectHubRemoteThreadService,
   );
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
@@ -3663,6 +3676,30 @@ const make = Effect.gen(function* () {
     return yield* rotation.rotateCoordinator(input);
   });
 
+  const registerRemoteThread: ProjectHubService["Service"]["registerRemoteThread"] = Effect.fn(
+    "ProjectHubService.registerRemoteThread",
+  )(function* (input) {
+    if (Option.isNone(remoteThreadsOpt)) {
+      return yield* new ProjectHubStorageError({
+        operation: "remoteThreads.register",
+        cause: new Error("ProjectHubRemoteThreadService is not available"),
+      });
+    }
+    return yield* remoteThreadsOpt.value.registerRemoteThread(input);
+  });
+
+  const settleRemoteThread: ProjectHubService["Service"]["settleRemoteThread"] = Effect.fn(
+    "ProjectHubService.settleRemoteThread",
+  )(function* (input) {
+    if (Option.isNone(remoteThreadsOpt)) {
+      return yield* new ProjectHubStorageError({
+        operation: "remoteThreads.settle",
+        cause: new Error("ProjectHubRemoteThreadService is not available"),
+      });
+    }
+    return yield* remoteThreadsOpt.value.settleRemoteThread(input);
+  });
+
   const getSnapshot: ProjectHubService["Service"]["getSnapshot"] = Effect.fn(
     "ProjectHubService.getSnapshot",
   )(function* (projectId, options) {
@@ -3697,6 +3734,9 @@ const make = Effect.gen(function* () {
         supportsOutboxCustomAnswer: true,
         supportsOutboxOptionlessReply: true,
         supportsReviewRoundGrant: true,
+        ...(Option.isSome(remoteThreadsOpt)
+          ? { remoteThreads: [], supportsRemoteThreads: true }
+          : {}),
         revision,
       };
     }
@@ -3726,6 +3766,7 @@ const make = Effect.gen(function* () {
       inboxCounts,
       recentDreamRuns,
       coordinatorSessionState,
+      remoteThreads,
     } = yield* Effect.all({
       channels: board.listChannels(projectId),
       tasks: board.listTasks(projectId),
@@ -3741,6 +3782,9 @@ const make = Effect.gen(function* () {
       inboxCounts: inbox.countByStatus(projectId),
       recentDreamRuns: dreams.listRuns(projectId, 20),
       coordinatorSessionState: configService.getCoordinatorSessionState(projectId),
+      remoteThreads: Option.isSome(remoteThreadsOpt)
+        ? remoteThreadsOpt.value.listRemoteThreads(projectId)
+        : Effect.undefined,
     });
 
     const nowMs = yield* nowEpochMs;
@@ -3777,6 +3821,7 @@ const make = Effect.gen(function* () {
       supportsOutboxCustomAnswer: true,
       supportsOutboxOptionlessReply: true,
       supportsReviewRoundGrant: true,
+      ...(remoteThreads === undefined ? {} : { remoteThreads, supportsRemoteThreads: true }),
       boardGroomingSummary,
       revision,
     };
@@ -3854,6 +3899,8 @@ const make = Effect.gen(function* () {
     consumeReviewRound,
     grantReviewRound,
     rotateCoordinator,
+    registerRemoteThread,
+    settleRemoteThread,
     getSnapshot,
     watchSnapshot,
     homePage: Effect.fnUntraced(function* (input) {
@@ -4286,6 +4333,8 @@ export const layerDisabled = Layer.succeed(
     }),
     grantReviewRound: disabledFail,
     rotateCoordinator: disabledFail,
+    registerRemoteThread: disabledFail,
+    settleRemoteThread: disabledFail,
     getSnapshot: Effect.fn("ProjectHubService.disabled.getSnapshot")(function* (projectId) {
       return yield* Effect.succeed(emptySnapshot(projectId));
     }),

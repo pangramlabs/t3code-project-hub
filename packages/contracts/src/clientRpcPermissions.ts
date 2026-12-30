@@ -141,6 +141,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubResetCircuitBreaker]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubGrantReviewRound]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubRotateCoordinator]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubRegisterRemoteThread]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubSettleRemoteThread]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubMemoryWrite]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubMemoryRevert]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubHabitPromote]: AuthOrchestrationOperateScope,

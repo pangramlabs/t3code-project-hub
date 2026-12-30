@@ -56,6 +56,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectHubRemoteThreadService from "../projectHub/ProjectHubRemoteThreadService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -186,6 +187,22 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const resultLocks = yield* KeyedLock.make<string>();
+  const hubRemoteThreads = yield* Effect.serviceOption(
+    ProjectHubRemoteThreadService.ProjectHubRemoteThreadService,
+  );
+  const trackHubRemote = <A, E>(
+    run: (
+      service: ProjectHubRemoteThreadService.ProjectHubRemoteThreadService["Service"],
+    ) => Effect.Effect<A, E>,
+  ) =>
+    Option.isSome(hubRemoteThreads)
+      ? run(hubRemoteThreads.value).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("remote-delegation.hub-track-failed", { cause }),
+          ),
+          Effect.ignore,
+        )
+      : Effect.void;
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -489,6 +506,21 @@ const make = Effect.gen(function* () {
           message: "The delegated task was not recorded.",
         });
       }
+      yield* trackHubRemote((svc) =>
+        svc.upsertRemoteThreadIfHubEnabled({
+          projectId: parent.thread.projectId,
+          remoteEnvironmentId: target.environmentId,
+          remoteThreadId: launched.threadId,
+          remoteProjectId: projectId,
+          remoteEnvironmentLabel: remoteChild.label,
+          title,
+          sourceKind: "delegate_task",
+          sourceThreadId: parent.thread.id,
+          delegatedTaskId: taskId,
+          lastStatus: "working",
+          localEnvironmentId: hereId,
+        }),
+      );
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
       return { taskId };
     },
@@ -577,6 +609,24 @@ const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => undefined),
             );
       if (taskId === undefined) return sent;
+      const parentProjectId = parent?.thread.projectId;
+      const remoteChildLabel = finished.remoteChild?.label;
+      if (parentProjectId !== undefined && remoteChildLabel !== undefined) {
+        yield* trackHubRemote((svc) =>
+          svc.upsertRemoteThreadIfHubEnabled({
+            projectId: parentProjectId,
+            remoteEnvironmentId: environmentId,
+            remoteThreadId: sent.threadId,
+            remoteEnvironmentLabel: remoteChildLabel,
+            ...(finished.title === null ? {} : { title: finished.title }),
+            sourceKind: "delegate_task",
+            sourceThreadId: parentThreadId,
+            delegatedTaskId: taskId,
+            lastStatus: "working",
+            localEnvironmentId: hereId,
+          }),
+        );
+      }
       yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
       return { ...sent, taskId };
     },
@@ -621,6 +671,23 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
+    yield* trackHubRemote((svc) =>
+      readTask(parentThreadId, taskId).pipe(
+        Effect.flatMap(({ thread, task }) =>
+          task?.remoteChild === undefined
+            ? Effect.void
+            : svc
+                .updateRemoteThreadStatus({
+                  projectId: thread.projectId,
+                  remoteEnvironmentId: task.remoteChild.environmentId,
+                  remoteThreadId: task.remoteChild.threadId,
+                  lastStatus: status === "interrupted" ? "cancelled" : status,
+                  lastError: status === "failed" ? result : null,
+                })
+                .pipe(Effect.asVoid),
+        ),
+      ),
+    );
   });
 
   /**
@@ -911,6 +978,7 @@ const make = Effect.gen(function* () {
     known: Set<RuntimeRequestId>,
     pending: readonly RuntimeRequestId[],
   ) {
+    const hadKnown = known.size > 0;
     const prefix = remoteQuestionPrefix(taskId);
     for (const id of known) {
       if (pending.includes(id)) continue;
@@ -929,7 +997,27 @@ const make = Effect.gen(function* () {
       }
       known.delete(id);
     }
-    if (!pending.some((id) => !known.has(id))) return;
+    if (!pending.some((id) => !known.has(id))) {
+      if (hadKnown && pending.length === 0) {
+        yield* trackHubRemote((svc) =>
+          readTask(parentThreadId, taskId).pipe(
+            Effect.flatMap(({ thread, task }) =>
+              task?.remoteChild === undefined || task.result !== null
+                ? Effect.void
+                : svc
+                    .updateRemoteThreadStatus({
+                      projectId: thread.projectId,
+                      remoteEnvironmentId: task.remoteChild.environmentId,
+                      remoteThreadId: task.remoteChild.threadId,
+                      lastStatus: "working",
+                    })
+                    .pipe(Effect.asVoid),
+            ),
+          ),
+        );
+      }
+      return;
+    }
     const { thread, task } = yield* readTask(parentThreadId, taskId);
     const remote = task?.remoteChild;
     if (remote === undefined || task?.result !== null) return;
@@ -965,6 +1053,14 @@ const make = Effect.gen(function* () {
       });
       known.add(id);
     }
+    yield* trackHubRemote((svc) =>
+      svc.updateRemoteThreadStatus({
+        projectId: thread.projectId,
+        remoteEnvironmentId: remote.environmentId,
+        remoteThreadId: remote.threadId,
+        lastStatus: "waiting",
+      }),
+    );
   });
 
   /**

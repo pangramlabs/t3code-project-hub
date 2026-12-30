@@ -75,7 +75,8 @@ export interface ProjectHubChangeSignal {
     | "timers"
     | "outbox"
     | "dreams"
-    | "circuit_breaker";
+    | "circuit_breaker"
+    | "remote_threads";
 }
 
 export const DEFAULT_DEDUPE_WINDOW_MINUTES = 60;

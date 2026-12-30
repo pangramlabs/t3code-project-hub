@@ -77,9 +77,12 @@ import {
   ProjectHubOutboxMarkAllReadInput,
   ProjectHubOutboxMarkAllReadResult,
   ProjectHubRequestError,
+  ProjectHubRegisterRemoteThreadInput,
+  ProjectHubRemoteThread,
   ProjectHubResetCircuitBreakerInput,
   ProjectHubResetCircuitBreakerResult,
   ProjectHubRotateCoordinatorInput,
+  ProjectHubSettleRemoteThreadInput,
   ProjectHubAcknowledgeVisitInput,
   ProjectHubAcknowledgeVisitResult,
   ProjectHubDevOpsPolicy,
@@ -892,6 +895,8 @@ export const WS_METHODS = {
   projectHubResetCircuitBreaker: "projectHub.resetCircuitBreaker",
   projectHubGrantReviewRound: "projectHub.grantReviewRound",
   projectHubRotateCoordinator: "projectHub.rotateCoordinator",
+  projectHubRegisterRemoteThread: "projectHub.registerRemoteThread",
+  projectHubSettleRemoteThread: "projectHub.settleRemoteThread",
   projectHubMemoryRead: "projectHub.memoryRead",
   projectHubMemoryWrite: "projectHub.memoryWrite",
   projectHubMemoryHistory: "projectHub.memoryHistory",
@@ -3032,6 +3037,18 @@ const WsProjectHubRotateCoordinatorRpc = Rpc.make(WS_METHODS.projectHubRotateCoo
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubRegisterRemoteThreadRpc = Rpc.make(WS_METHODS.projectHubRegisterRemoteThread, {
+  payload: ProjectHubRegisterRemoteThreadInput,
+  success: ProjectHubRemoteThread,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubSettleRemoteThreadRpc = Rpc.make(WS_METHODS.projectHubSettleRemoteThread, {
+  payload: ProjectHubSettleRemoteThreadInput,
+  success: ProjectHubRemoteThread,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubMemoryReadRpc = Rpc.make(WS_METHODS.projectHubMemoryRead, {
   payload: ProjectHubMemoryReadInput,
   success: ProjectMemoryFile,
@@ -3898,6 +3915,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubResetCircuitBreakerRpc,
   WsProjectHubGrantReviewRoundRpc,
   WsProjectHubRotateCoordinatorRpc,
+  WsProjectHubRegisterRemoteThreadRpc,
+  WsProjectHubSettleRemoteThreadRpc,
   WsProjectHubMemoryReadRpc,
   WsProjectHubMemoryWriteRpc,
   WsProjectHubMemoryHistoryRpc,

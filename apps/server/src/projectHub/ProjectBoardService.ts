@@ -39,6 +39,7 @@ import {
 } from "./ProjectBoardGrooming.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import * as ProjectHubRemoteThreadService from "./ProjectHubRemoteThreadService.ts";
 import {
   ProjectHubClaimLostError,
   ProjectHubConflictError,
@@ -602,8 +603,56 @@ const make = Effect.gen(function* () {
   const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const remoteThreadsOpt = yield* Effect.serviceOption(
+    ProjectHubRemoteThreadService.ProjectHubRemoteThreadService,
+  );
   const eventPubSub = yield* PubSub.unbounded<ProjectBoardDomainEvent>();
   const nextUuid = yield* makeUuidGenerator;
+
+  const trackBoardRemoteThread = (input: {
+    readonly projectId: ProjectId;
+    readonly remoteEnvironmentId: EnvironmentId | null;
+    readonly remoteThreadId: ThreadId | null;
+    readonly boardTaskId: string;
+    readonly title: string;
+    readonly lastStatus: "working" | "idle" | "completed";
+    readonly localEnvironmentId?: EnvironmentId | null | undefined;
+  }) => {
+    if (
+      Option.isNone(remoteThreadsOpt) ||
+      input.remoteEnvironmentId === null ||
+      input.remoteThreadId === null
+    ) {
+      return Effect.void;
+    }
+    if (
+      input.localEnvironmentId != null &&
+      input.remoteEnvironmentId === input.localEnvironmentId
+    ) {
+      return Effect.void;
+    }
+    return remoteThreadsOpt.value
+      .upsertRemoteThreadIfHubEnabled({
+        projectId: input.projectId,
+        remoteEnvironmentId: input.remoteEnvironmentId,
+        remoteThreadId: input.remoteThreadId,
+        title: input.title,
+        sourceKind: "board_claim",
+        boardTaskId: input.boardTaskId,
+        lastStatus: input.lastStatus,
+        localEnvironmentId: input.localEnvironmentId,
+      })
+      .pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("ProjectBoardService.remoteThreadTrackFailed", {
+            projectId: input.projectId,
+            boardTaskId: input.boardTaskId,
+            cause,
+          }),
+        ),
+        Effect.ignore,
+      );
+  };
 
   const recordBoardAnalytics = (event: string, properties: Readonly<Record<string, unknown>>) =>
     Option.isSome(analyticsOpt)
@@ -1940,6 +1989,15 @@ const make = Effect.gen(function* () {
       return null;
     }
 
+    yield* trackBoardRemoteThread({
+      projectId: input.projectId,
+      remoteEnvironmentId: claimed.task.targetEnvironmentId ?? null,
+      remoteThreadId: claimed.task.claimedByThreadId,
+      boardTaskId: claimed.task.id,
+      title: claimed.task.title,
+      lastStatus: "working",
+      localEnvironmentId,
+    });
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
     yield* recordBoardAnalytics("project_hub.board.task_event", { action: "claimed" });
     return {
@@ -2277,7 +2335,16 @@ const make = Effect.gen(function* () {
               };
             }
             const task = yield* hydrateTaskRow(updatedRow);
-            return { _tag: "delivered" as const, task };
+            const trackedEnvId =
+              nextReview.deliveredByEnvironmentId ??
+              (existing.target_environment_id as EnvironmentId | null) ??
+              null;
+            return {
+              _tag: "delivered" as const,
+              task,
+              remoteEnvId: nextReview.deliveredByThreadId != null ? trackedEnvId : null,
+              remoteThreadId: nextReview.deliveredByThreadId ?? null,
+            };
           }
 
           if (input.land === undefined && input.deliveryId !== undefined) {
@@ -2437,7 +2504,12 @@ const make = Effect.gen(function* () {
 
           if (review !== null) {
             const task = yield* hydrateTaskRow(updatedRow);
-            return { _tag: "delivered" as const, task };
+            return {
+              _tag: "delivered" as const,
+              task,
+              remoteEnvId: deliveredByThreadId !== null ? deliveredByEnvironmentId : null,
+              remoteThreadId: deliveredByThreadId,
+            };
           }
 
           const dependentRows = yield* db.sql<{ readonly task_id: string }>`
@@ -2463,12 +2535,37 @@ const make = Effect.gen(function* () {
             }
           }
           const task = yield* hydrateTaskRow(updatedRow);
+          const completedRemoteRef =
+            existing.claimed_by_thread_id !== null
+              ? {
+                  remoteThreadId: existing.claimed_by_thread_id as ThreadId,
+                  remoteEnvId:
+                    (existing.target_environment_id as EnvironmentId | null) ??
+                    (input.actorThreadId === existing.claimed_by_thread_id
+                      ? (input.actorEnvironmentId ?? null)
+                      : null),
+                }
+              : currentReview?.deliveredByThreadId != null
+                ? {
+                    remoteThreadId: currentReview.deliveredByThreadId,
+                    remoteEnvId:
+                      currentReview.deliveredByEnvironmentId ??
+                      (existing.target_environment_id as EnvironmentId | null) ??
+                      null,
+                  }
+                : input.actorThreadId != null && input.actorEnvironmentId != null
+                  ? {
+                      remoteThreadId: input.actorThreadId,
+                      remoteEnvId: input.actorEnvironmentId,
+                    }
+                  : { remoteThreadId: null, remoteEnvId: null };
           return {
             _tag: "completed" as const,
             task,
             unblockedIds: promoted,
             hadDelivery: currentReview !== null,
             previousStatus: existing.status,
+            ...completedRemoteRef,
           };
         }),
       )
@@ -2495,6 +2592,15 @@ const make = Effect.gen(function* () {
       });
     }
     if (outcome._tag === "delivered") {
+      yield* trackBoardRemoteThread({
+        projectId: input.projectId,
+        remoteEnvironmentId: outcome.remoteEnvId,
+        remoteThreadId: outcome.remoteThreadId,
+        boardTaskId: outcome.task.id,
+        title: outcome.task.title,
+        lastStatus: "idle",
+        localEnvironmentId: input.localEnvironmentId,
+      });
       yield* emitEvent({ type: "task_delivered", projectId: input.projectId, task: outcome.task });
       yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
       yield* recordBoardAnalytics("project_hub.board.task_event", {
@@ -2509,6 +2615,15 @@ const make = Effect.gen(function* () {
       getTask(input.projectId, id),
     );
 
+    yield* trackBoardRemoteThread({
+      projectId: input.projectId,
+      remoteEnvironmentId: outcome.remoteEnvId,
+      remoteThreadId: outcome.remoteThreadId,
+      boardTaskId: outcome.task.id,
+      title: outcome.task.title,
+      lastStatus: "completed",
+      localEnvironmentId: input.localEnvironmentId,
+    });
     yield* emitEvent({
       type: "task_completed",
       projectId: input.projectId,

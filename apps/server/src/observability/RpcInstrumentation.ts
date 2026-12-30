@@ -316,6 +316,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubResetCircuitBreaker]: "projectHub",
   [WS_METHODS.projectHubGrantReviewRound]: "projectHub",
   [WS_METHODS.projectHubRotateCoordinator]: "projectHub",
+  [WS_METHODS.projectHubRegisterRemoteThread]: "projectHub",
+  [WS_METHODS.projectHubSettleRemoteThread]: "projectHub",
   [WS_METHODS.projectHubMemoryRead]: "projectHub",
   [WS_METHODS.projectHubMemoryWrite]: "projectHub",
   [WS_METHODS.projectHubMemoryHistory]: "projectHub",

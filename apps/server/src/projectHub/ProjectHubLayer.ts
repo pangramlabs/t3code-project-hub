@@ -27,6 +27,7 @@ import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubPrStacksService from "./ProjectHubPrStacksService.ts";
+import * as ProjectHubRemoteThreadService from "./ProjectHubRemoteThreadService.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
@@ -61,11 +62,14 @@ const makeBridgeCoreLayer = <E, R>(
     R
   >,
 ) => {
+  const remoteThreadsLayer = ProjectHubRemoteThreadService.layer.pipe(
+    Layer.provideMerge(feedersLayer),
+  );
   const bridgeDeps = Layer.mergeAll(
     ProjectMemoryService.layer,
     ProjectArtifactService.layer,
     ProjectBoardService.layer,
-  ).pipe(Layer.provideMerge(feedersLayer), Layer.provide(NodeCrypto.layer));
+  ).pipe(Layer.provideMerge(remoteThreadsLayer), Layer.provide(NodeCrypto.layer));
 
   return Layer.merge(ProjectHubWorkflowBridge.layer, ProjectContextBuilder.layer).pipe(
     Layer.provideMerge(bridgeDeps),
@@ -96,6 +100,7 @@ const makeServicesLayer = <
     | ProjectHubConfigService.ProjectHubConfigService
     | ProjectInboxService.ProjectInboxService
     | ProjectHubEventFeeders.ProjectHubEventFeeders
+    | ProjectHubRemoteThreadService.ProjectHubRemoteThreadService
     | ProjectMemoryService.ProjectMemoryService
     | ProjectArtifactService.ProjectArtifactService
     | ProjectBoardService.ProjectBoardService

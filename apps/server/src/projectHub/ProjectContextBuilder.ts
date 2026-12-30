@@ -20,6 +20,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubRemoteThreadService from "./ProjectHubRemoteThreadService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import { listActiveProjectPeers } from "./projectHubPeers.ts";
 import { nowEpochMs, truncateWithMarker } from "./projectHubUtils.ts";
@@ -52,6 +53,7 @@ const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
 const MAX_ROLE_CLAIMED_LIST = 8;
 const MAX_REMOTE_TARGETED_TASKS = 6;
+const MAX_ACTIVE_REMOTE_THREADS = 5;
 const MAX_TASK_TITLE_CHARS = 120;
 const MAX_ID_CHARS = 128;
 const MAX_LIST_SUMMARY_CHARS = 120;
@@ -554,6 +556,9 @@ const make = Effect.gen(function* () {
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
   const artifactService = yield* ProjectArtifactService.ProjectArtifactService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
+  const remoteThreadServiceOpt = yield* Effect.serviceOption(
+    ProjectHubRemoteThreadService.ProjectHubRemoteThreadService,
+  );
   let serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   let threadManagementOpt = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
@@ -629,13 +634,18 @@ const make = Effect.gen(function* () {
 
     const isCoordinator = config.coordinatorThreadId === threadId;
 
-    const [instructionsFile, memoryIndexFile, memoryList, pinnedArtifacts, tasks] =
+    const [instructionsFile, memoryIndexFile, memoryList, pinnedArtifacts, tasks, remoteThreads] =
       yield* Effect.all([
         memoryService.read(projectId, "INSTRUCTIONS.md").pipe(Effect.orElseSucceed(() => null)),
         memoryService.read(projectId, "MEMORY.md").pipe(Effect.orElseSucceed(() => null)),
         memoryService.list(projectId).pipe(Effect.orElseSucceed(() => [])),
         artifactService.list(projectId, { pinnedOnly: true }).pipe(Effect.orElseSucceed(() => [])),
         boardService.listTasks(projectId).pipe(Effect.orElseSucceed(() => [])),
+        isCoordinator && Option.isSome(remoteThreadServiceOpt)
+          ? remoteThreadServiceOpt.value
+              .listRemoteThreads(projectId)
+              .pipe(Effect.orElseSucceed(() => []))
+          : Effect.succeed([]),
       ]);
 
     const claimedByThisThread = tasks.filter(
@@ -705,6 +715,34 @@ const make = Effect.gen(function* () {
     const remoteTargetedTasks = validRemoteTargetedTasks.slice(0, MAX_REMOTE_TARGETED_TASKS);
     const extraOmittedRemoteCount =
       validRemoteTargetedTasks.length - remoteTargetedTasks.length + skippedRemoteCount;
+    const validActiveRemoteThreads: Array<{
+      readonly thread: (typeof remoteThreads)[number];
+      readonly safeEnvId: string;
+      readonly safeThreadId: string;
+    }> = [];
+    let skippedActiveRemoteCount = 0;
+    if (isCoordinator) {
+      for (const remoteThread of remoteThreads) {
+        if (
+          remoteThread.settledAt !== null ||
+          (remoteThread.lastStatus !== "working" &&
+            remoteThread.lastStatus !== "waiting" &&
+            remoteThread.lastStatus !== "idle")
+        ) {
+          continue;
+        }
+        const safeEnvId = sanitizeExactRoutingId(remoteThread.remoteEnvironmentId);
+        const safeThreadId = sanitizeExactRoutingId(remoteThread.remoteThreadId);
+        if (safeEnvId === null || safeThreadId === null) {
+          skippedActiveRemoteCount += 1;
+          continue;
+        }
+        validActiveRemoteThreads.push({ thread: remoteThread, safeEnvId, safeThreadId });
+      }
+    }
+    const activeRemoteThreads = validActiveRemoteThreads.slice(0, MAX_ACTIVE_REMOTE_THREADS);
+    const extraOmittedActiveRemoteCount =
+      validActiveRemoteThreads.length - activeRemoteThreads.length + skippedActiveRemoteCount;
     const hubEnvironmentId = Option.isSome(serverEnvironmentOpt)
       ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
       : null;
@@ -775,14 +813,38 @@ const make = Effect.gen(function* () {
         const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
         return `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""} [${task.status} → ${safeTargetEnv}]: ${safeTitle}`;
       });
+      const remoteTaskBudget =
+        activeRemoteThreads.length > 0 ? Math.max(0, boardBudget - 350) : boardBudget;
       const withRemote = appendCompleteRows(
         remoteHeader,
         remoteRows,
-        boardBudget,
+        remoteTaskBudget,
         extraOmittedRemoteCount,
       );
       if (withRemote.length > 0) {
         boardSection = withRemote;
+      }
+    }
+
+    if (activeRemoteThreads.length > 0) {
+      const activeRemoteHeader = `${boardSection}\nActive remote threads:`;
+      const activeRemoteRows = activeRemoteThreads.map(({ thread, safeEnvId, safeThreadId }) => {
+        const safeLabel = sanitizeInlineText(thread.remoteEnvironmentLabel, 40);
+        const envDisplay =
+          safeLabel.length > 0 && safeLabel !== safeEnvId
+            ? `${safeLabel} (${safeEnvId})`
+            : safeEnvId;
+        const safeTitle = sanitizeInlineText(thread.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
+        return `- [${thread.lastStatus}] ${envDisplay} \`${safeThreadId}\`: ${safeTitle}`;
+      });
+      const withActiveRemote = appendCompleteRows(
+        activeRemoteHeader,
+        activeRemoteRows,
+        boardBudget,
+        extraOmittedActiveRemoteCount,
+      );
+      if (withActiveRemote.length > 0) {
+        boardSection = withActiveRemote;
       }
     }
 

@@ -57,6 +57,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as ProjectHubRemoteThreadService from "../../../projectHub/ProjectHubRemoteThreadService.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   launchCommandId,
@@ -723,6 +724,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             runId: launched.runId,
             link: launched.link ?? null,
           });
+        if (caller !== undefined && input.delegatedFrom === undefined) {
+          yield* ProjectHubRemoteThreadService.trackLaunchedRemoteThreadBestEffort({
+            projectId: caller.projectId,
+            localEnvironmentId: scope.environmentId,
+            remoteEnvironmentId: environmentId,
+            remoteThreadId: launched.threadId,
+            remoteProjectId: launched.projectId,
+            title:
+              input.title ?? (input.message !== undefined ? firstLineTitle(input.message) : ""),
+            sourceThreadId: caller.id,
+            hasActiveRun: launched.runId !== null,
+          });
+        }
         // A task or a workflow step there belongs to its run here, not to a group.
         if (
           caller === undefined ||
