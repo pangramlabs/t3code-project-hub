@@ -1,7 +1,12 @@
 import type { AssetCreateUrlResult, AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { PreviewOpenInput, PreviewSessionSnapshot } from "@t3tools/contracts/preview";
+import type {
+  PreviewOpenInput,
+  PreviewRuntime,
+  PreviewSessionSnapshot,
+} from "@t3tools/contracts/preview";
+import { isLoopbackHost } from "@t3tools/shared/preview";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 import {
   type AtomCommandResult,
@@ -12,14 +17,19 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { resolveAssetUrl } from "~/assets/assetUrls";
+import { tunnelsEnvironmentLoopback } from "~/browser/browserTargetResolver";
 import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
+import { environmentCatalog } from "~/connection/catalog";
 import {
   applyPreviewServerSnapshot,
+  isPreviewSupportedInRuntime,
   readThreadPreviewState,
   rememberPreviewUrl,
   setActivePreviewTab,
   updatePreviewServerSnapshot,
 } from "~/previewStateStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { readPreparedConnection } from "~/state/session";
 import {
   rightPanelHostRef,
   selectSelectedRightPanelSurface,
@@ -63,6 +73,7 @@ export async function openUrlInPreview<E>(input: {
   readonly url: string;
   readonly openPreview: OpenPreviewMutation<E>;
   readonly profileId?: PreviewOpenInput["profileId"];
+  readonly runtime?: PreviewRuntime;
   readonly background?: boolean;
   /** From `startPanelOpen`, when the open began before this call. */
   readonly openPanel?: ReturnType<typeof startPanelOpen>;
@@ -76,7 +87,7 @@ export async function openUrlInPreview<E>(input: {
   if (isBrowserSettingsReadError(defaults)) {
     return AsyncResult.failure(Cause.fail(defaults));
   }
-  const runtime = previewRuntimeFor(threadRef.environmentId);
+  const runtime = input.runtime ?? previewRuntimeFor(threadRef.environmentId);
   const previousActiveTabId = readThreadPreviewState(threadRef).activeTabId;
   // The server changes the active tab, not panel selection; selection changes come from the user.
   const selectedSurface = () =>
@@ -90,7 +101,7 @@ export async function openUrlInPreview<E>(input: {
       url: input.url,
       viewport: defaults.viewport,
       profileId: input.profileId ?? defaults.profileId,
-      ...(runtime === undefined
+      ...(runtime === undefined || runtime === "desktop"
         ? {}
         : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
     },
@@ -164,10 +175,44 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
       Cause.die(new Error("The environment returned an invalid asset URL.")),
     );
   }
+  const runtime = filePreviewRuntimeFor({
+    environmentId: input.threadRef.environmentId,
+    assetUrl,
+  });
   return openUrlInPreview({
     threadRef: hostRef,
     url: assetUrl,
     openPreview: input.openPreview,
     openPanel,
+    ...(runtime === undefined ? {} : { runtime }),
   });
+}
+
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    return isLoopbackHost(new URL(rawUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Signed file asset URLs over an SSH tunnel bind to a local loopback port that remote Chromium
+ * cannot dial; keep those file previews on the desktop runtime.
+ */
+export function filePreviewRuntimeFor(input: {
+  readonly environmentId: EnvironmentId;
+  readonly assetUrl: string;
+  readonly desktopPreviewSupported?: boolean;
+  readonly tunnelled?: boolean;
+}): PreviewRuntime | undefined {
+  const desktop = input.desktopPreviewSupported ?? isPreviewSupportedInRuntime();
+  const tunnelled =
+    input.tunnelled ??
+    tunnelsEnvironmentLoopback(
+      readPreparedConnection(input.environmentId)?.target ??
+        appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(input.environmentId)
+          ?.target,
+    );
+  return desktop && tunnelled && isLoopbackUrl(input.assetUrl) ? "desktop" : undefined;
 }

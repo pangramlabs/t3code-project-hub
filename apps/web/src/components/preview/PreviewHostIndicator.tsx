@@ -86,7 +86,7 @@ export function PreviewHostIndicator({ host, moving, onSwitchHost }: PreviewHost
                   size="xs"
                   type="button"
                   disabled={moving}
-                  className="max-w-36 shrink-0"
+                  className="min-w-0 max-w-28 shrink sm:max-w-36"
                   aria-label={gt`Browser host: ${{ host: displayLabel }}`}
                   data-preview-host-indicator
                   data-preview-host-kind={host.kind}
@@ -137,7 +137,7 @@ export function PreviewHostIndicator({ host, moving, onSwitchHost }: PreviewHost
         <Badge
           variant={host.kind === "local-desktop-on-remote-thread" ? "secondary" : "outline"}
           size="control"
-          className="max-w-36 shrink-0"
+          className="min-w-0 max-w-28 shrink sm:max-w-36"
           data-preview-host-indicator
           data-preview-host-kind={host.kind}
         />

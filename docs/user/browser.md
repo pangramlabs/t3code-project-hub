@@ -5,7 +5,7 @@ T3 Code includes a built-in preview browser beside your conversation so you and 
 ## Open and navigate
 
 - Open the right panel in a thread and choose **Browser** (or click a running dev server in the thread's **Servers** list).
-- **Local vs. remote**: On the desktop app, tabs for your local environment run natively. On web, mobile, or remote environments, tabs stream from the host's headless Chromium (~120 MB one-time download; see [Browser host setup](./remote-access.md#browser-host-setup)). On desktop, tabs you open for a remote environment can also load locally over the [preview tunnel](./remote-access.md#browser-on-a-remote-environment).
+- **Local vs. remote**: Tabs align with the thread's environment: local threads run natively in the desktop app, and remote threads stream from the remote host's browser (~120 MB one-time headless Chromium download on headless hosts; see [Browser host setup](./remote-access.md#browser-host-setup)). The toolbar displays the active machine, and desktop users can switch a remote tab to **This computer** over the [preview tunnel](./remote-access.md#browser-on-a-remote-environment) from the host badge or **⋮** menu.
 - **Passkeys**: Streamed tabs can't use passkeys from the device you're viewing on. If nothing answers a passkey sign-in or registration you start, it fails after about 30 seconds. Use another sign-in method or your own browser.
 - **Find on page**: Press `mod+f` inside a desktop browser tab (or use its **⋮** menu if the page intercepts `mod+f`).
 - **Default browser (macOS)**: You can set the desktop app as your [default web browser](./default-browser.md).

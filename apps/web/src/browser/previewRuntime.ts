@@ -7,6 +7,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentCatalog } from "~/connection/catalog";
 import { isElectron } from "~/env";
 import { isPreviewSupportedInRuntime } from "~/previewStateStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import {
   readEnvironmentSupportsServerBrowser,
@@ -27,7 +28,18 @@ const desktopLoadsLoopbackAtom = Atom.family((environmentId: EnvironmentId) =>
 );
 
 export function previewRuntimeFor(environmentId: EnvironmentId): PreviewRuntime | undefined {
-  return readEnvironmentSupportsServerBrowser(environmentId) ? "server" : undefined;
+  if (!readEnvironmentSupportsServerBrowser(environmentId)) return undefined;
+  // Secondary local backends such as WSL share this machine's loopback and stay native on desktop.
+  if (
+    isPreviewSupportedInRuntime() &&
+    environmentId !== appAtomRegistry.get(primaryEnvironmentIdAtom) &&
+    !tunnelsEnvironmentLoopback(
+      appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(environmentId)?.target,
+    )
+  ) {
+    return undefined;
+  }
+  return "server";
 }
 
 export function alternatePreviewRuntime(

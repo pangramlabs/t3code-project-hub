@@ -71,6 +71,15 @@ export function resolvePreviewHostState(
   const canSwitch = serverBrowserSupported && desktopPreviewSupported && !isPrimaryEnvironment;
 
   if (isServerTab) {
+    if (!isElectron && isPrimaryEnvironment) {
+      return {
+        kind: "local",
+        machineKind: environmentMachine,
+        environmentLabel,
+        showIndicator: environmentCount > 1,
+        switchTarget: null,
+      };
+    }
     return {
       kind: "remote-server",
       machineKind: environmentMachine,
@@ -86,7 +95,7 @@ export function resolvePreviewHostState(
     return null;
   }
 
-  if (primaryEnvironmentId !== null && !isPrimaryEnvironment) {
+  if (!isPrimaryEnvironment) {
     return {
       kind: "local-desktop-on-remote-thread",
       machineKind: localEnvironmentMachine,

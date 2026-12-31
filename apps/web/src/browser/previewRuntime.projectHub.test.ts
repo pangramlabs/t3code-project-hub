@@ -1,30 +1,61 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as browserTargetResolver from "~/browser/browserTargetResolver";
+import {
+  openFileInPreview,
+  openUrlInPreview,
+  type OpenPreviewMutation,
+} from "~/browser/openFileInPreview";
 import {
   isPreviewHostIndicatorVisible,
   resolvePreviewHostState,
 } from "~/components/preview/previewHostState";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import * as previewStateStore from "~/previewStateStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import * as entities from "~/state/entities";
+import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
 import { alternatePreviewRuntime, previewRuntimeFor } from "./previewRuntime";
 
 const localId = EnvironmentId.make("local");
+const wslId = EnvironmentId.make("wsl");
 const remoteId = EnvironmentId.make("devbox");
+const threadId = ThreadId.make("thread-1");
+
+const stubSnapshot: PreviewSessionSnapshot = {
+  threadId,
+  tabId: "tab-1",
+  navStatus: { _tag: "Loading", url: "http://127.0.0.1:41234/assets/report.html", title: "" },
+  canGoBack: false,
+  canGoForward: false,
+  updatedAt: "2026-12-31T00:00:00.000Z",
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe("previewRuntimeFor", () => {
-  it("aligns remote threads in desktop to the thread's own server browser when supported", () => {
+  it("aligns tunnelled remote threads to server while keeping non-tunnelled secondary local environments (WSL) native on desktop", () => {
     vi.spyOn(previewStateStore, "isPreviewSupportedInRuntime").mockReturnValue(true);
     vi.spyOn(entities, "readEnvironmentSupportsServerBrowser").mockImplementation(
-      (id) => id === localId || id === remoteId,
+      (id) => id === localId || id === wslId || id === remoteId,
     );
+    const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
+    vi.spyOn(appAtomRegistry, "get").mockImplementation((atom) =>
+      atom === primaryEnvironmentIdAtom ? localId : originalGet(atom),
+    );
+    vi.spyOn(browserTargetResolver, "tunnelsEnvironmentLoopback")
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
 
     expect(previewRuntimeFor(remoteId)).toBe("server");
+    expect(previewRuntimeFor(wslId)).toBeUndefined();
     expect(previewRuntimeFor(localId)).toBe("server");
   });
 
@@ -35,6 +66,49 @@ describe("previewRuntimeFor", () => {
     );
 
     expect(previewRuntimeFor(remoteId)).toBeUndefined();
+  });
+});
+
+describe("openFileInPreview on Desktop SSH remote environments", () => {
+  it("keeps loopback-forwarded file previews on desktop runtime while normal remote URLs use server runtime", async () => {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    vi.spyOn(previewStateStore, "isPreviewSupportedInRuntime").mockReturnValue(true);
+    vi.spyOn(entities, "readEnvironmentSupportsServerBrowser").mockReturnValue(true);
+    vi.spyOn(browserTargetResolver, "tunnelsEnvironmentLoopback").mockReturnValue(true);
+
+    const openPreview = vi.fn<OpenPreviewMutation<never>>(async () =>
+      AsyncResult.success(stubSnapshot),
+    );
+
+    const fileResult = await openFileInPreview({
+      threadRef: { environmentId: remoteId, threadId },
+      filePath: "/repo/report.html",
+      workspaceRoot: "/repo",
+      httpBaseUrl: "http://127.0.0.1:41234",
+      createAssetUrl: async () =>
+        AsyncResult.success({ relativeUrl: "/assets/report.html", expiresAt: 0 }),
+      openPreview,
+    });
+
+    expect(fileResult._tag).toBe("Success");
+    expect(openPreview).toHaveBeenCalledTimes(1);
+    expect(openPreview.mock.calls[0]?.[0]).toEqual({
+      environmentId: remoteId,
+      input: expect.not.objectContaining({ runtime: expect.anything() }),
+    });
+
+    const urlResult = await openUrlInPreview({
+      threadRef: { environmentId: remoteId, threadId },
+      url: "https://example.com/",
+      openPreview,
+    });
+
+    expect(urlResult._tag).toBe("Success");
+    expect(openPreview).toHaveBeenCalledTimes(2);
+    expect(openPreview.mock.calls[1]?.[0]).toEqual({
+      environmentId: remoteId,
+      input: expect.objectContaining({ runtime: "server", url: "https://example.com/" }),
+    });
   });
 });
 
@@ -79,6 +153,77 @@ describe("resolvePreviewHostState", () => {
       switchTarget: "desktop",
     });
     expect(isPreviewHostIndicatorVisible(host)).toBe(true);
+  });
+
+  it("resolves local-desktop-on-remote-thread with switch-back even when Desktop Local environment is disabled", () => {
+    const host = resolvePreviewHostState({
+      environmentId: remoteId,
+      primaryEnvironmentId: null,
+      environmentLabel: "devbox",
+      environmentMachine: "cloud",
+      localEnvironmentLabel: null,
+      localEnvironmentMachine: "laptop",
+      environmentCount: 1,
+      isElectron: true,
+      desktopPreviewSupported: true,
+      serverBrowserSupported: true,
+      desktopLoadsLoopback: true,
+      snapshot: { runtime: "desktop" },
+    });
+
+    expect(host).toEqual({
+      kind: "local-desktop-on-remote-thread",
+      machineKind: "laptop",
+      localEnvironmentLabel: null,
+      remoteMachineKind: "cloud",
+      threadEnvironmentLabel: "devbox",
+      serverBrowserSupported: true,
+      desktopLoadsLoopback: true,
+      switchTarget: "server",
+    });
+    expect(isPreviewHostIndicatorVisible(host)).toBe(true);
+  });
+
+  it("omits redundant Server chip on a single-machine web client connected to its primary environment", () => {
+    const singleWeb = resolvePreviewHostState({
+      environmentId: localId,
+      primaryEnvironmentId: localId,
+      environmentLabel: "MacBook Pro",
+      environmentMachine: "laptop",
+      localEnvironmentLabel: "MacBook Pro",
+      localEnvironmentMachine: "laptop",
+      environmentCount: 1,
+      isElectron: false,
+      desktopPreviewSupported: false,
+      serverBrowserSupported: true,
+      desktopLoadsLoopback: false,
+      snapshot: { runtime: "server" },
+    });
+    expect(singleWeb).toEqual({
+      kind: "local",
+      machineKind: "laptop",
+      environmentLabel: "MacBook Pro",
+      showIndicator: false,
+      switchTarget: null,
+    });
+    expect(isPreviewHostIndicatorVisible(singleWeb)).toBe(false);
+
+    const multiWeb = resolvePreviewHostState({
+      environmentId: localId,
+      primaryEnvironmentId: localId,
+      environmentLabel: "MacBook Pro",
+      environmentMachine: "laptop",
+      localEnvironmentLabel: "MacBook Pro",
+      localEnvironmentMachine: "laptop",
+      environmentCount: 2,
+      isElectron: false,
+      desktopPreviewSupported: false,
+      serverBrowserSupported: true,
+      desktopLoadsLoopback: false,
+      snapshot: { runtime: "server" },
+    });
+    expect(multiWeb).toMatchObject({ kind: "local", showIndicator: true });
+    expect(isPreviewHostIndicatorVisible(multiWeb)).toBe(true);
   });
 
   it("disables switching to desktop when preview tunnel is off or outside desktop", () => {
