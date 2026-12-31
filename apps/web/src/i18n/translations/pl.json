@@ -15946,5 +15946,16 @@
   "4cd18586977b09ab": "Transkrypcja głosu jest wyłączona w Ustawienia → Głos.",
   "06e187cdccef0d84": "Nie zarejestrowano dźwięku z mikrofonu. Sprawdź dostęp do mikrofonu oraz Ustawienia → Głos.",
   "b6755ef824b57026": "Nie wykryto mowy w tym nagraniu. Sprawdź mikrofon w Ustawienia → Głos lub dodaj notatkę.",
-  "edbc00a8fdec0af4": "Transkrypcja nie zwróciła żadnych słów. Sprawdź mikrofon lub cel transkrypcji w Ustawienia → Głos albo spróbuj ponownie."
+  "edbc00a8fdec0af4": "Transkrypcja nie zwróciła żadnych słów. Sprawdź mikrofon lub cel transkrypcji w Ustawienia → Głos albo spróbuj ponownie.",
+  "fbab50ff723ee98b": ["Serwery lokalne na ", { "i": 1, "v": "v" }],
+  "b33170f529f000d0": "Ten komputer",
+  "f4f96385c6a018d3": ["Przeglądarka działa na ", ["environment"]],
+  "f728cb82383a0a6e": "Przeglądarka działa na serwerze",
+  "1ac1a33bf2433237": [["environment"], " nie obsługuje przeglądarki serwerowej. Działa na tym komputerze (localhost tuneluje do ", ["environment"], ")."],
+  "e619fad06f309880": "To środowisko nie obsługuje przeglądarki serwerowej. Działa na tym komputerze.",
+  "bb9072c367824c57": ["Przeglądarka działa na tym komputerze (localhost tuneluje do ", ["environment"], ")"],
+  "46c16ae3742b3a0e": "Przeglądarka działa na tym komputerze",
+  "4c6246dfe7cd2ee7": ["Host przeglądarki: ", ["host"]],
+  "5183108833b08ea1": "Host przeglądarki",
+  "f186e74bd5a3071e": "Otwórz na tym komputerze, który ma dostęp do Twojej sieci lokalnej"
 }

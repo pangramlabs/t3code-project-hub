@@ -15071,5 +15071,16 @@
   "4cd18586977b09ab": "A transcrição de voz está desativada em Configurações → Voz.",
   "06e187cdccef0d84": "Nenhum áudio do microfone foi capturado. Verifique o acesso ao microfone e Configurações → Voz.",
   "b6755ef824b57026": "Nenhuma fala foi detectada nesta gravação. Verifique seu microfone em Configurações → Voz ou adicione uma nota.",
-  "edbc00a8fdec0af4": "A transcrição não retornou palavras. Verifique seu microfone ou destino de voz em Configurações → Voz, ou tente novamente."
+  "edbc00a8fdec0af4": "A transcrição não retornou palavras. Verifique seu microfone ou destino de voz em Configurações → Voz, ou tente novamente.",
+  "fbab50ff723ee98b": ["Servidores locais em ", { "i": 1, "v": "v" }],
+  "b33170f529f000d0": "Este computador",
+  "f4f96385c6a018d3": ["Navegador em execução em ", ["environment"]],
+  "f728cb82383a0a6e": "Navegador em execução no servidor",
+  "1ac1a33bf2433237": [["environment"], " não oferece suporte a um navegador de servidor. Em execução neste computador (localhost faz túnel para ", ["environment"], ")."],
+  "e619fad06f309880": "Este ambiente não oferece suporte a um navegador de servidor. Em execução neste computador.",
+  "bb9072c367824c57": ["Navegador em execução neste computador (localhost faz túnel para ", ["environment"], ")"],
+  "46c16ae3742b3a0e": "Navegador em execução neste computador",
+  "4c6246dfe7cd2ee7": ["Host do navegador: ", ["host"]],
+  "5183108833b08ea1": "Host do navegador",
+  "f186e74bd5a3071e": "Abrir neste computador, que alcança sua rede local"
 }

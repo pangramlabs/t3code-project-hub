@@ -10,7 +10,11 @@ interface Props {
   code: number;
   description: string;
   onReload: () => void;
-  move?: { readonly label: string; readonly onMove: () => void };
+  move?: {
+    readonly label: string;
+    readonly target?: "server" | "desktop";
+    readonly onMove: () => void;
+  };
 }
 
 export function PreviewFileNotShown({
@@ -94,7 +98,11 @@ export function PreviewUnreachable({ url, code, description, onReload, move }: P
               </li>
               {move ? (
                 <li>
-                  <T>Opening it in the environment&rsquo;s browser, which reaches its network</T>
+                  {move.target === "desktop" ? (
+                    <T>Opening it on this computer, which reaches your local network</T>
+                  ) : (
+                    <T>Opening it in the environment&rsquo;s browser, which reaches its network</T>
+                  )}
                 </li>
               ) : null}
               <li>

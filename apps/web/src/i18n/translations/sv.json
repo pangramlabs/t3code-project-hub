@@ -14851,5 +14851,16 @@
   "4cd18586977b09ab": "Rösttranskribering är avstängd i Inställningar → Röst.",
   "06e187cdccef0d84": "Inget mikrofonljud fångades. Kontrollera mikrofonåtkomst och Inställningar → Röst.",
   "b6755ef824b57026": "Inget tal upptäcktes i inspelningen. Kontrollera din mikrofon i Inställningar → Röst eller lägg till en anteckning.",
-  "edbc00a8fdec0af4": "Transkriberingen gav inga ord. Kontrollera mikrofonen eller röstmålet i Inställningar → Röst, eller försök igen."
+  "edbc00a8fdec0af4": "Transkriberingen gav inga ord. Kontrollera mikrofonen eller röstmålet i Inställningar → Röst, eller försök igen.",
+  "fbab50ff723ee98b": ["Lokala servrar på ", { "i": 1, "v": "v" }],
+  "b33170f529f000d0": "Den här datorn",
+  "f4f96385c6a018d3": ["Webbläsaren körs på ", ["environment"]],
+  "f728cb82383a0a6e": "Webbläsaren körs på servern",
+  "1ac1a33bf2433237": [["environment"], " stöder inte en serverwebbläsare. Körs på den här datorn (localhost tunnlas till ", ["environment"], ")."],
+  "e619fad06f309880": "Den här miljön stöder inte en serverwebbläsare. Körs på den här datorn.",
+  "bb9072c367824c57": ["Webbläsaren körs på den här datorn (localhost tunnlas till ", ["environment"], ")"],
+  "46c16ae3742b3a0e": "Webbläsaren körs på den här datorn",
+  "4c6246dfe7cd2ee7": ["Webbläsarvärd: ", ["host"]],
+  "5183108833b08ea1": "Webbläsarvärd",
+  "f186e74bd5a3071e": "Öppna på den här datorn, som når ditt lokala nätverk"
 }

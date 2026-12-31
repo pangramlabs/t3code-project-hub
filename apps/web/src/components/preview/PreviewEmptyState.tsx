@@ -1,4 +1,4 @@
-import { T } from "gt-react";
+import { T, Var } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { parseUrl } from "@t3tools/shared/url";
@@ -15,6 +15,7 @@ import { useDiscoveredLocalServers } from "./useDiscoveredLocalServers";
 interface Props {
   threadRef: ScopedThreadRef;
   environmentId: EnvironmentId;
+  remoteEnvironmentLabel?: string | null | undefined;
   configuredUrls?: ReadonlyArray<string> | undefined;
   recentEntries: ReadonlyArray<BrowserHistoryEntry>;
   onRemoveRecent: (url: string) => void;
@@ -25,6 +26,7 @@ interface Props {
 export function PreviewEmptyState({
   threadRef,
   environmentId,
+  remoteEnvironmentLabel,
   configuredUrls,
   recentEntries,
   onRemoveRecent,
@@ -90,7 +92,13 @@ export function PreviewEmptyState({
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <RadioTower className="size-4 shrink-0" />
               <h2 className="font-medium">
-                <T>Local servers</T>
+                {remoteEnvironmentLabel ? (
+                  <T>
+                    Local servers on <Var>{remoteEnvironmentLabel}</Var>
+                  </T>
+                ) : (
+                  <T>Local servers</T>
+                )}
               </h2>
             </div>
             <DiscoveryList>

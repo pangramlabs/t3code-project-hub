@@ -50,6 +50,7 @@ import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { getClientSettings } from "~/hooks/useSettings";
 import { textDirection } from "~/textDirection";
 import {
+  isPreviewSupportedInRuntime,
   previewNavStatus,
   rememberPreviewUrl,
   updatePreviewServerSnapshot,
@@ -64,6 +65,7 @@ import { isElectron } from "~/env";
 import { useEnvironmentSupportsServerBrowser } from "~/state/entities";
 import {
   useEnvironmentHttpBaseUrl,
+  useEnvironmentLabel,
   useEnvironmentMachine,
   usePrimaryEnvironmentId,
 } from "~/state/environments";
@@ -86,7 +88,9 @@ import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { PreviewEmptyState } from "./PreviewEmptyState";
+import { PreviewHostIndicator } from "./PreviewHostIndicator";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
+import { isPreviewHostIndicatorVisible, resolvePreviewHostState } from "./previewHostState";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
 import { browserResponsiveViewportForToggle, useBrowserDefaults } from "~/browser/browserDefaults";
 import { BrowserDeviceToolbar } from "~/browser/BrowserDeviceToolbar";
@@ -240,10 +244,17 @@ export function PreviewView({
     environmentCatalog.catalogValueAtom,
     (catalog) => catalog.entries.get(threadRef.environmentId)?.target.label ?? null,
   );
+  const environmentCount = useAtomValue(
+    environmentCatalog.catalogValueAtom,
+    (catalog) => catalog.entries.size,
+  );
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const localEnvironmentLabel = useEnvironmentLabel(primaryEnvironmentId);
+  const localEnvironmentMachine = useEnvironmentMachine(primaryEnvironmentId);
   const serverBrowser = useEnvironmentSupportsServerBrowser(threadRef.environmentId);
   const desktopLoadsLoopback = useDesktopLoadsLoopback(threadRef.environmentId);
   const adjust = useAtomCommand(previewEnvironment.adjust, "preview appearance or zoom");
+  const [movingHost, setMovingHost] = useState(false);
 
   usePreviewSession(threadRef);
 
@@ -317,6 +328,21 @@ export function PreviewView({
             !rendersServerTabNatively(threadRef.environmentId, primaryEnvironmentId, session)),
     );
   const environmentMachine = useEnvironmentMachine(threadRef.environmentId);
+  const hostState = resolvePreviewHostState({
+    environmentId: threadRef.environmentId,
+    primaryEnvironmentId,
+    environmentLabel,
+    environmentMachine,
+    localEnvironmentLabel,
+    localEnvironmentMachine,
+    environmentCount,
+    isElectron,
+    desktopPreviewSupported: isPreviewSupportedInRuntime(),
+    serverBrowserSupported: serverBrowser,
+    desktopLoadsLoopback,
+    snapshot,
+  });
+  const showHostIndicator = isPreviewHostIndicatorVisible(hostState);
   const serverBrowserName =
     (threadRef.environmentId === primaryEnvironmentId ? null : environmentLabel) ??
     messages(msg("Server"));
@@ -529,8 +555,7 @@ export function PreviewView({
 
   const handleOpenInBrowser = () => {
     if (!localApi || !url) return;
-    // A desktop tab's localhost is the environment's; the system browser needs its own route there.
-    const externalUrl = isServerTab ? url : resolveExternalServerUrl(threadRef.environmentId, url);
+    const externalUrl = resolveExternalServerUrl(threadRef.environmentId, url);
     void localApi.shell.openExternal(externalUrl).catch(() => undefined);
   };
 
@@ -548,7 +573,8 @@ export function PreviewView({
         : gt`Open in ${{ environment: environmentLabel }}'s browser`
       : gt`Open on this computer`;
   const handleMoveTab = async () => {
-    if (!moveTarget || !tabId || !snapshot) return;
+    if (!moveTarget || !tabId || !snapshot || movingHost) return;
+    setMovingHost(true);
     const openPanel = startPanelOpen();
     const result = await openPreviewSession({
       openPreview: open,
@@ -566,6 +592,7 @@ export function PreviewView({
       runtime: moveTarget,
     });
     if (result._tag === "Failure") {
+      setMovingHost(false);
       if (isAtomCommandInterrupted(result)) return;
       const error = squashAtomCommandFailure(result);
       toastManager.add({
@@ -577,6 +604,7 @@ export function PreviewView({
     }
     openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
     await closePreviewSession({ closePreview, snapshot, tabId, threadRef });
+    setMovingHost(false);
   };
 
   const handlePictureInPicture = () => {
@@ -1095,21 +1123,33 @@ export function PreviewView({
             : undefined
         }
         leadingActions={
-          activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser ? (
-            <SharedTooltipTrigger
-              render={<Badge variant="outline" className="max-w-28 shrink-0" />}
-              label={profileLabel}
-            >
-              <span className="truncate" dir={textDirection(activeProfileName)}>
-                {activeProfileName}
-              </span>
-              {isElectron && isServerTab ? (
-                <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
+          showHostIndicator ||
+          activeProfileId !== browserDefaults.profileId ||
+          hasTabInOtherBrowser ? (
+            <>
+              <PreviewHostIndicator
+                host={hostState}
+                moving={movingHost}
+                onSwitchHost={() => void handleMoveTab()}
+              />
+              {activeProfileId !== browserDefaults.profileId ||
+              (!showHostIndicator && hasTabInOtherBrowser) ? (
+                <SharedTooltipTrigger
+                  render={<Badge variant="outline" className="max-w-28 shrink-0" />}
+                  label={profileLabel}
+                >
+                  <span className="truncate" dir={textDirection(activeProfileName)}>
+                    {activeProfileName}
+                  </span>
+                  {isElectron && isServerTab && !showHostIndicator ? (
+                    <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
+                  ) : null}
+                  {profileLocation === null ? null : (
+                    <span className="sr-only">, {profileLocation}</span>
+                  )}
+                </SharedTooltipTrigger>
               ) : null}
-              {profileLocation === null ? null : (
-                <span className="sr-only">, {profileLocation}</span>
-              )}
-            </SharedTooltipTrigger>
+            </>
           ) : null
         }
         trailingActions={
@@ -1188,6 +1228,14 @@ export function PreviewView({
                   setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
                 }
                 onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
+                {...(moveTarget === "desktop"
+                  ? {
+                      fallbackAction: {
+                        label: moveLabel,
+                        onAction: () => void handleMoveTab(),
+                      },
+                    }
+                  : {})}
                 // Stays connected under the empty state so a URL picked there reaches the page.
                 className="absolute inset-0 h-full w-full"
               />
@@ -1215,6 +1263,11 @@ export function PreviewView({
           <PreviewEmptyState
             threadRef={threadRef}
             environmentId={threadRef.environmentId}
+            remoteEnvironmentLabel={
+              primaryEnvironmentId === null || threadRef.environmentId !== primaryEnvironmentId
+                ? environmentLabel
+                : null
+            }
             configuredUrls={configuredUrls}
             recentEntries={recentHistoryEntries}
             onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
@@ -1242,8 +1295,14 @@ export function PreviewView({
               code={navStatus.code}
               description={navStatus.description}
               onReload={handleRefresh}
-              {...(moveTarget === "server"
-                ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+              {...(moveTarget !== null
+                ? {
+                    move: {
+                      label: moveLabel,
+                      target: moveTarget,
+                      onMove: () => void handleMoveTab(),
+                    },
+                  }
                 : {})}
             />
           </div>

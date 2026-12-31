@@ -15365,5 +15365,16 @@
   "4cd18586977b09ab": "Die Sprachtranskription ist unter Einstellungen → Spracheingabe deaktiviert.",
   "06e187cdccef0d84": "Es wurde kein Mikrofonton aufgezeichnet. Prüfe den Mikrofonzugriff und Einstellungen → Spracheingabe.",
   "b6755ef824b57026": "In dieser Aufnahme wurde keine Sprache erkannt. Prüfe dein Mikrofon unter Einstellungen → Spracheingabe oder füge eine Notiz hinzu.",
-  "edbc00a8fdec0af4": "Die Transkription ergab keinen Text. Prüfe dein Mikrofon oder das Sprachziel unter Einstellungen → Spracheingabe oder versuche es erneut."
+  "edbc00a8fdec0af4": "Die Transkription ergab keinen Text. Prüfe dein Mikrofon oder das Sprachziel unter Einstellungen → Spracheingabe oder versuche es erneut.",
+  "fbab50ff723ee98b": ["Lokale Server auf ", { "i": 1, "v": "v" }],
+  "b33170f529f000d0": "Dieser Computer",
+  "f4f96385c6a018d3": ["Browser läuft auf ", ["environment"]],
+  "f728cb82383a0a6e": "Browser läuft auf dem Server",
+  "1ac1a33bf2433237": [["environment"], " unterstützt keinen Server-Browser. Läuft auf diesem Computer (localhost wird zu ", ["environment"], " getunnelt)."],
+  "e619fad06f309880": "Diese Umgebung unterstützt keinen Server-Browser. Läuft auf diesem Computer.",
+  "bb9072c367824c57": ["Browser läuft auf diesem Computer (localhost wird zu ", ["environment"], " getunnelt)"],
+  "46c16ae3742b3a0e": "Browser läuft auf diesem Computer",
+  "4c6246dfe7cd2ee7": ["Browser-Host: ", ["host"]],
+  "5183108833b08ea1": "Browser-Host",
+  "f186e74bd5a3071e": "Auf diesem Computer öffnen, der Ihr lokales Netzwerk erreicht"
 }

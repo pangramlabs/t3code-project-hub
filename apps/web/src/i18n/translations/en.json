@@ -14587,5 +14587,16 @@
   "4cd18586977b09ab": "Voice transcription is turned off in Settings → Voice.",
   "06e187cdccef0d84": "No microphone audio was captured. Check microphone access and Settings → Voice.",
   "b6755ef824b57026": "No speech was detected in this recording. Check your microphone in Settings → Voice, or add a note.",
-  "edbc00a8fdec0af4": "Transcription returned no words. Check your microphone or voice destination in Settings → Voice, or retry."
+  "edbc00a8fdec0af4": "Transcription returned no words. Check your microphone or voice destination in Settings → Voice, or retry.",
+  "fbab50ff723ee98b": ["Local servers on ", { "i": 1, "v": "v" }],
+  "b33170f529f000d0": "This computer",
+  "f4f96385c6a018d3": ["Browser running on ", ["environment"]],
+  "f728cb82383a0a6e": "Browser running on the server",
+  "1ac1a33bf2433237": [["environment"], " doesn't support a server browser. Running on this computer (localhost tunnels to ", ["environment"], ")."],
+  "e619fad06f309880": "This environment doesn't support a server browser. Running on this computer.",
+  "bb9072c367824c57": ["Browser running on this computer (localhost tunnels to ", ["environment"], ")"],
+  "46c16ae3742b3a0e": "Browser running on this computer",
+  "4c6246dfe7cd2ee7": ["Browser host: ", ["host"]],
+  "5183108833b08ea1": "Browser host",
+  "f186e74bd5a3071e": "Opening it on this computer, which reaches your local network"
 }

@@ -15117,5 +15117,16 @@
   "4cd18586977b09ab": "La transcripción de voz está desactivada en Ajustes → Voz.",
   "06e187cdccef0d84": "No se capturó audio del micrófono. Revisa el acceso al micrófono y Ajustes → Voz.",
   "b6755ef824b57026": "No se detectó voz en esta grabación. Revisa tu micrófono en Ajustes → Voz o añade una nota.",
-  "edbc00a8fdec0af4": "La transcripción no devolvió palabras. Revisa tu micrófono o el destino de voz en Ajustes → Voz, o reintenta."
+  "edbc00a8fdec0af4": "La transcripción no devolvió palabras. Revisa tu micrófono o el destino de voz en Ajustes → Voz, o reintenta.",
+  "fbab50ff723ee98b": ["Servidores locales en ", { "i": 1, "v": "v" }],
+  "b33170f529f000d0": "Este equipo",
+  "f4f96385c6a018d3": ["Navegador ejecutándose en ", ["environment"]],
+  "f728cb82383a0a6e": "Navegador ejecutándose en el servidor",
+  "1ac1a33bf2433237": [["environment"], " no admite un navegador de servidor. Ejecutándose en este equipo (localhost se tuneliza a ", ["environment"], ")."],
+  "e619fad06f309880": "Este entorno no admite un navegador de servidor. Ejecutándose en este equipo.",
+  "bb9072c367824c57": ["Navegador ejecutándose en este equipo (localhost se tuneliza a ", ["environment"], ")"],
+  "46c16ae3742b3a0e": "Navegador ejecutándose en este equipo",
+  "4c6246dfe7cd2ee7": ["Host del navegador: ", ["host"]],
+  "5183108833b08ea1": "Host del navegador",
+  "f186e74bd5a3071e": "Abrirlo en este equipo, que alcanza tu red local"
 }

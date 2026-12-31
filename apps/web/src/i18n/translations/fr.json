@@ -15170,5 +15170,16 @@
   "4cd18586977b09ab": "La transcription vocale est désactivée dans Paramètres → Voix.",
   "06e187cdccef0d84": "Aucun son de micro n’a été capturé. Vérifiez l’accès au micro et Paramètres → Voix.",
   "b6755ef824b57026": "Aucune parole n’a été détectée dans cet enregistrement. Vérifiez votre micro dans Paramètres → Voix ou ajoutez une note.",
-  "edbc00a8fdec0af4": "La transcription n’a renvoyé aucun mot. Vérifiez votre micro ou la destination vocale dans Paramètres → Voix, ou réessayez."
+  "edbc00a8fdec0af4": "La transcription n’a renvoyé aucun mot. Vérifiez votre micro ou la destination vocale dans Paramètres → Voix, ou réessayez.",
+  "fbab50ff723ee98b": ["Serveurs locaux sur ", { "i": 1, "v": "v" }],
+  "b33170f529f000d0": "Cet ordinateur",
+  "f4f96385c6a018d3": ["Navigateur exécuté sur ", ["environment"]],
+  "f728cb82383a0a6e": "Navigateur exécuté sur le serveur",
+  "1ac1a33bf2433237": [["environment"], " ne prend pas en charge le navigateur serveur. Exécution sur cet ordinateur (localhost est tunnelé vers ", ["environment"], ")."],
+  "e619fad06f309880": "Cet environnement ne prend pas en charge le navigateur serveur. Exécution sur cet ordinateur.",
+  "bb9072c367824c57": ["Navigateur exécuté sur cet ordinateur (localhost est tunnelé vers ", ["environment"], ")"],
+  "46c16ae3742b3a0e": "Navigateur exécuté sur cet ordinateur",
+  "4c6246dfe7cd2ee7": ["Hôte du navigateur : ", ["host"]],
+  "5183108833b08ea1": "Hôte du navigateur",
+  "f186e74bd5a3071e": "L'ouvrir sur cet ordinateur, qui accède à votre réseau local"
 }

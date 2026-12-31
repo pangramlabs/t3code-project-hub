@@ -204,6 +204,7 @@ export function ServerBrowserSurface(props: {
   readonly onControlBarHeight?: (height: number) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onPopup?: (tabId: string) => void;
+  readonly fallbackAction?: { readonly label: string; readonly onAction: () => void };
   readonly className?: string;
   readonly pdfUrl?: string | null;
   readonly ref?: Ref<ServerBrowserHandle>;
@@ -221,6 +222,7 @@ export function ServerBrowserSurface(props: {
     onControlBarHeight,
     onControl,
     onPopup,
+    fallbackAction,
     className,
     pdfUrl = null,
     ref,
@@ -1227,9 +1229,16 @@ export function ServerBrowserSurface(props: {
             {previewStreamHostSetupMessage(hostSetup, resolve)}
           </p>
           <CommandBlock command={hostSetup.command} className="w-full max-w-md text-left" />
-          <Button variant="outline" size="sm" onClick={() => setHostSetup(null)}>
-            <T>Try again</T>
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setHostSetup(null)}>
+              <T>Try again</T>
+            </Button>
+            {fallbackAction ? (
+              <Button variant="secondary" size="sm" onClick={fallbackAction.onAction}>
+                {fallbackAction.label}
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
       {visible && unavailable !== null ? (
@@ -1237,9 +1246,16 @@ export function ServerBrowserSurface(props: {
           <p role="alert" className="max-w-sm text-sm text-muted-foreground">
             {unavailable}
           </p>
-          <Button variant="outline" size="sm" onClick={() => setUnavailable(null)}>
-            <T>Try again</T>
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setUnavailable(null)}>
+              <T>Try again</T>
+            </Button>
+            {fallbackAction ? (
+              <Button variant="secondary" size="sm" onClick={fallbackAction.onAction}>
+                {fallbackAction.label}
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
       {visible && accessDenied ? (

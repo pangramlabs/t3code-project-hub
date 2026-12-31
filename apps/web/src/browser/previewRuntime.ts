@@ -7,7 +7,6 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentCatalog } from "~/connection/catalog";
 import { isElectron } from "~/env";
 import { isPreviewSupportedInRuntime } from "~/previewStateStore";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import {
   readEnvironmentSupportsServerBrowser,
@@ -28,16 +27,7 @@ const desktopLoadsLoopbackAtom = Atom.family((environmentId: EnvironmentId) =>
 );
 
 export function previewRuntimeFor(environmentId: EnvironmentId): PreviewRuntime | undefined {
-  if (!readEnvironmentSupportsServerBrowser(environmentId)) return undefined;
-  // Without its tunnel, another environment's tabs stream from it, as on the web.
-  if (
-    isPreviewSupportedInRuntime() &&
-    environmentId !== appAtomRegistry.get(primaryEnvironmentIdAtom) &&
-    appAtomRegistry.get(desktopLoadsLoopbackAtom(environmentId))
-  ) {
-    return undefined;
-  }
-  return "server";
+  return readEnvironmentSupportsServerBrowser(environmentId) ? "server" : undefined;
 }
 
 export function alternatePreviewRuntime(
