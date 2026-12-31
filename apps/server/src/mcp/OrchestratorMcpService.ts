@@ -1932,23 +1932,41 @@ const make = Effect.gen(function* () {
     );
   };
 
+  type ConsumedReviewRound = {
+    readonly projectId: ProjectId;
+    readonly scopeKey: string;
+    readonly taskId: string | null;
+    readonly expectedRound: number;
+  };
+
   const consumeReviewRoundForTask = (
     projectId: ProjectId,
     title: string | undefined,
     task: string,
-  ): Effect.Effect<string, OrchestratorMcpFailure> => {
+  ): Effect.Effect<
+    { readonly task: string; readonly consumed: ConsumedReviewRound | null },
+    OrchestratorMcpFailure
+  > => {
     if (Option.isNone(projectHubOpt)) {
-      return Effect.succeed(task);
+      return Effect.succeed({ task, consumed: null });
     }
     return projectHubOpt.value.consumeReviewRound({ projectId, title, taskPrompt: task }).pipe(
       Effect.map((result) =>
         result.enforced
-          ? prependReviewRoundBanner(task, {
-              roundNumber: result.roundNumber,
-              effectiveCap: result.effectiveCap,
-              isFinalRound: result.isFinalRound,
-            })
-          : task,
+          ? {
+              task: prependReviewRoundBanner(task, {
+                roundNumber: result.roundNumber,
+                effectiveCap: result.effectiveCap,
+                isFinalRound: result.isFinalRound,
+              }),
+              consumed: {
+                projectId,
+                scopeKey: result.scopeKey,
+                taskId: result.taskId,
+                expectedRound: result.roundNumber,
+              },
+            }
+          : { task, consumed: null },
       ),
       Effect.mapError((error) =>
         error._tag === "ProjectHubReviewRoundCapError"
@@ -1956,6 +1974,13 @@ const make = Effect.gen(function* () {
           : failure("orchestration_error", error.message),
       ),
     );
+  };
+
+  const refundConsumedReviewRound = (consumed: ConsumedReviewRound | null): Effect.Effect<void> => {
+    if (consumed === null || Option.isNone(projectHubOpt)) {
+      return Effect.void;
+    }
+    return projectHubOpt.value.refundReviewRound(consumed).pipe(Effect.ignore({ log: true }));
   };
 
   const requireCapability = (scope: McpInvocationScope) =>
@@ -3741,6 +3766,7 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         let delegatedTask = input.task;
+        let consumedReviewRound: ConsumedReviewRound | null = null;
         if (
           input.role === "review" &&
           input.isolation !== "worktree" &&
@@ -3755,20 +3781,24 @@ const make = Effect.gen(function* () {
             ));
           if (!isRemoteRetry) {
             const parent = yield* loadCallerRecords(scope.thread.threadId, []);
-            delegatedTask = yield* consumeReviewRoundForTask(
+            const consumption = yield* consumeReviewRoundForTask(
               parent.thread.projectId,
               title,
               input.task,
             );
+            delegatedTask = consumption.task;
+            consumedReviewRound = consumption.consumed;
           }
         }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
-          ...input,
-          task: delegatedTask,
-          ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
-        });
+        const { taskId } = yield* remoteDelegation
+          .delegate(scope, {
+            ...input,
+            task: delegatedTask,
+            ...(title === undefined ? {} : { title }),
+            target: { ...input.target, environmentId },
+          })
+          .pipe(Effect.tapError(() => refundConsumedReviewRound(consumedReviewRound)));
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
@@ -3990,10 +4020,11 @@ const make = Effect.gen(function* () {
           ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
         };
       }
-      const delegatedTask =
+      const reviewConsumption =
         input.role === "review" && !isRetryOfAcceptedDelegation
           ? yield* consumeReviewRoundForTask(parent.thread.projectId, title, input.task)
-          : input.task;
+          : { task: input.task, consumed: null };
+      const delegatedTask = reviewConsumption.task;
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -4032,6 +4063,7 @@ const make = Effect.gen(function* () {
                         `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                       ),
                 ),
+                Effect.onError(() => refundConsumedReviewRound(reviewConsumption.consumed)),
               );
             const taskEvent = result.storedEvents.find(
               (stored) =>
@@ -4039,6 +4071,7 @@ const make = Effect.gen(function* () {
                 stored.event.payload.origin === "app_owned",
             );
             if (taskEvent?.event.type !== "subagent.updated") {
+              yield* refundConsumedReviewRound(reviewConsumption.consumed);
               return yield* failure(
                 "orchestration_error",
                 "Delegated task command did not produce a task projection.",

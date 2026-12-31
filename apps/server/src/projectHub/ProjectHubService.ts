@@ -415,6 +415,12 @@ export class ProjectHubService extends Context.Service<
       readonly title?: string | undefined;
       readonly taskPrompt: string;
     }) => Effect.Effect<ConsumeReviewRoundResult, ProjectHubDomainError>;
+    readonly refundReviewRound: (input: {
+      readonly projectId: ProjectId;
+      readonly scopeKey: string;
+      readonly taskId: string | null;
+      readonly expectedRound: number;
+    }) => Effect.Effect<void, ProjectHubStorageError>;
     readonly grantReviewRound: (input: {
       readonly projectId: ProjectId;
       readonly taskId?: string | undefined;
@@ -3492,7 +3498,9 @@ const make = Effect.gen(function* () {
           const existing = roundRows[0];
           const dispatchedCount = Math.max(0, Math.trunc(Number(existing?.dispatched_count ?? 0)));
           const bonusRounds = Math.max(0, Math.trunc(Number(existing?.bonus_rounds ?? 0)));
-          const current = Math.max(dispatchedCount, resolved.taskReviewRound);
+          // hub_review_rounds.dispatched_count is the sole authoritative count of dispatched
+          // reviews; manual reviewRound edits on hub_tasks must not double-count or block launches.
+          const current = dispatchedCount;
           const effectiveCap = reviewPolicy.maxRounds + bonusRounds;
 
           if (current >= effectiveCap) {
@@ -3564,6 +3572,48 @@ const make = Effect.gen(function* () {
     return outcome.result;
   });
 
+  const refundReviewRound: ProjectHubService["Service"]["refundReviewRound"] = Effect.fn(
+    "ProjectHubService.refundReviewRound",
+  )(function* (input) {
+    const now = yield* nowIso;
+    const taskUpdated = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const updated = yield* db.sql<{ readonly dispatched_count: number }>`
+            UPDATE hub_review_rounds
+            SET dispatched_count = MAX(0, dispatched_count - 1), updated_at = ${now}
+            WHERE project_id = ${input.projectId}
+              AND scope_key = ${input.scopeKey}
+              AND dispatched_count > 0
+            RETURNING dispatched_count
+          `;
+          if (updated.length === 0) {
+            return false;
+          }
+          const nextDispatched = Math.max(0, Math.trunc(Number(updated[0]!.dispatched_count)));
+          if (input.taskId !== null) {
+            yield* db.sql`
+              UPDATE hub_tasks
+              SET review_round = ${nextDispatched}, updated_at = ${now}
+              WHERE project_id = ${input.projectId}
+                AND id = ${input.taskId}
+                AND review_round = ${input.expectedRound}
+            `;
+            return true;
+          }
+          return false;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "reviewRounds.refund", cause }),
+        ),
+      );
+    if (taskUpdated) {
+      yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    }
+  });
+
   const grantReviewRound: ProjectHubService["Service"]["grantReviewRound"] = Effect.fn(
     "ProjectHubService.grantReviewRound",
   )(function* (input) {
@@ -3611,23 +3661,20 @@ const make = Effect.gen(function* () {
           }
 
           let resolvedScopeKey: string;
-          let taskReviewRound = 0;
           if (trimmedTaskId !== undefined && trimmedTaskId.length > 0) {
-            const taskRows = yield* db.sql<{ readonly review_round: number | null }>`
-              SELECT review_round
+            const taskRows = yield* db.sql<{ readonly id: string }>`
+              SELECT id
               FROM hub_tasks
               WHERE project_id = ${input.projectId} AND id = ${trimmedTaskId}
               LIMIT 1
             `;
-            const taskRow = taskRows[0];
-            if (taskRow === undefined) {
+            if (taskRows[0] === undefined) {
               return yield* new ProjectHubNotFoundError({
                 entity: "BoardTask",
                 id: trimmedTaskId,
               });
             }
             resolvedScopeKey = `task:${trimmedTaskId}`;
-            taskReviewRound = Math.max(0, Math.trunc(Number(taskRow.review_round ?? 0)));
           } else {
             resolvedScopeKey = trimmedScopeKey!;
           }
@@ -3645,10 +3692,8 @@ const make = Effect.gen(function* () {
             LIMIT 1
           `;
           const existing = roundRows[0];
-          const dispatchedCount = Math.max(
-            existing !== undefined ? Math.max(0, Math.trunc(Number(existing.dispatched_count))) : 0,
-            taskReviewRound,
-          );
+          const dispatchedCount =
+            existing !== undefined ? Math.max(0, Math.trunc(Number(existing.dispatched_count))) : 0;
           const nextBonusRounds =
             Math.max(0, Math.trunc(Number(existing?.bonus_rounds ?? 0))) + grantedRounds;
 
@@ -3920,6 +3965,7 @@ const make = Effect.gen(function* () {
     startCoordinator,
     resetCircuitBreaker,
     consumeReviewRound,
+    refundReviewRound,
     grantReviewRound,
     rotateCoordinator,
     registerRemoteThread,
@@ -4353,6 +4399,9 @@ export const layerDisabled = Layer.succeed(
     resetCircuitBreaker: disabledFail,
     consumeReviewRound: Effect.fn("ProjectHubService.disabled.consumeReviewRound")(function* () {
       return yield* Effect.succeed({ enforced: false as const });
+    }),
+    refundReviewRound: Effect.fn("ProjectHubService.disabled.refundReviewRound")(function* () {
+      return yield* Effect.void;
     }),
     grantReviewRound: disabledFail,
     rotateCoordinator: disabledFail,

@@ -43,11 +43,11 @@ const PR_BARE_PATTERNS: ReadonlyArray<RegExp> = [
 
 const EXPLICIT_TASK_SEQ_PATTERNS: ReadonlyArray<RegExp> = [
   /\btask:#(\d+)\b/gi,
-  /\b(?:board|task)\s+#(\d+)\b/gi,
+  /\b(?:board(?:\s+task)?|task)(?:\s*:)?\s*(?:[`*_]{1,3})?#(\d+)\b/gi,
 ];
 
 const STANDALONE_HASH_SEQ_REGEX =
-  /(?:^|[^\w/#])(?<!\b(?:pr|pull\s+request|mr|merge\s+request|cr|issue|gh|github|round|r|pass|attempt)\s*)#(\d+)\b/gi;
+  /(?:^|[^\w/#])(?<!\b(?:pr|pull\s+request|mr|merge\s+request|cr|issue|gh|github|round|r|pass|attempt|finding|bug|loophole|item|step|point|option|case|check|part|phase|slice|wave|blocker|nit|defect|commit|comment|p0|p1|p2)\s*)#(\d+)\b/gi;
 
 const EXPLICIT_BRANCH_PATTERNS: ReadonlyArray<RegExp> = [
   /\bbranch\s*[:=]\s*`?([a-zA-Z0-9._/-]{3,120})`?/gi,
@@ -174,10 +174,8 @@ function containsBranchToken(text: string, branch: string): boolean {
     const beforePrev = index > 1 ? haystack[index - 2] : undefined;
     const after =
       index + needle.length < haystack.length ? haystack[index + needle.length] : undefined;
-    const afterNext =
-      index + needle.length + 1 < haystack.length ? haystack[index + needle.length + 1] : undefined;
     const beforeBoundary = !isTokenChar(before) || (before === "." && beforePrev === ".");
-    const afterBoundary = !isTokenChar(after) || (after === "." && afterNext === ".");
+    const afterBoundary = !isTokenChar(after);
     if (beforeBoundary && afterBoundary) {
       return true;
     }
@@ -257,35 +255,38 @@ function extractFallbackBranch(texts: ReadonlyArray<string>): string | null {
   return null;
 }
 
-export function resolveReviewScope(input: {
-  readonly tasks: ReadonlyArray<ReviewScopeTask>;
-  readonly title?: string | undefined;
-  readonly taskPrompt: string;
-}): ResolvedReviewScope {
-  const titleText = input.title?.trim() ?? "";
-  const texts = titleText.length > 0 ? [titleText, input.taskPrompt] : [input.taskPrompt];
-  const preferredTasks = sortTasksByPreference(input.tasks);
+function toTaskScope(task: ReviewScopeTask): ResolvedReviewScope {
+  return {
+    scopeKey: `task:${task.id}`,
+    scopeLabel: `task #${task.seq}`,
+    taskId: task.id,
+    taskReviewRound: task.reviewRound,
+  };
+}
 
-  const prRefs = collectPrRefs(texts);
-  const taskSeqRefs = collectPositiveIntMatches(texts, [
-    ...EXPLICIT_TASK_SEQ_PATTERNS,
-    STANDALONE_HASH_SEQ_REGEX,
-  ]);
-
-  // Tier 1a: explicit task sequence (#N / task:#N).
-  for (const seq of taskSeqRefs) {
+function matchTaskBySeqs(
+  seqs: ReadonlyArray<number>,
+  preferredTasks: ReadonlyArray<ReviewScopeTask>,
+): ReviewScopeTask | undefined {
+  let best: ReviewScopeTask | undefined;
+  let bestRank = Number.POSITIVE_INFINITY;
+  for (const seq of seqs) {
     const matched = preferredTasks.find((task) => task.seq === seq);
-    if (matched !== undefined) {
-      return {
-        scopeKey: `task:${matched.id}`,
-        scopeLabel: `task #${matched.seq}`,
-        taskId: matched.id,
-        taskReviewRound: matched.reviewRound,
-      };
+    if (matched === undefined) continue;
+    const rank = taskPreferenceRank(matched.status);
+    if (rank < bestRank) {
+      best = matched;
+      bestRank = rank;
+      if (rank === 0) return best;
     }
   }
+  return best;
+}
 
-  // Tier 1b: PR ref matching a task's linkedPrUrl (requiring repo match when both specify a repo).
+function matchTaskByPr(
+  prRefs: ReadonlyArray<ExtractedPrRef>,
+  preferredTasks: ReadonlyArray<ReviewScopeTask>,
+): ReviewScopeTask | undefined {
   for (const prRef of prRefs) {
     const matched = preferredTasks.find((task) => {
       const taskPr = extractPrRefFromUrl(task.linkedPrUrl);
@@ -295,17 +296,15 @@ export function resolveReviewScope(input: {
       }
       return true;
     });
-    if (matched !== undefined) {
-      return {
-        scopeKey: `task:${matched.id}`,
-        scopeLabel: `task #${matched.seq}`,
-        taskId: matched.id,
-        taskReviewRound: matched.reviewRound,
-      };
-    }
+    if (matched !== undefined) return matched;
   }
+  return undefined;
+}
 
-  // Tier 1c: linkedBranch mentioned in title or prompt (longest branch first within same rank).
+function matchTaskByBranch(
+  texts: ReadonlyArray<string>,
+  preferredTasks: ReadonlyArray<ReviewScopeTask>,
+): ReviewScopeTask | undefined {
   const branchCandidates = preferredTasks
     .filter((task) => {
       const branch = task.linkedBranch?.trim() ?? "";
@@ -322,14 +321,52 @@ export function resolveReviewScope(input: {
   for (const task of branchCandidates) {
     const branch = task.linkedBranch!.trim();
     if (texts.some((text) => containsBranchToken(text, branch))) {
-      return {
-        scopeKey: `task:${task.id}`,
-        scopeLabel: `task #${task.seq}`,
-        taskId: task.id,
-        taskReviewRound: task.reviewRound,
-      };
+      return task;
     }
   }
+  return undefined;
+}
+
+export function resolveReviewScope(input: {
+  readonly tasks: ReadonlyArray<ReviewScopeTask>;
+  readonly title?: string | undefined;
+  readonly taskPrompt: string;
+}): ResolvedReviewScope {
+  const titleText = input.title?.trim() ?? "";
+  const texts = titleText.length > 0 ? [titleText, input.taskPrompt] : [input.taskPrompt];
+  const preferredTasks = sortTasksByPreference(input.tasks);
+  const activeTasks = preferredTasks.filter((task) => taskPreferenceRank(task.status) === 0);
+  const inactiveTasks = preferredTasks.filter((task) => taskPreferenceRank(task.status) > 0);
+
+  const prRefs = collectPrRefs(texts);
+  const explicitTaskSeqs = collectPositiveIntMatches(texts, EXPLICIT_TASK_SEQ_PATTERNS);
+  const standaloneHashSeqs = collectPositiveIntMatches(texts, [STANDALONE_HASH_SEQ_REGEX]);
+
+  // Tier 1a (active): explicit Board task reference (task:#N / Board Task #N) across title and prompt.
+  const activeExplicitMatch = matchTaskBySeqs(explicitTaskSeqs, activeTasks);
+  if (activeExplicitMatch !== undefined) return toTaskScope(activeExplicitMatch);
+
+  // Tier 1b (active): PR ref matching an active task's linkedPrUrl.
+  const activePrMatch = matchTaskByPr(prRefs, activeTasks);
+  if (activePrMatch !== undefined) return toTaskScope(activePrMatch);
+
+  // Tier 1c (active): linkedBranch of an active task mentioned in title or prompt.
+  const activeBranchMatch = matchTaskByBranch(texts, activeTasks);
+  if (activeBranchMatch !== undefined) return toTaskScope(activeBranchMatch);
+
+  // Tier 1d (active only): bare #N fallback binds only to active tasks so prose item numbers
+  // cannot hijack completed or canceled tasks.
+  const activeBareSeqMatch = matchTaskBySeqs(standaloneHashSeqs, activeTasks);
+  if (activeBareSeqMatch !== undefined) return toTaskScope(activeBareSeqMatch);
+
+  // Tier 1a–1c (closed): explicit task ref, PR, or branch match on completed/failed/canceled tasks.
+  const inactiveExplicitMatch = matchTaskBySeqs(explicitTaskSeqs, inactiveTasks);
+  if (inactiveExplicitMatch !== undefined) return toTaskScope(inactiveExplicitMatch);
+  const inactivePrMatch = matchTaskByPr(prRefs, inactiveTasks);
+  if (inactivePrMatch !== undefined) return toTaskScope(inactivePrMatch);
+
+  const inactiveBranchMatch = matchTaskByBranch(texts, inactiveTasks);
+  if (inactiveBranchMatch !== undefined) return toTaskScope(inactiveBranchMatch);
 
   // Tier 2: explicit PR number with no matching Board task.
   const firstPrRef = prRefs[0];
