@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -20,6 +21,8 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import * as entities from "~/state/entities";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
+import { openLinkInPreview } from "~/browser/ElectronBrowserHost";
+import { previewRuntimeTabId } from "~/browser/previewRuntimeTabId";
 import { alternatePreviewRuntime, previewRuntimeFor } from "./previewRuntime";
 
 const localId = EnvironmentId.make("local");
@@ -38,6 +41,7 @@ const stubSnapshot: PreviewSessionSnapshot = {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  previewStateStore.resetPreviewStateForTests();
 });
 
 describe("previewRuntimeFor", () => {
@@ -109,6 +113,43 @@ describe("openFileInPreview on Desktop SSH remote environments", () => {
       environmentId: remoteId,
       input: expect.objectContaining({ runtime: "server", url: "https://example.com/" }),
     });
+  });
+
+  it("preserves desktop runtime when a link opens from a local-desktop tab on a remote thread", async () => {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    vi.spyOn(previewStateStore, "isPreviewSupportedInRuntime").mockReturnValue(true);
+    vi.spyOn(entities, "readEnvironmentSupportsServerBrowser").mockReturnValue(true);
+    vi.spyOn(browserTargetResolver, "tunnelsEnvironmentLoopback").mockReturnValue(true);
+
+    const remoteRef = scopeThreadRef(remoteId, threadId);
+    previewStateStore.reconcilePreviewServerSessions(remoteRef, {
+      sessions: [{ ...stubSnapshot, runtime: "desktop", profileId: "profile-work" }],
+      serverEpoch: "server-remote",
+      revision: 1,
+    });
+
+    const openPreview = vi.fn<OpenPreviewMutation<never>>(async () =>
+      AsyncResult.success({ ...stubSnapshot, tabId: "tab-2", runtime: "desktop" }),
+    );
+
+    await openLinkInPreview(
+      {
+        tabId: previewRuntimeTabId(remoteRef, "server-remote", stubSnapshot.tabId),
+        url: "https://example.com/child",
+        background: false,
+      },
+      openPreview,
+    );
+
+    expect(openPreview).toHaveBeenCalledTimes(1);
+    expect(openPreview.mock.calls[0]?.[0]).toEqual({
+      environmentId: remoteId,
+      input: expect.objectContaining({
+        url: "https://example.com/child",
+        profileId: "profile-work",
+      }),
+    });
+    expect(openPreview.mock.calls[0]?.[0]?.input).not.toHaveProperty("runtime");
   });
 });
 

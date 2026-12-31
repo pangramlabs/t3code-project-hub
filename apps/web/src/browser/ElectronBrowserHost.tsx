@@ -26,7 +26,7 @@ import { readPreviewAnnotationTheme } from "./annotationTheme";
 import { useBrowserDefaults } from "./browserDefaults";
 import { useBrowserPointerStore } from "./browserPointerStore";
 import { HostedBrowserWebview } from "./HostedBrowserWebview";
-import { openUrlInPreview } from "./openFileInPreview";
+import { type OpenPreviewMutation, openUrlInPreview } from "./openFileInPreview";
 import { rendersServerTabNatively } from "./previewRuntime";
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
@@ -92,17 +92,22 @@ function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
   };
 }
 
-function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEvent): void {
+export function openLinkInPreview(
+  { tabId, url, background }: DesktopPreviewOpenLinkEvent,
+  openPreview: OpenPreviewMutation = (input) =>
+    runAtomCommand(appAtomRegistry, previewEnvironment.open, input),
+): Promise<unknown> | undefined {
   const source = hostedBrowserSessions(
     readActivePreviewSessions(),
     appAtomRegistry.get(primaryEnvironmentIdAtom),
   ).find((session) => session.runtimeTabId === tabId);
-  if (!source) return;
-  void openUrlInPreview({
+  if (!source) return undefined;
+  return openUrlInPreview({
     threadRef: source.threadRef,
     url,
-    openPreview: (input) => runAtomCommand(appAtomRegistry, previewEnvironment.open, input),
+    openPreview,
     profileId: source.snapshot.profileId,
+    runtime: source.snapshot.runtime ?? "desktop",
     background,
   });
 }
@@ -116,7 +121,9 @@ export function startElectronBrowserHost(): () => void {
     preview.onPointerEvent((event) => {
       useBrowserPointerStore.getState().apply(event);
     }),
-    preview.onOpenLink(openLinkInPreview),
+    preview.onOpenLink((event) => {
+      void openLinkInPreview(event);
+    }),
     preview.onTunnelAccessRequest(({ requestId, environmentId }) => {
       void readPreviewTunnelUrl(environmentId).then((url) =>
         preview.resolveTunnelAccess(requestId, url),
