@@ -12,6 +12,19 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.18-nightly.20261231.56 — 2026-12-31
+
+Remote-thread right-panel Browser host alignment and active-machine switcher on Desktop and Web, Hub MCP ergonomics and parameter validation fixes, and elimination of `delegate_task` review-round cap double-counting and scope collisions.
+
+### Improved
+
+- **Remote-thread right-panel Browser host clarity & alignment (Desktop & Web)**: Opening the right-panel Browser on a remote thread now defaults to the remote machine's server browser when supported (while keeping WSL / non-tunnelled local environments native and keeping SSH loopback `.html`/`.pdf` file previews and links opened from local tabs on Desktop). A new host indicator in the Browser chrome bar names the active machine and provides a 1-click switcher between the remote machine and **This computer** (for DevTools, annotate, screenshot, or find), while staying hidden on single-machine Web setups.
+
+### Fixed
+
+- **Hub MCP ergonomics, schema validation & actionable errors**: Fixed `project_hub bootstrap_project` silently dropping `prStackCli`, `attentionPolicy`, and `nightlyDreamTime`, accepted `coordinatorModelSelection: null` in `project_hub` config schemas, replaced misleading in-review `leaseToken` errors with clear review-ownership guidance (`omit leaseToken`), and honored multi-label `list_tasks` cursors, singular `claim_task` `label`, `project_artifact` `tags`, `channelId` validation hints, initial task `status`, and `notify_user` `relatedArtifactId` slug validation.
+- **False `review_round_cap_exceeded` trips on `delegate_task`**: Made `hub_review_rounds.dispatched_count` the sole authoritative counter so manual `reviewRound` updates no longer double-count rounds, added synchronous launch-failure refunds, and prioritized active tasks and explicit `Board Task #N` references over closed tasks, stacked diff base branches, and prose `#N` mentions.
+
 ## v0.1.18-nightly.20261230.55 — 2026-12-30
 
 Multi-machine Linked Environments diagnostics and repair, cross-machine Project Hub thread tracking across Web, Desktop, and Mobile, P0 Interactive Canvas editing stability fixes, and Record-for-agent voice transcription fixes on Desktop and remote environments.
