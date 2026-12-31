@@ -395,6 +395,7 @@ export interface BoardTaskCursorScope {
   readonly projectId: string;
   readonly status: string | null;
   readonly label: string | null;
+  readonly labels?: ReadonlyArray<string> | undefined;
   readonly channelId: string | null;
 }
 
@@ -419,7 +420,16 @@ const outboxScopeKey = (scope: OutboxCursorScope): string =>
   ]);
 
 const boardTaskScopeKey = (scope: BoardTaskCursorScope): string =>
-  serializeCursorScope(["task", scope.projectId, scope.status, scope.label, scope.channelId]);
+  serializeCursorScope([
+    "task",
+    scope.projectId,
+    scope.status,
+    scope.label,
+    scope.channelId,
+    ...(scope.labels !== undefined && scope.labels.length > 1
+      ? [JSON.stringify(scope.labels)]
+      : []),
+  ]);
 
 const encodeTimestampIdCursor = (
   kind: "post" | "outbox",

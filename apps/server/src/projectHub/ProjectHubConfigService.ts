@@ -305,6 +305,8 @@ const normalizeAttentionPolicy = (
   };
 };
 
+export const mergeAttentionPolicy = normalizeAttentionPolicy;
+
 const decodeAttentionPolicy = (raw: string | null | undefined): ProjectHubAttentionPolicy => {
   if (raw === null || raw === undefined || raw.trim().length === 0) {
     return DEFAULT_ATTENTION_POLICY;

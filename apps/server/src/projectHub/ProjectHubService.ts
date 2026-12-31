@@ -358,7 +358,10 @@ export class ProjectHubService extends Context.Service<
       readonly tasks?: ReadonlyArray<ProjectHubBootstrapTaskInput> | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
+      readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
       readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
+      readonly nightlyDreamTime?: string | undefined;
+      readonly prStackCli?: ProjectHubPrStackCli | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
       readonly handoffPrompt?: string | undefined;
       readonly hopCount?: number | undefined;
@@ -2074,6 +2077,12 @@ const make = Effect.gen(function* () {
     yield* assertLiveProject(input.projectId, "bootstrap.lookupProject");
 
     // Validate the full payload upfront before mutating any DB, filesystem, or thread state.
+    if (input.nightlyDreamTime !== undefined) {
+      yield* ProjectTimerService.computeNextFireAt(
+        { type: "fixed_time", timeOfDay: input.nightlyDreamTime },
+        0,
+      );
+    }
     const allowCrossProjectMessages =
       input.allowCrossProjectMessages ?? DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES;
     const trimmedHandoff = input.handoffPrompt?.trim() ?? "";
@@ -2254,7 +2263,11 @@ const make = Effect.gen(function* () {
       });
 
     // Runs on the first commit and on every replay, so an interrupted bootstrap still gets one.
-    const ensureNightlyDream = () => timers.reconcileNightlyDream({ projectId: input.projectId });
+    const ensureNightlyDream = () =>
+      timers.reconcileNightlyDream({
+        projectId: input.projectId,
+        ...(input.nightlyDreamTime === undefined ? {} : { timeOfDay: input.nightlyDreamTime }),
+      });
 
     return yield* rotation.withProjectLock(
       input.projectId,
@@ -2306,6 +2319,14 @@ const make = Effect.gen(function* () {
           ProjectHubConfigService.NEW_HUB_DREAM_CONFIG,
           input.dreamConfig,
         );
+        const attentionPolicy =
+          input.attentionPolicy !== undefined
+            ? ProjectHubConfigService.mergeAttentionPolicy(
+                input.attentionPolicy,
+                ProjectHubConfigService.DEFAULT_ATTENTION_POLICY,
+              )
+            : ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
+        const prStackCli = input.prStackCli ?? DEFAULT_PROJECT_HUB_PR_STACK_CLI;
         const now = yield* nowIso;
         const goal = input.goal ?? "";
         const sourceThreadId = input.sourceThreadId ?? null;
@@ -2498,13 +2519,13 @@ const make = Effect.gen(function* () {
           coordinatorThreadId: null,
           coordinatorModelSelection: modelSelection,
           workerModelPreferences,
-          attentionPolicy: ProjectHubConfigService.DEFAULT_ATTENTION_POLICY,
+          attentionPolicy,
           dreamConfig,
           rotationConfig: ProjectHubConfigService.DEFAULT_ROTATION_CONFIG,
           reviewPolicy: ProjectHubConfigService.DEFAULT_REVIEW_POLICY,
           allowCrossProjectMessages,
           maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
-          prStackCli: DEFAULT_PROJECT_HUB_PR_STACK_CLI,
+          prStackCli,
           inboxCoalesceMs: ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS,
           createdAt: now,
           updatedAt: now,
@@ -2689,6 +2710,7 @@ const make = Effect.gen(function* () {
                     review_policy_json,
                     allow_cross_project_messages,
                     max_wakes_per_hour,
+                    pr_stack_cli,
                     inbox_coalesce_ms,
                     created_at,
                     updated_at
@@ -2704,12 +2726,13 @@ const make = Effect.gen(function* () {
                         ? null
                         : encodeJson(workerModelPreferences)
                     },
-                    ${encodeJson(ProjectHubConfigService.DEFAULT_ATTENTION_POLICY)},
+                    ${encodeJson(attentionPolicy)},
                     ${encodeJson(dreamConfig)},
                     ${encodeJson(ProjectHubConfigService.DEFAULT_ROTATION_CONFIG)},
                     ${encodeJson(ProjectHubConfigService.DEFAULT_REVIEW_POLICY)},
                     ${allowCrossProjectMessages ? 1 : 0},
                     ${DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR},
+                    ${prStackCli},
                     ${ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS},
                     ${now},
                     ${now}

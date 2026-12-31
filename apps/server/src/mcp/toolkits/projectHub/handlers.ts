@@ -193,6 +193,31 @@ const mapDomainError = (error: ProjectHubDomainError): OrchestratorMcpFailure =>
           `ProjectArtifact '${error.id}' was not found in this Project Hub (pass a full artifact UUID or slug; use \`project_artifact list\` to inspect available artifacts).`,
         );
       }
+      if (error.entity === "ProjectArtifactVersion") {
+        return invalid(
+          `ProjectArtifactVersion '${error.id}' was not found in this Project Hub (call \`project_artifact history\` to inspect available version numbers).`,
+        );
+      }
+      if (error.entity === "ProjectHubTimer") {
+        return invalid(
+          `ProjectHubTimer '${error.id}' was not found in this Project Hub (call \`project_hub list_timers\` to inspect active and paused timer IDs).`,
+        );
+      }
+      if (error.entity === "MemoryFile") {
+        return invalid(
+          `MemoryFile '${error.id}' was not found in this Project Hub (call \`project_memory list\` to inspect existing memory files, or \`project_memory write\` to create a new file).`,
+        );
+      }
+      if (error.entity === "ProvisionalHabit") {
+        return invalid(
+          `ProvisionalHabit '${error.id}' was not found in this Project Hub (call \`project_memory list_habits\` with \`includeClosed: true\` to inspect habit IDs).`,
+        );
+      }
+      if (error.entity === "Request") {
+        return invalid(
+          `Request '${error.id}' was not found in \`MEMORY.md\` or \`archive/\` (call \`project_memory read\` on \`MEMORY.md\` or \`project_memory search\` to inspect request IDs like \`R-12\`).`,
+        );
+      }
       if (error.entity === "Project") {
         return invalid(
           `Project '${error.id}' was not found (call \`project_hub list_hubs\` for exact \`projectId\` values, including any \`mcp:\` prefix).`,
@@ -253,7 +278,17 @@ const resolveBoardChannelFilterId = Effect.fn("ProjectHubMcp.resolveBoardChannel
     channelId: string | undefined,
     channelName: string | undefined,
   ) {
-    if (channelId !== undefined) return channelId;
+    if (channelId !== undefined) {
+      const trimmedId = channelId.trim();
+      const channels = yield* hub.board
+        .listChannels(projectId)
+        .pipe(Effect.mapError(mapDomainError));
+      const match = channels.find((c) => c.id === trimmedId);
+      if (match === undefined) {
+        return yield* yield* formatBoardChannelNotFound(hub, projectId, channelId);
+      }
+      return match.id;
+    }
     if (channelName === undefined) return undefined;
     const normalized = channelName.trim().replace(/^#+/, "").toLowerCase();
     const channels = yield* hub.board.listChannels(projectId).pipe(Effect.mapError(mapDomainError));
@@ -1690,7 +1725,14 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
           ...(input.workerModelPreferences === undefined
             ? {}
             : { workerModelPreferences: input.workerModelPreferences }),
+          ...(input.attentionPolicy === undefined
+            ? {}
+            : { attentionPolicy: input.attentionPolicy }),
           ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
+          ...(input.nightlyDreamTime === undefined
+            ? {}
+            : { nightlyDreamTime: input.nightlyDreamTime }),
+          ...(input.prStackCli === undefined ? {} : { prStackCli: input.prStackCli }),
           ...(input.createCoordinatorThread === undefined
             ? {}
             : { createCoordinatorThread: input.createCoordinatorThread }),
@@ -1827,7 +1869,9 @@ const makeHandlers = (
       .pipe(Effect.mapError(mapDomainError));
     const match = list.find((item) => item.id === trimmed || item.slug === trimmed);
     if (!match) {
-      return yield* invalid(`Artifact '${trimmed}' not found in this Project Hub.`);
+      return yield* invalid(
+        `ProjectArtifact '${trimmed}' was not found in this Project Hub (pass a full artifact UUID or slug; use \`project_artifact list\` to inspect available artifacts).`,
+      );
     }
     return match.id;
   });
@@ -2135,6 +2179,7 @@ const makeHandlers = (
               }
               const text = yield* required(input.text, "text", {
                 action: "project_memory append",
+                ...(input.content !== undefined ? { detail: "pass `text`, not `content`" } : {}),
               });
               return {
                 file: yield* hub.memory
@@ -2160,6 +2205,7 @@ const makeHandlers = (
             }
             const content = yield* required(input.content, "content", {
               action: "project_memory write",
+              ...(input.text !== undefined ? { detail: "pass `content`, not `text`" } : {}),
             });
             return {
               file: yield* hub.memory
@@ -2189,6 +2235,13 @@ const makeHandlers = (
           const { hub, projectId } = yield* resolveCallerProject(input.projectId, "read");
           if (input.action === "list") {
             const archivedOnly = input.archivedOnly ?? (input.archived === true ? true : undefined);
+            const filterTags = Array.from(
+              new Set(
+                [...(input.tags ?? []), ...(input.tag !== undefined ? [input.tag] : [])]
+                  .map((tag) => tag.trim())
+                  .filter(Boolean),
+              ),
+            );
             const allArtifacts = yield* hub.artifacts
               .list(projectId, {
                 ...(input.includeArchived === undefined
@@ -2196,13 +2249,21 @@ const makeHandlers = (
                   : { includeArchived: input.includeArchived }),
                 ...(archivedOnly === undefined ? {} : { archivedOnly }),
                 ...(input.kind === undefined ? {} : { kind: input.kind }),
-                ...(input.tag === undefined ? {} : { tag: input.tag }),
+                ...(filterTags.length === 1 ? { tag: filterTags[0] } : {}),
                 ...(input.pinnedOnly === undefined ? {} : { pinnedOnly: input.pinnedOnly }),
               })
               .pipe(Effect.mapError(mapDomainError));
+            const matchedArtifacts =
+              filterTags.length > 1
+                ? allArtifacts.filter((artifact) =>
+                    filterTags.every((tag) => artifact.tags.includes(tag)),
+                  )
+                : allArtifacts;
             return {
               artifacts:
-                input.limit === undefined ? allArtifacts : allArtifacts.slice(0, input.limit),
+                input.limit === undefined
+                  ? matchedArtifacts
+                  : matchedArtifacts.slice(0, input.limit),
             };
           }
           if (input.action === "history") {
@@ -2550,10 +2611,6 @@ const makeHandlers = (
             const title = yield* required(input.title, "title", {
               action: "project_artifact publish",
             });
-            const kind = yield* required(input.kind, "kind", {
-              action: "project_artifact publish",
-              detail: "markdown | html | json | code_ref | image | file_ref",
-            });
             const formatPublishedArtifactResult = (published: ProjectArtifactContent) => ({
               artifact: published.artifact,
               version: published.version,
@@ -2565,18 +2622,40 @@ const makeHandlers = (
               ),
             });
             if (input.feedback) {
+              if (
+                input.content !== undefined ||
+                input.attachmentId !== undefined ||
+                input.sourcePath !== undefined
+              ) {
+                return yield* invalid(
+                  "`project_artifact publish` accepts only one of `feedback`, `content`, `attachmentId`, or `sourcePath`.",
+                );
+              }
+              if (input.kind !== undefined && input.kind !== "markdown") {
+                return yield* invalid(
+                  '`project_artifact publish` with `feedback` always publishes `kind: "markdown"` (omit `kind` or pass `"markdown"`).',
+                );
+              }
               const published = yield* hub.artifacts
                 .publish({
                   projectId,
                   slug,
                   title,
                   kind: "markdown",
+                  ...(input.summary === undefined ? {} : { summary: input.summary }),
+                  ...(input.tags === undefined ? {} : { tags: input.tags }),
+                  ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+                  ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
                   content: feedbackMarkdown(input.feedback),
                   sourceThreadId: threadId,
                 })
                 .pipe(Effect.mapError(mapDomainError));
               return formatPublishedArtifactResult(published);
             }
+            const kind = yield* required(input.kind, "kind", {
+              action: "project_artifact publish",
+              detail: "markdown | html | json | code_ref | image | file_ref",
+            });
             return yield* Effect.acquireUseRelease(
               resolveArtifactContent(
                 files,
@@ -2720,6 +2799,7 @@ const makeHandlers = (
             .listTasksPage(projectId, {
               ...(input.status === undefined ? {} : { status: input.status }),
               ...(input.label === undefined ? {} : { label: input.label }),
+              ...(input.labels === undefined ? {} : { labels: input.labels }),
               ...(resolvedListChannelId === undefined ? {} : { channelId: resolvedListChannelId }),
               ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
               ...(input.limit === undefined ? {} : { limit: input.limit }),
@@ -2984,6 +3064,15 @@ const makeHandlers = (
               const title = yield* required(input.title, "title", {
                 action: "project_board create_task",
               });
+              if (
+                input.status !== undefined &&
+                input.status !== "ready" &&
+                input.status !== "waiting"
+              ) {
+                return yield* invalid(
+                  `\`project_board create_task\` only supports initial \`status\` of \`"ready"\` or \`"waiting"\` (got \`"${input.status}"\`). Create the task first, then use \`claim_task\`, \`update_task\`, \`complete_task\`, or \`fail_task\`.`,
+                );
+              }
               const resolvedDependsOn =
                 input.dependsOn === undefined
                   ? undefined
@@ -3003,6 +3092,7 @@ const makeHandlers = (
                   ...(input.targetEnvironmentId === undefined
                     ? {}
                     : { targetEnvironmentId: input.targetEnvironmentId }),
+                  ...(input.status === undefined ? {} : { initialStatus: input.status }),
                   createdByThreadId: threadId,
                 })
                 .pipe(mapBoardChannelError(hub, projectId));
@@ -3028,11 +3118,18 @@ const makeHandlers = (
                 input.taskId === undefined
                   ? undefined
                   : yield* resolveBoardTaskId(hub, projectId, input.taskId);
+              const claimLabels = Array.from(
+                new Set(
+                  [...(input.labels ?? []), ...(input.label !== undefined ? [input.label] : [])]
+                    .map((label) => label.trim())
+                    .filter(Boolean),
+                ),
+              );
               const claim = yield* hub.board
                 .claimTask({
                   projectId,
                   ...(resolvedTaskId === undefined ? {} : { taskId: resolvedTaskId }),
-                  ...(input.labels === undefined ? {} : { labels: input.labels }),
+                  ...(claimLabels.length === 0 ? {} : { labels: claimLabels }),
                   claimedByThreadId: effectiveThreadId,
                   claimedByEnvironmentId: authorEnvironmentId,
                   localEnvironmentId: caller.scope.environmentId,
@@ -3247,7 +3344,10 @@ const makeHandlers = (
                 if (!ownHubOn) {
                   return yield* new OrchestratorMcpFailure({
                     code: "capability_denied",
-                    message: `Project Hub is not enabled for this thread's project '${caller.caller.projectId}'. Only \`project_hub bootstrap_project\` for this project is allowed before its Hub is enabled.`,
+                    message:
+                      caller.scope.projectHubRemoteOnly === true
+                        ? `Project Hub is not enabled for this thread's local project '${caller.caller.projectId}'. Pass a remote linked \`environmentId\` to call \`project_hub list_hubs\` on another environment.`
+                        : `Project Hub is not enabled for this thread's project '${caller.caller.projectId}'. Only \`project_hub bootstrap_project\` for this project is allowed before its Hub is enabled.`,
                   });
                 }
               }
@@ -3340,7 +3440,9 @@ const makeHandlers = (
                 .getEventById(projectId, input.inboxEventId)
                 .pipe(Effect.mapError(mapDomainError));
               if (inboxEvent === null) {
-                return yield* invalid(`Inbox event '${input.inboxEventId}' not found.`);
+                return yield* invalid(
+                  `Inbox event '${input.inboxEventId}' was not found in this Project Hub (call \`project_hub status\` without \`inboxEventId\` to inspect recent inbox event IDs).`,
+                );
               }
               return {
                 inboxEvent: ProjectHubService.projectInboxEventForCompatibility(
@@ -3687,9 +3789,18 @@ const makeHandlers = (
                           ...(input.workerModelPreferences === undefined
                             ? {}
                             : { workerModelPreferences: input.workerModelPreferences }),
+                          ...(input.attentionPolicy === undefined
+                            ? {}
+                            : { attentionPolicy: input.attentionPolicy }),
                           ...(input.dreamConfig === undefined
                             ? {}
                             : { dreamConfig: input.dreamConfig }),
+                          ...(input.nightlyDreamTime === undefined
+                            ? {}
+                            : { nightlyDreamTime: input.nightlyDreamTime }),
+                          ...(input.prStackCli === undefined
+                            ? {}
+                            : { prStackCli: input.prStackCli }),
                           ...(input.createCoordinatorThread === undefined
                             ? {}
                             : { createCoordinatorThread: input.createCoordinatorThread }),
@@ -3918,7 +4029,7 @@ const makeHandlers = (
                       Effect.mapError((error) =>
                         error._tag === "ProjectHubNotFoundError"
                           ? invalid(
-                              `Active timer '${timerId}' was not found in this Project Hub (\`update_timer\` only edits active timers; inspect timers with \`list_timers\` or call \`resume_timer\` first for a paused recurring timer).`,
+                              `Active timer '${timerId}' was not found in this Project Hub (\`update_timer\` only edits active timers; inspect timers with \`list_timers\`, call \`resume_timer\` first for a paused recurring timer, or use \`schedule_timer\` for a fired/canceled one-shot timer).`,
                             )
                           : mapDomainError(error),
                       ),
@@ -4031,6 +4142,12 @@ const makeHandlers = (
                 input.relatedTaskId.trim().length === 0
                   ? input.relatedTaskId
                   : yield* resolveBoardTaskId(hub, projectId, input.relatedTaskId);
+              const resolvedRelatedArtifactId =
+                input.relatedArtifactId === undefined ||
+                input.relatedArtifactId === null ||
+                input.relatedArtifactId.trim().length === 0
+                  ? input.relatedArtifactId
+                  : yield* resolveArtifactIdForShare(hub, projectId, input.relatedArtifactId);
               const isOwnCoordinator = access.isCoordinator && !access.reachedFromOtherHub;
               const replyToInboxEventId = input.replyToInboxEventId;
               if (replyToInboxEventId !== undefined) {
@@ -4067,9 +4184,9 @@ const makeHandlers = (
                     ...(resolvedRelatedTaskId === undefined
                       ? {}
                       : { relatedTaskId: resolvedRelatedTaskId }),
-                    ...(input.relatedArtifactId === undefined
+                    ...(resolvedRelatedArtifactId === undefined
                       ? {}
-                      : { relatedArtifactId: input.relatedArtifactId }),
+                      : { relatedArtifactId: resolvedRelatedArtifactId }),
                     ...(options.length > 0 ? { options } : {}),
                   })
                   .pipe(Effect.mapError(mapDomainError)),

@@ -439,6 +439,7 @@ export class ProjectBoardService extends Context.Service<
       options?: {
         readonly status?: ProjectBoardTaskStatus | undefined;
         readonly label?: string | undefined;
+        readonly labels?: ReadonlyArray<string> | undefined;
         readonly channelId?: string | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
@@ -447,6 +448,7 @@ export class ProjectBoardService extends Context.Service<
       options?: {
         readonly status?: ProjectBoardTaskStatus | undefined;
         readonly label?: string | undefined;
+        readonly labels?: ReadonlyArray<string> | undefined;
         readonly channelId?: string | undefined;
         readonly cursor?: string | undefined;
         readonly limit?: number | undefined;
@@ -1283,9 +1285,22 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const normalizeFilterLabels = (options?: {
+    readonly label?: string | undefined;
+    readonly labels?: ReadonlyArray<string> | undefined;
+  }): ReadonlyArray<string> =>
+    Array.from(
+      new Set(
+        [...(options?.labels ?? []), ...(options?.label !== undefined ? [options.label] : [])]
+          .map((label) => label.trim())
+          .filter(Boolean),
+      ),
+    );
+
   const listTasks: ProjectBoardService["Service"]["listTasks"] = Effect.fn(
     "ProjectBoardService.listTasks",
   )(function* (projectId, options) {
+    const filterLabels = normalizeFilterLabels(options);
     const rows = yield* db.sql<TaskRow>`
       SELECT * FROM hub_tasks
       WHERE project_id = ${projectId}
@@ -1309,7 +1324,7 @@ const make = Effect.gen(function* () {
       .filter((task) => {
         if (options?.status !== undefined && task.status !== options.status) return false;
         if (options?.channelId !== undefined && task.channelId !== options.channelId) return false;
-        if (options?.label !== undefined && !task.labels.includes(options.label)) return false;
+        if (filterLabels.some((label) => !task.labels.includes(label))) return false;
         return true;
       });
   });
@@ -1317,10 +1332,13 @@ const make = Effect.gen(function* () {
   const listTasksPage: ProjectBoardService["Service"]["listTasksPage"] = Effect.fn(
     "ProjectBoardService.listTasksPage",
   )(function* (projectId, options) {
+    const filterLabels = normalizeFilterLabels(options);
+    const sortedFilterLabels = filterLabels.length > 1 ? filterLabels.toSorted() : filterLabels;
     const cursorScope = {
       projectId,
       status: options?.status ?? null,
-      label: options?.label ?? null,
+      label: sortedFilterLabels.length === 1 ? sortedFilterLabels[0]! : null,
+      ...(sortedFilterLabels.length > 1 ? { labels: sortedFilterLabels } : {}),
       channelId: options?.channelId ?? null,
     };
     const parsedCursor =
@@ -1339,18 +1357,16 @@ const make = Effect.gen(function* () {
       db.sql`project_id = ${projectId}`,
       ...(options?.status !== undefined ? [db.sql`status = ${options.status}`] : []),
       ...(options?.channelId !== undefined ? [db.sql`channel_id = ${options.channelId}`] : []),
-      ...(options?.label !== undefined
-        ? [
-            db.sql`(
-              json_valid(labels_json)
-              AND EXISTS (
-                SELECT 1
-                FROM json_each(labels_json)
-                WHERE CAST(value AS TEXT) = ${options.label}
-              )
-            )`,
-          ]
-        : []),
+      ...filterLabels.map(
+        (label) => db.sql`(
+          json_valid(labels_json)
+          AND EXISTS (
+            SELECT 1
+            FROM json_each(labels_json)
+            WHERE CAST(value AS TEXT) = ${label}
+          )
+        )`,
+      ),
     ];
     const pageConditions =
       parsedCursor === null
@@ -1580,6 +1596,13 @@ const make = Effect.gen(function* () {
   ):
     | { readonly ok: true; readonly leaseToken: string }
     | { readonly ok: false; readonly reason: string } => {
+    const review = decodeReview(row);
+    if (row.status === "claimed" && review !== null) {
+      return {
+        ok: false,
+        reason: `task is in review on '${review.branch}' with no active lease; only the local Coordinator (omit \`leaseToken\`) can modify, fail, or land it (or the original deliverer can submit a fix revision via \`complete_task\` with \`deliveryId\` and \`headSha\`)`,
+      };
+    }
     const expiresMs = row.lease_expires_at === null ? null : parseIsoEpochMs(row.lease_expires_at);
     if (input.leaseToken !== undefined) {
       if (row.lease_token !== input.leaseToken) {
@@ -1637,6 +1660,17 @@ const make = Effect.gen(function* () {
           }
 
           let effectiveLeaseToken = input.leaseToken;
+          const existingReview = decodeReview(existing);
+          if (
+            existing.status === "claimed" &&
+            existingReview !== null &&
+            (input.leaseToken !== undefined || !force)
+          ) {
+            return {
+              _tag: "claim_lost" as const,
+              reason: `task is in review on '${existingReview.branch}' with no active lease; only the local Coordinator (omit \`leaseToken\`) can edit or reopen an in-review task (or the original deliverer can submit a fix revision via \`complete_task\` with \`deliveryId\` and \`headSha\`)`,
+            };
+          }
           if (input.leaseToken !== undefined) {
             if (existing.lease_token !== input.leaseToken) {
               return {
@@ -2030,6 +2064,13 @@ const make = Effect.gen(function* () {
               reason: `task status is '${existing.status}', not 'claimed'`,
             };
           }
+          const review = decodeReview(existing);
+          if (review !== null) {
+            return {
+              _tag: "claim_lost" as const,
+              reason: `task is in review on '${review.branch}' with no active lease to renew`,
+            };
+          }
           const leaseResolution = resolveActiveLeaseToken(existing, input, nowMs);
           if (!leaseResolution.ok) {
             return { _tag: "claim_lost" as const, reason: leaseResolution.reason };
@@ -2375,6 +2416,12 @@ const make = Effect.gen(function* () {
           }
           let effectiveLeaseToken = input.leaseToken;
           if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
+            if (input.land !== undefined && currentReview !== null) {
+              return {
+                _tag: "claim_lost" as const,
+                reason: `task is in review on '${currentReview.branch}'; only the local Coordinator (omit \`leaseToken\`) can land an in-review delivery (post your verified branch/commit for the Coordinator to land)`,
+              };
+            }
             const leaseResolution = resolveActiveLeaseToken(existing, input, nowMs);
             if (!leaseResolution.ok) {
               return { _tag: "claim_lost" as const, reason: leaseResolution.reason };
